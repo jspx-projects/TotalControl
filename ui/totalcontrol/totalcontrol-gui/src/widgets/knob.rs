@@ -98,6 +98,11 @@ pub struct Knob<Message> {
     /// 0.03 (pixels scale by 1/20). The pan/balance knob sets this to
     /// 1/200 of its range so one notch moves the value by exactly 1.
     pub wheel_step: Option<f32>,
+    /// `true` when the value is a dB level on the RME fader curve
+    /// (trim, FX send and FX return knobs): the wheel then steps in
+    /// RME normalised position like a fader (see `fader::WHEEL_STEP_P`),
+    /// and `wheel_step` is ignored. Dragging stays linear, as drawn.
+    pub db_curve: bool,
     /// `true` maps `value`↔drag-position logarithmically instead of
     /// linearly — for frequency knobs (EQ band freq, low-cut freq),
     /// where `range` spans 20-20,000 Hz. A linear mapping there
@@ -142,6 +147,9 @@ pub struct State {
     /// last one.
     drag_t: Option<f32>,
     scroll_t: Option<f32>,
+    /// Wheel accumulator for a `db_curve` knob, in RME normalised
+    /// position (see `State::scroll_t` on the fader).
+    scroll_p: Option<f32>,
     /// Which readout the current wheel gesture started on.  A gesture that
     /// moves from one readout to the other starts from that readout's value.
     scroll_readout: Option<bool>,
@@ -449,25 +457,52 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     Some(false) => self.value,
                     None => self.position_value(self.value),
                 };
-                let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
                 let fresh_gesture = state
                     .last_scroll
                     .is_none_or(|t| now.duration_since(t) > SCROLL_IDLE)
                     || state.scroll_readout != target;
-                let base_t = if fresh_gesture {
-                    self.value_to_t(value)
+                let value = if self.db_curve {
+                    // A dB level on the RME fader curve: step in
+                    // normalised position like a fader (Pixels are
+                    // twentieths of a detent), clamped to this knob's
+                    // range. The drag position stays the linear one.
+                    let notches = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => *y,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y / 20.0,
+                    };
+                    let base_p = if fresh_gesture {
+                        crate::osc_rme::fader_norm(value)
+                    } else {
+                        state
+                            .scroll_p
+                            .unwrap_or_else(|| crate::osc_rme::fader_norm(value))
+                    };
+                    let p = super::fader::wheel_p(base_p, notches, self.modifiers.shift());
+                    state.scroll_p = Some(p);
+                    let db = crate::osc_rme::fader_db(p).clamp(self.range.0, self.range.1);
+                    if state.dragging {
+                        state.drag_t = Some(self.value_to_t(db));
+                    }
+                    state.scroll_t = None;
+                    db
                 } else {
-                    state.scroll_t.unwrap_or_else(|| self.value_to_t(value))
+                    let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
+                    let base_t = if fresh_gesture {
+                        self.value_to_t(value)
+                    } else {
+                        state.scroll_t.unwrap_or_else(|| self.value_to_t(value))
+                    };
+                    let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
+                    state.scroll_t = Some(t);
+                    state.scroll_p = None;
+                    if state.dragging {
+                        state.drag_t = Some(t);
+                    }
+                    self.t_to_value(t)
                 };
-                let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
-                state.scroll_t = Some(t);
-                if state.dragging {
-                    state.drag_t = Some(t);
-                }
                 state.scroll_readout = target;
                 state.last_scroll = Some(now);
-                let value = self.t_to_value(t);
                 let message = match (target, self.on_readout_change.as_ref()) {
                     (Some(side), Some(change)) => change(side, value),
                     _ => (self.on_change)(value),
@@ -804,6 +839,7 @@ mod tests {
             level_arc_color: None,
             interactive: true,
             wheel_step: None,
+            db_curve: false,
             log_scale,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -825,6 +861,7 @@ mod tests {
             level_arc_color: None,
             interactive: true,
             wheel_step: None,
+            db_curve: false,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -904,6 +941,7 @@ mod tests {
             level_arc_color: None,
             interactive: true,
             wheel_step: None,
+            db_curve: false,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -915,6 +953,46 @@ mod tests {
             next > 40.0,
             "whole-knob wheel must start from the higher readout, got {next}"
         );
+    }
+
+    #[test]
+    fn a_db_curve_knob_wheel_steps_on_the_rme_curve() {
+        // Trim/FX send/FX return knobs carry a dB level on the fader
+        // curve: one notch at -20 dB moves about 0.6 dB, Shift a
+        // quarter of that, and the wheel stops at the top of the range.
+        let db_knob = |value: f32, modifiers: Modifiers| Knob {
+            value,
+            range: (-65.0, 0.0),
+            label: String::new(),
+            secondary_value: None,
+            on_readout_change: None,
+            arc_from_center: false,
+            level_arc_color: None,
+            interactive: true,
+            wheel_step: None,
+            db_curve: true,
+            log_scale: false,
+            modifiers,
+            scale: 1.0,
+            on_change: Box::new(|v| v),
+            on_reset: Box::new(|| 0.0),
+        };
+        let knob = db_knob(-20.0, Modifiers::default());
+        let next = wheel_at(&knob, iced::Point::new(101.0, 51.0));
+        assert!(
+            (next - -19.38).abs() < 0.05,
+            "one notch from -20 dB must land near -19.38 dB, got {next}"
+        );
+
+        let fine = db_knob(-20.0, Modifiers::SHIFT);
+        let next = wheel_at(&fine, iced::Point::new(101.0, 51.0));
+        assert!(
+            (next - -19.85).abs() < 0.05,
+            "Shift notch from -20 dB must land near -19.85 dB, got {next}"
+        );
+
+        let top = db_knob(0.0, Modifiers::default());
+        assert_eq!(wheel_at(&top, iced::Point::new(101.0, 51.0)), 0.0);
     }
 
     #[test]

@@ -168,7 +168,7 @@ The preview renders the sheet:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- preview.svg 2
+cargo run -p totalcontrol-gui --bin channel-preview -- preview.svg 2
 ```
 
 The second argument is the zoom.  The SVG can be converted to PNG with
@@ -259,6 +259,7 @@ same defaults for editors; a test keeps the two in step.
 |---|---:|---|
 | `strip_w` | 90 | Card width.  Tab and minimize faces derive their width from it. |
 | `strip_h` | 350 | Card height.  Rows are stacked from `content_y`, so it must hold every row. |
+| `strip_gap` | 5 | Gap between neighbouring strips in a mixer row. |
 | `content_x` | 6 | Left inset of the content box. |
 | `content_w` | 78 | Content box width.  In the shipped layout it is `strip_w - 2 × content_x`. |
 | `content_y` | 4 | Top inset of the content box.  There is no bottom inset. |
@@ -420,7 +421,7 @@ A candidate file is rendered without rebuilding:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --config ~/.config/totalcontrol/gui-layout.json \
     /tmp/my-layout.svg 2
 ```
@@ -430,11 +431,16 @@ The second positional argument is the zoom, clamped to `0.75..3.0`.
 its element state (`rest`, `hover`, `open` or `active`), and `--device <model>`
 renders the document with that model's override applied.
 
+The sheet is laid out as a mixer row: neighbouring cards stand
+`geometry.strip_gap` apart. Sample channel names are factory names
+reused from the UCX profile in `totalcontrol-core`, one representative
+channel per template; no name string is copied into the previewer.
+
 `--example` writes a complete starting document and the matching schema
 beside it:
 
 ```sh
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example /tmp/gui-layout.json
 ```
 

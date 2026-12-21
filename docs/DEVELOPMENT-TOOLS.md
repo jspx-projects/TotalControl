@@ -607,12 +607,14 @@ packaging today.
 
 ## Channel layout preview
 
-`totalcontrol-layout` owns the shared channel template schema and produces
-the preview used to review channel layout changes without launching the GUI:
+`totalcontrol-layout` owns the shared channel template schema. The
+previewer binary lives in `totalcontrol-gui` because its sample names
+reuse the device profiles in `totalcontrol-core` (the UCX factory names
+for now); it reviews channel layout changes without launching the GUI:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- /tmp/channel-preview.svg 2
+cargo run -p totalcontrol-gui --bin channel-preview -- /tmp/channel-preview.svg 2
 ```
 
 The second argument is the zoom.  Open the SVG directly or convert it for a
@@ -625,7 +627,7 @@ magick /tmp/channel-preview.svg /tmp/channel-preview.png
 Render a candidate configuration without rebuilding:
 
 ```sh
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --config ~/.config/totalcontrol/gui-layout.json \
     /tmp/my-layout.svg 2
 ```
@@ -633,14 +635,14 @@ cargo run -p totalcontrol-layout --bin channel-preview -- \
 Write the current built-in defaults as a starting example:
 
 ```sh
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example /tmp/gui-layout.json
 ```
 
 Render one template on its own with an element state:
 
 ```sh
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --focus InputMono --state hover /tmp/focus.svg 2
 ```
 

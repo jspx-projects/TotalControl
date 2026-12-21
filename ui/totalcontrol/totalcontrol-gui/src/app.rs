@@ -12046,6 +12046,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         // the canvases read the now-active snapshot and schedule a frame.
         Message::MeterWake => {}
         Message::Tick => {
+            // Keep the tracked Ctrl/Shift bits honest while another
+            // app has keyboard focus: wheel events still reach this
+            // window, modifier events do not.
+            sync_modifiers_from_keymap(state);
             // TC client: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
             if state.tc_client.is_some() {
@@ -17022,6 +17026,7 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -17132,8 +17137,9 @@ fn popover<'a>(
     )
     .max_height(available)
     // Reserve the scrollbar's width so an appearing scrollbar does not
-    // overlay the content's right edge.
-    .width(Length::Fixed((width + theme::THIN_SCROLLBAR_WIDTH) * scale));
+    // overlay the content's right edge. The scrollbar width is fixed;
+    // only the content width scales.
+    .width(Length::Fixed(width * scale + theme::THIN_SCROLLBAR_WIDTH));
 
     // One layer, not a catcher stacked under the card: in a `stack`, the
     // top layer's full-window container reports a mouse interaction, which
@@ -22122,17 +22128,19 @@ pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
     }
 }
 
-/// Whether the Control key is physically down right now, asked from
-/// the X server. Wheel events reach an unfocused window, but modifier
-/// events only reach the focused one, so the tracked modifier state
-/// cannot observe a Ctrl press made while another app is focused.
-/// XWayland's keymap reflects the physical keys. `false` when no X
-/// server answers; the tracked state remains the fallback.
+/// Whether the Control and Shift keys are physically down right now,
+/// asked from the X server. Wheel events reach an unfocused window,
+/// but modifier events only reach the focused one, so the tracked
+/// modifier state cannot observe a Ctrl or Shift press made while
+/// another app is focused. XWayland's keymap reflects the physical
+/// keys. `None` when no X server answers; the tracked state remains
+/// the fallback. Result is `(ctrl, shift)`.
 #[cfg(target_os = "linux")]
-fn x11_ctrl_down() -> bool {
+fn x11_modifiers_down() -> Option<(bool, bool)> {
     use x11rb::protocol::xproto::ConnectionExt;
     struct X11Keys {
         conn: x11rb::rust_connection::RustConnection,
+        shift: Vec<u8>,
         control: Vec<u8>,
     }
     static CELL: std::sync::OnceLock<std::sync::Mutex<Option<X11Keys>>> =
@@ -22147,31 +22155,51 @@ fn x11_ctrl_down() -> bool {
             if per == 0 || mapping.keycodes.len() < 3 * per {
                 return None;
             }
-            // Modifier index 2 is Control (Shift, Lock, Control, ...).
-            let control = mapping.keycodes[2 * per..3 * per]
-                .iter()
-                .copied()
-                .filter(|kc| *kc != 0)
-                .collect();
-            Some(X11Keys { conn, control })
+            // Modifier indices: 0 is Shift, 2 is Control
+            // (Shift, Lock, Control, ...).
+            let take = |index: usize| {
+                mapping.keycodes[index * per..(index + 1) * per]
+                    .iter()
+                    .copied()
+                    .filter(|kc| *kc != 0)
+                    .collect::<Vec<u8>>()
+            };
+            Some(X11Keys {
+                conn,
+                shift: take(0),
+                control: take(2),
+            })
         })();
         std::sync::Mutex::new(init)
     });
     let Ok(mut guard) = cell.lock() else {
-        return false;
+        return None;
     };
     let Some(keys) = guard.as_mut() else {
-        return false;
+        return None;
     };
     let Ok(cookie) = x11rb::protocol::xproto::ConnectionExt::query_keymap(&keys.conn) else {
-        return false;
+        return None;
     };
     let Ok(reply) = cookie.reply() else {
-        return false;
+        return None;
     };
-    keys.control
-        .iter()
-        .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
+    let down = |keycodes: &[u8]| {
+        keycodes
+            .iter()
+            .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
+    };
+    Some((down(&keys.control), down(&keys.shift)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_modifiers_down() -> Option<(bool, bool)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn x11_ctrl_down() -> bool {
+    x11_modifiers_down().is_some_and(|(ctrl, _)| ctrl)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -22196,6 +22224,26 @@ fn refresh_mixer_scale(state: &mut TotalControl) {
             state.ui_scale = fit.max(state.zoom_floor);
         }
     }
+}
+
+/// Sync the tracked Ctrl/Shift bits from the physical keymap. Wheel
+/// gestures read `state.modifiers` through the widgets, and a press
+/// made while another app is focused never becomes a
+/// `ModifiersChanged` event here, so without this an unfocused
+/// Shift+wheel (or Ctrl+wheel) looks like a plain wheel. No-op when
+/// no X server answers.
+fn sync_modifiers_from_keymap(state: &mut TotalControl) {
+    let Some((ctrl, shift)) = x11_modifiers_down() else {
+        return;
+    };
+    apply_physical_modifiers(state, ctrl, shift);
+}
+
+/// Set the tracked Ctrl/Shift bits from a physical keymap read,
+/// leaving every other tracked bit (Alt, Super, ...) alone.
+fn apply_physical_modifiers(state: &mut TotalControl, ctrl: bool, shift: bool) {
+    state.modifiers.set(keyboard::Modifiers::CTRL, ctrl);
+    state.modifiers.set(keyboard::Modifiers::SHIFT, shift);
 }
 
 /// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
@@ -22800,6 +22848,7 @@ fn settings_popover(
             level_arc_color: Some(theme::PHANTOM),
             interactive: true,
             wheel_step: None,
+            db_curve: true,
             log_scale: false,
             modifiers,
             scale,
@@ -22995,6 +23044,7 @@ fn settings_popover(
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
@@ -23040,6 +23090,7 @@ fn settings_popover(
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -23150,6 +23201,7 @@ fn settings_popover(
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -23283,6 +23335,7 @@ fn settings_popover(
                 level_arc_color: Some(theme::PHANTOM),
                 interactive: true,
                 wheel_step: None,
+                db_curve: true,
                 log_scale: false,
                 modifiers,
                 scale,
@@ -23442,6 +23495,7 @@ fn dynamics_popover(
             level_arc_color: Some(colour),
             interactive: true,
             wheel_step: None,
+            db_curve: false,
             log_scale: false,
             modifiers,
             scale: ds,
@@ -23787,6 +23841,7 @@ fn trim_popover(
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
             wheel_step: None,
+            db_curve: true,
             log_scale: false,
             modifiers,
             scale,
@@ -23953,6 +24008,7 @@ fn eq_popover(
                     level_arc_color: Some(theme::eq_band()[band]),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -23987,6 +24043,7 @@ fn eq_popover(
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: true,
                     modifiers,
                     scale: eq_scale,
@@ -24021,6 +24078,7 @@ fn eq_popover(
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
                     wheel_step: None,
+                    db_curve: false,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -24091,6 +24149,7 @@ fn eq_popover(
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
             wheel_step: None,
+            db_curve: false,
             log_scale: true,
             modifiers,
             scale: eq_scale,
@@ -24542,6 +24601,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         level_arc_color: Some(colour),
         interactive: true,
         wheel_step: None,
+        db_curve: false,
         log_scale: log,
         modifiers,
         scale: FX_KNOB * scale,
@@ -25471,7 +25531,7 @@ fn rendered_pair_width(state: &TotalControl, pair: usize, scale: f32) -> f32 {
         left_w
     } else {
         let right = ChannelId::Output(pair * 2 + 1);
-        left_w + rendered_strip_width(state, right) + theme::SPACE_MD * scale
+        left_w + rendered_strip_width(state, right) + state.layout.geometry.strip_gap * scale
     }
 }
 
@@ -25501,7 +25561,7 @@ fn output_row_clipped_pair(
 ) -> Element<'_, Message> {
     let left = pair * 2;
     let linked = state.device.output_linked(pair);
-    let mut items = row![].spacing(theme::SPACE_MD * scale);
+    let mut items = row![].spacing(state.layout.geometry.strip_gap * scale);
     let channels: Vec<usize> = if linked {
         vec![left]
     } else {
@@ -26328,13 +26388,12 @@ fn mixer_view(
     // land.
     // No channel-type dividers — used to insert a 1px `rule::vertical`
     // between channel-type groups (Mic/Instrument/Line/ADAT), which read
-    // as a wider gap there (`SPACE_MD` + the rule + `SPACE_MD`, ~13px)
-    // than between two strips of the same type (`SPACE_MD` alone, ~6px).
-    // The user caught the inconsistency directly, comparing against
-    // Software Playback/Hardware Outputs (see their own comment below —
-    // neither ever had dividers, so they were already uniform): removed
-    // so every gap on every row is the same `SPACE_MD`, everywhere.
-    let mut input_strips = row![].spacing(theme::SPACE_MD);
+    // as a wider gap there than between two strips of the same type.
+    // Removed so every gap on every row is the same `strip_gap`
+    // (`geometry.strip_gap` in the layout document), scaled like the
+    // strip widths it separates.
+    let strip_gap = state.layout.geometry.strip_gap * state.ui_scale;
+    let mut input_strips = row![].spacing(strip_gap);
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
     let mut input_open_x: Option<(ChannelId, f32)> = None;
@@ -26463,15 +26522,15 @@ fn mixer_view(
                 // strip is exactly its right edge on screen.
                 input_open_x = Some((
                     cid,
-                    input_width + (input_item_count - 1) as f32 * theme::SPACE_MD,
+                    input_width + (input_item_count - 1) as f32 * strip_gap,
                 ));
             }
         }
     }
-    input_width += input_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    input_width += input_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Same pair-grouping idea, no channel-type dividers to worry about.
-    let mut pb_strips = row![].spacing(theme::SPACE_MD);
+    let mut pb_strips = row![].spacing(strip_gap);
     let mut pb_width = 0.0f32;
     let mut pb_item_count = 0usize;
     let mut pb_open_x: Option<(ChannelId, f32)> = None;
@@ -26549,11 +26608,11 @@ fn mixer_view(
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
                 || route_visible(state, cid, anim_now)
             {
-                pb_open_x = Some((cid, pb_width + (pb_item_count - 1) as f32 * theme::SPACE_MD));
+                pb_open_x = Some((cid, pb_width + (pb_item_count - 1) as f32 * strip_gap));
             }
         }
     }
-    pb_width += pb_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    pb_width += pb_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
     // as ONE bus strip driving both channels; a split pair shows its two
@@ -26561,7 +26620,7 @@ fn mixer_view(
     // Outputs have no Route flyout (a single master, not a per-submix
     // crosspoint), only Settings (the STEREO toggle) — pushed the same
     // way Input/Playback do, no Route overlay/open_x tracking needed.
-    let mut out_strips = row![].spacing(theme::SPACE_MD);
+    let mut out_strips = row![].spacing(strip_gap);
     let mut out_width = 0.0f32;
     let mut out_item_count = 0usize;
     for pair in state.device.output_display_order() {
@@ -26689,7 +26748,7 @@ fn mixer_view(
             out_item_count += 1;
         }
     }
-    out_width += out_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    out_width += out_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // The Control Room is flush with the right edge of the mixer area, the
     // way TotalMix keeps it against the Control Strip, rather than packed
@@ -28634,6 +28693,22 @@ mod tests {
     }
 
     #[test]
+    fn the_split_pair_gap_scales_with_the_strips() {
+        let mut state = new(true, None, None);
+        state.device.set_output_linked(2, false).unwrap();
+        let gap = state.layout.geometry.strip_gap;
+        for scale in [1.0f32, 2.0] {
+            state.ui_scale = scale;
+            let left = super::rendered_strip_width(&state, ChannelId::Output(4));
+            let right = super::rendered_strip_width(&state, ChannelId::Output(5));
+            assert_eq!(
+                super::rendered_pair_width(&state, 2, scale),
+                left + right + gap * scale
+            );
+        }
+    }
+
+    #[test]
     fn a_workspace_round_trips_the_row_scroll_offsets() {
         let mut state = new(true, None, None);
         state.row_scroll[super::MixerRow::Inputs.index()].x = 120.0;
@@ -29244,6 +29319,25 @@ mod tests {
     }
 
     #[test]
+    fn physical_keymap_sync_sets_only_ctrl_and_shift_bits() {
+        // A Shift press made while another app is focused never
+        // reaches this window as an event; the keymap sync is what
+        // puts the bit into the tracked state the widgets read.
+        let mut state = new(true, None, None);
+        super::apply_physical_modifiers(&mut state, false, true);
+        assert!(
+            state.modifiers.shift(),
+            "physical Shift must reach the tracked state"
+        );
+        assert!(!state.modifiers.control());
+        super::apply_physical_modifiers(&mut state, true, false);
+        assert!(
+            state.modifiers.control(),
+            "physical Ctrl must reach the tracked state"
+        );
+        assert!(!state.modifiers.shift(), "released Shift must clear");
+    }
+
     fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::WindowSize(1600.0, 1231.0));

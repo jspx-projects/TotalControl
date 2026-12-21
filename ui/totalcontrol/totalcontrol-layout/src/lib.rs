@@ -75,6 +75,8 @@ pub const STRIP_H: f32 = 350.0;
 pub const CONTENT_X: f32 = 6.0;
 /// Content width at zoom 1.0.
 pub const CONTENT_W: f32 = 78.0;
+/// Gap between neighbouring strips in a mixer row at zoom 1.0.
+pub const STRIP_GAP: f32 = 5.0;
 /// Top content inset at zoom 1.0.
 pub const CONTENT_Y: f32 = 4.0;
 /// Gap between stacked rows at zoom 1.0.
@@ -121,6 +123,7 @@ pub const COLLAPSE_W: f32 = 19.0;
 pub struct LayoutMetrics {
     pub strip_w: f32,
     pub strip_h: f32,
+    pub strip_gap: f32,
     pub content_x: f32,
     pub content_w: f32,
     pub content_y: f32,
@@ -160,6 +163,7 @@ impl Default for LayoutMetrics {
         Self {
             strip_w: STRIP_W,
             strip_h: STRIP_H,
+            strip_gap: STRIP_GAP,
             content_x: CONTENT_X,
             content_w: CONTENT_W,
             content_y: CONTENT_Y,
@@ -1992,6 +1996,7 @@ impl GuiLayoutConfig {
             }
         }
         let offsets = [
+            ("strip_gap", m.strip_gap),
             ("content_x", m.content_x),
             ("content_y", m.content_y),
             ("row_gap", m.row_gap),

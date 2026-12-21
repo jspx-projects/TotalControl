@@ -295,6 +295,42 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
     }
 }
 
+/// One wheel notch, in RME normalised fader position `p` (`f = p * 1023`).
+/// Eight fader units per notch. Through the RME curve
+/// ([`crate::osc_rme::fader_db`]) that is about 1.2 dB at the bottom of the
+/// throw, 0.6 dB at -20 dB and 0.3 dB at and above the -6 dB knee — the
+/// level-dependent step TotalMix shows. Drawing and dragging keep the
+/// tapered `t` above; only the wheel steps in `p`.
+pub(crate) const WHEEL_STEP_P: f32 = 8.0 / 1023.0;
+/// Shift+wheel divides the step by this factor, on every wheel law here.
+pub(crate) const WHEEL_SHIFT_DIV: f32 = 4.0;
+
+/// Linear amplitude to RME normalised position. Zero is the bottom.
+pub(crate) fn vol_to_p(vol: f32) -> f32 {
+    if vol <= 0.0 {
+        0.0
+    } else {
+        crate::osc_rme::fader_norm(20.0 * vol.log10())
+    }
+}
+
+/// RME normalised position to linear amplitude, clamped to the fader range.
+pub(crate) fn p_to_vol(p: f32) -> f32 {
+    let db = crate::osc_rme::fader_db(p);
+    if db <= FLOOR_DB {
+        0.0
+    } else {
+        (10f32.powf(db / 20.0)).clamp(0.0, 2.0)
+    }
+}
+
+/// One wheel step in `p` space: `notches` detents (trackpad pixels are
+/// scaled to detents by the caller), Shift dividing the step by four.
+pub(crate) fn wheel_p(start_p: f32, notches: f32, shift: bool) -> f32 {
+    let div = if shift { WHEEL_SHIFT_DIV } else { 1.0 };
+    (start_p + notches * WHEEL_STEP_P / div).clamp(0.0, 1.0)
+}
+
 /// Logical (unscaled) left edge of the meter and fader track inside the
 /// fader canvas.
 #[derive(Clone, Copy, Debug)]
@@ -628,8 +664,9 @@ pub struct State {
     /// fast trackpad swipe fires many `Pixels` events per gesture, easily
     /// several per rendered frame. No press/release frames a scroll
     /// gesture the way a drag does, so a gesture boundary is inferred from
-    /// an idle gap instead (`SCROLL_IDLE`).
-    scroll_t: Option<f32>,
+    /// an idle gap instead (`SCROLL_IDLE`). Held in RME normalised
+    /// position, the space the wheel steps in (see `WHEEL_STEP_P`).
+    scroll_p: Option<f32>,
     last_scroll: Option<Instant>,
     /// Latest meter frames read from the shared bus, updated on the canvas's
     /// own redraws and never through a view rebuild.
@@ -921,39 +958,43 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 // click); Pixels are a continuous trackpad/high-res stream
                 // (many small events per gesture) — they need very
                 // different per-event magnitudes or one feels dead and the
-                // other feels like it teleports. Stepping in tapered
-                // t-space (not raw linear volume) also keeps the nudge feel
-                // consistent across the whole dB range instead of vanishing
-                // near unity, where a fixed amplitude step is only a
-                // fraction of a dB.
-                let (dy, base_step) = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => (*y, 0.03),
-                    mouse::ScrollDelta::Pixels { y, .. } => (*y, 0.0015),
+                // other feels like it teleports. The step is in RME
+                // normalised position (`WHEEL_STEP_P`), so one notch is
+                // about 1.2 dB at the bottom of the throw, 0.6 dB at
+                // -20 dB and 0.3 dB at and above the -6 dB knee, like
+                // TotalMix. Pixels count as twentieths of a detent.
+                // Shift divides the step by four.
+                let notches = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / 20.0,
                 };
-                if dy == 0.0 {
+                if notches == 0.0 {
                     return None;
                 }
-                let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
                 let fresh_gesture = state
                     .last_scroll
                     .is_none_or(|t| now.duration_since(t) > SCROLL_IDLE);
-                let base_t = if fresh_gesture {
-                    vol_to_t(self.value)
+                let base_p = if fresh_gesture {
+                    vol_to_p(self.value)
                 } else {
-                    state.scroll_t.unwrap_or_else(|| vol_to_t(self.value))
+                    state.scroll_p.unwrap_or_else(|| vol_to_p(self.value))
                 };
-                let new_t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
-                state.scroll_t = Some(new_t);
+                let new_p = wheel_p(base_p, notches, self.modifiers.shift());
+                state.scroll_p = Some(new_p);
                 state.last_scroll = Some(now);
+                // The widget's own range bounds the wheel too: the
+                // strip FX fader's track tops out at 0 dB, so its wheel
+                // does not run on to +6 dB under a drag that cannot.
+                let (lo, hi) = self.range;
+                let value = p_to_vol(new_p).clamp(lo.min(hi), lo.max(hi));
                 // While dragging (or stuck believing so after a lost
                 // release) the cap is drawn from drag_t: keep it in
                 // step with the wheel or the cap freezes in place.
                 if state.dragging {
-                    state.drag_t = Some(new_t);
+                    state.drag_t = Some(vol_to_t(value));
                     state.drag_pos = Some(pos.y);
                 }
-                let value = t_to_vol(new_t);
                 Some(canvas::Action::publish((self.on_drag)(value)).and_capture())
             }
             // Keeps redrawing at full display refresh rate while the meter
@@ -2353,6 +2394,43 @@ mod tests {
         let lowest = 10f32.powf(-64.5 / 20.0);
         assert!((vol_to_t(lowest) - CAP_T).abs() < 1e-4);
         assert!((db_to_t(-64.5) - CAP_T).abs() < 1e-4);
+    }
+
+    #[test]
+    fn one_wheel_notch_follows_the_rme_curve_step() {
+        // The step TotalMix shows: about 1.2 dB at the bottom of the
+        // throw, 0.6 dB at -20 dB and 0.3 dB at and above the knee.
+        let step_at = |db: f32| {
+            let vol = 10f32.powf(db / 20.0);
+            let p = wheel_p(vol_to_p(vol), 1.0, false);
+            20.0 * p_to_vol(p).log10() - db
+        };
+        assert!((step_at(-65.0) - 1.19).abs() < 0.05, "bottom: {}", step_at(-65.0));
+        assert!((step_at(-20.0) - 0.62).abs() < 0.05, "-20 dB: {}", step_at(-20.0));
+        assert!((step_at(0.0) - 0.26).abs() < 0.05, "0 dB: {}", step_at(0.0));
+        assert!((step_at(3.0) - 0.26).abs() < 0.05, "+3 dB: {}", step_at(3.0));
+    }
+
+    #[test]
+    fn shift_wheel_divides_the_step_by_four() {
+        let vol = 10f32.powf(-20.0 / 20.0);
+        let plain = wheel_p(vol_to_p(vol), 1.0, false);
+        let fine = wheel_p(vol_to_p(vol), 1.0, true);
+        let plain_db = 20.0 * p_to_vol(plain).log10() + 20.0;
+        let fine_db = 20.0 * p_to_vol(fine).log10() + 20.0;
+        assert!(
+            (fine_db - plain_db / 4.0).abs() < 0.02,
+            "fine {fine_db} must be a quarter of plain {plain_db}"
+        );
+    }
+
+    #[test]
+    fn wheel_position_clamps_to_the_throw() {
+        assert_eq!(wheel_p(0.999, 5.0, false), 1.0);
+        assert_eq!(wheel_p(0.001, -5.0, false), 0.0);
+        // Mute is the bottom of the throw: one notch up leaves it.
+        assert!(p_to_vol(wheel_p(vol_to_p(0.0), 1.0, false)) > 0.0);
+        assert_eq!(p_to_vol(0.0), 0.0);
     }
 
     #[test]

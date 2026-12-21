@@ -77,7 +77,9 @@ current viewport and content bounds on every redraw; a zoom or resize that
 ends a row's overflow removes its thumb on the next frame, and the band stays.
 The plain mouse wheel over a row's strips scrolls the page vertically.
 Shift+wheel over a row scrolls that row sideways. Dragging a row's thumb
-scrolls that row only.
+scrolls that row only. The scrollbar width is fixed at 6 px at every UI
+scale, for the vertical channel and every row band alike; only the content
+scales.
 
 Each row's viewport ends where the fixed block beside it begins. The source
 rows' viewports end at the control strip edge: they reserve the FX column's
@@ -744,6 +746,23 @@ reduces the movement for fine adjustment; this applies to faders, knobs,
 matrix cells and EQ handles. A press captures the pointer until release, so a
 drag continues when the pointer leaves the control or the window.
 
+The wheel step for a dB level follows the RME fader curve. The normalised
+fader position is `p` in `0 … 1`, with `f = p × 1023`. The level in dB is
+`0.0320855615 × f − 26.8235294118` at `f ≥ 649`. The level in dB is
+`−f² / 11033 + 0.1497326203 × f − 65` at `f < 649`. One wheel notch moves
+`p` by `8 / 1023`. One notch is therefore about 1.2 dB at the bottom of the
+throw. One notch is about 0.6 dB at −20 dB. One notch is about 0.3 dB at
+and above the −6 dB knee. Holding Shift divides the step by four. A
+trackpad pixel counts as one twentieth of a notch on faders and knobs. A
+trackpad pixel counts as one fortieth of a notch on matrix cells. The law
+applies to every fader: channel faders, FX send and FX return faders, and
+the FX section volume faders. The law applies to the dB knobs: Trim, FX
+send and FX return. The law applies to matrix cells. Page scrollbars keep
+the ordinary scroll step. The pitch slider keeps its step and has no Shift
+fine mode (§3.3). The Control Room level controls keep their 0.5 dB grid
+(§11.3). Drawing and dragging keep the tapered position map; only the
+wheel steps in `p`.
+
 A double click on a channel fader toggles it between 0 dB and the bottom: a
 fader already at 0 dB goes all the way down, any other position returns to
 0 dB. A double click on a knob, FX fader or EQ handle resets that control to
@@ -925,9 +944,13 @@ bottom inset.  B2 spans the full card width at the bottom edge.  The
 slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
+Neighbouring strips in a mixer row are separated by `geometry.strip_gap`
+in the layout document (default 5).
 
-Every dimension, font size and gap is multiplied by the UI scale;
-the aspect ratio is invariant.
+Strip dimensions, font sizes and the inter-strip gap are multiplied by the
+UI scale; the strip's aspect ratio is invariant.
+The vertical row gaps, the page padding and the scrollbar widths are fixed
+at every scale.
 The fit scale is derived from the window height and the row mode.
 The fit scale makes the mixer rows fill the available vertical space
 exactly.
@@ -948,6 +971,10 @@ No empty vertical space is visible at any window size.
 Zooming out by Ctrl+wheel stops at the fit scale of the current window.
 The Ctrl state is read from the X server keymap when one answers.
 Wheel zoom therefore also works while the window is unfocused.
+The Shift state is read from the X server keymap when one answers.
+Shift+wheel keeps its fine step while the window is unfocused.
+Wheel gestures read the physical modifier state.
+Tracked modifier events refine the state while the window is focused.
 A zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
 Only Ctrl+wheel over the sidebar changes the sidebar scale.
@@ -1199,15 +1226,15 @@ place to change and what follows from it:
 | per-device layout overrides | the `devices` section of `gui-layout.json` | the device template rules in this section |
 | a new element kind or placement | `ElementKind` and `ElementPlacement`, and `Grid::placement` | the schema enumerations, the template specification, the preview draw arm |
 | a visual state such as hover, active or an open panel | the strip widgets, and `draw_card` in the preview | this section |
-| the hand-drawn preview annotations | `totalcontrol-layout/src/bin/channel-preview.rs` | — |
+| the hand-drawn preview annotations | `totalcontrol-gui/src/bin/channel-preview.rs` | — |
 
 After changing values:
 
 ```sh
 cd ui/totalcontrol
 cargo test -p totalcontrol-layout
-cargo run -p totalcontrol-layout --bin channel-preview -- /tmp/layout.svg 2
-cargo run -p totalcontrol-layout --bin channel-preview -- --example /tmp/gui-layout.json
+cargo run -p totalcontrol-gui --bin channel-preview -- /tmp/layout.svg 2
+cargo run -p totalcontrol-gui --bin channel-preview -- --example /tmp/gui-layout.json
 python3 ../../scripts/check-docs.py
 ```
 
@@ -1237,9 +1264,13 @@ runtime, so a difference in geometry or composition is a defect.
 | element presence, placement and states | text metrics: the SVG baseline differs from the widget's box centring |
 | tab and minimize faces, B2 bar | meter animation, peak hold, motion, hover timing |
 | the semantic colours | slideout panel bodies: a labelled placeholder |
-| each bar's meter well, colour zones and the level labels behind them | sample names, readouts and levels |
+| each bar's meter well, colour zones and the level labels behind them | readouts and levels |
 
-The preview reads no runtime state: names, readouts and levels are samples.
+The preview reads no runtime state. Its sample names are factory names
+reused from the UCX profile in `totalcontrol-core`, one representative
+channel per template. The template sheet lays cards out as a mixer row:
+neighbouring cards stand `geometry.strip_gap` apart, and the footer
+states the gap and the content inset (`geometry.content_x`) it rendered.
 Its scale range is `0.75..3.0`.
 The runtime range is `0.375..3.0`.
 Approve structure in the preview and pixels in the window.
@@ -2203,8 +2234,9 @@ always has a level, so it is never drawn as no routing and always shows its
 value; only mute and phase change its colour. Dragging or wheeling one of its
 cells changes that output channel's master volume.
 
-The Matrix also edits with the mouse wheel: one notch per step, Shift for the
-fine step, starting from the value the cell shows.
+The Matrix also edits with the mouse wheel. One notch steps the cell on the
+RME fader curve (§2.6). Shift divides the step by four. The step starts from
+the value the cell shows.
 
 ### 8.2 Signal model and submixes
 
@@ -2596,7 +2628,9 @@ setting in this panel.
 The input lists start with `None`, then the mono hardware inputs by their
 device names. External Input lists stereo hardware-input pairs. The five
 level controls have a `-65.0 … 0.0 dB` range, a `0.5 dB` step and a
-one-decimal value display.
+one-decimal value display. The wheel moves a level control by one 0.5 dB
+step per notch. Shift has no finer step on these controls. The 0.5 dB grid
+is the finest step the controls store.
 
 Changes store the settings in TCS-state for the selected device as they are
 made. The settings are TCS-state, not part of the GUI config, undo stack or

@@ -1006,6 +1006,19 @@ A channel strip shows, left to right:
   (dynamics), when the unit provides them;
 - a **thin FX fader** at the top of that column, when the unit has an FX bus.
 
+![Channel strip widths](channel-strip-widths.svg)
+
+The strip is 90 units wide at zoom 1. The content box inside it is 78 wide.
+The two buttons and their gap fill the content box exactly: 38 + 2 + 38.
+Neighbouring strips stand 5 units apart (`strip_gap`).
+
+The pan knob, the dB readout and the fader track are centred on the
+content box. The right-hand column is different. The `T`, gear, `EQ` and
+`D` buttons use faces that reach the right edge of the strip, and each
+glyph is centred in its face. The thin FX fader above them is centred on
+the same face axis. The collapse button works the same way, centred in
+its own face at the right edge of the dB readout row.
+
 The `T`, gear, `EQ` and `D` tabs show only their glyphs at rest. Hovering
 gives them a slightly darker face; an open slideout keeps a dark face behind
 its tab.
@@ -1746,7 +1759,8 @@ The panel has four sections:
   `Exclusive Solo/PFL Mode`.
 
 The source lists start with `None` and then use the hardware input names. The
-five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. The settings
+five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. Scrolling
+over one moves it by one 0.5 dB step per notch. The settings
 are saved per device in TCS-state, not in the current mix.
 
 Changes apply as you make them — the panel stays open so you can hear the
@@ -1805,9 +1819,11 @@ front-panel equivalent controls of the unit.
   resize cursor appears only while a matrix cell is being dragged.
 - **Hold Shift** while dragging for fine adjustment. This works on faders,
   knobs, matrix cells and EQ handles.
-- **Scroll** over a fader or knob nudges it. On a knob that shows two values,
-  scrolling over one value changes only that value; scrolling over the rest
-  of the knob changes both.
+- **Scroll** over a fader or knob nudges it. One notch moves a level by
+  about 1.2 dB near the bottom, 0.6 dB around −20 dB and 0.3 dB near the
+  top, like TotalMix. Hold **Shift** while scrolling to move a quarter of
+  that. On a knob that shows two values, scrolling over one value changes
+  only that value; scrolling over the rest of the knob changes both.
 - **Double-click** a channel fader to toggle it between 0 dB and the
   bottom; double-click the FX fader, a knob or an EQ handle to reset
   that control; double-click a matrix cell to toggle it between off and
@@ -2381,9 +2397,44 @@ Create a starting document with the layout preview:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example ~/.config/totalcontrol/gui-layout.json
 ```
+
+The `geometry` section of the file holds the strip dimensions. The
+shipped values at zoom 1 are:
+
+| Field | Value | Meaning |
+|---|---:|---|
+| `strip_w` | 90 | Strip width |
+| `strip_h` | 350 | Strip height |
+| `strip_gap` | 5 | Gap between neighbouring strips in a row |
+| `content_x` | 6 | Left inset of the content box |
+| `content_w` | 78 | Content box width |
+| `button_w` | 38 | Width of one mute/solo button and of each readout |
+| `button_gap` | 2 | Gap between the two buttons and between the two readouts |
+| `pan_x` / `pan_w` | 12 / 54 | Pan knob left edge and width |
+| `db_x` / `db_w` | 20 / 38 | dB readout left edge and width |
+| `vu_x` / `vu_w` | 0 / 13 | VU meter left edge and width |
+| `track_x` / `track_w` | 26 / 26 | Fader track left edge and width |
+| `fader_canvas_w` | 55 | Width of the fader canvas |
+| `tab_x` / `tab_w` | 56 / 20 | Tab column left edge and glyph width |
+| `fx_w` | 16.12 | FX fader width |
+| `collapse_x` / `collapse_w` | 59 / 19 | Collapse button left edge and glyph width |
+
+Left edges are measured from the content box. Three relationships must
+hold, or the file is rejected and the built-in layout is used:
+
+- `strip_w = content_w + 2 × content_x` (90 = 78 + 12).
+- `content_w = 2 × button_w + button_gap` (78 = 38 + 2 + 38).
+- The pan knob, the dB readout and the fader track are centred on the
+  content box: `pan_x = (content_w − pan_w) / 2`, and likewise for
+  `db_x` and `track_x`.
+
+So the strip cannot be made narrower while the buttons and the content
+inset stay as they are. The minimum strip width follows from the button
+pair and the inset. Change `button_w`, `content_x`, or the tab and
+collapse positions instead, keeping every relationship above.
 
 ## 16. Running in the background
 
