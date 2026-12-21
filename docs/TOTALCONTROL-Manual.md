@@ -1111,8 +1111,9 @@ between its two channels; it appears only while the pair is linked.
 Each meter has two indicators, following the host application:
 
 - the **RMS bar** has a deliberately slow time constant so it shows average
-  loudness. It is green below -3 dB, yellow from -3 dB to 0 dB and red above
-  0 dB;
+  loudness, sine-normalised as in the host application (see "True RMS
+  versus the bar's RMS" below). It is green below -3 dB, yellow from -3 dB
+  to 0 dB and red above 0 dB;
 - the **peak line** has zero attack so a single full-scale sample is
   visible; it is held for a fixed two seconds and then decays. Its colour
   follows the same green/yellow/red bands;
@@ -1139,7 +1140,7 @@ config.
 
 The meter scale runs from -65 dB at the bottom to +6 dB at the top. The
 whole area above 0 dB is red. The ruler has an unlabelled green tick at
--3 dB, the full-scale-sine RMS target, and a red tick beside the +3 dB
+-3 dB and a red tick beside the +3 dB
 label. The green and red ticks are half the length of the other
 graduations. Each tick extends a little under the fader cap; the cap covers
 the line at its current level. The 0 dB tick is slightly brighter and is
@@ -1169,8 +1170,30 @@ gain again. When the device RMS word is zero for a very low signal, the
 bar uses the peak word's sine equivalent (peak / √2). The input OVR block
 follows the device's input over word.
 
-The RMS bar is mathematically correct RMS: a full-scale sine reads about
--3 dB on it. TotalControl does not apply an RMS +3 dB display shift.
+The RMS bar follows the host application's sine-normalised RMS. The
+peak line follows the true peak. The numeric readout above a strip
+follows the peak, not the bar, so near full scale the number can sit
+below the top of the bar.
+
+**True RMS versus the bar's RMS.** The device measures the true RMS of
+the signal. The RMS of a sine wave is its peak divided by √2, which is
+3.01 dB below the peak. A full-scale sine therefore has a true RMS of
+-3.01 dBFS. The bar adds 3.01 dB to every true RMS reading. This is
+sine normalisation, and it is the host application's convention. The
+same full-scale sine then reads 0 dB on the bar, level with its peak.
+Loud programme whose true RMS is within about 3 dB of full scale reads
+above 0 dB on the bar and enters the red section. A full-scale square
+wave reads +3.01 dB on the bar, because a square wave's true RMS equals
+its peak at 0 dBFS. For example, a signal with a true RMS of -1.6 dBFS
+shows at +1.4 dB on the bar.
+
+Normalisation changes only the zero point. It adds the same 3.01 dB to
+every reading, so relative levels and crest factor are unchanged. In
+amplitude the displayed level is the true RMS multiplied by √2. The
+peak line is not normalised. A full-scale peak sits exactly on the
+0 dB line of the scale, and the line is held for two seconds after the
+peak. The OVR block lights when a peak comes within 0.1 dB of full
+scale.
 
 The meters use a fixed two-second peak hold. The OVR block lights on the
 device's own over feed where it carries one, and on any peak within

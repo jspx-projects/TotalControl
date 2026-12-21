@@ -816,9 +816,11 @@ marks.
 
 Peak hold applies only to the peak line. The RMS bar is never held; it
 continues to follow the RMS value. The whole region above 0 dB is red. The
-bar is mathematically correct RMS, so a full-scale sine reads about -3 dB;
-no RMS +3 dB shift is applied. There is no separate red guide across the
-meter bar.
+bar follows TotalMix's sine-normalised RMS: a full-scale sine reads 0 dB
+on the bar, and programme whose true RMS is within about 3 dB of full
+scale enters the red section above 0 dB. The peak line follows the true
+peak word and reaches 0 dB at full scale. There is no separate red guide
+across the meter bar.
 
 The ballistics follow the host application's meters for the device,
 measured on its own screen:
@@ -864,8 +866,7 @@ OVR count.
 
 The fader scale uses the same -65 dB to +6 dB range as the VU element, so
 each VU label and the matching fader mark share one vertical centre line.
-The scale has an unlabelled green tick at -3 dB, the full-scale-sine RMS
-target, and a red tick at +3 dB.
+The scale has an unlabelled green tick at -3 dB and a red tick at +3 dB.
 Each tick occupies 60% of the span from the VU element's right edge to a
 little under the fader cap, anchored at the cap end; its left end stays clear
 of the VU.  The green and red ticks are half the length of the other

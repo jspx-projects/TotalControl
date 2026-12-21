@@ -1332,9 +1332,21 @@ const METER_RED_DB: f32 = 3.0;
 /// The one definition lives in the link payload, shared with the
 /// server meter words and the TCS client.
 const OVR_DB: f32 = totalcontrol_link::payload::OVR_PEAK_DB;
+/// TotalMix draws its RMS bar from the sine-normalised meter word: a
+/// full-scale sine reads 0 dB on the bar, and programme whose true RMS
+/// is within about 3 dB of full scale enters the red section above
+/// 0 dB. The bus carries true RMS linear amplitude; the bar scales it
+/// by this factor (sqrt(2), +3.0103 dB) when drawing. The peak line is
+/// not scaled: the peak word is true peak dB.
+const SINE_NORM_LINEAR: f32 = std::f32::consts::SQRT_2;
+
+/// The RMS level the bar draws for a bus (true RMS) level.
+fn displayed_level(level: f32) -> f32 {
+    (level.clamp(0.0, 2.0) * SINE_NORM_LINEAR).clamp(0.0, 2.0)
+}
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
-/// the green calibration tick for a full-scale sine's RMS reading; it has
-/// no number.  The numbered ticks are in `RULER_LABEL_TICKS`.
+/// the green tick; it has no number.  The numbered ticks are in
+/// `RULER_LABEL_TICKS`.
 const RULER_TICKS: [f32; 8] = [
     -60.0,
     -40.0,
@@ -1512,7 +1524,7 @@ fn draw_meter_bar(
         // `draw_meter_chrome`.
         return;
     }
-    let l = level.clamp(0.0, 2.0);
+    let l = displayed_level(level);
     let fill_w = r.width;
     let clip_h = CLIP_H * scale;
 
@@ -2465,6 +2477,19 @@ mod tests {
             lower = upper;
         }
         assert_eq!(lower, TOP_DB);
+    }
+
+    #[test]
+    fn the_rms_bar_is_sine_normalised_like_totalmix() {
+        // A full-scale sine (true RMS -3.01 dB) reads 0 dB on the bar.
+        let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((displayed_level(sine_rms) - 1.0).abs() < 1e-4);
+        // Programme at true RMS -1.6 dB (the desk tone) reads +1.4 dB:
+        // inside the red section above 0 dB, as in TotalMix.
+        let desk = 10f32.powf(-1.6 / 20.0);
+        let shown_db = 20.0 * displayed_level(desk).log10();
+        assert!((shown_db - 1.4).abs() < 0.05, "desk tone bar read {shown_db} dB");
+        assert_eq!(displayed_level(0.0), 0.0);
     }
 
     #[test]
