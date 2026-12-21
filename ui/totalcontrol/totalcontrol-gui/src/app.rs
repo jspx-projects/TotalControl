@@ -12046,6 +12046,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         // the canvases read the now-active snapshot and schedule a frame.
         Message::MeterWake => {}
         Message::Tick => {
+            // Keep the tracked Ctrl/Shift bits honest while another
+            // app has keyboard focus: wheel events still reach this
+            // window, modifier events do not.
+            sync_modifiers_from_keymap(state);
             // TC client: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
             if state.tc_client.is_some() {
@@ -22123,17 +22127,19 @@ pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
     }
 }
 
-/// Whether the Control key is physically down right now, asked from
-/// the X server. Wheel events reach an unfocused window, but modifier
-/// events only reach the focused one, so the tracked modifier state
-/// cannot observe a Ctrl press made while another app is focused.
-/// XWayland's keymap reflects the physical keys. `false` when no X
-/// server answers; the tracked state remains the fallback.
+/// Whether the Control and Shift keys are physically down right now,
+/// asked from the X server. Wheel events reach an unfocused window,
+/// but modifier events only reach the focused one, so the tracked
+/// modifier state cannot observe a Ctrl or Shift press made while
+/// another app is focused. XWayland's keymap reflects the physical
+/// keys. `None` when no X server answers; the tracked state remains
+/// the fallback. Result is `(ctrl, shift)`.
 #[cfg(target_os = "linux")]
-fn x11_ctrl_down() -> bool {
+fn x11_modifiers_down() -> Option<(bool, bool)> {
     use x11rb::protocol::xproto::ConnectionExt;
     struct X11Keys {
         conn: x11rb::rust_connection::RustConnection,
+        shift: Vec<u8>,
         control: Vec<u8>,
     }
     static CELL: std::sync::OnceLock<std::sync::Mutex<Option<X11Keys>>> =
@@ -22148,31 +22154,51 @@ fn x11_ctrl_down() -> bool {
             if per == 0 || mapping.keycodes.len() < 3 * per {
                 return None;
             }
-            // Modifier index 2 is Control (Shift, Lock, Control, ...).
-            let control = mapping.keycodes[2 * per..3 * per]
-                .iter()
-                .copied()
-                .filter(|kc| *kc != 0)
-                .collect();
-            Some(X11Keys { conn, control })
+            // Modifier indices: 0 is Shift, 2 is Control
+            // (Shift, Lock, Control, ...).
+            let take = |index: usize| {
+                mapping.keycodes[index * per..(index + 1) * per]
+                    .iter()
+                    .copied()
+                    .filter(|kc| *kc != 0)
+                    .collect::<Vec<u8>>()
+            };
+            Some(X11Keys {
+                conn,
+                shift: take(0),
+                control: take(2),
+            })
         })();
         std::sync::Mutex::new(init)
     });
     let Ok(mut guard) = cell.lock() else {
-        return false;
+        return None;
     };
     let Some(keys) = guard.as_mut() else {
-        return false;
+        return None;
     };
     let Ok(cookie) = x11rb::protocol::xproto::ConnectionExt::query_keymap(&keys.conn) else {
-        return false;
+        return None;
     };
     let Ok(reply) = cookie.reply() else {
-        return false;
+        return None;
     };
-    keys.control
-        .iter()
-        .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
+    let down = |keycodes: &[u8]| {
+        keycodes
+            .iter()
+            .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
+    };
+    Some((down(&keys.control), down(&keys.shift)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_modifiers_down() -> Option<(bool, bool)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn x11_ctrl_down() -> bool {
+    x11_modifiers_down().is_some_and(|(ctrl, _)| ctrl)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -22197,6 +22223,26 @@ fn refresh_mixer_scale(state: &mut TotalControl) {
             state.ui_scale = fit.max(state.zoom_floor);
         }
     }
+}
+
+/// Sync the tracked Ctrl/Shift bits from the physical keymap. Wheel
+/// gestures read `state.modifiers` through the widgets, and a press
+/// made while another app is focused never becomes a
+/// `ModifiersChanged` event here, so without this an unfocused
+/// Shift+wheel (or Ctrl+wheel) looks like a plain wheel. No-op when
+/// no X server answers.
+fn sync_modifiers_from_keymap(state: &mut TotalControl) {
+    let Some((ctrl, shift)) = x11_modifiers_down() else {
+        return;
+    };
+    apply_physical_modifiers(state, ctrl, shift);
+}
+
+/// Set the tracked Ctrl/Shift bits from a physical keymap read,
+/// leaving every other tracked bit (Alt, Super, ...) alone.
+fn apply_physical_modifiers(state: &mut TotalControl, ctrl: bool, shift: bool) {
+    state.modifiers.set(keyboard::Modifiers::CTRL, ctrl);
+    state.modifiers.set(keyboard::Modifiers::SHIFT, shift);
 }
 
 /// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
@@ -29257,6 +29303,25 @@ mod tests {
     }
 
     #[test]
+    fn physical_keymap_sync_sets_only_ctrl_and_shift_bits() {
+        // A Shift press made while another app is focused never
+        // reaches this window as an event; the keymap sync is what
+        // puts the bit into the tracked state the widgets read.
+        let mut state = new(true, None, None);
+        super::apply_physical_modifiers(&mut state, false, true);
+        assert!(
+            state.modifiers.shift(),
+            "physical Shift must reach the tracked state"
+        );
+        assert!(!state.modifiers.control());
+        super::apply_physical_modifiers(&mut state, true, false);
+        assert!(
+            state.modifiers.control(),
+            "physical Ctrl must reach the tracked state"
+        );
+        assert!(!state.modifiers.shift(), "released Shift must clear");
+    }
+
     fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::WindowSize(1600.0, 1231.0));

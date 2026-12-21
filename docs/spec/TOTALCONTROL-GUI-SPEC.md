@@ -965,6 +965,10 @@ No empty vertical space is visible at any window size.
 Zooming out by Ctrl+wheel stops at the fit scale of the current window.
 The Ctrl state is read from the X server keymap when one answers.
 Wheel zoom therefore also works while the window is unfocused.
+The Shift state is read from the X server keymap when one answers.
+Shift+wheel keeps its fine step while the window is unfocused.
+Wheel gestures read the physical modifier state.
+Tracked modifier events refine the state while the window is focused.
 A zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
 Only Ctrl+wheel over the sidebar changes the sidebar scale.
