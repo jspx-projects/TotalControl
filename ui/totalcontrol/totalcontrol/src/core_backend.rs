@@ -372,6 +372,25 @@ struct WriteAction {
     derived: bool,
 }
 
+/// Bring one persisted cell level into the range its leaf can carry.
+///
+/// The cell level leaf descriptor bounds the matrix level to
+/// `-300.0 … 6.0` dB in the reference (descriptor at `DAT_1401e6fb0`:
+/// min `DAT_1401e6ff8`, max `DAT_1401cacec`); a linked source pair at a
+/// split destination displays `cell_level_max` with the pair-sum
+/// offset added.  `max_db` is that leaf maximum.  A non-finite level
+/// reads as the off level.  This law owns every persistence boundary
+/// (typed load, legacy load, host document, mixer overlay) so a
+/// corrupt saved value can never round-trip; live client writes keep
+/// the reference setter's verbatim store.
+pub fn sanitized_cell_level(level: f32, max_db: f32) -> f32 {
+    if level.is_finite() {
+        level.clamp(serialize::CELL_OFF_DB, max_db)
+    } else {
+        serialize::CELL_OFF_DB
+    }
+}
+
 /// Validate a typed mixer against a device profile before any write.
 ///
 /// The check rejects a document that cannot describe this device: an unknown
@@ -1377,8 +1396,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 block,
                 source,
                 destination,
-                level: cell.level,
-                pan: cell.pan,
+                // The persisted host store takes the same sanitize
+                // law as the load boundary, so a verbatim live leaf
+                // outside the descriptor range cannot round-trip
+                // into the next startup.
+                level: sanitized_cell_level(
+                    cell.level,
+                    self.cell_level_max(block, source as usize, destination as usize),
+                ),
+                pan: cell.pan.clamp(-1.0, 1.0),
                 flags: cell.flags,
                 materialised: cell.materialised,
             })
@@ -5239,6 +5265,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A linked destination stores the fader level.  A split destination
     /// stores the mono matrix level; a linked source pair adds the `+6.02 dB`
     /// pair-sum display offset.  The device fader maximum is linear `2.0`.
+    /// The highest Main-row level one source can display: the largest
+    /// hardware-destination maximum of the source (a linked source at a
+    /// split destination displays with the pair-sum offset on Main too).
+    fn main_level_max(&self, source_block: u8, source: usize) -> f32 {
+        (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + self.device.outputs().len())
+            .map(|dest| self.cell_level_max(source_block, source, dest))
+            .fold(6.0206, f32::max)
+    }
+
     fn cell_level_max(&self, source_block: u8, source: usize, dest: usize) -> f32 {
         const FADER_MAX_DB: f32 = 6.0206;
         if dest < HARDWARE_DESTINATION_BASE {
@@ -7288,7 +7323,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let cell = self.cell_mut(source_block, source as usize, 0);
         match field {
             0 => cell.level = value,
-            1 => cell.pan = value,
+            // The reference pan write clamps the stored leaf to
+            // [-1, 1] (model_setter kind-1 field-1); Main pan leaves
+            // take the same law.
+            1 => cell.pan = value.clamp(-1.0, 1.0),
             2 => cell.flags = value,
             _ => {}
         }
@@ -8672,9 +8710,19 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 continue;
             };
             if channel.family == Family::Input && cell.level.meta.sync == Sync::InSync {
-                mixer
-                    .cells
-                    .insert((*source, *destination), cell.clone());
+                // The persisted mixer cells take the same sanitize
+                // law as the host store: the widest leaf maximum
+                // (linked source, split destination) bounds the
+                // overlay, and the load boundary narrows it to the
+                // cell's own maximum on the next startup.
+                let mut cell = cell.clone();
+                if let crate::mixer_model::Value::Number(level) = &mut cell.level.value {
+                    *level = sanitized_cell_level(*level, 12.0406);
+                }
+                if let crate::mixer_model::Value::Number(pan) = &mut cell.pan.value {
+                    *pan = pan.clamp(-1.0, 1.0);
+                }
+                mixer.cells.insert((*source, *destination), cell);
             }
         }
         // Save the link state from the device.  A link changed in the unit
@@ -8778,6 +8826,29 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.journal_suppressed = true;
             let changed = self.load_state(&records);
             self.journal_suppressed = was_suppressed;
+            // The legacy record path stores leaves verbatim and never
+            // reaches the typed restore clamp.  Sanitize the store at
+            // this boundary with the same law, then let the model
+            // Main cells follow the sanitized store.
+            let maxima: Vec<((u8, u8, u8), f32)> = self
+                .cells
+                .keys()
+                .map(|&(block, source, dest)| {
+                    let max = if dest == 0 {
+                        self.main_level_max(block, source as usize)
+                    } else {
+                        self.cell_level_max(block, source as usize, dest as usize)
+                    };
+                    ((block, source, dest), max)
+                })
+                .collect();
+            for (key, max) in maxima {
+                if let Some(cell) = self.cells.get_mut(&key) {
+                    cell.level = sanitized_cell_level(cell.level, max);
+                    cell.pan = cell.pan.clamp(-1.0, 1.0);
+                }
+            }
+            self.sync_main_cells();
             if !changed.is_empty() {
                 if let Some(entry) = self.journal_pending.take() {
                     self.journal_finish_entry(Some(entry));
@@ -9037,8 +9108,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 (
                     (cell.block, cell.source, cell.destination),
                     CellValue {
-                        level: cell.level.min(max),
-                        pan: cell.pan,
+                        level: sanitized_cell_level(cell.level, max),
+                        pan: cell.pan.clamp(-1.0, 1.0),
                         flags: cell.flags,
                         materialised: cell.materialised,
                     },
@@ -10787,6 +10858,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         {
             return;
         }
+        // The reference delta helper caps both endpoints at the leaf
+        // ceiling before differencing (cell_helper_c: param_4/param_5
+        // capped at DAT_1401cacec, 6.0 dB).  On the display leaves
+        // this layer stores, the ceiling is the mover cell's own
+        // maximum and the floor is the off level, so an in-range
+        // drag is unchanged and an out-of-range leaf cannot fan its
+        // garbage delta out to the group.
+        let max_db = match family {
+            Family::Output => 6.0206,
+            Family::Input | Family::Playback if dest == 0 => {
+                self.main_level_max(source_block, source)
+            }
+            Family::Input | Family::Playback => {
+                self.cell_level_max(source_block, source, dest)
+            }
+        };
+        let old_basis = written_new - delta;
+        let delta = sanitized_cell_level(written_new, max_db)
+            - sanitized_cell_level(old_basis, max_db);
+        if delta == 0.0 {
+            return;
+        }
         // The mover's mask is the addressed cell's own leaf,
         // captured by the store law before normalization and
         // mirroring could substitute the even half's leaf.
@@ -11283,16 +11376,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 } else {
                     Family::Playback
                 };
+                // The delta basis takes the cell_helper_c endpoint
+                // law (see group_fader_law): both Main endpoints
+                // clamp to the source's own leaf range before the
+                // difference, so the routed-send shift and the group
+                // fan-out share one basis.
+                let main_max = self.main_level_max(source_block, addressed_source);
+                let main_delta = sanitized_cell_level(number, main_max)
+                    - sanitized_cell_level(old, main_max);
                 self.group_fader_law(
                     family,
                     source_block,
                     addressed_source,
                     0,
-                    number - old,
+                    main_delta,
                     number,
                     Some(hw_leaf_union),
                 );
-                self.apply_main_delta(channel, number - old);
+                self.apply_main_delta(channel, main_delta);
             }
             if field == 1 {
                 if !self.source_is_routed(source_block, source) {
@@ -11534,7 +11635,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
                     let cell = self.cell_mut(source_block, index, dest);
-                    cell.pan = number;
+                    // The reference pan write clamps the stored leaf
+                    // to the pan descriptor range [-1, 1]
+                    // (model_setter kind-1 field-1).
+                    cell.pan = number.clamp(-1.0, 1.0);
                     cell.materialised = materialised;
                 }
                 true
@@ -22518,6 +22622,119 @@ mod tests {
             (cell.level - 6.0206).abs() < 0.01,
             "restored level {}",
             cell.level
+        );
+    }
+
+    #[test]
+    fn a_typed_load_clamps_every_representation_of_an_over_range_cell() {
+        use totalcontrol_core::RmeDevice as _;
+
+        // The desk fault: a mono-odd source (AN4, index 3) whose stored
+        // cell levels are far outside any fader range, at Main and at
+        // hardware destinations.  The typed load must clamp the working
+        // store, the served model and the next persisted document, for
+        // both representations (mixer cells and host cells), and in
+        // both directions (the AN7 shape carries levels below -300).
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link Phones pair");
+        source
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        for dest in [0usize, 2, 3, 4, 5] {
+            source.set_cell(0, 3, dest, 17823.13671875, 0.0, 8322.0);
+        }
+        source.set_cell(0, 6, 2, -311.11737060546875, 0.0, 0.0);
+        let typed = source.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link Phones pair");
+        restored
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.last_action_outcome, WriteOutcome::Acked);
+
+        let mut violations = Vec::new();
+        for dest in [0usize, 2, 3, 4, 5] {
+            let level = restored.cell(0, 3, dest).level;
+            if !(level <= 12.05 && level >= -300.0) {
+                violations.push(format!("store AN4 dest {dest} level {level}"));
+            }
+        }
+        let an7 = restored.cell(0, 6, 2).level;
+        if an7 < -300.0 {
+            violations.push(format!("store AN7 level {an7}"));
+        }
+        for ((src, dst), cell) in &restored.state.cells {
+            if let crate::mixer_model::Value::Number(level) = &cell.level.value {
+                if !(*level <= 12.05 && *level >= -300.0) {
+                    violations.push(format!("model {src:?} {dst:?} level {level}"));
+                }
+            }
+        }
+        let reparsed = crate::live_state::parse(&restored.persist_live_state())
+            .expect("re-persisted document parses");
+        let mixer = reparsed.mixer.expect("typed mixer");
+        for ((src, dst), cell) in &mixer.cells {
+            if let crate::mixer_model::Value::Number(level) = &cell.level.value {
+                if !(*level <= 12.05 && *level >= -300.0) {
+                    violations.push(format!("document mixer {src:?} {dst:?} level {level}"));
+                }
+            }
+        }
+        let host = reparsed.host.expect("host stores");
+        for cell in &host.cells {
+            if !(cell.level <= 12.05 && cell.level >= -300.0) {
+                violations.push(format!(
+                    "document host src {} dest {} level {}",
+                    cell.source, cell.destination, cell.level
+                ));
+            }
+        }
+        assert!(violations.is_empty(), "{}", violations.join("\n"));
+    }
+
+    #[test]
+    fn a_legacy_load_clamps_an_over_range_cell_and_pan() {
+        // The legacy record blob stores leaves verbatim and never
+        // reaches the typed restore clamp; the same sanitize law
+        // owns this boundary (both directions, pan included).
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.set_cell(0, 3, 2, 17823.13671875, 4.5, 8322.0);
+        source.set_cell(0, 6, 2, -311.11737060546875, -2.5, 0.0);
+        let legacy = source.persist();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&legacy).expect("legacy load");
+        let an4 = restored.cell(0, 3, 2);
+        assert!(
+            an4.level <= 12.05 && an4.level >= -300.0,
+            "legacy AN4 level {}",
+            an4.level
+        );
+        assert!(
+            an4.pan.abs() <= 1.0,
+            "legacy AN4 pan {} in the leaf range",
+            an4.pan
+        );
+        let an7 = restored.cell(0, 6, 2);
+        assert!(
+            an7.level >= -300.0,
+            "legacy AN7 level {}",
+            an7.level
+        );
+        assert!(
+            an7.pan.abs() <= 1.0,
+            "legacy AN7 pan {} in the leaf range",
+            an7.pan
         );
     }
 

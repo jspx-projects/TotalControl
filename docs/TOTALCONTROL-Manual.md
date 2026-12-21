@@ -342,7 +342,9 @@ after a USB removal. Control Room monitor state — the Main and Speaker B
 assignments, Speaker B and Dim — is not a startup difference; it
 comes from TCS-state. After the chosen state is written TCS checks the
 unit again. If that check cannot verify the unit, the tray shows a
-synchronization warning and TCS does not save the new state yet.
+synchronization warning and TCS does not save the new state yet. A saved
+cell level outside the fader range is clamped into range when the state
+loads, so a damaged state file cannot leave a fader pinned at maximum.
 
 Several TotalMix Remote clients can connect at once. They share the current
 mix: a change from one client reaches the others, while each client keeps its

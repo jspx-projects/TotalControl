@@ -252,6 +252,15 @@ mixer group reads the normal and split input-mix record shapes and adopts both
 side levels at a split destination. The choice is stored per unit in TotalControl
 settings.
 
+Loading TCS-state clamps every mixer send level into its leaf range before
+the startup comparison reads TCS-state. The range runs from the off level,
+−300 dB, to +6.02 dB. A linked source pair at a split destination carries
+the pair-sum offset, so its mixer send levels range to +12.04 dB. Every
+mixer send pan clamps into [−1, 1] at the same boundary. The comparison,
+the chosen write and the served state therefore carry only in-range
+TCS-state values. A saved level outside the range reaches the unit and the
+next TCS-state file only in its clamped form.
+
 The monitor assignments, the Speaker B switch, Dim and the output-mute
 enable are host-owned runtime state.
 They are not startup differences.
