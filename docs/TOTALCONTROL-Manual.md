@@ -1746,7 +1746,8 @@ The panel has four sections:
   `Exclusive Solo/PFL Mode`.
 
 The source lists start with `None` and then use the hardware input names. The
-five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. The settings
+five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. Scrolling
+over one moves it by one 0.5 dB step per notch. The settings
 are saved per device in TCS-state, not in the current mix.
 
 Changes apply as you make them — the panel stays open so you can hear the
@@ -1805,9 +1806,11 @@ front-panel equivalent controls of the unit.
   resize cursor appears only while a matrix cell is being dragged.
 - **Hold Shift** while dragging for fine adjustment. This works on faders,
   knobs, matrix cells and EQ handles.
-- **Scroll** over a fader or knob nudges it. On a knob that shows two values,
-  scrolling over one value changes only that value; scrolling over the rest
-  of the knob changes both.
+- **Scroll** over a fader or knob nudges it. One notch moves a level by
+  about 1.2 dB near the bottom, 0.6 dB around −20 dB and 0.3 dB near the
+  top, like TotalMix. Hold **Shift** while scrolling to move a quarter of
+  that. On a knob that shows two values, scrolling over one value changes
+  only that value; scrolling over the rest of the knob changes both.
 - **Double-click** a channel fader to toggle it between 0 dB and the
   bottom; double-click the FX fader, a knob or an EQ handle to reset
   that control; double-click a matrix cell to toggle it between off and
