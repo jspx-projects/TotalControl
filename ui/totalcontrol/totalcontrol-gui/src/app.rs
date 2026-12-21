@@ -7382,6 +7382,26 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
         None
     };
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
+        // A mono source into a linked destination pair addresses the
+        // pair channel of the source's own parity (GUI spec B1): AN4
+        // (odd, split from AN3) writes the right cell, whose level the
+        // fader shows. Writing the left cell instead would leave the
+        // audible send untouched while the server's fader-group delta
+        // is read from that silent cell.
+        if !pair_linked(state, cid)
+            && !state.device.outputs_one_per_pair()
+            && bound.is_some_and(|pair| state.device.output_linked(pair))
+        {
+            let pair = bound.unwrap();
+            if let Some(block) = output_block_for_pair(
+                &state.device.output_display_order(),
+                pair,
+                channel_parity(cid),
+            ) {
+                let _ = state.device.set_matrix_cell(cid, block, send);
+                return;
+            }
+        }
         // A linked (or single-channel) output has no sided block: the strip
         // then edits the whole pair through the per-submix model, which is
         // how TotalMix's stereo routings behave.
@@ -7804,16 +7824,16 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
-    // TC client: TCS applies every stored group itself (membership
-    // and flags are synced state; mute and solo are device overrides
-    // over the individual records).  The GUI sends only the origin
-    // write, so a group member's individual record is never rewritten
-    // by another member's click.  The temporary fader group's
-    // membership is GUI-local until its sync lands, so its fan-out
-    // stays as well.
-    if state.tc_client.is_some()
-        && matches!(link, sidebar::GroupLink::Mute | sidebar::GroupLink::Solo)
-    {
+    // TC client: TCS applies every group itself, stored and free
+    // alike (membership syncs to the served leaves on every change;
+    // mute and solo are device overrides over the individual
+    // records).  The GUI sends only the origin write, so a group
+    // member's individual record is never rewritten by another
+    // member's click. Fanning the free group out locally as well
+    // would move every peer twice — once here and once at TCS,
+    // with the peer writes feeding back through the origin — which
+    // reads as a volume jump.
+    if state.tc_client.is_some() {
         return HashSet::new();
     }
     let mut set = HashSet::new();
@@ -7822,9 +7842,6 @@ fn propagation_set(
     // outputs. Its stored membership is ignored while `F` is off.
     if link == sidebar::GroupLink::Fader {
         set.extend(temporary_group_peers(state, cid));
-    }
-    if state.tc_client.is_some() && link == sidebar::GroupLink::Fader {
-        return set;
     }
     for g in &state.groups {
         if g.linked(link) && g.members(link).contains(&cid) {
@@ -29956,6 +29973,16 @@ mod tests {
             super::propagation_set(&state, a, sidebar::GroupLink::Solo).is_empty(),
             "no solo fan-out in client mode"
         );
+        // The free (shift-click) fader group is TCS-owned in client
+        // mode too: fanning it out locally as well moved every peer
+        // twice and read as a volume jump on the Phones pair.
+        state.selected.insert(a);
+        state.selected.insert(b);
+        state.fader_ganged = true;
+        assert!(
+            super::propagation_set(&state, a, sidebar::GroupLink::Fader).is_empty(),
+            "no free fader fan-out in client mode"
+        );
     }
 
     #[test]
@@ -34129,6 +34156,41 @@ mod tests {
 
         let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
         assert_eq!(super::channel_pan(&state, cid, 0), 60);
+    }
+
+    #[test]
+    fn a_mono_strip_fader_writes_its_parity_cell_at_a_linked_pair() {
+        // GUI spec B1: a mono source into a linked destination pair
+        // addresses the pair channel of its own parity. AN4 (odd,
+        // split from AN3) writes the right block; AN3 (even) the left.
+        let mut state = new(true, None, None);
+        let order = state.device.output_display_order();
+        let left_block = super::output_block_for_pair(&order, 0, 0).unwrap();
+        let right_block = super::output_block_for_pair(&order, 0, 1).unwrap();
+
+        let an4 = ChannelId::Input(3);
+        let _ = update(&mut state, Message::StereoLinkChanged(an4, false));
+        assert!(!state.device.input_pair_linked(1));
+        assert!(state.device.output_linked(0));
+        let an4_volume_before = state.device.inputs()[3].volumes[0];
+        let _ = update(&mut state, Message::VolumeChanged(an4, 0, 0.5));
+        assert_eq!(
+            state.device.matrix_cell(an4, right_block),
+            Some(0.5),
+            "AN4 writes the right (odd parity) cell"
+        );
+        assert_eq!(
+            state.device.inputs()[3].volumes[0], an4_volume_before,
+            "the pair volume is untouched by a parity cell write"
+        );
+
+        let an3 = ChannelId::Input(2);
+        let _ = update(&mut state, Message::VolumeChanged(an3, 0, 0.25));
+        assert_eq!(
+            state.device.matrix_cell(an3, left_block),
+            Some(0.25),
+            "AN3 writes the left (even parity) cell"
+        );
     }
 
     #[test]
