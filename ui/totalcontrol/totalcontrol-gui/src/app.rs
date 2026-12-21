@@ -24650,8 +24650,14 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
     .into()
 }
 
+/// Height of the FX meter canvas: the channel meters' height, so
+/// every VU meter in the GUI shares one scale.
+fn fx_meter_bar_h(scale: f32) -> f32 {
+    crate::widgets::layout::MIDDLE_H * scale
+}
+
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
-    let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
+    let bar_h = fx_meter_bar_h(scale);
     let bus = state.meter_bus.clone();
     // Service path: the canvas reads the shared bus at display rate.
     // Direct path: the view-fed anim values captured at build.
@@ -24669,29 +24675,40 @@ fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message
         )
     });
     let bars = fader::fx_meter(bus, fallback, bar_h, scale);
-    // Captions centred over their bars, with the scale column between.
-    let bar_w = 14.0 * scale;
-    let mid_w = (fader::FX_METER_W - 2.0 * 14.0) * scale;
+    // Captions centred over their bars. The bars are the standard
+    // stereo pair's, so their centres sit one bar pitch apart —
+    // too close for two captions side by side. Each caption gets
+    // its own row, centred over its bar.
+    let caption_w = 14.0 * scale;
     let caption = |label: &'static str| {
         container(
             text(label)
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
         )
-        .width(Length::Fixed(bar_w))
+        .width(Length::Fixed(caption_w))
         .align_x(iced::Alignment::Center)
     };
-    let captions = row![
-        caption("In"),
-        iced::widget::Space::new().width(Length::Fixed(mid_w)),
-        caption("Out"),
-    ];
+    let column_x = (fader::FX_METER_W - fader::METER_W) / 2.0;
+    let half_bar = ((fader::METER_W - fader::BAR_GAP) / 2.0) / 2.0;
+    let in_centre = column_x + half_bar;
+    let out_centre =
+        column_x + (fader::METER_W - fader::BAR_GAP) / 2.0 + fader::BAR_GAP + half_bar;
+    let caption_row = |centre: f32, label: &'static str| {
+        row![
+            iced::widget::Space::new()
+                .width(Length::Fixed((centre * scale) - caption_w / 2.0)),
+            caption(label),
+        ]
+        .width(Length::Fixed(fader::FX_METER_W * scale))
+    };
     container(
         column![
             text("FX")
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
-            captions,
+            caption_row(in_centre, "In"),
+            caption_row(out_centre, "Out"),
             bars
         ]
         .spacing(theme::SPACE_SM * scale)
@@ -31701,6 +31718,14 @@ mod tests {
             total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
             "FX content {total} exceeds the two-strip height"
         );
+    }
+
+    #[test]
+    fn the_fx_meter_bars_share_the_channel_meter_height() {
+        // Same canvas height as a channel (and collapsed) meter,
+        // so every VU meter in the GUI shares one scale.
+        assert!((super::fx_meter_bar_h(1.0) - crate::widgets::layout::MIDDLE_H).abs() < 0.01);
+        assert!((super::fx_meter_bar_h(2.0) - 2.0 * crate::widgets::layout::MIDDLE_H).abs() < 0.01);
     }
 
     #[test]

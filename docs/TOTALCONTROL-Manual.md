@@ -1502,7 +1502,9 @@ The column holds **Reverb** and **Echo**, each with an on/off switch and a
 type menu. Both carry predelay, room
 scale, cutoffs, width and volume for reverb; delay time with a BPM readout,
 feedback, high cut and width for echo. The delay and BPM readouts are two
-views of one value. The echo block also shows the FX bus level meters.
+views of one value. The echo block also shows the FX bus level meters,
+drawn like a collapsed channel's meter and at the same height, so all
+meters share one scale.
 
 ## 10. Control Room
 

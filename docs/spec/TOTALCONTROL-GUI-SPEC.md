@@ -2002,10 +2002,11 @@ two knob rows.
 Echo's volume fader sits beside its first two knob rows.
 Echo's high-cut picker sits above its width knob.
 The Echo panel's right-hand column carries the `FX` `in`/`out` meter
-pair, fed by the UCX FX bus power channels. The meters use the standard
-VU drawing (tapered zones, peak-hold line, ruler scale from −65 dB in
-the column between the bars) with wider spacing between the bars. The
-UCX reports FX overload per bar, and each bar carries its OVR segment
+pair, fed by the UCX FX bus power channels. The pair is drawn like a
+collapsed channel's stereo VU: the full strip's stereo VU column
+centred in the column, level stripes outside the bars, and the same
+canvas height as a channel meter, so every VU meter shares one scale.
+The UCX reports FX overload per bar, and each bar carries its OVR segment
 like a channel meter. While an effect is off, its knob arcs read in
 light gray and its volume fader fill in the standard fader gray; the
 effect colour appears only while the effect is on.

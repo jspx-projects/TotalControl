@@ -180,11 +180,11 @@ impl MeterFrame {
 /// Width of the VU column.  The level text is printed inside it, so this
 /// is also the full ruler width; the space to the track is left to the
 /// level marks, which run from this column's right edge.
-const METER_W: f32 = 13.0;
+pub(crate) const METER_W: f32 = 13.0;
 const METER_RULER_W: f32 = METER_W;
 /// Gap between the two bars of a linked pair in the full strip's
 /// meter column.
-const BAR_GAP: f32 = 2.0;
+pub(crate) const BAR_GAP: f32 = 2.0;
 /// Length of a collapsed level stripe at scale 1, the same on a
 /// mono channel and on a linked pair.
 const COLLAPSED_STRIPE_LEN: f32 = 3.15;
@@ -2157,12 +2157,14 @@ pub fn vu_meter<'a, Message: 'a>(
 }
 
 
-/// The FX bus meter: the standard VU drawing (zones, peak-hold line,
-/// OVR segment, ruler) for the send (`In`) and return (`Out`) bars,
-/// with the value scale in the column between them and generous room
-/// between the bars.  It reads the device-service bus from its own
-/// canvas so the FX column stays live at the slow housekeeping tick;
-/// without a bus it draws the view-fed anim values captured at build.
+/// The FX bus meter: the send (`In`) and return (`Out`) bars drawn
+/// exactly like a collapsed channel's stereo VU — the full strip's
+/// stereo VU column centred in the canvas, level stripes outside
+/// the bars, and the same canvas height as a channel meter, so
+/// every meter in the GUI shares one scale.  It reads the
+/// device-service bus from its own canvas so the FX column stays
+/// live at the slow housekeeping tick; without a bus it draws the
+/// view-fed anim values captured at build.
 pub struct FxMeter {
     bus: Option<Arc<Mutex<MeterSnapshot>>>,
     fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
@@ -2234,23 +2236,17 @@ impl<Message> canvas::Program<Message> for FxMeter {
         };
         let now = Instant::now();
         let scale = self.scale;
-        // In bar, ruler column, Out bar — the scale sits between the
-        // bars with room on both sides, as drawn on the strip VU.
-        let bar_w = 14.0 * scale;
-        let gap = 4.0 * scale;
-        let ruler_w = 18.0 * scale;
-        let in_rect = Rectangle::new(
-            Point::new(0.0, 0.0),
-            Size::new(bar_w, bounds.height),
+        // In and Out are the two bars of the standard stereo VU
+        // column, centred in the canvas exactly as on a collapsed
+        // channel, with the level stripes outside them.
+        let top = meter_top_reserve(scale);
+        let column_w = (METER_W * scale).min(bounds.width);
+        let meter_rect = Rectangle::new(
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
         );
-        let ruler_rect = Rectangle::new(
-            Point::new(bar_w + gap, 0.0),
-            Size::new(ruler_w, bounds.height),
-        );
-        let out_rect = Rectangle::new(
-            Point::new(bar_w + gap + ruler_w + gap, 0.0),
-            Size::new(bar_w, bounds.height),
-        );
+        let (in_rect, out_rect) = meter_split(meter_rect, scale, true, BAR_GAP * scale);
+        let out_rect = out_rect.expect("a stereo meter has a right bar");
         for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
             draw_meter_bar_chrome(
                 &mut frame,
@@ -2281,14 +2277,23 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 Some(overloads[i]),
             );
         }
-        draw_level_text(&mut frame, ruler_rect, scale);
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            scale,
+            true,
+            BAR_GAP * scale,
+        );
+        draw_level_text(&mut frame, meter_rect, scale);
         let _ = self.height;
         vec![frame.into_geometry()]
     }
 }
 
-/// The FX meter column's canvas: both bars and the scale between
-/// them, at the fixed total width the layout below captions.
+/// The FX meter column's canvas: the centred stereo VU column
+/// with its outside stripes, at the fixed total width the layout
+/// below captions.
 pub const FX_METER_W: f32 = 54.0;
 
 pub fn fx_meter<'a, Message: 'a>(
