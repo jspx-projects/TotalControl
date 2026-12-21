@@ -22,7 +22,7 @@
 <line x1="442.0" y1="94" x2="442.0" y2="106" stroke="#e0a458" stroke-width="1.4"/>
 <text x="452.0" y="91.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="middle">3</text>
 <text x="250.0" y="68.0" font-family="sans-serif" font-size="15" fill="#6ab0f5" text-anchor="middle">strip: 6 + 78 + 6 = 90</text>
-<text x="476.0" y="68.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="start">inter-strip gap: SPACE_MD/2 = 3</text>
+<text x="476.0" y="68.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="start">inter-strip gap: strip_gap = 3</text>
 <rect x="70.0" y="108.0" width="360.0" height="674.0" rx="6" fill="#26282d" stroke="#7a7f8a" stroke-width="1.6"/>
 <rect x="94.0" y="118.0" width="312.0" height="40.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="250.0" y="145.0" font-family="sans-serif" font-size="15" fill="#e8e9ea" text-anchor="middle">Mic 1/2</text>

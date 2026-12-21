@@ -4,6 +4,7 @@
   "geometry": {
     "strip_w": 90.0,
     "strip_h": 350.0,
+    "strip_gap": 3.0,
     "content_x": 6.0,
     "content_w": 78.0,
     "content_y": 4.0,

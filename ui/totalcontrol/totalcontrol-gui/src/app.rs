@@ -25530,7 +25530,7 @@ fn rendered_pair_width(state: &TotalControl, pair: usize, scale: f32) -> f32 {
         left_w
     } else {
         let right = ChannelId::Output(pair * 2 + 1);
-        left_w + rendered_strip_width(state, right) + theme::SPACE_MD * scale
+        left_w + rendered_strip_width(state, right) + state.layout.geometry.strip_gap * scale
     }
 }
 
@@ -25560,7 +25560,7 @@ fn output_row_clipped_pair(
 ) -> Element<'_, Message> {
     let left = pair * 2;
     let linked = state.device.output_linked(pair);
-    let mut items = row![].spacing(theme::SPACE_MD * scale);
+    let mut items = row![].spacing(state.layout.geometry.strip_gap * scale);
     let channels: Vec<usize> = if linked {
         vec![left]
     } else {
@@ -26387,13 +26387,11 @@ fn mixer_view(
     // land.
     // No channel-type dividers — used to insert a 1px `rule::vertical`
     // between channel-type groups (Mic/Instrument/Line/ADAT), which read
-    // as a wider gap there (`SPACE_MD` + the rule + `SPACE_MD`, ~13px)
-    // than between two strips of the same type (`SPACE_MD` alone, ~6px).
-    // The user caught the inconsistency directly, comparing against
-    // Software Playback/Hardware Outputs (see their own comment below —
-    // neither ever had dividers, so they were already uniform): removed
-    // so every gap on every row is the same `SPACE_MD`, everywhere.
-    let mut input_strips = row![].spacing(theme::SPACE_MD);
+    // as a wider gap there than between two strips of the same type.
+    // Removed so every gap on every row is the same `strip_gap`
+    // (`geometry.strip_gap` in the layout document).
+    let strip_gap = state.layout.geometry.strip_gap;
+    let mut input_strips = row![].spacing(strip_gap);
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
     let mut input_open_x: Option<(ChannelId, f32)> = None;
@@ -26522,15 +26520,15 @@ fn mixer_view(
                 // strip is exactly its right edge on screen.
                 input_open_x = Some((
                     cid,
-                    input_width + (input_item_count - 1) as f32 * theme::SPACE_MD,
+                    input_width + (input_item_count - 1) as f32 * strip_gap,
                 ));
             }
         }
     }
-    input_width += input_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    input_width += input_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Same pair-grouping idea, no channel-type dividers to worry about.
-    let mut pb_strips = row![].spacing(theme::SPACE_MD);
+    let mut pb_strips = row![].spacing(strip_gap);
     let mut pb_width = 0.0f32;
     let mut pb_item_count = 0usize;
     let mut pb_open_x: Option<(ChannelId, f32)> = None;
@@ -26608,11 +26606,11 @@ fn mixer_view(
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
                 || route_visible(state, cid, anim_now)
             {
-                pb_open_x = Some((cid, pb_width + (pb_item_count - 1) as f32 * theme::SPACE_MD));
+                pb_open_x = Some((cid, pb_width + (pb_item_count - 1) as f32 * strip_gap));
             }
         }
     }
-    pb_width += pb_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    pb_width += pb_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
     // as ONE bus strip driving both channels; a split pair shows its two
@@ -26620,7 +26618,7 @@ fn mixer_view(
     // Outputs have no Route flyout (a single master, not a per-submix
     // crosspoint), only Settings (the STEREO toggle) — pushed the same
     // way Input/Playback do, no Route overlay/open_x tracking needed.
-    let mut out_strips = row![].spacing(theme::SPACE_MD);
+    let mut out_strips = row![].spacing(strip_gap);
     let mut out_width = 0.0f32;
     let mut out_item_count = 0usize;
     for pair in state.device.output_display_order() {
@@ -26748,7 +26746,7 @@ fn mixer_view(
             out_item_count += 1;
         }
     }
-    out_width += out_item_count.saturating_sub(1) as f32 * theme::SPACE_MD;
+    out_width += out_item_count.saturating_sub(1) as f32 * strip_gap;
 
     // The Control Room is flush with the right edge of the mixer area, the
     // way TotalMix keeps it against the Control Strip, rather than packed

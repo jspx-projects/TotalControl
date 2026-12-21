@@ -1010,7 +1010,7 @@ A channel strip shows, left to right:
 
 The strip is 90 units wide at zoom 1. The content box inside it is 78 wide.
 The two buttons and their gap fill the content box exactly: 38 + 2 + 38.
-Neighbouring strips stand 3 units apart.
+Neighbouring strips stand 3 units apart (`strip_gap`).
 
 The pan knob, the dB readout and the fader track are centred on the
 content box. The right-hand column is different. The `T`, gear, `EQ` and
@@ -2400,6 +2400,41 @@ cd ui/totalcontrol
 cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example ~/.config/totalcontrol/gui-layout.json
 ```
+
+The `geometry` section of the file holds the strip dimensions. The
+shipped values at zoom 1 are:
+
+| Field | Value | Meaning |
+|---|---:|---|
+| `strip_w` | 90 | Strip width |
+| `strip_h` | 350 | Strip height |
+| `strip_gap` | 3 | Gap between neighbouring strips in a row |
+| `content_x` | 6 | Left inset of the content box |
+| `content_w` | 78 | Content box width |
+| `button_w` | 38 | Width of one mute/solo button and of each readout |
+| `button_gap` | 2 | Gap between the two buttons and between the two readouts |
+| `pan_x` / `pan_w` | 12 / 54 | Pan knob left edge and width |
+| `db_x` / `db_w` | 20 / 38 | dB readout left edge and width |
+| `vu_x` / `vu_w` | 0 / 13 | VU meter left edge and width |
+| `track_x` / `track_w` | 26 / 26 | Fader track left edge and width |
+| `fader_canvas_w` | 55 | Width of the fader canvas |
+| `tab_x` / `tab_w` | 56 / 20 | Tab column left edge and glyph width |
+| `fx_w` | 16.12 | FX fader width |
+| `collapse_x` / `collapse_w` | 59 / 19 | Collapse button left edge and glyph width |
+
+Left edges are measured from the content box. Three relationships must
+hold, or the file is rejected and the built-in layout is used:
+
+- `strip_w = content_w + 2 × content_x` (90 = 78 + 12).
+- `content_w = 2 × button_w + button_gap` (78 = 38 + 2 + 38).
+- The pan knob, the dB readout and the fader track are centred on the
+  content box: `pan_x = (content_w − pan_w) / 2`, and likewise for
+  `db_x` and `track_x`.
+
+So the strip cannot be made narrower while the buttons and the content
+inset stay as they are. The minimum strip width follows from the button
+pair and the inset. Change `button_w`, `content_x`, or the tab and
+collapse positions instead, keeping every relationship above.
 
 ## 16. Running in the background
 

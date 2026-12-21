@@ -942,6 +942,8 @@ bottom inset.  B2 spans the full card width at the bottom edge.  The
 slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
+Neighbouring strips in a mixer row are separated by `geometry.strip_gap`
+in the layout document (default 3).
 
 Every dimension, font size and gap is multiplied by the UI scale;
 the aspect ratio is invariant.
