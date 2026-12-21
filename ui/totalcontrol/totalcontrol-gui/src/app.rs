@@ -24650,8 +24650,22 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
     .into()
 }
 
+/// Height of the FX meter canvas: the channel meters' height, so
+/// every VU meter in the GUI shares one scale.
+fn fx_meter_bar_h(scale: f32) -> f32 {
+    crate::widgets::layout::MIDDLE_H * scale
+}
+
+/// Height of the `FX` word's row above the FX meters: one knob
+/// footprint, so the word, centred in the row, sits on the centre
+/// line of the first knob in the card's left column (the knob rows
+/// and the meter column share the controls band's top edge).
+fn fx_word_row_h(scale: f32) -> f32 {
+    crate::widgets::knob::BOX_SIZE * FX_KNOB * scale
+}
+
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
-    let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
+    let bar_h = fx_meter_bar_h(scale);
     let bus = state.meter_bus.clone();
     // Service path: the canvas reads the shared bus at display rate.
     // Direct path: the view-fed anim values captured at build.
@@ -24669,28 +24683,43 @@ fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message
         )
     });
     let bars = fader::fx_meter(bus, fallback, bar_h, scale);
-    // Captions centred over their bars, with the scale column between.
-    let bar_w = 14.0 * scale;
-    let mid_w = (fader::FX_METER_W - 2.0 * 14.0) * scale;
-    let caption = |label: &'static str| {
+    // In and Out share one line. The bars sit too close together
+    // for each caption to centre over its own bar, so the captions
+    // flank the gap between the bars instead: "In" ends at the
+    // left bar's right edge, "Out" starts at the right bar's left
+    // edge. Together they form one block centred on that gap.
+    let caption_w = 18.0 * scale;
+    let caption = |label: &'static str, align: iced::Alignment| {
         container(
             text(label)
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
         )
-        .width(Length::Fixed(bar_w))
-        .align_x(iced::Alignment::Center)
+        .width(Length::Fixed(caption_w))
+        .align_x(align)
     };
+    let in_right = ((fader::FX_METER_W - fader::METER_W) / 2.0
+        + (fader::METER_W - fader::BAR_GAP) / 2.0)
+        * scale;
+    let side = in_right - caption_w;
+    let trailing = (fader::FX_METER_W * scale) - (in_right + fader::BAR_GAP * scale + caption_w);
     let captions = row![
-        caption("In"),
-        iced::widget::Space::new().width(Length::Fixed(mid_w)),
-        caption("Out"),
-    ];
+        iced::widget::Space::new().width(Length::Fixed(side)),
+        caption("In", iced::Alignment::End),
+        iced::widget::Space::new().width(Length::Fixed(fader::BAR_GAP * scale)),
+        caption("Out", iced::Alignment::Start),
+        iced::widget::Space::new().width(Length::Fixed(trailing)),
+    ]
+    .width(Length::Fixed(fader::FX_METER_W * scale));
     container(
         column![
-            text("FX")
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec()),
+            container(
+                text("FX")
+                    .size(theme::TEXT_XS * scale)
+                    .color(theme::text_sec()),
+            )
+            .height(Length::Fixed(fx_word_row_h(scale)))
+            .center_y(Length::Fixed(fx_word_row_h(scale))),
             captions,
             bars
         ]
@@ -31701,6 +31730,29 @@ mod tests {
             total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
             "FX content {total} exceeds the two-strip height"
         );
+    }
+
+    #[test]
+    fn the_fx_word_row_matches_the_first_knob_footprint() {
+        // The word is centred in a row one knob footprint tall, so
+        // it rests on the first left-column knob's centre line.
+        assert!(
+            (super::fx_word_row_h(1.0) - crate::widgets::knob::BOX_SIZE * super::FX_KNOB).abs()
+                < 0.01
+        );
+        assert!(
+            (super::fx_word_row_h(2.0) - 2.0 * crate::widgets::knob::BOX_SIZE * super::FX_KNOB)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn the_fx_meter_bars_share_the_channel_meter_height() {
+        // Same canvas height as a channel (and collapsed) meter,
+        // so every VU meter in the GUI shares one scale.
+        assert!((super::fx_meter_bar_h(1.0) - crate::widgets::layout::MIDDLE_H).abs() < 0.01);
+        assert!((super::fx_meter_bar_h(2.0) - 2.0 * crate::widgets::layout::MIDDLE_H).abs() < 0.01);
     }
 
     #[test]

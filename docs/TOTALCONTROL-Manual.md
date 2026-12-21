@@ -1087,10 +1087,22 @@ anything, and it does not affect the stored fader groups `1`–`4` in the
 before the `M`, and after the `S`.
 
 Every strip has the same height. A collapse button in the readout row under
-the fader folds a strip so only its channel name and meter remain, and the
-meter grows to fill the space. If a slideout is open on that channel, it
-closes first; the strip narrows after the panel has slid away. The collapsed
-meter keeps the normal VU well colour: a linked pair shows two bars, a mono
+the fader folds a strip so only its channel name and meter remain. The
+collapsed strip's rows line up with the full strip's rows: the `M`
+button sits at the same height and size as on a full strip, the `S`
+(or `CUE`) button sits directly under it where the numeric readout
+would be, and the meter starts at the same height and has the same
+height as a full strip's meter. Both meters therefore share one
+scale, and a collapsed meter can be compared with a full one at a
+glance. The collapsed meter reuses a full strip's stereo VU
+meter exactly, centred in the strip. Level stripes run outward
+from both sides of the meter bars, the same length on a mono
+channel and on a linked pair, starting a little way out from
+the bars. If a slideout is open on that channel, it closes first; the
+strip narrows after the panel has slid away. Collapsing and expanding
+are animated: the strip width tweens, showing the full strip clipped
+or revealed at the moving edge. The collapsed meter
+keeps the normal VU well colour: a linked pair shows two bars, a mono
 channel shows one centred bar covering the level text. A dark display face spans the bottom, so
 the `+` button sits at the same height as the full strip's collapse button;
 the face is reserved for future information.
@@ -1111,8 +1123,9 @@ between its two channels; it appears only while the pair is linked.
 Each meter has two indicators, following the host application:
 
 - the **RMS bar** has a deliberately slow time constant so it shows average
-  loudness. It is green below -3 dB, yellow from -3 dB to 0 dB and red above
-  0 dB;
+  loudness, sine-normalised as in the host application (see "True RMS
+  versus the bar's RMS" below). It is green below -3 dB, yellow from -3 dB
+  to 0 dB and red above 0 dB;
 - the **peak line** has zero attack so a single full-scale sample is
   visible; it is held for a fixed two seconds and then decays. Its colour
   follows the same green/yellow/red bands;
@@ -1139,7 +1152,7 @@ config.
 
 The meter scale runs from -65 dB at the bottom to +6 dB at the top. The
 whole area above 0 dB is red. The ruler has an unlabelled green tick at
--3 dB, the full-scale-sine RMS target, and a red tick beside the +3 dB
+-3 dB and a red tick beside the +3 dB
 label. The green and red ticks are half the length of the other
 graduations. Each tick extends a little under the fader cap; the cap covers
 the line at its current level. The 0 dB tick is slightly brighter and is
@@ -1169,12 +1182,35 @@ gain again. When the device RMS word is zero for a very low signal, the
 bar uses the peak word's sine equivalent (peak / √2). The input OVR block
 follows the device's input over word.
 
-The RMS bar is mathematically correct RMS: a full-scale sine reads about
--3 dB on it. TotalControl does not apply an RMS +3 dB display shift.
+The RMS bar follows the host application's sine-normalised RMS. The
+peak line follows the true peak. The numeric readout above a strip
+follows the peak, not the bar, so near full scale the number can sit
+below the top of the bar.
 
-The meters use a fixed two-second peak hold. The OVR trigger is a TCS setting:
-a count of consecutive full-scale samples, three by default. OVR is a sample
-count, not a dB threshold.
+**True RMS versus the bar's RMS.** The device measures the true RMS of
+the signal. The RMS of a sine wave is its peak divided by √2, which is
+3.01 dB below the peak. A full-scale sine therefore has a true RMS of
+-3.01 dBFS. The bar adds 3.01 dB to every true RMS reading. This is
+sine normalisation, and it is the host application's convention. The
+same full-scale sine then reads 0 dB on the bar, level with its peak.
+Loud programme whose true RMS is within about 3 dB of full scale reads
+above 0 dB on the bar and enters the red section. A full-scale square
+wave reads +3.01 dB on the bar, because a square wave's true RMS equals
+its peak at 0 dBFS. For example, a signal with a true RMS of -1.6 dBFS
+shows at +1.4 dB on the bar.
+
+Normalisation changes only the zero point. It adds the same 3.01 dB to
+every reading, so relative levels and crest factor are unchanged. In
+amplitude the displayed level is the true RMS multiplied by √2. The
+peak line is not normalised. A full-scale peak sits exactly on the
+0 dB line of the scale, and the line is held for two seconds after the
+peak. The OVR block lights when a peak comes within 0.1 dB of full
+scale.
+
+The meters use a fixed two-second peak hold. The OVR block lights on the
+device's own over feed where it carries one, and on any peak within
+0.1 dB of full scale. The device over trigger is a TCS setting: a count
+of consecutive full-scale samples, three by default.
 
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
@@ -1468,7 +1504,9 @@ The column holds **Reverb** and **Echo**, each with an on/off switch and a
 type menu. Both carry predelay, room
 scale, cutoffs, width and volume for reverb; delay time with a BPM readout,
 feedback, high cut and width for echo. The delay and BPM readouts are two
-views of one value. The echo block also shows the FX bus level meters.
+views of one value. The echo block also shows the FX bus level meters,
+drawn like a collapsed channel's meter and at the same height, so all
+meters share one scale.
 
 ## 10. Control Room
 

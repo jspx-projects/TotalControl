@@ -48,6 +48,10 @@ pub const BIAS: i32 = 0x800;
 /// Sine normalisation added to the true RMS.
 pub const SINE_NORM_DB: f32 = 3.010_300;
 
+/// The overload peak threshold and its law, shared with the link meter
+/// frame and the GUI fader fallback (one definition, every producer).
+pub use totalcontrol_link::payload::{meter_over, OVR_PEAK_DB};
+
 const CODE_MAX: i32 = 0xfff;
 
 fn level_code(db: f32) -> u32 {

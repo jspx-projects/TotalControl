@@ -180,8 +180,17 @@ impl MeterFrame {
 /// Width of the VU column.  The level text is printed inside it, so this
 /// is also the full ruler width; the space to the track is left to the
 /// level marks, which run from this column's right edge.
-const METER_W: f32 = 13.0;
+pub(crate) const METER_W: f32 = 13.0;
 const METER_RULER_W: f32 = METER_W;
+/// Gap between the two bars of a linked pair in the full strip's
+/// meter column.
+pub(crate) const BAR_GAP: f32 = 2.0;
+/// Length of a collapsed level stripe at scale 1, the same on a
+/// mono channel and on a linked pair.
+const COLLAPSED_STRIPE_LEN: f32 = 3.15;
+/// Gap between a collapsed stripe's inner end and the VU bar's
+/// outer edge, at scale 1: stripes start a little off the bar.
+const COLLAPSED_STRIPE_GAP: f32 = 1.5;
 /// Space between the VU column and the fader track.  The horizontal level
 /// marks cross it; a narrower VU therefore gives longer marks.
 const GAP: f32 = 13.0;
@@ -1182,6 +1191,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     self.meter_bg,
                     available,
                     meter2.map(|_| meter2_available),
+                    BAR_GAP * self.scale,
                 );
                 draw_level_text(frame, meter_rect, self.scale);
             }));
@@ -1208,6 +1218,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                         meter2_ovr,
                     )
                 }),
+                BAR_GAP * self.scale,
             );
         }
         if let Some(label) = &self.label {
@@ -1329,10 +1340,24 @@ pub(crate) fn meter_top_reserve(_scale: f32) -> f32 {
 /// mark is the red ruler tick between the 0 dB and +6 dB ends.
 const METER_RED_DB: f32 = 3.0;
 /// TotalMix treats a peak within 0.1 dB of full scale as an overload.
-const OVR_DB: f32 = -0.1;
+/// The one definition lives in the link payload, shared with the
+/// server meter words and the TCS client.
+const OVR_DB: f32 = totalcontrol_link::payload::OVR_PEAK_DB;
+/// TotalMix draws its RMS bar from the sine-normalised meter word: a
+/// full-scale sine reads 0 dB on the bar, and programme whose true RMS
+/// is within about 3 dB of full scale enters the red section above
+/// 0 dB. The bus carries true RMS linear amplitude; the bar scales it
+/// by this factor (sqrt(2), +3.0103 dB) when drawing. The peak line is
+/// not scaled: the peak word is true peak dB.
+const SINE_NORM_LINEAR: f32 = std::f32::consts::SQRT_2;
+
+/// The RMS level the bar draws for a bus (true RMS) level.
+fn displayed_level(level: f32) -> f32 {
+    (level.clamp(0.0, 2.0) * SINE_NORM_LINEAR).clamp(0.0, 2.0)
+}
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
-/// the green calibration tick for a full-scale sine's RMS reading; it has
-/// no number.  The numbered ticks are in `RULER_LABEL_TICKS`.
+/// the green tick; it has no number.  The numbered ticks are in
+/// `RULER_LABEL_TICKS`.
 const RULER_TICKS: [f32; 8] = [
     -60.0,
     -40.0,
@@ -1344,6 +1369,21 @@ const RULER_TICKS: [f32; 8] = [
     METER_RED_DB,
 ];
 const RULER_LABEL_TICKS: [f32; 6] = [-60.0, -40.0, -20.0, -10.0, -6.0, 0.0];
+
+/// Colour of one ruler tick: the +3 dB mark red, the −3 dB mark
+/// green, 0 dB bright, the rest faint. Shared by the full strip's
+/// ruler and the collapsed strip's level stripes.
+fn ruler_tick_color(db: f32) -> Color {
+    if db == METER_RED_DB {
+        theme::mred()
+    } else if db == -3.0 {
+        theme::mgreen()
+    } else if db == 0.0 {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
+    } else {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
+    }
+}
 
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout
@@ -1404,20 +1444,29 @@ const FILL_ALPHA: f32 = 1.0;
 /// placed edge to edge (user-confirmed against the reference, having
 /// caught this session's own earlier gap where a linked pair silently
 /// only ever showed its left/even channel's level).
-/// Splits the meter column into one full-width bar, or two thin bars for a
-/// linked stereo pair.
-fn meter_split(r: Rectangle, scale: f32, second: bool) -> (Rectangle, Option<Rectangle>) {
+/// Splits the meter column into one bar, or two bars for a linked
+/// stereo pair. An individual bar's width is the full strip's: a mono
+/// bar is `METER_W * MONO_BAR_RATIO` wide wherever the column is,
+/// and a stereo pair's bars share the column minus `gap_w`. The
+/// caller supplies the gap (`BAR_GAP` in both the full and the
+/// collapsed strip).
+fn meter_split(
+    r: Rectangle,
+    scale: f32,
+    second: bool,
+    gap_w: f32,
+) -> (Rectangle, Option<Rectangle>) {
     // A mono bar is centred and just covers the level text; a linked pair
     // uses the full VU width split into two bars with a small gap.
     if !second {
-        let width = r.width * MONO_BAR_RATIO;
+        let width = (METER_W * MONO_BAR_RATIO * scale).min(r.width);
         let left = Rectangle::new(
             Point::new(r.x + (r.width - width) / 2.0, r.y),
             Size::new(width, r.height),
         );
         return (left, None);
     }
-    let gap = 2.0 * scale;
+    let gap = gap_w;
     let half_w = ((r.width - gap) / 2.0).max(0.0);
     let left = Rectangle::new(r.position(), Size::new(half_w, r.height));
     (
@@ -1439,8 +1488,9 @@ fn draw_meter_chrome(
     meter_bg: Color,
     available: bool,
     second_available: Option<bool>,
+    bar_gap: f32,
 ) {
-    let (left, right) = meter_split(r, scale, second_available.is_some());
+    let (left, right) = meter_split(r, scale, second_available.is_some(), bar_gap);
     draw_meter_bar_chrome(frame, left, scale, meter_bg, available);
     if let (Some(r2), Some(available2)) = (right, second_available) {
         draw_meter_bar_chrome(frame, r2, scale, meter_bg, available2);
@@ -1488,8 +1538,9 @@ fn draw_meter(
     available: bool,
     ovr: Option<bool>,
     right: Option<(f32, f32, bool, Option<bool>)>,
+    bar_gap: f32,
 ) {
-    let (left, right_rect) = meter_split(r, scale, right.is_some());
+    let (left, right_rect) = meter_split(r, scale, right.is_some(), bar_gap);
     draw_meter_bar(frame, left, level, peak, scale, available, ovr);
     if let (Some(r2), Some((level2, peak2, available2, ovr2))) = (right_rect, right) {
         draw_meter_bar(frame, r2, level2, peak2, scale, available2, ovr2);
@@ -1510,7 +1561,7 @@ fn draw_meter_bar(
         // `draw_meter_chrome`.
         return;
     }
-    let l = level.clamp(0.0, 2.0);
+    let l = displayed_level(level);
     let fill_w = r.width;
     let clip_h = CLIP_H * scale;
 
@@ -1717,15 +1768,7 @@ fn draw_track(
         for db in RULER_TICKS {
             let value = 10f32.powf(db / 20.0);
             let y = track_value_y(r, value, range);
-            let color = if db == METER_RED_DB {
-                theme::mred()
-            } else if db == -3.0 {
-                theme::mgreen()
-            } else if db == 0.0 {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
-            } else {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
-            };
+            let color = ruler_tick_color(db);
             // The +3 and -3 marks are half length and right-aligned; all
             // other graduations keep the full length.
             let w = if db == METER_RED_DB || db == -3.0 {
@@ -1854,6 +1897,72 @@ fn draw_level_text(frame: &mut Frame, r: Rectangle, scale: f32) {
     }
 }
 
+/// Horizontal extents of the collapsed meter's level stripes.
+/// Every stripe has the same length (`COLLAPSED_STRIPE_LEN`) on a
+/// mono channel and on a linked pair, and starts
+/// `COLLAPSED_STRIPE_GAP` out from its bar's outer edge. A stripe
+/// never crosses the canvas edge (the limit of the painted
+/// content, the card's side inset — the guard — staying open).
+/// `r` is the centred meter column inside a canvas `canvas_w`
+/// wide; the returned rectangles carry `r`'s y and height with
+/// the stripe x-extents.
+fn level_stripe_spans(
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) -> (Rectangle, Rectangle) {
+    let (left_bar, right_bar) = meter_split(r, scale, second, bar_gap);
+    let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+    let gap = COLLAPSED_STRIPE_GAP * scale;
+    let len = COLLAPSED_STRIPE_LEN * scale;
+    let left_len = len.min((left_bar.x - gap).max(0.0));
+    let right_len = len.min((canvas_w - right_edge - gap).max(0.0));
+    let left = Rectangle::new(
+        Point::new(left_bar.x - gap - left_len, r.y),
+        Size::new(left_len, r.height),
+    );
+    let right = Rectangle::new(
+        Point::new(right_edge + gap, r.y),
+        Size::new(right_len, r.height),
+    );
+    (left, right)
+}
+
+/// The collapsed strip's level stripes: one tick per ruler level on
+/// each outer side of the VU bars, starting a little out from
+/// each bar's outer edge (see `level_stripe_spans`). Tick
+/// colours and heights match the full strip's ruler; y positions
+/// come from the meter scale itself.
+fn draw_level_stripes(
+    frame: &mut Frame,
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) {
+    let (left, right) = level_stripe_spans(r, canvas_w, scale, second, bar_gap);
+    let line_h = (1.0 * scale).max(1.0);
+    for db in RULER_TICKS {
+        let y = meter_y(r, db);
+        let color = ruler_tick_color(db);
+        frame.fill_rectangle(
+            Point::new(left.x, y - line_h / 2.0),
+            Size::new(left.width, line_h),
+            color,
+        );
+        frame.fill_rectangle(
+            Point::new(right.x, y - line_h / 2.0),
+            Size::new(right.width, line_h),
+            color,
+        );
+    }
+}
+
 pub fn fader<'a, Message: 'a>(fader: Fader<Message>) -> Element<'a, Message>
 where
     Message: Clone,
@@ -1907,28 +2016,61 @@ impl<Message> canvas::Program<Message> for VuMeter {
                     let snapshot = *bus.lock().unwrap();
                     let active = snapshot.active;
                     let trim = trim_factor(self.meter_trim);
-                    let (left, peak, ovr, _) = bus_levels(&snapshot, *slot, false);
+                    // Both bars advance from the bus exactly as on the
+                    // full strip's fader: a linked pair's right level,
+                    // held peak and overload come from the next bus
+                    // slot, never from the view-fed fallback frame.
+                    let (left, peak, ovr, mut right) =
+                        bus_levels(&snapshot, *slot, self.meter2.is_some());
                     let left = left * trim;
                     let peak = peak * trim;
+                    if let Some((value, rpeak, _)) = right.as_mut() {
+                        *value *= trim;
+                        *rpeak *= trim;
+                    }
+                    let right_ovr = right.and_then(|(_, _, o)| o);
                     let entry = state.get_or_insert_with(|| BusState {
                         left: MeterFrame::still(left),
-                        right: None,
+                        right: right.map(|(v, _, _)| MeterFrame::still(v)),
                         ovr,
-                        right_ovr: None,
+                        right_ovr,
                     });
                     entry.ovr = ovr;
+                    entry.right_ovr = right_ovr;
                     let before = entry.left;
+                    let release = snapshot.ballistics.bar_release_db_s;
                     entry.left = advance_bus(
                         entry.left,
                         left,
                         peak,
                         snapshot.connected,
-                        snapshot.ballistics.bar_release_db_s,
+                        release,
                         *now,
                     );
-                    let moving = paint_moved(before.value, entry.left.value)
+                    let mut moving = paint_moved(before.value, entry.left.value)
                         || paint_moved(before.peak, entry.left.peak)
                         || entry.left.is_settling(*now);
+                    if let Some((value, rpeak, _)) = right {
+                        match &mut entry.right {
+                            Some(frame) => {
+                                let rbefore = *frame;
+                                *frame = advance_bus(
+                                    *frame,
+                                    value,
+                                    rpeak,
+                                    snapshot.connected,
+                                    release,
+                                    *now,
+                                );
+                                moving |= paint_moved(rbefore.value, frame.value)
+                                    || paint_moved(rbefore.peak, frame.peak)
+                                    || frame.is_settling(*now);
+                            }
+                            None => entry.right = Some(MeterFrame::still(value)),
+                        }
+                    } else {
+                        entry.right = None;
+                    }
                     return active.then(|| {
                         let ms = if moving {
                             METER_FRAME_MS
@@ -1958,11 +2100,26 @@ impl<Message> canvas::Program<Message> for VuMeter {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (meter_rect, _) = meter_column(0.0, bounds.height, self.scale);
-        let level = if self.bus.is_some() {
-            state.as_ref().map(|s| s.left).unwrap_or(self.level)
+        // The canvas spans the collapsed content width. The meter
+        // reuses the full strip's stereo VU column, centred in
+        // the channel, leaving room on both outer sides for the
+        // level stripes.
+        let top = meter_top_reserve(self.scale);
+        let column_w = (METER_W * self.scale).min(bounds.width);
+        let meter_rect = Rectangle::new(
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
+        );
+        // With a bus, both bars draw the frames the update advanced
+        // from it (the right bar included); the view-fed frames are
+        // only the direct-backend fallback, as on the full strip.
+        let (level, right_frame, right_ovr) = if self.bus.is_some() {
+            match state.as_ref() {
+                Some(s) => (s.left, s.right, s.right_ovr),
+                None => (self.level, self.meter2, None),
+            }
         } else {
-            self.level
+            (self.level, self.meter2, None)
         };
         let (top, peak) = (level.shown(Instant::now()), level.peak);
         let available = self.available || self.bus.is_some();
@@ -1973,7 +2130,16 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.scale,
             self.meter_bg,
             available,
-            self.meter2.map(|_| self.meter2_available),
+            right_frame.map(|_| self.meter2_available),
+            BAR_GAP * self.scale,
+        );
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            self.scale,
+            right_frame.is_some(),
+            BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
         draw_meter(
@@ -1984,14 +2150,15 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.scale,
             available,
             ovr,
-            self.meter2.map(|m| {
+            right_frame.map(|m| {
                 (
                     m.shown(Instant::now()),
                     m.peak,
                     self.meter2_available,
-                    None,
+                    right_ovr,
                 )
             }),
+            BAR_GAP * self.scale,
         );
         vec![frame.into_geometry()]
     }
@@ -2019,18 +2186,24 @@ pub fn vu_meter<'a, Message: 'a>(
         meter_trim,
         meter_bg,
     })
-    .width(Length::Fixed(METER_RULER_W * scale))
+    // Fill: the canvas spans the collapsed content width so the
+    // level stripes can run from the bars to the content edges;
+    // the meter column itself is centred inside (see
+    // `VuMeter::draw`).
+    .width(Length::Fill)
     .height(Length::Fixed(height))
     .into()
 }
 
 
-/// The FX bus meter: the standard VU drawing (zones, peak-hold line,
-/// OVR segment, ruler) for the send (`In`) and return (`Out`) bars,
-/// with the value scale in the column between them and generous room
-/// between the bars.  It reads the device-service bus from its own
-/// canvas so the FX column stays live at the slow housekeeping tick;
-/// without a bus it draws the view-fed anim values captured at build.
+/// The FX bus meter: the send (`In`) and return (`Out`) bars drawn
+/// exactly like a collapsed channel's stereo VU — the full strip's
+/// stereo VU column centred in the canvas, level stripes outside
+/// the bars, and the same canvas height as a channel meter, so
+/// every meter in the GUI shares one scale.  It reads the
+/// device-service bus from its own canvas so the FX column stays
+/// live at the slow housekeeping tick; without a bus it draws the
+/// view-fed anim values captured at build.
 pub struct FxMeter {
     bus: Option<Arc<Mutex<MeterSnapshot>>>,
     fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
@@ -2102,23 +2275,17 @@ impl<Message> canvas::Program<Message> for FxMeter {
         };
         let now = Instant::now();
         let scale = self.scale;
-        // In bar, ruler column, Out bar — the scale sits between the
-        // bars with room on both sides, as drawn on the strip VU.
-        let bar_w = 14.0 * scale;
-        let gap = 4.0 * scale;
-        let ruler_w = 18.0 * scale;
-        let in_rect = Rectangle::new(
-            Point::new(0.0, 0.0),
-            Size::new(bar_w, bounds.height),
+        // In and Out are the two bars of the standard stereo VU
+        // column, centred in the canvas exactly as on a collapsed
+        // channel, with the level stripes outside them.
+        let top = meter_top_reserve(scale);
+        let column_w = (METER_W * scale).min(bounds.width);
+        let meter_rect = Rectangle::new(
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
         );
-        let ruler_rect = Rectangle::new(
-            Point::new(bar_w + gap, 0.0),
-            Size::new(ruler_w, bounds.height),
-        );
-        let out_rect = Rectangle::new(
-            Point::new(bar_w + gap + ruler_w + gap, 0.0),
-            Size::new(bar_w, bounds.height),
-        );
+        let (in_rect, out_rect) = meter_split(meter_rect, scale, true, BAR_GAP * scale);
+        let out_rect = out_rect.expect("a stereo meter has a right bar");
         for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
             draw_meter_bar_chrome(
                 &mut frame,
@@ -2149,14 +2316,23 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 Some(overloads[i]),
             );
         }
-        draw_level_text(&mut frame, ruler_rect, scale);
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            scale,
+            true,
+            BAR_GAP * scale,
+        );
+        draw_level_text(&mut frame, meter_rect, scale);
         let _ = self.height;
         vec![frame.into_geometry()]
     }
 }
 
-/// The FX meter column's canvas: both bars and the scale between
-/// them, at the fixed total width the layout below captions.
+/// The FX meter column's canvas: the centred stereo VU column
+/// with its outside stripes, at the fixed total width the layout
+/// below captions.
 pub const FX_METER_W: f32 = 54.0;
 
 pub fn fx_meter<'a, Message: 'a>(
@@ -2366,7 +2542,7 @@ mod tests {
     #[test]
     fn stereo_meter_bars_never_touch() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (left, right) = meter_split(r, 1.0, true);
+        let (left, right) = meter_split(r, 1.0, true, BAR_GAP);
         let right = right.expect("a stereo meter has a right bar");
         assert!(
             right.x >= left.x + left.width + 1.0,
@@ -2378,13 +2554,97 @@ mod tests {
     #[test]
     fn mono_meter_bar_is_centred_and_text_sized() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (mono, _) = meter_split(r, 1.0, false);
+        let (mono, _) = meter_split(r, 1.0, false, BAR_GAP);
         assert!((mono.width - r.width * MONO_BAR_RATIO).abs() < 0.01);
         assert!((mono.center_x() - r.center_x()).abs() < 0.01);
-        let (stereo_left, stereo_right) = meter_split(r, 1.0, true);
+        let (stereo_left, stereo_right) = meter_split(r, 1.0, true, BAR_GAP);
         let stereo_right = stereo_right.expect("a stereo meter has a right bar");
         assert!(stereo_left.width < mono.width);
         assert!((stereo_left.width - stereo_right.width).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn collapsed_bars_match_full_strip_bars() {
+        // The collapsed meter reuses the full strip's stereo VU
+        // column and bar gap exactly; only its position differs
+        // (centred in the collapsed channel). Mono keeps its
+        // full width, centred in the same column.
+        let full_r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (full_l, full_r2) = meter_split(full_r, 1.0, true, BAR_GAP);
+        let full_r2 = full_r2.expect("a stereo meter has a right bar");
+        let (full_mono, _) = meter_split(full_r, 1.0, false, BAR_GAP);
+        let collapsed_r =
+            Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (left, right) = meter_split(collapsed_r, 1.0, true, BAR_GAP);
+        let right = right.expect("a stereo meter has a right bar");
+        assert!((left.width - full_l.width).abs() < f32::EPSILON);
+        assert!((right.width - full_r2.width).abs() < f32::EPSILON);
+        let gap = right.x - (left.x + left.width);
+        assert!((gap - BAR_GAP).abs() < f32::EPSILON);
+        let (mono, _) = meter_split(collapsed_r, 1.0, false, BAR_GAP);
+        assert!((mono.width - full_mono.width).abs() < f32::EPSILON);
+        assert!((mono.center_x() - collapsed_r.center_x()).abs() < 0.01);
+    }
+
+    #[test]
+    fn collapsed_level_stripes_are_equal_and_detached_from_bars() {
+        // Canvas = collapsed content width (38 at scale 1); the
+        // full strip's 13-wide stereo VU column is centred in it.
+        // Stripes are COLLAPSED_STRIPE_LEN long on both sides, for
+        // a pair and for a mono bar alike, and start
+        // COLLAPSED_STRIPE_GAP out from the bars' outer edges (the
+        // guard outside the canvas stays open).
+        let canvas_w = 38.0;
+        let column_x = (canvas_w - METER_W) / 2.0;
+        let r = Rectangle::new(
+            Point::new(column_x, 10.0),
+            Size::new(METER_W, 205.0),
+        );
+        let (pair_left, pair_right) =
+            level_stripe_spans(r, canvas_w, 1.0, true, BAR_GAP);
+        let expect_len = COLLAPSED_STRIPE_LEN;
+        assert!((pair_left.width - expect_len).abs() < f32::EPSILON);
+        assert!((pair_right.width - expect_len).abs() < f32::EPSILON);
+        assert!(pair_left.x > 0.0, "pair left stripe stops short of the edge");
+        assert!(
+            pair_right.x + pair_right.width < canvas_w,
+            "pair right stripe stops short of the edge"
+        );
+        for second in [true, false] {
+            let (left, right_s) =
+                level_stripe_spans(r, canvas_w, 1.0, second, BAR_GAP);
+            let (left_bar, right_bar) =
+                meter_split(r, 1.0, second, BAR_GAP);
+            let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+            assert!(
+                (left_bar.x - (left.x + left.width) - COLLAPSED_STRIPE_GAP).abs()
+                    < f32::EPSILON,
+                "left stripe ends a little off the left bar"
+            );
+            assert!(
+                (right_s.x - right_edge - COLLAPSED_STRIPE_GAP).abs() < f32::EPSILON,
+                "right stripe starts a little off the right bar"
+            );
+            assert!(
+                (left.width - pair_left.width).abs() < f32::EPSILON,
+                "mono and pair left stripes have the same length"
+            );
+            assert!(
+                (right_s.width - pair_right.width).abs() < f32::EPSILON,
+                "mono and pair right stripes have the same length"
+            );
+            assert!(left.width > 0.0 && right_s.width > 0.0);
+            assert!(left.x >= 0.0 && right_s.x + right_s.width <= canvas_w);
+        }
+        // Pair stripes are symmetric.
+        assert!((pair_left.width - pair_right.width).abs() < f32::EPSILON);
+        // Every ruler level lands inside the meter height.
+        for db in RULER_TICKS {
+            let y = meter_y(r, db);
+            assert!(y >= r.y && y <= r.y + r.height, "{db} dB tick at {y}");
+        }
     }
 
     #[test]
@@ -2463,6 +2723,19 @@ mod tests {
             lower = upper;
         }
         assert_eq!(lower, TOP_DB);
+    }
+
+    #[test]
+    fn the_rms_bar_is_sine_normalised_like_totalmix() {
+        // A full-scale sine (true RMS -3.01 dB) reads 0 dB on the bar.
+        let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((displayed_level(sine_rms) - 1.0).abs() < 1e-4);
+        // Programme at true RMS -1.6 dB (the desk tone) reads +1.4 dB:
+        // inside the red section above 0 dB, as in TotalMix.
+        let desk = 10f32.powf(-1.6 / 20.0);
+        let shown_db = 20.0 * displayed_level(desk).log10();
+        assert!((shown_db - 1.4).abs() < 0.05, "desk tone bar read {shown_db} dB");
+        assert_eq!(displayed_level(0.0), 0.0);
     }
 
     #[test]

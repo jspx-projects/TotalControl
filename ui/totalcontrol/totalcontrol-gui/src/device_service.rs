@@ -1864,10 +1864,7 @@ fn run(
             // clears.
             merge_over(m.playbacks.iter_mut(), over_flags_pb.as_deref());
             merge_over(m.outputs.iter_mut(), over_flags_out.as_deref());
-            m.ballistics = device.meter_ballistics();
-            if let Some(v) = m.vu_release_db_s {
-                m.ballistics.bar_release_db_s = v as f32;
-            }
+            m.ballistics = effective_ballistics(device.meter_ballistics(), m.vu_release_db_s);
             let b = m.ballistics;
             hold_peaks(&mut m.input_peaks, &input_peaks, &mut peak_at[0], b, now);
             hold_peaks(
@@ -1988,6 +1985,23 @@ where
     }
 }
 
+/// The ballistics a meter producer publishes: the device's measured
+/// rates with the user's VU-release choice applied to the bar release.
+/// Both producers (the device service and the TCS client) publish
+/// through this one function, so client mode falls at the same rates.
+pub(crate) fn effective_ballistics(
+    base: MeterBallistics,
+    vu_release_db_s: Option<u32>,
+) -> MeterBallistics {
+    match vu_release_db_s {
+        Some(v) => MeterBallistics {
+            bar_release_db_s: v as f32,
+            ..base
+        },
+        None => base,
+    }
+}
+
 /// Hold each channel's peak for the device's hold time, then fall at its
 /// peak release.  The service sees every device packet, so a transient
 /// shorter than a canvas frame still reaches the needle.
@@ -1996,7 +2010,7 @@ where
 /// computed from that level, not from the last published one: this runs on
 /// every ~8 ms poll, and decaying the published value by the whole time
 /// since the hold compounded to about 600 dB in the first second.
-fn hold_peaks(
+pub(crate) fn hold_peaks(
     peaks: &mut [f32; 18],
     fresh: &[f32],
     held: &mut [(Instant, f32); 18],
@@ -2044,8 +2058,8 @@ fn apply(device: &mut DeviceHandle, command: Command, inbox: &CommandInbox) {
 #[cfg(test)]
 mod tests {
     use super::{
-        mirror_matrix_blocks, Command, CommandInbox, DeviceService, MeterBallistics, Mirror,
-        COMMAND_CAP,
+        effective_ballistics, hold_peaks, mirror_matrix_blocks, Command, CommandInbox,
+        DeviceService, MeterBallistics, Mirror, COMMAND_CAP,
     };
     use crate::app::DeviceHandle;
     use std::sync::Arc;
@@ -2077,6 +2091,36 @@ mod tests {
         assert!(q
             .iter()
             .any(|c| matches!(c, Command::SetVolume(_, _, v) if *v == 9_999.0)));
+    }
+
+    #[test]
+    fn held_peaks_hold_then_fall_at_the_peak_release() {
+        // The one hold law both meter producers publish through: a
+        // peak caught two seconds ago has held; one second past the
+        // hold it has fallen by the peak release rate (10 dB/s here).
+        let ballistics = MeterBallistics::TOTALMIX_UCX;
+        let mut peaks = [0.0f32; 18];
+        let mut held = [(Instant::now(), 0.0f32); 18];
+        let now = Instant::now();
+        hold_peaks(&mut peaks, &[1.0], &mut held, ballistics, now);
+        assert_eq!(peaks[0], 1.0);
+        // Still inside the hold: silence does not drop the line.
+        hold_peaks(&mut peaks, &[0.0], &mut held, ballistics, now + Duration::from_secs(1));
+        assert_eq!(peaks[0], 1.0, "inside the two-second hold");
+        // One second past the hold: 10 dB down from the caught level.
+        hold_peaks(&mut peaks, &[0.0], &mut held, ballistics, now + Duration::from_secs(3));
+        let expected = 10f32.powf(-10.0 / 20.0);
+        assert!(
+            (peaks[0] - expected).abs() < 0.01,
+            "peak after the fall {} , expected {expected}",
+            peaks[0]
+        );
+        // The VU-release choice moves only the bar release.
+        let released = effective_ballistics(ballistics, Some(30));
+        assert_eq!(released.bar_release_db_s, 30.0);
+        assert_eq!(released.peak_hold_s, ballistics.peak_hold_s);
+        assert_eq!(released.peak_release_db_s, ballistics.peak_release_db_s);
+        assert_eq!(effective_ballistics(ballistics, None), ballistics);
     }
 
     #[test]

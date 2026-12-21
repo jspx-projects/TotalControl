@@ -222,8 +222,10 @@ A full strip contains:
 - the channel's active panel, when open.
 
 Every full strip has the same height. A collapsed strip uses that same
-height: the meter absorbs the space that the fader and controls no longer
-use. A Settings, EQ, Dynamics, Trim or Route panel opens beside the strip at
+height, and its rows line up with the full strip's rows: the mute button
+sits on the button row, the second button on the readout row below it,
+and the meter starts at the same y with the same height as the full
+strip's fader canvas. A Settings, EQ, Dynamics, Trim or Route panel opens beside the strip at
 that same height. The standard height is 350 px at scale 1.0.
 
 ### 1.1 Options menu
@@ -816,9 +818,11 @@ marks.
 
 Peak hold applies only to the peak line. The RMS bar is never held; it
 continues to follow the RMS value. The whole region above 0 dB is red. The
-bar is mathematically correct RMS, so a full-scale sine reads about -3 dB;
-no RMS +3 dB shift is applied. There is no separate red guide across the
-meter bar.
+bar follows TotalMix's sine-normalised RMS: a full-scale sine reads 0 dB
+on the bar, and programme whose true RMS is within about 3 dB of full
+scale enters the red section above 0 dB. The peak line follows the true
+peak word and reaches 0 dB at full scale. There is no separate red guide
+across the meter bar.
 
 The ballistics follow the host application's meters for the device,
 measured on its own screen:
@@ -837,6 +841,10 @@ The OVR sample count is a TCS setting (1–15, default three), not a dB
 threshold and not a per-channel value. The device's OVR count field spans
 0–15; TotalControl exposes 1–15, while the host application exposes only 1–10.
 There is no configurable hold time.
+The OVR flag itself is one generic law applied unconditionally by every
+meter producer, on every device and backend: the device's own over feed
+when the backend carries one, or a peak at or above -0.1 dBFS. No producer
+gates the law on the device; a backend supplies only its feed value.
 If the device disconnects, the meters fall to silence with the normal
 release instead of freezing at their last reading.
 
@@ -860,8 +868,7 @@ OVR count.
 
 The fader scale uses the same -65 dB to +6 dB range as the VU element, so
 each VU label and the matching fader mark share one vertical centre line.
-The scale has an unlabelled green tick at -3 dB, the full-scale-sine RMS
-target, and a red tick at +3 dB.
+The scale has an unlabelled green tick at -3 dB and a red tick at +3 dB.
 Each tick occupies 60% of the span from the VU element's right edge to a
 little under the fader cap, anchored at the cap end; its left end stays clear
 of the VU.  The green and red ticks are half the length of the other
@@ -1207,7 +1214,26 @@ The collapsed strip is a separate narrow layout: rotated name, `M`, `S` or
 does not use the T/M/B grid.  Collapsed state is per-GUI presentation.  It is
 never synchronized between clients.  The face is short, spans the collapsed card
 width, and uses the normal button face shape and colour; it carries no
-control yet.  It puts the `+` button on the B1 line.  The VU element keeps
+control yet.  Its rows line up with the full strip's rows.  The `M`
+button sits on the full strip's button row, at that row's height and
+width.  The `S` or `CUE` button sits directly under it on the full
+strip's numeric-readout row, at that row's height.  The VU element
+starts at the same y as the full strip's fader canvas and has the
+same height, so both meters share one scale and can be compared
+visually.  The meter reuses the full strip's stereo VU column
+and bar gap exactly, centred in the collapsed channel.  Level
+stripes run outward on both sides of the bars, one per ruler
+level, leaving the card's side inset (the guard) open.  Every
+stripe has the same length on a mono channel and on a linked
+pair.  Each stripe starts a little way out from its bar's outer
+edge, leaving a small gap to the bar.
+The bottom face has the height of the full strip's submix selector rect.
+Collapsing and expanding animate the strip width.
+During the animation the row occupies the tweened width.
+During the animation the full strip's content is shown, clipped or revealed at the tweened right edge.
+Every width tween lasts at least 160 ms.
+A wider move keeps the fixed speed of one unit per millisecond.
+It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split
 channel shows one centred bar covering the level text, and the labels stay
 centred in the element.
@@ -1814,6 +1840,12 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The three band frequencies are always present, including when a band is off.
 - The three gain knobs carry their band colour on the arc. Frequency and Q
   knobs use the white default.
+- The plotted response is the sum of the bands' RBJ biquad responses in dB
+  at the current sample rate, plus the low cut. Bell and both shelves use
+  `alpha = sin(w0) / (2Q)` with the band's own Q, so a shelf reaches its
+  gain on its plateau and half its gain at its centre frequency, and Q
+  changes the transition width. The low-pass band is an RBJ low pass.
+  The low cut is a Butterworth high-pass of order `slope / 6`.
 
 ### 4.2 Bands
 
@@ -1975,11 +2007,14 @@ Reverb's volume fader occupies the right-hand column across the first
 two knob rows.
 Echo's volume fader sits beside its first two knob rows.
 Echo's high-cut picker sits above its width knob.
-The Echo panel's right-hand column carries the `FX` `in`/`out` meter
-pair, fed by the UCX FX bus power channels. The meters use the standard
-VU drawing (tapered zones, peak-hold line, ruler scale from −65 dB in
-the column between the bars) with wider spacing between the bars. The
-UCX reports FX overload per bar, and each bar carries its OVR segment
+The Echo panel's right-hand column carries the `FX` word and the
+`in`/`out` meter pair below it, fed by the UCX FX bus power channels.
+The word is vertically centred on the centre line of the first knob
+in the card's left column. The pair is drawn like a
+collapsed channel's stereo VU: the full strip's stereo VU column
+centred in the column, level stripes outside the bars, and the same
+canvas height as a channel meter, so every VU meter shares one scale.
+The UCX reports FX overload per bar, and each bar carries its OVR segment
 like a channel meter. While an effect is off, its knob arcs read in
 light gray and its volume fader fill in the standard fader gray; the
 effect colour appears only while the effect is on.

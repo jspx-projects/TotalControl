@@ -67,6 +67,14 @@ but not the symptom.
   the pattern — so the class cannot recur at a new call site. A point fix
   at one call site while siblings keep the old pattern is incomplete,
   even when the reported symptom disappears.
+- **Generic functions stay generic.** A function that implements a law —
+  a threshold, a conversion, a hold and fall, a response curve — takes
+  values, not a device identity. Do not gate it on a device, a model or
+  a backend. Apply the law unconditionally to every caller. Let each
+  backend supply only its own inputs through the parameters: its feed,
+  its parameter values, its measured constants. A device branch inside
+  a generic law is a point fix. The next device inherits the wrong
+  behaviour by default.
 - **State the pattern in the report.** Name the class, list its instances
   found, and say which shared layer now owns it. If an instance must stay
   divergent, state why at the branch.
