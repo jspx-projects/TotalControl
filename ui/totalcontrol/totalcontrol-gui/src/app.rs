@@ -17137,8 +17137,9 @@ fn popover<'a>(
     )
     .max_height(available)
     // Reserve the scrollbar's width so an appearing scrollbar does not
-    // overlay the content's right edge.
-    .width(Length::Fixed((width + theme::THIN_SCROLLBAR_WIDTH) * scale));
+    // overlay the content's right edge. The scrollbar width is fixed;
+    // only the content width scales.
+    .width(Length::Fixed(width * scale + theme::THIN_SCROLLBAR_WIDTH));
 
     // One layer, not a catcher stacked under the card: in a `stack`, the
     // top layer's full-window container reports a mouse interaction, which

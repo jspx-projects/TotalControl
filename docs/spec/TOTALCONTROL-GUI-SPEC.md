@@ -77,7 +77,9 @@ current viewport and content bounds on every redraw; a zoom or resize that
 ends a row's overflow removes its thumb on the next frame, and the band stays.
 The plain mouse wheel over a row's strips scrolls the page vertically.
 Shift+wheel over a row scrolls that row sideways. Dragging a row's thumb
-scrolls that row only.
+scrolls that row only. The scrollbar width is fixed at 6 px at every UI
+scale, for the vertical channel and every row band alike; only the content
+scales.
 
 Each row's viewport ends where the fixed block beside it begins. The source
 rows' viewports end at the control strip edge: they reserve the FX column's
