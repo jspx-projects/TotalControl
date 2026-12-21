@@ -66,6 +66,11 @@ pub struct WorkspaceView {
     pub fullscreen: bool,
     /// Page scroll offset, in logical pixels.
     pub scroll: (f32, f32),
+    /// Each mixer row's horizontal scroll offset, in logical pixels,
+    /// indexed by `MixerRow::index`. Files without the field restore
+    /// every row at zero.
+    #[serde(default)]
+    pub row_scroll: [f32; 3],
     /// Legacy field kept for schema compatibility. Active Talkback is a
     /// momentary performance state and is never restored from a workspace.
     pub talkback_on: bool,
@@ -103,6 +108,7 @@ impl Default for WorkspaceView {
             window_position: None,
             fullscreen: false,
             scroll: (0.0, 0.0),
+            row_scroll: [0.0; 3],
             talkback_on: false,
             external_input_on: false,
             pfl_channels: Vec::new(),

@@ -1,18 +1,21 @@
-//! The left window's scrollbars, drawn as overlays. The vertical
-//! one stands at the window's right edge — to the right of the
-//! FX/Control Room block, which right-aligns to it — and spans the
-//! full height below the top bar. Its channel is always present as a
-//! resting-color track, like the horizontal one; its thumb shows only
-//! while the content is taller than the viewport. The horizontal one
-//! paints in the reserved strip at the bottom of the page's bottom
-//! padding, always present as a resting-color track, with its thumb only
-//! while the content is wider than the viewport.
+//! The left window's scrollbars. The vertical one is an overlay at
+//! the window's right edge — to the right of the FX/Control Room
+//! block, which right-aligns to it — and spans the full height below
+//! the top bar. Its channel is always present as a resting-color
+//! track; its thumb shows only while the content is taller than the
+//! viewport.
+//!
+//! The horizontal bars are per-row: every displayed mixer row owns a
+//! channel band directly under its strips, as wide as that row's
+//! viewport. The band is always present as a resting-color track;
+//! its thumb shows only while that row's content is wider than its
+//! viewport. Each bar scrolls its own row.
 //!
 //! Iced's built-in bars cannot serve either place: inside the
 //! scrollable viewport the vertical bar stops at the Control
-//! Room's top, and a two-axis scrollable reserves no room for its
-//! bars at all, so the horizontal bar paints over the output
-//! row's bottom edge. These overlays never paint over content.
+//! Room's top, and a scrollable reserves no room for a hidden bar,
+//! so a built-in horizontal bar would paint over the strips' bottom
+//! edge. These bars never paint over content.
 //!
 //! Interaction follows the fader widget's proven pattern: a press
 //! captures the pointer, moves drag from the grab offset, and a
@@ -325,27 +328,24 @@ pub fn vscrollbar<'a>(
     .into()
 }
 
-/// Hitbox height of the horizontal bar: the drawn track sits in
-/// its bottom [`THUMB_W`], the rest is grab/wheel room above it.
-const HIT_H: f32 = 16.0;
+/// Hitbox height of the horizontal bar: the band is exactly the
+/// drawn track, so the whole band is grab/wheel room.
+const HIT_H: f32 = THUMB_W;
 
-/// The overlay horizontal scrollbar for the mixer page. Drawn in
-/// the always-reserved strip at the top of the page's bottom
-/// padding: the track paints in the border colour at every
-/// window size, and the thumb rests in the mid-gray blend —
-/// brightening only on hover or drag, like the vertical bar —
-/// appearing only while the content is wider than the viewport.
-/// A thumb shorter than the track is the visible sign that the
-/// page scrolls sideways. The
-/// strip sits below the scrollable's bounds, so the bar and its
-/// track never paint over the output row.
+/// The horizontal scrollbar of one mixer row. It draws in the row's
+/// always-reserved channel band directly under the strips: the track
+/// paints in the border colour at every window size, and the thumb
+/// rests in the mid-gray blend — brightening only on hover or drag,
+/// like the vertical bar — appearing only while this row's content
+/// is wider than its viewport. A thumb shorter than the track is the
+/// visible sign that the row scrolls sideways. The band sits below
+/// the row scrollable's bounds, so the bar and its track never paint
+/// over the strips.
 pub struct HScrollbar {
+    pub row: crate::app::MixerRow,
     pub scroll_x: f32,
     pub viewport_w: f32,
     pub content_w: f32,
-    pub scroll_y: f32,
-    pub viewport_h: f32,
-    pub content_h: f32,
     pub scale: f32,
     pub modifiers: iced::keyboard::Modifiers,
 }
@@ -404,7 +404,7 @@ where
                 let target = (self.scroll_x - sideways).clamp(0.0, max_scroll);
                 Some(
                     canvas::Action::publish(
-                        crate::app::Message::WorkspaceScrollToX(target).into(),
+                        crate::app::Message::RowScrollToX(self.row, target).into(),
                     )
                     .and_capture(),
                 )
@@ -437,7 +437,7 @@ where
                     (self.scroll_x + dir * self.viewport_w * 0.9).clamp(0.0, max_scroll);
                 Some(
                     canvas::Action::publish(
-                        crate::app::Message::WorkspaceScrollToX(target).into(),
+                        crate::app::Message::RowScrollToX(self.row, target).into(),
                     )
                     .and_capture(),
                 )
@@ -469,7 +469,8 @@ where
                     let max_scroll = (self.content_w - self.viewport_w).max(0.0);
                     return Some(
                         canvas::Action::publish(
-                            crate::app::Message::WorkspaceScrollToX(
+                            crate::app::Message::RowScrollToX(
+                                self.row,
                                 frac.clamp(0.0, 1.0) * max_scroll,
                             )
                             .into(),
@@ -557,27 +558,21 @@ where
     }
 }
 
-/// The overlay horizontal scrollbar element: a strip as wide as
-/// the page viewport, its drawn track in the bottom
-/// [`THUMB_W`] of its hitbox.
-#[allow(clippy::too_many_arguments)]
+/// A mixer row's horizontal scrollbar element: a band as wide as the
+/// row's viewport, its drawn track filling the band.
 pub fn hscrollbar<'a>(
+    row: crate::app::MixerRow,
     scroll_x: f32,
     viewport_w: f32,
     content_w: f32,
-    scroll_y: f32,
-    viewport_h: f32,
-    content_h: f32,
     scale: f32,
     modifiers: iced::keyboard::Modifiers,
 ) -> Element<'a, Message> {
     Canvas::new(HScrollbar {
+        row,
         scroll_x,
         viewport_w,
         content_w,
-        scroll_y,
-        viewport_h,
-        content_h,
         scale,
         modifiers,
     })

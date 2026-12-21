@@ -612,8 +612,8 @@ stays visible as the window narrows and can be collapsed. In Matrix view
 it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
-When the channels do not all fit, one slider at the lower right scrolls all
-three rows together, so the routing picture stays aligned.
+When a row's channels do not all fit, that row scrolls sideways on its own;
+each row carries its own scrollbar beneath it.
 
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
 opens the Audio Configuration panel immediately left of the CONTROLS sidebar,
@@ -966,13 +966,11 @@ Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.
 At very small window heights the lowest rows scroll instead of
-shrinking further. The mixer page has two scrollbars: a vertical channel at
-the right edge of the left window and a horizontal track at the bottom of
-the page. Both channels are always visible as dark strips. A lighter thumb
-appears in a channel only while the mixer content overflows that direction,
-and brightens while you hover or drag it. Zooming or resizing the window
-back to a size where the content fits removes the thumb; the channel stays.
-The mouse wheel over either bar scrolls the mixer page, vertically or
+shrinking further. A vertical channel stands at the right edge of the left
+window, and each mixer row has its own horizontal scrollbar beneath it. A
+channel is always visible as a dark strip; a lighter thumb appears only while
+that direction overflows, and brightens while you hover or drag it. The wheel
+scrolls the page vertically; Shift+wheel scrolls the row under the pointer
 sideways.
 
 ## 2. Views

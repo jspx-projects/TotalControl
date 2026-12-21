@@ -40,9 +40,8 @@ Each row is a horizontal row of channel strips. Every section carries an
 uppercase header — HARDWARE INPUTS, SOFTWARE PLAYBACK, HARDWARE OUTPUTS,
 CONTROL ROOM — and each header spans the width of its own strips, opened by an
 accent tick and closed by a matching block; the slack between sections is the
-break in the line. When a row is wider than the
-mixer area, one horizontal slider scrolls the three rows together. The slider
-sits in the main area, immediately left of the right sidebar.
+break in the line. Each row scrolls horizontally on its own. A row's header
+scrolls with its strips.
 
 The right sidebar contains the device card, Undo/Redo, global mute/solo, the
 FX knob, group and snapshot controls, and layout. It stays in the layout as
@@ -61,25 +60,39 @@ at its right border, between the two windows, over its full height below the
 top bar. Its channel is always reserved: a strip the width of the bar,
 painted in the border colour at every window size. The Control Room
 right-aligns to that channel, not to the window edge. The vertical thumb
-appears only when the mixer content is taller than the viewport. The
-horizontal scrollbar's track is always reserved:
-a strip the height of the bar at the top of the page's bottom
-padding, painted in the border colour at every window
-size. Both thumbs rest in the mid-gray blend, brightening only on
-hover or drag. The horizontal thumb appears only when the mixer content is
-wider than the viewport, and a thumb shorter than the track is the sign that
-the page scrolls sideways. Thumb presence and size follow the page
-scrollable's current viewport and content bounds on every redraw, including
-the fit state: a zoom or resize that ends an overflow removes the thumb on
-the next frame, and the channel stays. The mouse wheel over the vertical
-channel scrolls the mixer page. The mouse wheel over the horizontal bar
-scrolls sideways likewise. The horizontal bar paints below the scrollable,
-in space the page always reserves, and never over the output
-row. It scrolls
-the mixer channels only and runs the viewport's width, stopping
-at the FX column while the column shows. The FX column and the Control Room stay right-aligned
+appears only when the mixer content is taller than the viewport. The thumb
+rests in the mid-gray blend, brightening only on hover or drag. Thumb
+presence and size follow the page scrollable's current viewport and content
+bounds on every redraw, including the fit state: a zoom or resize that ends
+an overflow removes the thumb on the next frame, and the channel stays. The
+mouse wheel over the vertical channel scrolls the mixer page.
+
+Each mixer row carries its own horizontal scrollbar. The row's channel band
+sits directly under its strips and runs the row's viewport width. The band is
+always present: a strip the height of the bar, painted in the border colour at
+every window size. The row's thumb appears only when that row's strips are
+wider than that row's viewport. The thumb rests in the mid-gray blend,
+brightening only on hover or drag. Thumb presence and size follow that row's
+current viewport and content bounds on every redraw; a zoom or resize that
+ends a row's overflow removes its thumb on the next frame, and the band stays.
+The plain mouse wheel over a row's strips scrolls the page vertically.
+Shift+wheel over a row scrolls that row sideways. Dragging a row's thumb
+scrolls that row only.
+
+Each row's viewport ends where the fixed block beside it begins. The source
+rows' viewports end at the control strip edge: they reserve the FX column's
+showing width. The outputs row's viewport ends at the Control Room's left edge
+and rescales with the Control Room's animated width. In two-row mode the
+side-by-side source rows share the sources width in proportion to their
+content, and each keeps its own scrollbar. The Control Room has no scrollbar
+and no channel band: it always shows in full, and the page background shows
+below it.
+
+The FX column and the Control Room stay right-aligned
 in the left window at every horizontal scroll position, sliding over
-the strips when the window is too narrow for both. Each occludes
+the strips when the window is too narrow for both. Each layer paints its own
+width only: the FX column's background covers the FX column, and the Control
+Room's background covers the Control Room. Each occludes
 the rows behind its own painted area only. With the FX column
 hidden, no part of the block occludes the source rows above the
 Control Room. Vertically, the FX column and the Control Room
@@ -953,9 +966,9 @@ Hovering over a fader track brightens its cap slightly.
 The hover brightening is below the drag-lit cap colour.
 Wheel input during a stuck drag moves the cap with the wheel.
 The recovery applies to faders, the pitch slider and matrix cells.
-The horizontal scrollbar appears only when the mixer body is wider
-than the viewport.
-The page keeps a bottom padding below the last row.
+A row's horizontal thumb appears only when that row's strips are wider
+than that row's viewport.
+The page keeps a bottom padding below the last row's channel band.
 The Control Room section title has an opaque face where it rides
 over the outputs title.
 
@@ -1865,7 +1878,9 @@ The column and the Control Room move with the control strip.
 Without the control strip they sit at the window's right edge.
 The FX column slides over the upper area of the block.
 The Control Room does not move while the FX column slides.
-The block width does not change while the Control Room shows.
+The block width is the union of its layers' own widths: the wider of the
+FX column and the Control Room in three-row mode, their sum in two-row mode.
+Each layer paints its own width only.
 The control strip never slides over the FX column or the Control
 Room.
 Closing FX removes the column.
@@ -1882,22 +1897,23 @@ Zone widths at scale 1 (ui_scale and sidebar_zoom apply as noted):
 | Control strip | 170 × sidebar_zoom |
 | Collapsed control strip | 34 × sidebar_zoom |
 | Strips viewport | window − control strip − FX reserve − page pads |
+| Outputs row viewport | ends at the Control Room's left edge |
 
-Only the FX column reserves width beside the strips.
+Only the FX column reserves width beside the source rows.
+The outputs row's viewport ends at the Control Room's left edge.
 The Control Room panel is wider than the FX column whenever more
 than one destination is assigned.
 The Control Room rides right-aligned over the outputs row.
-It never dictates block width.
 It never pushes the strips out of the window.
-The block's background is opaque behind its own contents only.
+Each layer's background is opaque behind its own contents only.
 Transparent padding outside the opaque wrapper positions the
 Control Room while FX is hidden.
 
 In three-row mode the Control Room sits beneath the FX column.
-In two-row mode the Control Room stays in the outputs row at its
-right edge, and the block is the FX column alone.
-The column is exactly two strip rows high in every row mode, with
-their section headers and gaps.
+In two-row mode the Control Room stays in the outputs row against the
+FX column's left edge.
+The column is exactly two mixer rows high in every row mode: each row's
+section header, strips and channel band, plus the gap between the rows.
 In three-row mode it sits beside the hardware-input and
 software-playback rows.
 The hardware-outputs row runs beneath it in three-row mode.
@@ -1920,7 +1936,7 @@ An open slideout keeps its position and is covered from the right.
 | Echo controls | 300 |
 
 Knob rows are 68 px apart and knobs are 49.5 px across. The compressed
-pitch is deliberate: both panels together fit the two-strip height
+pitch is deliberate: both panels together fit the two-row height
 with no scrolling.
 The echo band extends to fill the column exactly.
 No slack shows below the echo panel.
@@ -2314,7 +2330,10 @@ Room is always linked and never splits.
 The Control Room is shown for models with a mapped monitoring path; the
 Babyface-classic omits the section and the Options entry until its host-side
 Control Room writes are implemented. On a mapped model the panel is flush with
-the mixer's right edge beside the FX column. Its button stack is one channel wide; every button in the stack has
+the mixer's right edge beside the FX column. The panel is exactly one strip
+tall, so its top and bottom align with the hardware-outputs row's header and
+strips. It carries no scrollbar and no channel band: it always shows in full,
+and the page background shows below it. Its button stack is one channel wide; every button in the stack has
 the same width and height, and its label is centred. Long labels use the next
 smaller type tier. The stack runs, top to bottom:
 
