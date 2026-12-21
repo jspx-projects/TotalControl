@@ -61,7 +61,19 @@ fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder)
     let (scene, order) = match mock {
         Some(Ok(device)) => {
             let order = device.output_display_order();
-            (device.capture_scene(), order)
+            let mut scene = device.capture_scene();
+            // Main Out is always assigned (the serving law): a record
+            // set without the assignment property — the placeholder
+            // before the first handshake — still holds the factory
+            // pair, so a client never renders a Control Room without
+            // Main. Served 0x0011 records overwrite it.
+            let factory = device.factory_main_out_channel();
+            if factory >= 0.0 {
+                let display_pair = factory.round() as usize / 2;
+                scene.settings.main_out =
+                    Some(order.get(display_pair).copied().unwrap_or(display_pair));
+            }
+            (scene, order)
         }
         _ => (Scene::new(model), Vec::new()),
     };
@@ -703,8 +715,14 @@ fn apply_block3(
     match property {
         0x0010 => s.speaker_b_linked = on(v),
         // Assignment values are base display channels on the wire.
-        // Typed settings carry internal pairs.
-        0x0011 => s.main_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        // Typed settings carry internal pairs. Main Out always holds
+        // a pair: a negative value is ignored, keeping the current
+        // (or factory) assignment, as on the serving side.
+        0x0011 => {
+            if let Some(ch) = chan(v) {
+                s.main_out = Some(order.internal_channel(ch) / 2);
+            }
+        }
         0x0012 => s.main_b_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
         0x0013 => s.phones_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
         0x0014 => s.phones_2_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
@@ -980,5 +998,23 @@ mod tests {
         assert_eq!(scene.settings.main_out, Some(3));
         assert!(scene.settings.dim);
         assert_eq!(scene.settings.dim_amount_db, -12.0);
+    }
+
+    #[test]
+    fn empty_records_keep_main_assigned_to_the_factory_pair() {
+        // The placeholder before the first handshake carries no
+        // assignment record; Main Out still holds the factory pair
+        // (display channel 6 = AN 1/2, internal pair 0 on the UCX).
+        let scene = records_to_scene("Fireface UCX", &[]);
+        assert_eq!(scene.settings.main_out, Some(0));
+    }
+
+    #[test]
+    fn negative_main_assignment_keeps_the_factory_pair() {
+        // Main Out always holds a pair: a -1 assignment value is
+        // ignored, as on the serving side.
+        let records = vec![(key(0x0011, 3, 0), f32_value(-1.0))];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.settings.main_out, Some(0));
     }
 }

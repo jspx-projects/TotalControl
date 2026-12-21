@@ -612,8 +612,8 @@ stays visible as the window narrows and can be collapsed. In Matrix view
 it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
-When the channels do not all fit, one slider at the lower right scrolls all
-three rows together, so the routing picture stays aligned.
+When a row's channels do not all fit, that row scrolls sideways on its own;
+each row carries its own scrollbar beneath it.
 
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
 opens the Audio Configuration panel immediately left of the CONTROLS sidebar,
@@ -952,18 +952,26 @@ TotalControl is open, make the window smaller first; closing it to the tray
 stops the drawing entirely (see
 [16. Running in the background](#16-running-in-the-background)).
 
-The mixer always fills the window height.
-Dragging the window taller or shorter rescales the strips to match, in
-both the two-row and three-row layouts.
+When unzoomed, the mixer fills the window height.
+Dragging a window edge rescales the strips live, up and down, in both
+the two-row and three-row layouts.
+Ctrl+wheel over the mixer zooms the content in steps.
+Zoomed content keeps its size when the window is resized smaller; the
+page scrolls instead.
+Growing the window until it fits the zoomed content absorbs the zoom:
+from then on the content follows the window size again.
+Zooming out stops at the fit size of the current window.
 There is no separate zoom control.
-Ctrl+wheel over the mixer zooms in from the fit size; zooming out
-stops at the fit size.
 Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.
 At very small window heights the lowest rows scroll instead of
-shrinking further. The mouse wheel over the scrollbar at the right
-edge scrolls the mixer page too.
+shrinking further. A vertical channel stands at the right edge of the left
+window, and each mixer row has its own horizontal scrollbar beneath it. A
+channel is always visible as a dark strip; a lighter thumb appears only while
+that direction overflows, and brightens while you hover or drag it. The wheel
+scrolls the page vertically; Shift+wheel scrolls the row under the pointer
+sideways.
 
 ## 2. Views
 
@@ -1752,8 +1760,9 @@ cancel. `default` restores the default values.
 `assign` opens the destination menu. The first level lists the destinations
 — the same names as the Control Room channels — plus `Cue/PFL to`, which
 chooses which output carries your cue/PFL signal and never reassigns
-hardware. The second level lists the hardware channels as their predetermined
-names (`None`, then every hardware output, current choice in bold). Choosing
+hardware. The second level opens to the left of the first. It lists the
+hardware channels as their predetermined names (`None`, then every hardware
+output, current choice in bold). Choosing
 `None` clears a destination. Main Out always holds a pair — it defaults to
 AN 1/2 and has no `None` — so Speaker B can never be left as the only Control
 Room channel.

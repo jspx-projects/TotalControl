@@ -1590,12 +1590,11 @@ fn notify_viewport<Message>(
     content_bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
 ) -> bool {
-    if content_bounds.width <= bounds.width
-        && content_bounds.height <= bounds.height
-    {
-        return false;
-    }
-
+    // The fit state is published too: a consumer derives scrollbar
+    // presence from these metrics, so suppressing the report once the
+    // content fits would leave the last overflow state stale forever
+    // (a zoom-out or resize that ends the overflow never arrives).
+    // The dedup below keeps unchanged viewports from republishing.
     let viewport = Viewport {
         offset_x: state.offset_x,
         offset_y: state.offset_y,

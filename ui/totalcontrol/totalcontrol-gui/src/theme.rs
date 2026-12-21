@@ -1438,6 +1438,9 @@ pub fn accent_bar(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// The always-present scrollbar channel face: the border colour the
+/// overlay bars paint their tracks in. Used for the Control Room's
+/// inert band, which carries no thumb.
 /// A recessed group container — used to visually cluster related top-bar
 /// controls (e.g. the scene name/save/load trio) against the flatter
 /// top-bar background.
