@@ -16372,12 +16372,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     // scrollbar, which this stack draws as its top layer at the
     // window's right edge (Mixer view only; the metrics come from
     // the page scrollable, which the other views do not report).
-    // One condition for the bar and for the block's right inset, so
-    // the Control Room right-aligns to the bar exactly when the bar
-    // is drawn and nowhere else.
-    let show_vscrollbar = state.view == View::Mixer
-        && state.workspace_view_h > 0.0
-        && state.workspace_content_h > state.workspace_view_h;
+    // The channel is always present, like the horizontal track; only
+    // the thumb comes and goes with the overflow, from the reported
+    // metrics. One condition for the channel and for the block's
+    // right inset, so the Control Room right-aligns to the channel
+    // exactly when the channel is drawn and nowhere else.
+    let show_vscrollbar = vscrollbar_present(state);
     let mut layers = iced::widget::Stack::new().push(content);
     if let Some(block) = fx_cr_block {
         layers = layers.push(
@@ -20966,6 +20966,15 @@ fn header3(label: &str, scale: f32) -> Element<'static, Message> {
 
 /// Widget id of the page scrollable, used to restore its saved offset.
 const WORKSPACE_SCROLL_ID: &str = "workspace-page";
+
+/// The vertical scrollbar channel is always present in the Mixer view,
+/// like the horizontal track; only its thumb follows the overflow. Its
+/// presence never depends on the reported metrics, so a stale overflow
+/// report cannot keep a thumb alive and a fit report cannot remove the
+/// channel.
+fn vscrollbar_present(state: &TotalControl) -> bool {
+    state.view == View::Mixer
+}
 
 /// The page container's top padding. One name for every consumer:
 /// `page()` pads by it, and the FX/Control Room block's aligned tops
@@ -28137,6 +28146,29 @@ mod tests {
         assert_eq!(state.assign[1], Some(3));
         assert_eq!(state.assign[2], Some(2));
         assert_eq!(state.assign[3], None);
+    }
+
+    #[test]
+    fn the_vertical_channel_stays_present_while_the_thumb_follows_the_metrics() {
+        let mut state = new(true, None, None);
+        state.view = View::Mixer;
+        // Overflow reported: the channel is present.
+        state.workspace_view_h = 400.0;
+        state.workspace_content_h = 900.0;
+        assert!(super::vscrollbar_present(&state));
+        // Fit reported after a zoom-out: the channel stays; only the
+        // thumb goes (thumb_geometry returns None for fit content).
+        state.workspace_content_h = 400.0;
+        assert!(super::vscrollbar_present(&state));
+        assert_eq!(
+            crate::widgets::scrollbar::thumb_geometry(0.0, 400.0, 400.0, 400.0, 1.0),
+            None
+        );
+        // Stale overflow metrics cannot keep the thumb alive either:
+        // presence is independent of the metrics in both directions.
+        state.workspace_content_h = 900.0;
+        state.view = View::Matrix;
+        assert!(!super::vscrollbar_present(&state));
     }
 
     #[test]

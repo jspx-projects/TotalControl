@@ -58,16 +58,22 @@ The left window holds the top bar, the mixer rows, the FX slideout and the
 Control Room; one scale drives all of it. The right window is the control
 strip alone, at its own scale. The left window's vertical scrollbar stands
 at its right border, between the two windows, over its full height below the
-top bar — beside the Control Room too, which right-aligns to that scrollbar,
-not to the window edge. The mouse wheel over that scrollbar scrolls the
-mixer page. The horizontal scrollbar's track is always reserved:
+top bar. Its channel is always reserved: a strip the width of the bar,
+painted in the border colour at every window size. The Control Room
+right-aligns to that channel, not to the window edge. The vertical thumb
+appears only when the mixer content is taller than the viewport. The
+horizontal scrollbar's track is always reserved:
 a strip the height of the bar at the top of the page's bottom
 padding, painted in the border colour at every window
-size. Its thumb rests in the mid-gray blend, brightening only on
-hover or drag like the vertical bar's. The thumb appears only when the mixer content is wider than
-the viewport, and a thumb shorter than the track is the sign that
-the page scrolls sideways. The mouse wheel over that bar scrolls
-sideways likewise. The bar paints below the scrollable,
+size. Both thumbs rest in the mid-gray blend, brightening only on
+hover or drag. The horizontal thumb appears only when the mixer content is
+wider than the viewport, and a thumb shorter than the track is the sign that
+the page scrolls sideways. Thumb presence and size follow the page
+scrollable's current viewport and content bounds on every redraw, including
+the fit state: a zoom or resize that ends an overflow removes the thumb on
+the next frame, and the channel stays. The mouse wheel over the vertical
+channel scrolls the mixer page. The mouse wheel over the horizontal bar
+scrolls sideways likewise. The horizontal bar paints below the scrollable,
 in space the page always reserves, and never over the output
 row. It scrolls
 the mixer channels only and runs the viewport's width, stopping

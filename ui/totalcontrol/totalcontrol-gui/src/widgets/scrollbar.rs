@@ -1,9 +1,11 @@
 //! The left window's scrollbars, drawn as overlays. The vertical
 //! one stands at the window's right edge — to the right of the
 //! FX/Control Room block, which right-aligns to it — and spans the
-//! full height below the top bar. The horizontal one paints in the
-//! reserved strip at the bottom of the page's bottom padding,
-//! always present as a resting-color track, with its thumb only
+//! full height below the top bar. Its channel is always present as a
+//! resting-color track, like the horizontal one; its thumb shows only
+//! while the content is taller than the viewport. The horizontal one
+//! paints in the reserved strip at the bottom of the page's bottom
+//! padding, always present as a resting-color track, with its thumb only
 //! while the content is wider than the viewport.
 //!
 //! Iced's built-in bars cannot serve either place: inside the
@@ -257,6 +259,24 @@ where
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return Vec::new();
+        }
+        let mut frame = Frame::new(renderer, bounds.size());
+        let thumb_w = THUMB_W.min(bounds.width).max(0.0);
+        let radius = (theme::RADIUS_SM * self.scale.min(1.0)).into();
+        // The always-reserved channel, in the border colour like the
+        // horizontal bar's track. It stands at every window size; only
+        // the thumb comes and goes with the overflow.
+        let track = Path::new(|b| {
+            b.rounded_rectangle(
+                Point::new((bounds.width - thumb_w).max(0.0), 0.0),
+                Size::new(thumb_w, bounds.height),
+                radius,
+            )
+        });
+        frame.fill(&track, theme::border());
+        // The thumb, only while the content overflows vertically.
         let Some((thumb_y, thumb_h)) = thumb_geometry(
             self.scroll_y,
             self.viewport_h,
@@ -264,15 +284,13 @@ where
             bounds.height,
             self.scale,
         ) else {
-            return Vec::new();
+            return vec![frame.into_geometry()];
         };
-        let mut frame = Frame::new(renderer, bounds.size());
-        let thumb_w = THUMB_W.min(bounds.width).max(0.0);
         let thumb = Path::new(|b| {
             b.rounded_rectangle(
                 Point::new((bounds.width - thumb_w).max(0.0), thumb_y),
                 Size::new(thumb_w, thumb_h),
-                (theme::RADIUS_SM * self.scale.min(1.0)).into(),
+                radius,
             )
         });
         // Bright like the built-in rails on hover/drag, mid-gray at rest.

@@ -962,8 +962,14 @@ Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.
 At very small window heights the lowest rows scroll instead of
-shrinking further. The mouse wheel over the scrollbar at the right
-edge scrolls the mixer page too.
+shrinking further. The mixer page has two scrollbars: a vertical channel at
+the right edge of the left window and a horizontal track at the bottom of
+the page. Both channels are always visible as dark strips. A lighter thumb
+appears in a channel only while the mixer content overflows that direction,
+and brightens while you hover or drag it. Zooming or resizing the window
+back to a size where the content fits removes the thumb; the channel stays.
+The mouse wheel over either bar scrolls the mixer page, vertically or
+sideways.
 
 ## 2. Views
 
