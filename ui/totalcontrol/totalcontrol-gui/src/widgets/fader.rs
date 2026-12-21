@@ -185,22 +185,12 @@ const METER_RULER_W: f32 = METER_W;
 /// Gap between the two bars of a linked pair in the full strip's
 /// meter column.
 const BAR_GAP: f32 = 2.0;
-/// Gap between the two bars in a collapsed strip's meter. Wider
-/// than the full strip's gap so the level lines have room between
-/// the bars; the bars themselves keep the full strip's individual
-/// width, so the collapsed column is wider by the difference.
-const COLLAPSED_BAR_GAP: f32 = 12.0;
-/// Collapsed level stripes are this fraction of the distance from
-/// the canvas edge to the meter column. At 0.42 the stripes stop
-/// well short of the content edge (successive shortenings from
-/// reaching it: first by 40%, then by a further 30%).
-const COLLAPSED_STRIPE_SCALE: f32 = 0.42;
+/// Length of a collapsed level stripe at scale 1, the same on a
+/// mono channel and on a linked pair.
+const COLLAPSED_STRIPE_LEN: f32 = 3.15;
 /// Gap between a collapsed stripe's inner end and the VU bar's
 /// outer edge, at scale 1: stripes start a little off the bar.
 const COLLAPSED_STRIPE_GAP: f32 = 1.5;
-/// Width of a collapsed strip's meter column: the two full-width
-/// bars (`METER_W - BAR_GAP` in total) plus the wider gap.
-const COLLAPSED_METER_W: f32 = METER_W - BAR_GAP + COLLAPSED_BAR_GAP;
 /// Space between the VU column and the fader track.  The horizontal level
 /// marks cross it; a narrower VU therefore gives longer marks.
 const GAP: f32 = 13.0;
@@ -1458,8 +1448,8 @@ const FILL_ALPHA: f32 = 1.0;
 /// stereo pair. An individual bar's width is the full strip's: a mono
 /// bar is `METER_W * MONO_BAR_RATIO` wide wherever the column is,
 /// and a stereo pair's bars share the column minus `gap_w`. The
-/// caller supplies the gap: the full strip's small one, or the
-/// collapsed strip's wider one, which only widens the column.
+/// caller supplies the gap (`BAR_GAP` in both the full and the
+/// collapsed strip).
 fn meter_split(
     r: Rectangle,
     scale: f32,
@@ -1908,17 +1898,14 @@ fn draw_level_text(frame: &mut Frame, r: Rectangle, scale: f32) {
 }
 
 /// Horizontal extents of the collapsed meter's level stripes.
-/// Every stripe has the same length on a mono channel and on a
-/// linked pair: `COLLAPSED_STRIPE_SCALE` of the distance from
-/// the canvas edge (the limit of the painted content, the card's
-/// side inset — the guard — staying open) to the meter column.
-/// A mono bar is centred in the column, so a stripe reaching the
-/// canvas edge would be longer on a mono channel than on a pair;
-/// deriving the length from the column keeps them equal. Each
-/// stripe starts `COLLAPSED_STRIPE_GAP` out from its bar's outer
-/// edge. `r` is the centred meter column inside a canvas
-/// `canvas_w` wide; the returned rectangles carry `r`'s y and
-/// height with the stripe x-extents.
+/// Every stripe has the same length (`COLLAPSED_STRIPE_LEN`) on a
+/// mono channel and on a linked pair, and starts
+/// `COLLAPSED_STRIPE_GAP` out from its bar's outer edge. A stripe
+/// never crosses the canvas edge (the limit of the painted
+/// content, the card's side inset — the guard — staying open).
+/// `r` is the centred meter column inside a canvas `canvas_w`
+/// wide; the returned rectangles carry `r`'s y and height with
+/// the stripe x-extents.
 fn level_stripe_spans(
     r: Rectangle,
     canvas_w: f32,
@@ -1931,10 +1918,9 @@ fn level_stripe_spans(
         .as_ref()
         .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
     let gap = COLLAPSED_STRIPE_GAP * scale;
-    let left_len = (r.x.max(0.0) * COLLAPSED_STRIPE_SCALE)
-        .min((left_bar.x - gap).max(0.0));
-    let right_len = ((canvas_w - (r.x + r.width)).max(0.0) * COLLAPSED_STRIPE_SCALE)
-        .min((canvas_w - right_edge - gap).max(0.0));
+    let len = COLLAPSED_STRIPE_LEN * scale;
+    let left_len = len.min((left_bar.x - gap).max(0.0));
+    let right_len = len.min((canvas_w - right_edge - gap).max(0.0));
     let left = Rectangle::new(
         Point::new(left_bar.x - gap - left_len, r.y),
         Size::new(left_len, r.height),
@@ -2081,11 +2067,12 @@ impl<Message> canvas::Program<Message> for VuMeter {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        // The canvas spans the collapsed content width; the meter
-        // column sits centred in it, leaving room on both outer
-        // sides for the level stripes.
+        // The canvas spans the collapsed content width. The meter
+        // reuses the full strip's stereo VU column, centred in
+        // the channel, leaving room on both outer sides for the
+        // level stripes.
         let top = meter_top_reserve(self.scale);
-        let column_w = (COLLAPSED_METER_W * self.scale).min(bounds.width);
+        let column_w = (METER_W * self.scale).min(bounds.width);
         let meter_rect = Rectangle::new(
             Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
             Size::new(column_w, (bounds.height - top).max(0.0)),
@@ -2105,7 +2092,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.meter_bg,
             available,
             self.meter2.map(|_| self.meter2_available),
-            COLLAPSED_BAR_GAP * self.scale,
+            BAR_GAP * self.scale,
         );
         draw_level_stripes(
             &mut frame,
@@ -2113,7 +2100,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
             bounds.width,
             self.scale,
             self.meter2.is_some(),
-            COLLAPSED_BAR_GAP * self.scale,
+            BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
         draw_meter(
@@ -2132,7 +2119,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
                     None,
                 )
             }),
-            COLLAPSED_BAR_GAP * self.scale,
+            BAR_GAP * self.scale,
         );
         vec![frame.into_geometry()]
     }
@@ -2533,24 +2520,24 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_bars_keep_full_width_with_a_wider_gap() {
-        // Individual bars match the full strip's widths; only the
-        // gap between a pair grows, in a column wider by the same
-        // amount. Mono keeps its full width in the wider column.
+    fn collapsed_bars_match_full_strip_bars() {
+        // The collapsed meter reuses the full strip's stereo VU
+        // column and bar gap exactly; only its position differs
+        // (centred in the collapsed channel). Mono keeps its
+        // full width, centred in the same column.
         let full_r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
         let (full_l, full_r2) = meter_split(full_r, 1.0, true, BAR_GAP);
         let full_r2 = full_r2.expect("a stereo meter has a right bar");
         let (full_mono, _) = meter_split(full_r, 1.0, false, BAR_GAP);
         let collapsed_r =
-            Rectangle::new(Point::new(10.0, 20.0), Size::new(COLLAPSED_METER_W, 200.0));
-        let (left, right) = meter_split(collapsed_r, 1.0, true, COLLAPSED_BAR_GAP);
+            Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (left, right) = meter_split(collapsed_r, 1.0, true, BAR_GAP);
         let right = right.expect("a stereo meter has a right bar");
         assert!((left.width - full_l.width).abs() < f32::EPSILON);
         assert!((right.width - full_r2.width).abs() < f32::EPSILON);
         let gap = right.x - (left.x + left.width);
-        assert!((gap - COLLAPSED_BAR_GAP).abs() < f32::EPSILON);
-        assert!(gap > BAR_GAP, "the collapsed gap leaves room for the lines");
-        let (mono, _) = meter_split(collapsed_r, 1.0, false, COLLAPSED_BAR_GAP);
+        assert!((gap - BAR_GAP).abs() < f32::EPSILON);
+        let (mono, _) = meter_split(collapsed_r, 1.0, false, BAR_GAP);
         assert!((mono.width - full_mono.width).abs() < f32::EPSILON);
         assert!((mono.center_x() - collapsed_r.center_x()).abs() < 0.01);
     }
@@ -2558,20 +2545,20 @@ mod tests {
     #[test]
     fn collapsed_level_stripes_are_equal_and_detached_from_bars() {
         // Canvas = collapsed content width (38 at scale 1); the
-        // 23-wide column is centred, leaving 7.5 px to each canvas
-        // edge. Stripes are 42% of that distance (3.15 px) on both
-        // sides, for a pair and for a mono bar alike, and start
+        // full strip's 13-wide stereo VU column is centred in it.
+        // Stripes are COLLAPSED_STRIPE_LEN long on both sides, for
+        // a pair and for a mono bar alike, and start
         // COLLAPSED_STRIPE_GAP out from the bars' outer edges (the
         // guard outside the canvas stays open).
         let canvas_w = 38.0;
-        let column_x = (canvas_w - COLLAPSED_METER_W) / 2.0;
+        let column_x = (canvas_w - METER_W) / 2.0;
         let r = Rectangle::new(
             Point::new(column_x, 10.0),
-            Size::new(COLLAPSED_METER_W, 205.0),
+            Size::new(METER_W, 205.0),
         );
         let (pair_left, pair_right) =
-            level_stripe_spans(r, canvas_w, 1.0, true, COLLAPSED_BAR_GAP);
-        let expect_len = column_x * COLLAPSED_STRIPE_SCALE;
+            level_stripe_spans(r, canvas_w, 1.0, true, BAR_GAP);
+        let expect_len = COLLAPSED_STRIPE_LEN;
         assert!((pair_left.width - expect_len).abs() < f32::EPSILON);
         assert!((pair_right.width - expect_len).abs() < f32::EPSILON);
         assert!(pair_left.x > 0.0, "pair left stripe stops short of the edge");
@@ -2581,9 +2568,9 @@ mod tests {
         );
         for second in [true, false] {
             let (left, right_s) =
-                level_stripe_spans(r, canvas_w, 1.0, second, COLLAPSED_BAR_GAP);
+                level_stripe_spans(r, canvas_w, 1.0, second, BAR_GAP);
             let (left_bar, right_bar) =
-                meter_split(r, 1.0, second, COLLAPSED_BAR_GAP);
+                meter_split(r, 1.0, second, BAR_GAP);
             let right_edge = right_bar
         .as_ref()
         .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);

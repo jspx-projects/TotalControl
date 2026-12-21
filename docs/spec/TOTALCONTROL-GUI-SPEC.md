@@ -1220,15 +1220,13 @@ width.  The `S` or `CUE` button sits directly under it on the full
 strip's numeric-readout row, at that row's height.  The VU element
 starts at the same y as the full strip's fader canvas and has the
 same height, so both meters share one scale and can be compared
-visually.  Each individual bar keeps the full strip's bar width;
-a linked pair's bars stand further apart than in the full strip,
-leaving room for the level lines between them.  Level stripes run
-outward on both sides, one per ruler level, leaving the card's
-side inset (the guard) open.  Every stripe has the same length
-on a mono channel and on a linked pair: 42% of the distance from
-the content edge to the meter column, so a stripe stops short
-of the content edge.  Each stripe starts a little way out from
-its bar's outer edge, leaving a small gap to the bar.
+visually.  The meter reuses the full strip's stereo VU column
+and bar gap exactly, centred in the collapsed channel.  Level
+stripes run outward on both sides of the bars, one per ruler
+level, leaving the card's side inset (the guard) open.  Every
+stripe has the same length on a mono channel and on a linked
+pair.  Each stripe starts a little way out from its bar's outer
+edge, leaving a small gap to the bar.
 It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split
 channel shows one centred bar covering the level text, and the labels stay
