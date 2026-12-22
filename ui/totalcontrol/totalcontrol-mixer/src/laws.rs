@@ -349,7 +349,7 @@ impl AddressPattern {
 }
 
 /// One law declaration. The execution function is added by the action slice;
-/// this skeleton records the ordering metadata and evidence.
+/// this declaration records the ordering metadata and evidence.
 #[derive(Clone, Copy, Debug)]
 pub struct LawDescriptor {
     pub id: LawId,
@@ -411,10 +411,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    pub const OPEN: Self = Self {
-        status: EvidenceStatus::Open,
-        source: "not implemented",
-    };
     pub const fn verified(source: &'static str) -> Self {
         Self {
             status: EvidenceStatus::Verified,
@@ -836,8 +832,7 @@ impl CommittedView {
 
 /// The total, ordered set of law rows.
 ///
-/// The first slice records the planned laws with no execution functions. Rows
-/// marked open are not authoritative and cannot be executed.
+/// The first slice records the planned laws with no execution functions.
 pub static LAW_MATRIX: &[LawRow] = &[
     LawRow {
         kind: TransitionKind::SourceLink,
@@ -1182,7 +1177,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "assignment, pair link, cue target and protection agree",
-        evidence: Evidence::verified("monitor_assignment_law.c; monitor_global_law.c"),
+        evidence: Evidence::verified("monitor_assignment_law.c; monitor_global_law.c; per-model device-API semantics open"),
     },
     LawRow {
         kind: TransitionKind::Group,
@@ -1234,7 +1229,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "group flags and member values agree",
-        evidence: Evidence::hypothesis("group_fanout_law.c; gang capture 2026-12-10"),
+        evidence: Evidence::hypothesis("group_fanout_law.c; gang capture 2026-12-10; family index arithmetic open"),
     },
     LawRow {
         kind: TransitionKind::Reset,
@@ -1370,7 +1365,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "scene prefix and postcondition are reported",
-        evidence: Evidence::hypothesis("block5_slot_tail.c; snapshot/layout semantics partial"),
+        evidence: Evidence::hypothesis("block5_slot_tail.c; snapshot_scope_law.c store-masking capture"),
     },
     LawRow {
         kind: TransitionKind::Reconfigure,
@@ -1508,7 +1503,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "device record and stored sends agree within tolerance",
-        evidence: Evidence::hypothesis("input_mix_law.c; Windows verification 2026-12-10"),
+        evidence: Evidence::hypothesis("input_mix_law.c; fresh Windows verification 2026-12-22; capture-settled classes per MIXER-STATE-SPEC §12.7"),
     },
     LawRow {
         kind: TransitionKind::Output,
@@ -1543,7 +1538,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "fader column, strip leaf and reference agree",
-        evidence: Evidence::hypothesis("fader column verified; strip-leaf coupling open"),
+        evidence: Evidence::hypothesis("OutputReference verified model_setter.c:1052-1075; strip-leaf coupling open"),
     },
     LawRow {
         kind: TransitionKind::Set,

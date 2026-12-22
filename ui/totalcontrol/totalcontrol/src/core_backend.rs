@@ -11062,6 +11062,138 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.group_fanout = false;
     }
 
+    /// The wire destination row of one internal output channel.
+    fn wire_dest_of_output(&self, internal_channel: usize) -> usize {
+        let order = self.device.output_display_order();
+        let pair = internal_channel / 2;
+        let display_pair = order
+            .iter()
+            .position(|&candidate| candidate == pair)
+            .unwrap_or(pair);
+        HARDWARE_DESTINATION_BASE + display_pair * 2 + internal_channel % 2
+    }
+
+    /// The destinations grouped with `dest` (FUN_14001cc30,
+    /// `rebuild_destination_groups`; model_setter 14001e6xx..).
+    ///
+    /// Two unions build the groups. An output channel whose
+    /// `MirrorTo` strip field (property 0x13, host state) reads
+    /// above 0.5 unions its own destination row with the row the
+    /// field names; a linked pair is visited at its even channel
+    /// only. The MainA and MainB assignment rows union whenever
+    /// both assignments are set. The groups are rebuilt from the
+    /// leaves on every call, so a MirrorTo or assignment change
+    /// takes effect on the next direct write.
+    fn destination_group_dests(&self, dest: usize) -> Vec<usize> {
+        let outputs = self.device.outputs().len();
+        let mut parent: Vec<usize> = (0..outputs).collect();
+        fn find(parent: &mut [usize], mut node: usize) -> usize {
+            while parent[node] != node {
+                let next = parent[node];
+                parent[node] = parent[parent[node]];
+                node = next;
+            }
+            node
+        }
+        fn union(parent: &mut [usize], a: usize, b: usize) {
+            let (ra, rb) = (find(parent, a), find(parent, b));
+            if ra != rb {
+                parent[ra] = rb;
+            }
+        }
+        let order = self.device.output_display_order();
+        for pair in 0..outputs.div_ceil(2) {
+            let visited: &[usize] = if self.device.output_linked(pair) {
+                &[pair * 2]
+            } else {
+                &[pair * 2, pair * 2 + 1]
+            };
+            for &channel in visited {
+                if channel >= outputs {
+                    continue;
+                }
+                let display_pair = order
+                    .iter()
+                    .position(|&candidate| candidate == pair)
+                    .unwrap_or(pair);
+                let display_channel = display_pair * 2 + channel % 2;
+                let key = crate::state_map::channel_key(2, display_channel as u8, 0x0013, 0);
+                let mirror = self.host_fields.get(&key).copied().unwrap_or(0.0);
+                if mirror > 0.5 {
+                    let target = mirror.round() as usize;
+                    if (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs)
+                        .contains(&target)
+                    {
+                        union(
+                            &mut parent,
+                            self.wire_dest_of_output(channel) - HARDWARE_DESTINATION_BASE,
+                            target - HARDWARE_DESTINATION_BASE,
+                        );
+                    }
+                }
+            }
+        }
+        let settings = self.device.settings();
+        if let (Some(main_a), Some(main_b)) = (settings.main_out, settings.main_b_out) {
+            if main_a != main_b && main_a * 2 < outputs && main_b * 2 < outputs {
+                union(
+                    &mut parent,
+                    self.wire_dest_of_output(main_a * 2) - HARDWARE_DESTINATION_BASE,
+                    self.wire_dest_of_output(main_b * 2) - HARDWARE_DESTINATION_BASE,
+                );
+            }
+        }
+        if dest < HARDWARE_DESTINATION_BASE || dest >= HARDWARE_DESTINATION_BASE + outputs {
+            return Vec::new();
+        }
+        let root_dest_group = find(&mut parent, dest - HARDWARE_DESTINATION_BASE);
+        (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs)
+            .filter(|&candidate| {
+                candidate != dest
+                    && find(&mut parent, candidate - HARDWARE_DESTINATION_BASE) == root_dest_group
+            })
+            .collect()
+    }
+
+    /// The destination-group follow (model_setter after the
+    /// cell-followup call, 14001e6xx): a direct cell write at a
+    /// hardware destination copies the written field verbatim to
+    /// the same source's cells at every other destination in its
+    /// destination group, and to the linked partner source when
+    /// the source pair is linked. Level, pan and flags all copy.
+    /// Follower writes run under `group_fanout`, so they neither
+    /// re-enter this follow nor gang a fader group a second time;
+    /// their Main display still rescans through the cell row.
+    fn destination_group_follow_law(&mut self, context: &CellLawContext) {
+        if self.group_fanout || self.loading || self.scene_apply {
+            return;
+        }
+        if context.dest < HARDWARE_DESTINATION_BASE || context.field > 2 {
+            return;
+        }
+        let dests = self.destination_group_dests(context.dest);
+        if dests.is_empty() {
+            return;
+        }
+        let mut sources = vec![context.addressed_source];
+        if context.linked {
+            sources.push(context.addressed_source ^ 1);
+        }
+        self.group_fanout = true;
+        for target in dests {
+            for &source in &sources {
+                let key = crate::state_map::cell_key(
+                    source as u8,
+                    target as u8,
+                    context.field as u8,
+                    context.source_block,
+                );
+                self.write_record(key, crate::record::f32_value(context.number));
+            }
+        }
+        self.group_fanout = false;
+    }
+
     /// Apply one mixer-cell record through the compiled Cell row.
     fn run_cell_laws(
         &mut self,
@@ -11152,8 +11284,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.cell_reconcile_law(continuation.as_ref());
                 }
                 LawId::GroupFader => {
-                    if field == 0 {
-                        if let Some(context) = &continuation {
+                    if let Some(context) = &continuation {
+                        if field == 0 {
                             if let Some(old) = context.fader_old {
                                 let family = if context.source_block
                                     == serialize::BLOCK_SOURCE_INPUT
@@ -11173,6 +11305,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 );
                             }
                         }
+                        // The destination-group follow runs after the
+                        // fader-group fan-out in the reference setter
+                        // and applies to level, pan and flags alike.
+                        let context = context.clone();
+                        self.destination_group_follow_law(&context);
                     }
                 }
                 LawId::CellLevelStore
@@ -21429,6 +21566,253 @@ mod tests {
         assert_eq!(backend.cell(0, 0, 2).level, -300.0, "silent stays silent");
         assert_eq!(backend.cell(0, 2, 2).level, 6.0, "hot level caps at +6");
         assert_eq!(backend.cell(0, 0, 8).level, -100.0, "internal offset kept");
+    }
+
+    #[test]
+    fn the_enable_pass_clamps_output_faders_and_the_main_cell() {
+        // The enable pass covers the Main destination row and the
+        // output fader column, not only hardware cells.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair");
+        let profile = mixer_profile::for_device(backend.device());
+        let mut members = group_members(&backend, Family::Input, &[0]);
+        let output0 =
+            mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        members.insert(output0);
+        backend.set_group_members(GroupKind::Fader, 0, members);
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, 10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -250.0, 0.0, bit);
+        backend.device_mut().outputs_mut()[0].volume = 4.0;
+
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 0).level,
+            6.0,
+            "the Main-row member cell caps at +6"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 2).level, 6.0,
+            "the hot hardware member caps at +6"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level,
+            -300.0,
+            "a member at or below -200 rewrites to the off sentinel"
+        );
+        let output = backend
+            .output_number(0, FieldId::OutputFaderLevel)
+            .expect("output level");
+        assert!(
+            (output - 6.0).abs() < 0.05,
+            "the output fader member caps at +6, reads {output}"
+        );
+    }
+
+    #[test]
+    fn a_direct_write_copies_verbatim_to_the_main_b_destination_group() {
+        // The MainA and MainB assignment rows form one destination
+        // group (rebuild_destination_groups). A direct write at the
+        // MainA row copies the written field verbatim — not by
+        // delta — to the same source at the MainB row; pan copies
+        // too, and ungrouped destinations do not move.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().main_b_out = Some(1);
+        // UCX wire rows: internal pair 0 (MainA) is dest 8, internal
+        // pair 1 (MainB) is dest 2, internal pair 2 is dest 4.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -44.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -44.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 0, 8).level, -6.0);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -6.0,
+            "the MainB row takes the written level verbatim"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level, -44.0,
+            "an ungrouped destination does not move"
+        );
+
+        backend.apply(&[(cell_key(0, 8, 1, 0), f32_value(0.4))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).pan, 0.4,
+            "pan copies verbatim to the grouped destination"
+        );
+    }
+
+    #[test]
+    fn a_mirror_to_field_groups_its_destination_with_the_named_row() {
+        // An output channel's MirrorTo strip field names a
+        // destination row; the two rows form a destination group
+        // and direct writes copy between them in both directions.
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        // Display channel 6 is internal output 0 (wire dest 8);
+        // mirror it to wire dest 4 (internal pair 2, left row).
+        backend.apply(&[(channel_key(2, 6, 0x0013, 0), f32_value(4.0))]);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -33.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
+        assert_eq!(backend.cell(0, 0, 4).level, -10.0, "mirrored row follows");
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-12.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 8).level, -12.0,
+            "the follow runs in both directions"
+        );
+    }
+
+    #[test]
+    fn an_output_drag_gangs_both_a_stored_group_and_the_free_group() {
+        // An output mover carries the dummy destination 0 in
+        // TotalControl, so the one-scan narrowing of a direct cell
+        // write does not apply: one output drag gangs its stored
+        // group and the free group in the same move.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_output_linked(pair, false)
+                .expect("split output pair");
+        }
+        for index in [0, 1, 2] {
+            backend.set_output_number(index, FieldId::OutputFaderLevel, -20.0);
+        }
+        let id0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        let id1 = mixer_projection::output_id(backend.device(), profile, 1).expect("output 1");
+        let id2 = mixer_projection::output_id(backend.device(), profile, 2).expect("output 2");
+        backend.set_group_members(
+            GroupKind::Fader,
+            0,
+            std::collections::BTreeSet::from([id0, id2]),
+        );
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+        backend.toggle_global_fader_member(id0);
+        backend.toggle_global_fader_member(id1);
+
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -6.0);
+        for index in [1, 2] {
+            let level = backend
+                .output_number(index, FieldId::OutputFaderLevel)
+                .expect("output level");
+            assert!(
+                (level + 6.0).abs() < 0.01,
+                "output {index} follows the drag by the same delta, reads {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_main_shift_skips_no_trim_destinations() {
+        // The Main-row shift reaches every routed send except a
+        // No Trim destination, whose stored level stays put.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -30.0, 0.0, 0.0);
+        let output = display_to_internal(backend.device(), 4 - HARDWARE_DESTINATION_BASE);
+        for side in 0..2 {
+            backend.device_mut().outputs_mut()[output + side].no_trim = true;
+        }
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
+
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(-10.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -10.0,
+            "the trimmed destination shifts with the Main drag"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level, -30.0,
+            "the No Trim destination does not shift"
+        );
+    }
+
+    #[test]
+    fn a_group_follower_main_display_rescans_after_the_fan_out() {
+        // A follower cell write rescans its source's Main display:
+        // the follower's own hotter destination becomes the new
+        // display maximum. The fan-out never moves an FX send.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -30.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 4, -25.0, 0.0, 0.0);
+        backend.device_mut().inputs_mut()[2].fx_send_db = -6.0;
+        backend.recompute_main_display();
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0),
+            -25.0,
+            "the follower display starts at its hottest send"
+        );
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -16.0,
+            "the follower moves by the mover delta"
+        );
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0),
+            -16.0,
+            "the follower Main display rescans to the moved send"
+        );
+        assert_eq!(
+            backend.device().inputs()[2].fx_send_db, -6.0,
+            "a fader gang does not move the FX send"
+        );
     }
 
     #[test]

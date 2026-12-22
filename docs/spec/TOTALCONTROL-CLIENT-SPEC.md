@@ -903,6 +903,7 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Served-unit selection | implemented: HelloAck and `units_changed` events carry the present list plus the mock device; the `switch_unit` action serves any listed unit, mock included. Mock state is discarded on switch away. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains unknown (§14). |
+| Layout slot names | Slot names are the served block-5 name buffers. TotalControl clients show generic slot labels. |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. The `arc` page emits a menu definition (§9.1, §9.1.5) and validates assignment writes against it. |
@@ -920,12 +921,10 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Remote refusal form for out-of-rights sets | One captured out-of-scope set from a rights-limited Remote user against a TMFX host, with the host reply. TCS behavior is defined in §10 pending the capture. |
 | Filtered read projection for scoped clients | A snapshot containing only the scope and the meter sources. Deferred; §10 reads are unfiltered in this version. |
 | Talkback from a scoped client to the engineer | A talkback direction from a stage input to the engineer output. Not in the current monitor model. |
-| Journal bound and persistence | Entry count bound, and whether the journal survives a TCS restart. |
+| Journal persistence | Whether the journal survives a TCS restart. The entry count bound is 50. |
 | Credential storage form | Token at rest in TCS settings: plain, or hashed. The challenge-response proof (§2) works over a hash of the token. |
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
 | Cross-GUI same-channel rename masking | A stale GUI-local user label masks a later served rename from another TotalControl GUI on the same channel. Decided by origin-aware label adoption in the link publish path. |
 | Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
-| Layout names in TotalControl clients | Layout slot names are served block-5 name buffers for TM Remote. TotalControl clients show generic slot labels. |
 | Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. The projector follows per-channel solo flags as served. |
-| Remote users menu | The `remote_clients` page emits a menu definition with a `collection_editor` for the user list. Implemented with the Remote settings rework. |
 | Exhaustive TC widget census | The settings-app widget inventory outside `controllers/map.rs` is by example. Completed before the element catalogue is declared frozen. |
