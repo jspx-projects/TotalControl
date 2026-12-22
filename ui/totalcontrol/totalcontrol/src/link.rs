@@ -951,7 +951,14 @@ fn run_session(
             let _ = send_snapshot(out, my_epoch, revision, &records);
         }
         mismatch_pending = now_pending;
-        match remote.lock().unwrap().link_take(link_id) {
+        // Bind the take result in its own scope: a guard created in the
+        // match scrutinee would live across every arm, and the Lost arm
+        // re-locks remote (self-deadlock) and locks backend (order
+        // inversion against the event drain's backend-then-remote).
+        let taken = {
+            remote.lock().unwrap().link_take(link_id)
+        };
+        match taken {
             Ok((base, revision, changed)) => {
                 if std::env::var_os("TOTALCONTROL_LOG_REMOTE").is_some() && !changed.is_empty() {
                     let keys: Vec<String> =
@@ -1242,8 +1249,10 @@ fn apply_batch(
         return Ok(());
     };
     let current_revision = remote.lock().unwrap().current_index();
-    if let Some((ack, _)) = shared.dedupe.lock().unwrap().get(instance_id, batch.request_id) {
-        let ack = ack.clone();
+    let cached = {
+        shared.dedupe.lock().unwrap().get(instance_id, batch.request_id)
+    };
+    if let Some((ack, _)) = cached {
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1350,9 +1359,10 @@ fn handle_action(
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
         return Ok(());
     };
-    if let Some((ack, result)) = shared.dedupe.lock().unwrap().get(instance_id, request.request_id) {
-        let ack = ack.clone();
-        let result = result.clone();
+    let cached = {
+        shared.dedupe.lock().unwrap().get(instance_id, request.request_id)
+    };
+    if let Some((ack, result)) = cached {
         write_ack(out, &ack)?;
         if let Some(result) = &result {
             write_result(out, result)?;
@@ -1469,20 +1479,33 @@ pub(crate) fn dispatch_action(
                 Err(error) => (AckOutcome::Refused, Some(error), None, None, None),
             }
         }
-        "undo" => match backend.lock().unwrap().undo_journal() {
-            Ok(changed) => {
-                applied_records(changed, Vec::new());
-                (AckOutcome::Applied, None, None, None, None)
+        // Every dispatch arm binds its backend result in a short scope
+        // and drops the backend guard before recording under remote:
+        // a scrutinee guard would hold backend across remote.lock().
+        "undo" => {
+            let result = {
+                backend.lock().unwrap().undo_journal()
+            };
+            match result {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
-            Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
-        },
-        "redo" => match backend.lock().unwrap().redo_journal() {
-            Ok(changed) => {
-                applied_records(changed, Vec::new());
-                (AckOutcome::Applied, None, None, None, None)
+        }
+        "redo" => {
+            let result = {
+                backend.lock().unwrap().redo_journal()
+            };
+            match result {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
-            Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
-        },
+        }
         "reset_mix" => match num("code") {
             Some(code) => apply_set(vec![(
                 block5_key(0x05, 0xd0),
@@ -1524,7 +1547,10 @@ pub(crate) fn dispatch_action(
                     });
                 match hidden {
                     Some(hidden) => {
-                        match backend.lock().unwrap().layout_store_with_hide(slot as u8, &hidden) {
+                        let result = {
+                            backend.lock().unwrap().layout_store_with_hide(slot as u8, &hidden)
+                        };
+                        match result {
                             Ok(changed) => {
                                 applied_records(changed, Vec::new());
                                 (AckOutcome::Applied, None, None, None, None)
@@ -1556,7 +1582,10 @@ pub(crate) fn dispatch_action(
                         .collect()
                 })
                 .unwrap_or_default();
-            match backend.lock().unwrap().set_global_fader_group(&members, on) {
+            let result = {
+                backend.lock().unwrap().set_global_fader_group(&members, on)
+            };
+            match result {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -1614,7 +1643,10 @@ pub(crate) fn dispatch_action(
                 .and_then(|v| v.as_i64())
                 .filter(|d| *d >= 0)
                 .map(|d| d as usize);
-            match backend.lock().unwrap().group_set_members(text("kind"), slot, &members, dest) {
+            let result = {
+                backend.lock().unwrap().group_set_members(text("kind"), slot, &members, dest)
+            };
+            match result {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -1626,7 +1658,10 @@ pub(crate) fn dispatch_action(
             let block = num("block").unwrap_or(0) as u8;
             let index = num("index").unwrap_or(0) as usize;
             let db = request.params.get("db").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            match backend.lock().unwrap().set_trim_value(block, index, db) {
+            let result = {
+                backend.lock().unwrap().set_trim_value(block, index, db)
+            };
+            match result {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -1636,7 +1671,10 @@ pub(crate) fn dispatch_action(
         }
         "set_recall_amount" => {
             let db = request.params.get("db").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            match backend.lock().unwrap().set_recall_amount(db) {
+            let result = {
+                backend.lock().unwrap().set_recall_amount(db)
+            };
+            match result {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -1669,7 +1707,10 @@ pub(crate) fn dispatch_action(
         }
         "apply_scene" => {
             let document = text("document");
-            match backend.lock().unwrap().apply_scene(document.as_bytes()) {
+            let result = {
+                backend.lock().unwrap().apply_scene(document.as_bytes())
+            };
+            match result {
                 Ok(report) => {
                     let outcome = match report.status {
                         crate::core_backend::ApplyStatus::Complete => AckOutcome::Applied,
@@ -1692,7 +1733,10 @@ pub(crate) fn dispatch_action(
             let Some(bytes) = decode_hex(hex) else {
                 return (AckOutcome::Refused, Some("bad blob_hex".into()), None, None, None);
             };
-            match backend.lock().unwrap().load_live_state(&bytes) {
+            let result = {
+                backend.lock().unwrap().load_live_state(&bytes)
+            };
+            match result {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -2661,6 +2705,48 @@ mod tests {
             }
         }
         assert!(undone, "undo reverted the write");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    #[test]
+    fn a_link_session_that_fell_behind_the_ring_resyncs_without_deadlock() {
+        let rig = blob_rig("lost");
+        let client = Session::connect_unix(&rig.path, Hello::new("lost-test".into())).unwrap();
+        let _snap = next_snapshot(&client);
+        // Push the shared change log past the client's cursor: the next
+        // link_take reports Lost and the session must resync by snapshot.
+        // The pre-fix scrutinee guard held the remote lock across the
+        // Lost arm, whose own remote.lock() self-deadlocked the session
+        // thread and wedged every backend/remote waiter behind it.
+        {
+            let mut remote = rig.remote.lock().unwrap();
+            for _ in 0..(crate::remote_session::CHANGE_LOG_MAX + 16) {
+                remote.record(&[([0x11, 0, 0, 0xb0], f32_value(1.0))], None);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut resynced = false;
+        while std::time::Instant::now() < deadline && !resynced {
+            match client.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(ClientEvent::Snapshot { .. }) => resynced = true,
+                Ok(ClientEvent::Closed(e)) => panic!("link closed during resync: {e}"),
+                _ => {}
+            }
+        }
+        assert!(resynced, "fell-behind link session resynced by snapshot");
+        // Both locks are free again: a further write applies and acks.
+        client
+            .send_set_batch(&[channel_record(0, 0, 0x0002, 1.0)], 77, 0, false)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut applied = false;
+        while std::time::Instant::now() < deadline && !applied {
+            if let Ok(ClientEvent::Ack(ack)) = client.events.recv_timeout(Duration::from_millis(200)) {
+                applied = ack.request_id == 77 && matches!(ack.outcome, AckOutcome::Applied);
+            }
+        }
+        assert!(applied, "write after resync applied (locks free)");
         client.shutdown();
         let _ = std::fs::remove_dir_all(&rig.dir);
     }

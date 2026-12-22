@@ -2348,6 +2348,10 @@ fn spawn_event_drain(
             if SHUTDOWN.load(Ordering::SeqCst) {
                 return;
             }
+            // Lock order is backend before remote, held only for this
+            // atomic poll-and-record step.  No path may lock backend
+            // while holding remote; every other backend/remote pair
+            // drops the first guard before taking the second.
             if let Ok(mut backend) = backend.try_lock() {
                 if let Ok(mut remote) = remote.lock() {
                     poll_device_changes(&mut **backend, &mut remote);
