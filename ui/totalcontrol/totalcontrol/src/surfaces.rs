@@ -375,7 +375,7 @@ fn global_channel_records(
             GBus::Output => rec.records.push(fader_record(ch, 0, *db)),
             _ => rec
                 .records
-                .push(cell_record((submix * 2) as u8, ch, bus == GBus::Playback, 0, *db)),
+                .push(cell_record(submix as u8, ch, bus == GBus::Playback, 0, *db)),
         },
         ChannelControl::VolumeLin(lin) => {
             let db = if *lin <= 0.0 { -300.0 } else { 20.0 * lin.log10() };
@@ -383,7 +383,7 @@ fn global_channel_records(
                 GBus::Output => rec.records.push(fader_record(ch, 0, db)),
                 _ => rec
                     .records
-                    .push(cell_record((submix * 2) as u8, ch, bus == GBus::Playback, 0, db)),
+                    .push(cell_record(submix as u8, ch, bus == GBus::Playback, 0, db)),
             }
         }
         // Global OSC balpan is -1..+1 on the wire (TMFX decode); the
@@ -391,7 +391,7 @@ fn global_channel_records(
         ChannelControl::Balance(v) => match bus {
             GBus::Output => rec.records.push(fader_record(ch, 1, *v)),
             _ => rec.records.push(cell_record(
-                (submix * 2) as u8,
+                submix as u8,
                 ch,
                 bus == GBus::Playback,
                 1,
@@ -501,8 +501,11 @@ fn translate_global(
             global_channel_records(*bus, *channel, control, scene, *submix, rec)
         }
         GlobalCommand::Mix { source, channel, submix: dest, control } => {
+            // The wire submix is one zero-based output channel, side
+            // included (TMFX decode: token dest = dst + 2).  A display
+            // channel is its own physical destination block.
             *submix = *dest;
-            let block = (*dest * 2) as u8;
+            let block = *dest as u8;
             let pb = *source == GBus::Playback;
             match control {
                 MixControl::Fader(db) => {
@@ -523,13 +526,18 @@ fn translate_global(
                         2,
                         if *on { 64.0 } else { 0.0 },
                     ));
-                    rec.records.push(cell_record(
-                        block + 1,
-                        *channel as u8,
-                        pb,
-                        2,
-                        if *on { 64.0 } else { 0.0 },
-                    ));
+                    // An even-channel write still solos the whole linked
+                    // pair; an odd-channel write addresses its own split
+                    // cell only.
+                    if block % 2 == 0 {
+                        rec.records.push(cell_record(
+                            block + 1,
+                            *channel as u8,
+                            pb,
+                            2,
+                            if *on { 64.0 } else { 0.0 },
+                        ));
+                    }
                 }
                 MixControl::GroupFlags(_) => {}
             }
@@ -771,43 +779,96 @@ fn global_state_commands(
             dyn_commands(&mut cmds, bus, i, d);
         }
     }
-    // Mix sends per pair.
+    // Mix sends per addressed cell (TMFX decode of the Global OSC
+    // drain): one send per destination channel, the odd destination
+    // channel only when its pair is split, the odd source channel
+    // only when its pair is split.  The wire submix is the zero-based
+    // display output channel.  At a split destination the level is
+    // the cell override and the balpan is the block's own leaf (the
+    // projection stores split leaves in `balance` at display blocks);
+    // at a linked destination the pair volume and pair pan stand for
+    // the even channel.
+    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
     let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
-    for (src_i, _) in scene.inputs.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
-        for dest in 0..dest_pairs {
-            let vol = scene.inputs[src_i].volumes.get(dest).copied().unwrap_or(0.0);
-            let pan = scene.inputs[src_i].pans.get(dest).copied().unwrap_or(0);
-            cmds.push(GlobalCommand::Mix {
-                source: GBus::Input,
-                channel: src_i,
-                submix: dest,
-                control: MixControl::Fader(db_of_lin(vol)),
-            });
-            cmds.push(GlobalCommand::Mix {
-                source: GBus::Input,
-                channel: src_i,
-                submix: dest,
-                control: MixControl::Balance(pan as f32 / 100.0),
-            });
+    let mut mix_sends = |source: GBus,
+                         src_i: usize,
+                         src_split: bool,
+                         volumes: &[f32],
+                         pans: &[i8],
+                         balance: &[i8],
+                         cmds: &mut Vec<GlobalCommand>| {
+        if src_i % 2 == 1 && !src_split {
+            return;
         }
+        for dest in 0..dest_pairs {
+            let dest_split = scene
+                .settings
+                .output_link
+                .get(dest)
+                .copied()
+                .unwrap_or(true)
+                == false;
+            for side in 0..2usize {
+                if side == 1 && !dest_split {
+                    continue;
+                }
+                let block = order.display_pair(dest) * 2 + side;
+                let vol = if dest_split {
+                    let src18 = if source == GBus::Playback {
+                        src_i + 18
+                    } else {
+                        src_i
+                    };
+                    scene
+                        .matrix_overrides
+                        .iter()
+                        .rev()
+                        .find(|o| o.source == src18 && o.block == block)
+                        .map(|o| o.gain)
+                        .unwrap_or_else(|| volumes.get(dest).copied().unwrap_or(0.0))
+                } else {
+                    volumes.get(dest).copied().unwrap_or(0.0)
+                };
+                let pan = if dest_split {
+                    balance
+                        .get(block)
+                        .copied()
+                        .unwrap_or_else(|| pans.get(dest).copied().unwrap_or(0))
+                } else {
+                    pans.get(dest).copied().unwrap_or(0)
+                };
+                cmds.push(GlobalCommand::Mix {
+                    source,
+                    channel: src_i,
+                    submix: block,
+                    control: MixControl::Fader(db_of_lin(vol)),
+                });
+                cmds.push(GlobalCommand::Mix {
+                    source,
+                    channel: src_i,
+                    submix: block,
+                    control: MixControl::Balance(pan as f32 / 100.0),
+                });
+            }
+        }
+    };
+    for (src_i, c) in scene.inputs.iter().enumerate() {
+        let src_split = !linked_in(src_i / 2);
+        let (volumes, pans, balance) = (c.volumes.clone(), c.pans.clone(), c.balance.clone());
+        mix_sends(GBus::Input, src_i, src_split, &volumes, &pans, &balance, &mut cmds);
     }
-    for (src_i, _) in scene.playbacks.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
-        for dest in 0..dest_pairs {
-            let vol = scene.playbacks[src_i].volumes.get(dest).copied().unwrap_or(0.0);
-            let pan = scene.playbacks[src_i].pans.get(dest).copied().unwrap_or(0);
-            cmds.push(GlobalCommand::Mix {
-                source: GBus::Playback,
-                channel: src_i,
-                submix: dest,
-                control: MixControl::Fader(db_of_lin(vol)),
-            });
-            cmds.push(GlobalCommand::Mix {
-                source: GBus::Playback,
-                channel: src_i,
-                submix: dest,
-                control: MixControl::Balance(pan as f32 / 100.0),
-            });
-        }
+    for (src_i, c) in scene.playbacks.iter().enumerate() {
+        let src_split = c.split;
+        let (volumes, pans, balance) = (c.volumes.clone(), c.pans.clone(), c.balance.clone());
+        mix_sends(
+            GBus::Playback,
+            src_i,
+            src_split,
+            &volumes,
+            &pans,
+            &balance,
+            &mut cmds,
+        );
     }
     let s = &scene.settings;
     let mut cr = |control: ControlRoomControl| cmds.push(GlobalCommand::ControlRoom(control));
@@ -1072,21 +1133,7 @@ fn build_feedback_ctx<'a>(
                 .map(|c| (c.mute, c.solo, c.name.clone()))
                 .unwrap_or_default(),
         };
-        let pan = match cid {
-            ChannelId::Input(idx) => scene
-                .inputs
-                .get(idx)
-                .and_then(|c| c.pans.get(out))
-                .copied()
-                .unwrap_or(0),
-            ChannelId::Playback(idx) => scene
-                .playbacks
-                .get(idx)
-                .and_then(|c| c.pans.get(out))
-                .copied()
-                .unwrap_or(0),
-            ChannelId::Output(idx) => scene.outputs.get(idx).map(|c| c.balance).unwrap_or(0),
-        };
+        let pan = crate::osc_feedback::scene_channel_pan(scene, cid, out);
         strips[i] = StripFeedback {
             fader,
             mute,
@@ -1901,5 +1948,86 @@ mod tests {
             crate::surface_msg::translate(m, &scene, &mut rec, &mut surf, 0);
         }
         assert!(!rec.records.is_empty(), "messages translated to records");
+    }
+
+    fn split_pan_scene() -> Scene {
+        let backend: SharedBackend = Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
+        let (mut scene, _, _, _) = project_scene(&backend);
+        // Internal pair 0 (Phones on the UCX, display pair 3, display
+        // blocks 6/7) is split; input pair 0 stays linked.
+        if scene.settings.output_link.len() <= 0 {
+            scene.settings.output_link.resize(9, true);
+        }
+        scene.settings.output_link[0] = false;
+        if scene.settings.input_pair_link.len() <= 0 {
+            scene.settings.input_pair_link.resize(9, true);
+        }
+        scene.settings.input_pair_link[0] = true;
+        // Input 0's split leaves at the two display blocks.
+        let c = &mut scene.inputs[0];
+        if c.balance.len() <= 7 {
+            c.balance.resize(8, 0);
+        }
+        c.balance[6] = -40;
+        c.balance[7] = 25;
+        if c.pans.len() <= 0 {
+            c.pans.resize(9, 0);
+        }
+        c.pans[0] = 10;
+        scene
+    }
+
+    #[test]
+    fn classic_pan_reads_the_even_block_leaf_at_a_split_destination() {
+        let scene = split_pan_scene();
+        let pan = crate::osc_feedback::scene_channel_pan(
+            &scene,
+            ChannelId::Input(0),
+            0,
+        );
+        assert_eq!(pan, -40);
+    }
+
+    #[test]
+    fn classic_pan_reads_the_pair_pan_at_a_linked_destination() {
+        let mut scene = split_pan_scene();
+        scene.settings.output_link[0] = true;
+        let pan = crate::osc_feedback::scene_channel_pan(
+            &scene,
+            ChannelId::Input(0),
+            0,
+        );
+        assert_eq!(pan, 10);
+    }
+
+    #[test]
+    fn global_mix_feedback_gates_odd_channels_by_split_pairs() {
+        let scene = split_pan_scene();
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let mix: Vec<_> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                GlobalCommand::Mix { channel, submix, control, .. } => {
+                    Some((*channel, *submix, control))
+                }
+                _ => None,
+            })
+            .collect();
+        // Split destination internal pair 0 is display pair 3: blocks
+        // 6 and 7 both carry a send for the even source channel 0.
+        assert!(mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 6));
+        assert!(mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 7));
+        // The odd source channel of a linked pair never appears.
+        assert!(!mix.iter().any(|(ch, _, _)| *ch == 1));
+        // The balpan at the odd block is that block's own leaf.
+        assert!(mix.iter().any(|(ch, sub, ctl)| {
+            *ch == 0
+                && *sub == 7
+                && matches!(ctl, MixControl::Balance(v) if (*v - 0.25).abs() < 0.001)
+        }));
+        // A linked destination pair sends its even channel only:
+        // internal pair 1 is display pair 0, submix 0.
+        assert!(mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 0));
+        assert!(!mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 1));
     }
 }
