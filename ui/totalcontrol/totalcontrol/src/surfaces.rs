@@ -223,19 +223,31 @@ fn apply_recorder_actions(
                 }
             }
             totalcontrol_link::RecorderAction::RecallAmount { db } => {
-                if let Ok(changed) = backend.lock().unwrap().set_recall_amount(db) {
+                // Bind in a short scope so the backend guard drops
+                // before remote.lock(): an if-let scrutinee guard
+                // would hold backend across the remote lock.
+                let result = {
+                    backend.lock().unwrap().set_recall_amount(db)
+                };
+                if let Ok(changed) = result {
                     remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
                 }
             }
             totalcontrol_link::RecorderAction::Trim { block, index, db } => {
-                if let Ok(changed) = backend.lock().unwrap().set_trim_value(block, index, db) {
+                let result = {
+                    backend.lock().unwrap().set_trim_value(block, index, db)
+                };
+                if let Ok(changed) = result {
                     remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
                 }
             }
             totalcontrol_link::RecorderAction::Scene(scene) => {
                 let records = totalcontrol_link::unproject::scene_to_records(&scene);
                 let blob = totalcontrol_link::record::encode_records(&records);
-                if let Ok(changed) = backend.lock().unwrap().load_live_state(&blob) {
+                let result = {
+                    backend.lock().unwrap().load_live_state(&blob)
+                };
+                if let Ok(changed) = result {
                     remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
                 }
             }
