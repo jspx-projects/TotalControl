@@ -237,12 +237,8 @@ TCS defines its own filter for all three classes in
 
 | Question | Answer |
 |---|---|
-| Polynomial generation | The host generates the polynomial when the Remote service starts and clears bit 31. The draw limits are an open item (§6.8). |
+| Polynomial generation | The host generates the polynomial when the Remote service starts and clears bit 31. It retries until at least ten of the low 16 bits are set, at most 1000 draws. |
 | Token scope | The token is a stable credential hash. It binds to no connection, address or nonce; a captured request replays. |
-
-The TotalControl server does not implement the user check today. It serves
-`?t=all` without a token and does not validate the suffix. This is a
-TotalControl divergence from the host contract in this section.
 
 The defined TCS behavior is in
 [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10:
@@ -1181,7 +1177,9 @@ ordinary set records in a `05` frame and are not stored as state.
 
 | Property | Action | Wire set key | Value |
 |---|---|---|---|
-| `0x0000` | Undo (client) | `00 00 00 d0` | 0.0; the redo command was not captured |
+| `0x0000` | Undo step (client) | `00 00 00 d0` | 0.0 |
+| `0x0001` | Redo step | `01 00 00 d0` | 0.0 |
+| `0x0010` | Sync Channel Layouts request | `10 00 00 50` | 12345.0; the host marks every channel hide leaf dirty and the layout records re-emit |
 | `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
 | `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
 | `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
@@ -1191,15 +1189,22 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x000a` | Preset recall | `0a 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000b` | Preset store | `0b 00 00 50` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + factory index` (one-based) |
-| `0x0004` | Command property, also a status record | `04 00 00 50` | Client set decodes to `(value/100000, (value%100000)/10000, value%1000)` at auth role 2; target semantics open (§6.8) |
+| `0x0004` | Command property, also a status record | `04 00 00 50` | Client set decodes to `(value/100000, (value%100000)/10000, value%1000)` at auth role 2 and copies the channel-strip settings from the source channel to the destination channel |
 
 The sample rate is the block-5 status record `04 00 00 50`.  Its value is an
 index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
 5=96k, 6=128k, 7=176.4k, 8=192k.  The host writes it from the current device
 rate; a rate change is an ordinary state delta. The same property is also a
-client command property: a client set of `0x0004` dispatches to a host
-handler with the three integers above. The TotalControl server
+client command property: a client set of `0x0004` copies the channel-strip
+settings (fields `0x15`..`0x2f` plus `0x0b` and `0x03`) from the source
+channel to the destination channel named by the three integers above.
+The TotalControl server
 stores the record and does not dispatch it (§7.3).
+
+Block-5 subcommand 5 is the host flag. The client reads it as the
+disconnected indicator: 1.0 in the served state while a unit is held,
+0.0 when no unit is held. The host reads it from the model device-link
+word.
 
 The reset channel names action writes an empty name prefix into every channel
 strip name. It leaves each old suffix after the terminator unchanged. It does
@@ -1215,11 +1220,10 @@ stays at its previous value. The store action captures the current state into
 the slot and also sets block 3 property `0x0000` to the one-based slot.
 A snapshot recall leaves strip name records unchanged.
 
-Properties `0x0001`..`0x0003`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
+Properties `0x0002`, `0x0003`, `0x0009`, `0x000d`, `0x0011`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
 transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
-table; its indices are not wire block 5 properties. The client serializer
-writes `0x50000010` with `12345.0` in a send/retry path; its action is open.
+table; its indices are not wire block 5 properties.
 DUREC transport framing remains open and is not exercised by the UC or UCX.
 
 The client descriptor table names `Position`, stop, play, pause, record,
@@ -1830,8 +1834,9 @@ session tick, it builds one set body from every set bit and clears the bits as
 it serialises them. It sends the body as `05`. A tick with no set bit sends
 nothing. The full serializer runs on roughly every eleventh flush call;
 other calls send at most the early name and queue records. Under a client
-flag the batch prepends the record `0x50000010` with value `12345.0`; a
-server applies it as an ordinary block-5 record of its map (§4.12.3).
+flag the batch prepends the record `0x50000010` with value `12345.0`; the
+host treats it as the Sync Channel Layouts request and marks every
+channel hide leaf dirty (§4.12.3).
 
 The client keeps at most one set in flight. While a set is pending, the flush
 does not build a new body; new changes accumulate in the change bits. A `09`
@@ -2384,20 +2389,14 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 
 | Item | What decides it |
 |---|---|
-| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are unknown. | A capture that timestamps pool return against a known tick source. |
-| The host flag of block-5 subcommand 5 is read by the client but its server source is unknown. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 | Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are unknown. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
-| Authentication: polynomial generation | The draw limits and retry rule of the host polynomial generation have no dump in either decompiled set (§3.2). | A dump of host network_init `0x140116f90` and CRC table init `0x140117cb0`. |
 | Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
 | Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |
 | Device-write consumer | The consumer that turns model dirty words into device writes after a Remote apply is unknown (§5.5.1). | A dump of the dirty-word consumer reachable from model_setter. |
 | TCP control session | A TCP control path exists only against a non-RME server. Its trigger is unknown. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |
-| Block-5 command `0x0004` target | The client set dispatches three decoded integers to a host handler (§4.12.3). The handler's target is not named by any dump in the set. | A dump of the handler at the apply case-4 call site with its consumers. |
-| Block-5 subcommand `0x0c` first argument | Cases `0x0a`/`0x0b` pass the preset pool pointer first; the decompile passes the slot variable first and fourth for `0x0c`. | The instruction at `0x1400585ae` in the TotalMix FX 2.1 disassembly. |
-| Block-5 cases `0x00`, `0x01`, `0x09`, `0x0d` names | The targets are decoded as calls; their semantic names are not established (§4.12.3). | Dumps of the four target functions with their model consumers. |
+| Block-5 cases `0x09` and `0x0d` names | Cases `0x00` (undo step) and `0x01` (redo step) are decoded (§4.12.3). The targets of cases `0x09` and `0x0d` are decoded as calls; their semantic names are not established. | Dumps of the two target functions with their model consumers. |
 | Layout mask source fields | `0x0033` is computed from six sub-values of `0x0030` (§4.5.5). The meaning of each sub-value beyond the six layout bits is not stated. | A builder dump naming the six compared floats. |
-| Reset selector exclusions | The Reset Mix law (§4.12.6) leaves excluded family/selector combinations unlisted. | Captures of each excluded combination against the host. |
 | Client scene-load replay order | The client call site that loads a scene into the model, and the resulting blob record order on the next flush, are unknown. §4.3.1 states the server builder order only. | A dump of the client scene-load entry with its flush trace. |
 | Meter trim use-site scale | The client stores trim bytes unscaled at decode (§6.4). The scale applied when the UI consumes them is not re-verified in the current dumps. | The trim consumption site in update_meter_ui and its callees. |
 | Output-fader set-frame parity validation | The TotalMix FX set-frame parser masks a cell kind byte to its low two bits (§4.11). The fader parse branch is not in the fresh decode set. TotalControl masks bit 7 and matches by channel (§4.11). | A TotalMix FX probe with a wrong-parity fader kind byte, or a decode of the fader parse branch. |
@@ -2433,7 +2432,7 @@ without interpreting the device operation.
 | Fader group | Fader property 2 bits 12..16 are the group mask. The moved cell's own mask selects the stored groups and the free group; members move by the same dB delta (§4.7.1) |
 | Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
 | Block 5 | Snapshot, preset and layout labels, the action scalars `0x0007`, `0x0008`, `0x000a`, `0x000b`, `0x000c`, `0x000e` and `0x000f`, and the current submix scalar `0x0032`. Every label is a 32-byte slot in the eight chunks of §4.12.1. Assigning a preset rewrites the label tail, not a separate payload |
-| User authentication | The token law, failure reply and client `(no access)` state of §3.2. The TotalControl server does not implement the user check |
+| User authentication | The token law, failure reply and client `(no access)` state of §3.2. TCS validates the token against its user list and carries the user's rights on the session |
 | Meter calibration | The fourth meter section carries per-channel meter trim (§6.4). The client stores the trim bytes unscaled and uses them in its meter level calculation; byte 3 non-zero selects the offset channel half |
 | Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
 
@@ -2454,7 +2453,7 @@ block-3 rows above.
 | Set/ack and delta/ack rules, error paths | Yes (§5.6) | Yes |
 | Retransmit rules | Yes: heartbeat-counted, silent free at exhaustion (§6.1.3) | Yes |
 | Session close on device change and shutdown | No: TotalControl requirements only (§6.1.4, §6.8) | Yes |
-| Timing, tick, heartbeat and watchdog | Partial: tick periods and watchdog decoded; the 750-tick countdown tick source is open (§6.8) | Yes |
+| Timing, tick, heartbeat and watchdog | Yes: tick periods, watchdog and the 750-tick countdown on the 20 ms server tick decoded | Yes |
 | HTTP requests, framing and URL templates | Yes | Yes |
 | User authentication | Yes for the token law and failure reply (§3.2); the per-submix filter and polynomial draw limits are open | Yes |
 | State blob key layout, record order and group rules | Yes | Yes |

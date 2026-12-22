@@ -603,6 +603,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// A hardware send updates the Main display in the served state but the
     /// host sends no Main record for it; the client rebuilds the display.
     suppress_delta: std::collections::BTreeSet<[u8; 4]>,
+    /// A block-5 0x0010 write asked for a layout resync: the host marks
+    /// every channel's hide leaf dirty. The next delta re-emits the
+    /// served 0x0030/0x0033 records at their current values.
+    layout_resync: bool,
     /// The records last handed to the client, for the device-originated
     /// delta. `None` until the first poll seeds it.
     last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
@@ -661,6 +665,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Undo journal: typed live-state documents, newest last.
     undo_stack: std::collections::VecDeque<Vec<u8>>,
     redo_stack: Vec<Vec<u8>>,
+    /// Count of undo/redo replays run. `apply` compares it across a
+    /// batch: a replay manages the stacks itself, so the batch finish
+    /// must not push its pre-batch entry or clear the redo stack.
+    journal_replays: u64,
     /// The gesture (origin session, gesture id) whose first batch took
     /// the pending journal snapshot, while it is open.
     journal_gesture: Option<(u64, u64)>,
@@ -1142,6 +1150,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             presets: std::collections::BTreeMap::new(),
             loading: false,
             suppress_delta: std::collections::BTreeSet::new(),
+            layout_resync: false,
             last_state: None,
             device_state_known: false,
             seed_import_cells,
@@ -1163,6 +1172,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             present_signature: std::collections::BTreeSet::new(),
             undo_stack: std::collections::VecDeque::new(),
             redo_stack: Vec::new(),
+            journal_replays: 0,
             journal_gesture: None,
             journal_pending: None,
             journal_window_start: None,
@@ -8022,6 +8032,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_pending = None;
         self.journal_gesture = None;
         self.journal_window_start = None;
+        self.journal_replays = self.journal_replays.wrapping_add(1);
         let current = self.persist_live_state();
         self.redo_stack.push(current);
         self.journal_evict();
@@ -8035,6 +8046,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_pending = None;
         self.journal_gesture = None;
         self.journal_window_start = None;
+        self.journal_replays = self.journal_replays.wrapping_add(1);
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
         self.journal_evict();
@@ -9468,6 +9480,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         } else {
             self.journal_pending.take()
         };
+        let replays_before = self.journal_replays;
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let log_sets = std::env::var_os("TOTALCONTROL_LOG_SETS").is_some();
@@ -9523,6 +9536,22 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .filter(|(key, _)| !is_static_status_record(key))
             .map(|(key, value)| (*key, *value))
             .collect();
+        // A layout resync re-emits the served hide-state and mask
+        // records at their current values, like the host dirty-marking
+        // every hide leaf on a block-5 0x0010 write.
+        if self.layout_resync {
+            self.layout_resync = false;
+            for (key, value) in &current {
+                let element = u16::from_le_bytes([key[2], key[3]]);
+                let property = u16::from_le_bytes([key[0], key[1]]);
+                if ((element >> 12) & 0x7) <= 2
+                    && matches!(property, 0x0030 | 0x0033)
+                    && !changed.iter().any(|(existing, _)| existing == key)
+                {
+                    changed.push((*key, *value));
+                }
+            }
+        }
 
         let suppressed_keys = self.suppress_delta.clone();
         if !self.suppress_delta.is_empty() {
@@ -9596,7 +9625,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.last_state = Some(current);
         }
         self.generation = self.generation.wrapping_add(1);
-        if !changed.is_empty() {
+        // An undo/redo replay inside this batch manages the journal
+        // stacks itself; finishing a batch entry would push a stale
+        // pre-batch snapshot and clear the redo stack it just filled.
+        if !changed.is_empty() && self.journal_replays == replays_before {
             self.journal_finish_entry(journal_entry);
         } else if let Some(entry) = journal_entry {
             // Nothing changed: the staged snapshot still describes
@@ -11102,6 +11134,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let destinations = HARDWARE_DESTINATION_BASE + self.device.outputs().len();
         let written_linked = matches!(family, Family::Input | Family::Playback)
             && self.source_linked(source_block, source);
+        // The RevSend follow gate (cell_followup 14001c6f0 site):
+        // ResetBalPan preference on, product predicate true.
+        let revsend_on = self.device.settings().reset_balance_pan && self.fx_follow_product();
+        let (main_a_dest, main_b_dest) = self.main_row_dests();
         let mut pending_cells: Vec<(u8, usize, usize, f32)> = Vec::new();
         let mut pending_outputs: Vec<(usize, f32)> = Vec::new();
         for (member_family, block, count) in [
@@ -11176,6 +11212,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // writes carry flag 1 and take the plain delta.
                     if dest != 0 && old > -130.0 && delta > 130.0 {
                         new_level = old - (-65.0 - written_new);
+                    }
+                    // RevSend follow for a candidate at a Main row:
+                    // the candidate source's send shifts by its own
+                    // clamped delta, unless the candidate is the
+                    // written source at a Main row (the direct-write
+                    // site owns that one).
+                    if revsend_on
+                        && (Some(target) == main_a_dest || Some(target) == main_b_dest)
+                        && index == basis_index
+                        && ((Some(dest) != main_a_dest && Some(dest) != main_b_dest)
+                            || !(block == source_block && index == source))
+                    {
+                        self.revsend_shift(block, index, old, new_level);
                     }
                     pending_cells.push((block, index, target, new_level));
                 }
@@ -11309,6 +11358,71 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .collect()
     }
 
+    /// Product predicate FUN_14005bc20 (14005bc20): the reference
+    /// host's RevSend-follow law runs only on these product ids.
+    /// The id is a profile value; the predicate itself is generic.
+    fn fx_follow_product(&self) -> bool {
+        matches!(
+            self.device.profile_id().map(|p| p.tmfx_product()),
+            Some(4 | 5 | 6 | 7 | 8 | 10 | 0x1b | 0x1c | 0x1d | 0x1f | 0x25 | 0x28 | 0x2b)
+        )
+    }
+
+    /// The wire destination rows of the MainA and MainB assignments
+    /// (even channels), the rows the RevSend follow gates on.
+    fn main_row_dests(&self) -> (Option<usize>, Option<usize>) {
+        let settings = self.device.settings();
+        (
+            settings.main_out.map(|pair| self.wire_dest_of_output(pair * 2)),
+            settings
+                .main_b_out
+                .map(|pair| self.wire_dest_of_output(pair * 2)),
+        )
+    }
+
+    /// The RevSend follow (cell_helper_c 14001c6f0): shift one
+    /// source's RevSend leaf (channel property 0x000b) by the
+    /// clamped level delta of a cell write at a Main row. The leaf
+    /// must read above -200 (a live send, not the -300 off
+    /// sentinel); a delta below 0.1 does nothing. A linked source
+    /// pair's partner receives the same new absolute send.
+    fn revsend_shift(&mut self, source_block: u8, source: usize, old_level: f32, new_level: f32) {
+        let current = match source_block {
+            serialize::BLOCK_SOURCE_INPUT => self
+                .device
+                .inputs()
+                .get(source)
+                .map(|channel| channel.fx_send_db),
+            serialize::BLOCK_SOURCE_PLAYBACK => self
+                .device
+                .playbacks()
+                .get(source)
+                .map(|channel| channel.fx_send_db),
+            _ => None,
+        };
+        let Some(current) = current else { return };
+        if current <= -200.0 {
+            return;
+        }
+        let delta = new_level.clamp(-65.0, 6.0) - old_level.clamp(-65.0, 6.0);
+        if delta.abs() < 0.1 {
+            return;
+        }
+        let new_send = (current + delta).clamp(-65.0, 0.0);
+        let key = crate::state_map::channel_key(source_block, source as u8, 0x000b, 0);
+        self.write_record(key, crate::record::f32_value(new_send));
+        let linked = match source_block {
+            serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
+            serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
+            _ => false,
+        };
+        if linked {
+            let partner = source ^ 1;
+            let key = crate::state_map::channel_key(source_block, partner as u8, 0x000b, 0);
+            self.write_record(key, crate::record::f32_value(new_send));
+        }
+    }
+
     /// The destination-group follow (model_setter after the
     /// cell-followup call, 14001e6xx): a direct cell write at a
     /// hardware destination copies the written field verbatim to
@@ -11333,16 +11447,46 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if context.linked {
             sources.push(context.addressed_source ^ 1);
         }
+        // The MainOut-pair cross-write rise (model_setter 14001d9a0
+        // output-pair section): a follower cell at the MainOut
+        // counterpart destination whose old level is above -130 on a
+        // rise of more than 130 dB lands at old + 2.0 instead of the
+        // verbatim copy.
+        let (main_dest_a, main_dest_b) = {
+            let settings = self.device.settings();
+            match (settings.main_out, settings.main_b_out) {
+                (Some(main_a), Some(main_b)) => (
+                    Some(self.wire_dest_of_output(main_a * 2)),
+                    Some(self.wire_dest_of_output(main_b * 2)),
+                ),
+                _ => (None, None),
+            }
+        };
+        let main_counterpart = |target: usize| -> bool {
+            (Some(context.dest) == main_dest_a && Some(target) == main_dest_b)
+                || (Some(context.dest) == main_dest_b && Some(target) == main_dest_a)
+        };
+        let rise_delta = context
+            .fader_old
+            .map(|old| context.number - old)
+            .unwrap_or(0.0);
         self.group_fanout = true;
         for target in dests {
             for &source in &sources {
+                let mut value = context.number;
+                if context.field == 0 && rise_delta > 130.0 && main_counterpart(target) {
+                    let old = self.cell(context.source_block, source, target).level;
+                    if old > -130.0 {
+                        value = old + 2.0;
+                    }
+                }
                 let key = crate::state_map::cell_key(
                     source as u8,
                     target as u8,
                     context.field as u8,
                     context.source_block,
                 );
-                self.write_record(key, crate::record::f32_value(context.number));
+                self.write_record(key, crate::record::f32_value(value));
             }
         }
         self.group_fanout = false;
@@ -11464,6 +11608,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         // and applies to level, pan and flags alike.
                         let context = context.clone();
                         self.destination_group_follow_law(&context);
+                        // RevSend follow, direct-write site
+                        // (model_setter 14001e6xx tail): a level write
+                        // at a Main row shifts the written source's
+                        // own send by the clamped delta. Follower
+                        // writes do not re-enter it.
+                        if field == 0
+                            && !self.group_fanout
+                            && !self.loading
+                            && !self.scene_apply
+                        {
+                            if let Some(old) = context.fader_old {
+                                let (main_a_dest, main_b_dest) = self.main_row_dests();
+                                if self.device.settings().reset_balance_pan
+                                    && self.fx_follow_product()
+                                    && (Some(context.dest) == main_a_dest
+                                        || Some(context.dest) == main_b_dest)
+                                {
+                                    if let Some(&store_source) =
+                                        context.source_indexes.first()
+                                    {
+                                        let block = context.source_block;
+                                        let number = context.number;
+                                        self.revsend_shift(block, store_source, old, number);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 LawId::CellLevelStore
@@ -11914,6 +12085,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // overwrite an odd half's flags with the even half's.
         let addressed_leaf_mask =
             self.cell(source_block, addressed_source, dest).flags.round() as i64 as u32;
+        // CellLevelStore deadband (cell_value_setter 1400256f0,
+        // DAT_1401ca6e8 = 0.006): a written level within the deadband
+        // of the stored leaf stores the leaf and runs no mirror,
+        // group or Main follow-up and no device write.
+        if field == 0 && !self.loading && !self.scene_apply {
+            if let Some(old) = fader_old {
+                if (number - old).abs() <= 0.006 {
+                    for &index in &source_indexes {
+                        let materialised = self.cell_displayed(source_block, index, dest);
+                        let cell = self.cell_mut(source_block, index, dest);
+                        cell.level = number;
+                        cell.materialised = materialised;
+                    }
+                    return CellStoreOutcome {
+                        handled: true,
+                        continuation: None,
+                    };
+                }
+            }
+        }
         let handled = match field {
             0 => {
                 // A split destination shows a linked source pair with
@@ -12227,6 +12418,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 return match property {
                     // Undo: the host runs its undo stack (CLIENT-SPEC §6).
                     0x0000 => self.journal_undo_inner().is_ok(),
+                    0x0001 => self.journal_redo_inner().is_ok(),
                     0x0005 => self.run_reset(number),
                     0x0007 => self.store_snapshot(number),
                     0x0008 => self.recall_snapshot(number),
@@ -12254,6 +12446,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // slot), 0x000f recalls (zero-based slot).
                     0x000e => self.store_layout(number + 1.0),
                     0x000f => self.recall_layout(number),
+                    // Sync Channel Layouts request: the client sends
+                    // 0x0010 (12345.0) once per session; the host marks
+                    // every channel's hide leaf dirty so the layout
+                    // records re-emit at their current values.
+                    0x0010 => {
+                        if !self.loading && !self.scene_apply {
+                            self.layout_resync = true;
+                        }
+                        true
+                    }
                     _ => false,
                 };
             }
@@ -14683,9 +14885,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 );
                             }
                         }
-                        // A source change while Talkback is active must
-                        // re-apply the talkback routing with the new source.
-                        if matches!(property, 0x0028 | 0x0029)
+                        // A source or dim change while Talkback is
+                        // active must re-apply the talkback routing
+                        // with the new source and dims.
+                        if matches!(property, 0x0028 | 0x0029 | 0x002a | 0x002b)
                             && self.device.talkback_active() == Some(true)
                         {
                             let config = self.talkback_config();
@@ -18058,6 +18261,38 @@ mod tests {
         assert!(
             (cell.level - -12.0).abs() < 0.01,
             "redo replays the adopted document, got {}",
+            cell.level
+        );
+    }
+
+    #[test]
+    fn block5_redo_replays_the_undone_document() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
+        let saved = source.persist_live_state();
+
+        let mut chosen = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        chosen.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
+        let adopted_doc = chosen.persist_live_state();
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_live_state(&adopted_doc).expect("load adopted");
+        backend.journal_seed_startup(&saved);
+        backend.apply(&[(block5_key(0x0000), f32_value(0.0))]);
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -6.0).abs() < 0.01,
+            "block-5 undo restores the saved document, got {}",
+            cell.level
+        );
+        backend.apply(&[(block5_key(0x0001), f32_value(0.0))]);
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -12.0).abs() < 0.01,
+            "block-5 redo replays the adopted document, got {}",
             cell.level
         );
     }
@@ -22152,6 +22387,126 @@ mod tests {
     }
 
     #[test]
+    fn a_main_out_pair_rise_lands_at_old_plus_two_instead_of_the_verbatim_copy() {
+        // The MainOut-pair cross-write rise (model_setter output-pair
+        // section): on a rise over 130 dB with the follower above
+        // -130, the MainOut counterpart cell lands at old + 2.0, not
+        // at the written level. A small move still copies verbatim.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().main_b_out = Some(1);
+        // Wire dest 8 is internal pair 0 (MainA); wire dest 2 is
+        // internal pair 1 (MainB).
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -300.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
+        assert_eq!(backend.cell(0, 0, 8).level, -10.0);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -18.0,
+            "the MainOut counterpart lands at old + 2.0 on the large rise"
+        );
+
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -180.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-170.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -170.0,
+            "a small move still copies verbatim"
+        );
+    }
+
+    #[test]
+    fn a_level_write_inside_the_deadband_stores_the_leaf_without_a_device_write() {
+        // CellLevelStore deadband (cell_value_setter, 0.006): a write
+        // within 0.006 of the stored leaf stores the leaf, writes
+        // nothing to the device and runs no follow-up. A write
+        // outside the band reaches the device.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().set_output_linked(0, true).expect("join pair");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend
+            .device_mut()
+            .set_volume(ChannelId::Input(0), 0, 0.0)
+            .expect("clear the device send");
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-20.004))]);
+        assert_eq!(
+            backend.cell(0, 0, 8).level, -20.004,
+            "the leaf stores the written value inside the deadband"
+        );
+        let actual = backend
+            .device()
+            .volume(ChannelId::Input(0), 0)
+            .expect("device send");
+        assert!(
+            actual < 0.001,
+            "no device write inside the deadband, got {actual}"
+        );
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
+        let actual = backend
+            .device()
+            .volume(ChannelId::Input(0), 0)
+            .expect("device send");
+        assert!(
+            actual > 0.1,
+            "a write outside the deadband reaches the device, got {actual}"
+        );
+    }
+
+    #[test]
+    fn a_main_row_level_write_shifts_the_rev_send_under_reset_bal_pan() {
+        // RevSend follow, direct-write site (cell_helper_c): under
+        // the ResetBalPan preference and a predicate product, a
+        // level write at the MainA row shifts the source's RevSend
+        // by the clamped delta. With the preference off the send
+        // does not move.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().reset_balance_pan = true;
+        backend.device_mut().inputs_mut()[0].fx_send_db = -20.0;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-14.0))]);
+        assert_eq!(
+            backend.device().inputs()[0].fx_send_db, -14.0,
+            "the send shifts by the +6 dB level delta"
+        );
+
+        backend.device_mut().settings_mut().reset_balance_pan = false;
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
+        assert_eq!(
+            backend.device().inputs()[0].fx_send_db, -14.0,
+            "with the preference off the send stays"
+        );
+    }
+
+    #[test]
     fn an_output_drag_gangs_both_a_stored_group_and_the_free_group() {
         // An output mover carries the dummy destination 0 in
         // TotalControl, so the one-scan narrowing of a direct cell
@@ -23375,6 +23730,37 @@ mod tests {
             Value::Number(number) => assert_eq!(number, 1.0),
             _ => panic!("hide state did not persist"),
         }
+    }
+
+    #[test]
+    fn a_block5_0010_write_reemits_the_layout_records_at_current_values() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let hide_a = channel_key(0, 0, 0x0030, 0);
+        let mask_a = channel_key(0, 0, 0x0033, 0);
+        backend.apply(&[(hide_a, f32_value(1.0))]);
+
+        // Values do not change; the resync alone puts the layout
+        // records back into the delta at their current values.
+        let delta = backend.apply(&[(block5_key(0x0010), f32_value(12345.0))]);
+        assert!(
+            delta
+                .iter()
+                .any(|(key, value)| *key == hide_a
+                    && crate::record::value_f32(value) == 1.0),
+            "resync delta: {delta:02x?}"
+        );
+        assert!(
+            delta.iter().any(|(key, _)| *key == mask_a),
+            "resync delta lacks the mask record: {delta:02x?}"
+        );
+
+        // The request is consumed, not stored as an opaque record.
+        let again = backend.apply(&[(block5_key(0x0010), f32_value(12345.0))]);
+        assert_eq!(again.len(), delta.len());
     }
 
     #[test]

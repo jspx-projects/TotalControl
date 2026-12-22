@@ -434,8 +434,8 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     if let Some(phase) = phase {
         ctx.boolean("/2/phase".into(), phase);
     }
-    if let Some(phase) = phase_right {
-        ctx.boolean("/2/phaseRight".into(), phase);
+    if let Some(phase_right) = phase_right {
+        ctx.boolean("/2/phaseRight".into(), phase_right);
     }
     ctx.boolean("/2/stereo".into(), linked);
 
