@@ -16409,6 +16409,38 @@ mod tests {
     }
 
     #[test]
+    fn an_eq_band_write_is_undoable() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Input 0, EQ band 1 gain (property 0x001b).
+        let key = channel_key(0, 0, 0x001b, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = before.get(&key).copied();
+        backend.journal_begin(1, Some(7));
+        let changed = backend.apply(&[(key, f32_value(6.0))]);
+        assert!(
+            changed.iter().any(|(k, _)| *k == key),
+            "the EQ write must change the served blob"
+        );
+        assert_eq!(backend.undo_stack.len(), 1, "the EQ write opens an entry");
+        backend.journal_close_gesture();
+        let delta = backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            after.get(&key).copied(),
+            start,
+            "undo restores the EQ band gain"
+        );
+        assert!(
+            delta.iter().any(|(k, _)| *k == key),
+            "the reverted EQ leaf rides the undo delta"
+        );
+    }
+
+    #[test]
     fn a_no_change_first_batch_keeps_the_gesture_entry_open() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
