@@ -9825,10 +9825,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.device.playback_linked(source / 2)
         };
         if linked_source {
-            if split_destination && source % 2 != side {
-                return false;
-            }
-            if !split_destination && source % 2 == 1 {
+            // A linked pair stores both sides under its even base source;
+            // the odd source's own cell is hidden state the store never
+            // writes.  Replay the base cell at each side, not the physical
+            // side's odd member, or the full write replays a stale leaf.
+            if source % 2 == 1 {
                 return false;
             }
         }
@@ -19966,7 +19967,7 @@ mod tests {
             .set_matrix_cell(ChannelId::Input(1), right, 0.0)
             .expect("clear right");
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
         backend.write_full_mixer();
         assert!(
             backend
@@ -19983,6 +19984,40 @@ mod tests {
                 .unwrap_or(0.0)
                 > 0.0,
             "the odd source reaches the right side"
+        );
+    }
+
+    #[test]
+    fn write_full_mixer_replays_the_base_cell_at_a_split_right_side() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the destination pair");
+        let mut backend = CoreBackend::new(device);
+        let right = wire_block(backend.device(), 3);
+        // The store keeps both sides under the even base source; the odd
+        // source's own right cell is hidden state and may be stale.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -300.0, 0.0, 0.0);
+        backend.write_full_mixer();
+        let gain = backend
+            .device()
+            .matrix_cell(ChannelId::Input(1), right)
+            .unwrap_or(0.0);
+        assert!(
+            gain > 0.0,
+            "the split right side must replay the base cell (-18 dB), got gain {gain}"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3).level,
+            -18.0,
+            "the full write must not overwrite the base right cell from the hidden odd leaf"
         );
     }
 

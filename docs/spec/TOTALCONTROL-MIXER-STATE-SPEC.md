@@ -2061,7 +2061,11 @@ replays the complete source × destination matrix through the same cell rows
 and write plan. An absent cell is off and is replayed with the off sentinel;
 replaying only the stored cells leaves an old device send in place. A linked
 destination has one pair fader: the even side is replayed and the odd side is
-not replayed over it. The UCX path does not return early. The UC path does not
+not replayed over it. A split destination has one primary cell per side. A
+linked source pair stores both side cells under the even base source. The
+replay selects the even base cell at each side. The odd source's own cell is
+hidden state and is not replayed. The device write targets the side's physical
+member. The UCX path does not return early. The UC path does not
 write the device model instead of the server store.
 
 The live matrix coefficient and the stored input-mix record are separate
