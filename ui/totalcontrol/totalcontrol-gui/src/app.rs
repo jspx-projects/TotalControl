@@ -7708,22 +7708,6 @@ fn paired_channels(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> {
     }
 }
 
-/// The other members of `cid`'s row in the ganged global fader group.
-/// Ganging is within one kind only: inputs with inputs, software playbacks
-/// with playbacks, hardware outputs with outputs.
-fn temporary_group_peers(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> {
-    if !state.fader_ganged || !state.selected.contains(&cid) {
-        return Vec::new();
-    }
-    let kind = std::mem::discriminant(&cid);
-    state
-        .selected
-        .iter()
-        .copied()
-        .filter(|other| *other != cid && std::mem::discriminant(other) == kind)
-        .collect()
-}
-
 /// Whether `cid` is a member of the suspended Mute master: it is unmuted
 /// and shows the pause mark. A click on it toggles the channel and removes
 /// it from the set.
@@ -7753,57 +7737,6 @@ pub(crate) fn any_channel_pfl(state: &TotalControl) -> bool {
     all_channel_ids(state)
         .into_iter()
         .any(|cid| channel_is_pfl(state, cid))
-}
-
-/// Every *other* channel that should move/mute/solo alongside `cid`
-/// right now: the ganged global fader group (level only) unioned with the
-/// membership of any of `state.groups` whose `link` is engaged and that
-/// `cid` belongs to. `cid` itself is never included, so callers can
-/// `is_empty()`-check this directly instead of re-deriving "is anything
-/// else supposed to move." A `HashSet` (not `Vec`) since a channel can
-/// be both ganged *and* in a linked group — the union must
-/// de-duplicate, not propagate to the same channel twice.
-fn propagation_set(
-    state: &TotalControl,
-    cid: ChannelId,
-    link: sidebar::GroupLink,
-) -> HashSet<ChannelId> {
-    // TC client: TCS applies every group itself, stored and free
-    // alike (membership syncs to the served leaves on every change;
-    // mute and solo are device overrides over the individual
-    // records).  The GUI sends only the origin write, so a group
-    // member's individual record is never rewritten by another
-    // member's click. Fanning the free group out locally as well
-    // would move every peer twice — once here and once at TCS,
-    // with the peer writes feeding back through the origin — which
-    // reads as a volume jump.
-    if state.tc_client.is_some() {
-        return HashSet::new();
-    }
-    let mut set = HashSet::new();
-    // The global fader group gangs level only, and only within one row —
-    // inputs with inputs, software playbacks with playbacks, outputs with
-    // outputs. Its stored membership is ignored while `F` is off.
-    if link == sidebar::GroupLink::Fader {
-        set.extend(temporary_group_peers(state, cid));
-    }
-    for g in &state.groups {
-        if g.linked(link) && g.members(link).contains(&cid) {
-            set.extend(g.members(link).iter().copied());
-        }
-    }
-    set.remove(&cid);
-    if link == sidebar::GroupLink::Fader {
-        // A linked partner moves with the origin's pair write;
-        // including it would apply the delta twice (pre-fix
-        // local double-move when both halves were members).
-        for partner in paired_channels(state, cid) {
-            if partner != cid {
-                set.remove(&partner);
-            }
-        }
-    }
-    set
 }
 
 /// Send one action to TCS as a TC client.  No-op without a session.
@@ -7949,11 +7882,6 @@ fn sync_temp_group(state: &mut TotalControl) {
 /// membership and link everywhere.  Clearing a mute group unmutes
 /// its former members; their buttons return to plain `M`.
 fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) {
-    let former = state
-        .groups
-        .get(slot)
-        .map(|g| g.members(link).clone())
-        .unwrap_or_default();
     if let Some(g) = state.groups.get_mut(slot) {
         g.members_mut(link).clear();
         match link {
@@ -7979,24 +7907,18 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
             serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
         );
     }
-    if matches!(link, sidebar::GroupLink::Mute) {
-        for member in former {
-            if channel_is_muted(state, member) {
-                let _ = update(state, Message::Mute(member, false));
-            }
-        }
-    }
+    // Clearing syncs empty membership + link off only.  TCS recomputes
+    // its mute override over the preserved individual records, so a
+    // member muted only by the group unmutes on the device while an
+    // individually muted member stays muted.
 }
 
 /// Store one group's membership and link state, locally and (when
 /// connected) at TCS.  While an edit session is open the edited place
 /// is suspended (`linked=false`): its effect is off until `end edit`
-/// re-engages it.  Connected, TCS applies the override and the served
-/// individual records stay untouched.  Standalone there is no
-/// override layer, so records are driven only on commit
-/// (`linked=true`): members take the group state, channels that left
-/// the membership lose it.  Suspending mid-session never rewrites a
-/// channel's individual record.
+/// re-engages it.  Member records are never rewritten here: TCS
+/// applies or lifts its override from the synced membership and
+/// flag, in every mode.
 /// The wire destination row a group assignment writes to: the
 /// strip's active submix destination (the reference producer
 /// writes the one cell at the strip's followed dest; Main is
@@ -8051,11 +7973,6 @@ fn apply_group_edit(
             serde_json::json!({ "kind": kind, "slot": group, "on": linked }),
         );
     }
-    let old_members = state
-        .groups
-        .get(group)
-        .map(|g| g.members(link).clone())
-        .unwrap_or_default();
     if let Some(g) = state.groups.get_mut(group) {
         *g.members_mut(link) = members.clone();
         match link {
@@ -8064,70 +7981,19 @@ fn apply_group_edit(
             sidebar::GroupLink::Fader => g.fader_linked = linked,
         }
     }
-    if state.tc_client.is_none() && linked {
-        // Standalone commit: the link drives the records directly.
-        // Channels that left the membership lose the group effect.
-        let mut affected: Vec<ChannelId> = old_members.clone();
-        for cid in &members {
-            if !affected.contains(cid) {
-                affected.push(*cid);
-            }
-        }
-        for cid in affected {
-            let want = members.contains(&cid);
-            match link {
-                sidebar::GroupLink::Mute => {
-                    set_channel_mute(state, cid, want);
-                    notify_osc(state, OscOutbound::Mute(cid, want));
-                }
-                sidebar::GroupLink::Solo => {
-                    set_channel_solo(state, cid, want);
-                    notify_osc(state, OscOutbound::Solo(cid, want));
-                }
-                sidebar::GroupLink::Fader => {}
-            }
-        }
-    }
+    // Membership/link changes never rewrite member records in the
+    // GUI: TCS re-applies its stored-group overrides from the synced
+    // membership (group_set_members / group_link actions above).
 }
 
-fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f32) {
-    let others = propagation_set(state, cid, sidebar::GroupLink::Fader);
-    if others.is_empty() {
-        set_channel_volume(state, cid, out, v);
-        notify_osc(state, OscOutbound::Volume(cid, out, v));
-        return;
-    }
-    let old = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
-    let delta_db = vol_to_db(v) - vol_to_db(old);
-    // Compute every peer's target from the pre-move levels first:
-    // a peer write can move its linked partner's level through
-    // the pair write, and reading it back mid-loop would apply
-    // the delta twice.
-    let mut writes: Vec<(ChannelId, usize, f32)> = Vec::new();
-    for &sel in &others {
-        // Hardware outputs carry their own index instead of a submix.
-        // In Free mode every channel keeps its own target; in Submix the
-        // one selected output is the shared target.
-        let peer_out = match sel {
-            ChannelId::Output(i) => i,
-            _ if state.routing_mode == RoutingMode::Free => {
-                strip_target_pair(state, sel).unwrap_or(out)
-            }
-            // An output origin carries its channel index in `out`;
-            // source peers move at that output's pair.
-            _ if matches!(cid, ChannelId::Output(_)) => out / 2,
-            _ => out,
-        };
-        let cur = channel_level(state, sel, peer_out) * trim_factor(channel_trim(state, sel));
-        let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-        writes.push((sel, peer_out, new_vol));
-    }
+/// Send one origin volume write. Stored and free fader-group fan-out
+/// is owned by TCS: membership syncs to the served group leaves, and
+/// TCS moves every member by the same delta. The GUI never writes a
+/// peer itself; a local fan-out would move each peer twice (once here,
+/// once at TCS) and read as a volume jump.
+fn apply_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f32) {
     set_channel_volume(state, cid, out, v);
     notify_osc(state, OscOutbound::Volume(cid, out, v));
-    for (sel, peer_out, new_vol) in writes {
-        set_channel_volume(state, sel, peer_out, new_vol);
-        notify_osc(state, OscOutbound::Volume(sel, peer_out, new_vol));
-    }
 }
 
 /// Apply one field of an output EQ by reading the live output model,
@@ -11110,7 +10976,7 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
         return;
     }
     match (source_linked, dest_linked) {
-        (true, true) => apply_grouped_volume(state, cid, block / 2, v),
+        (true, true) => apply_volume(state, cid, block / 2, v),
         (true, false) => {
             let source = channel_with_parity(cid, block % 2);
             if let Err(e) = state.device.set_matrix_cell(source, block, send) {
@@ -12956,12 +12822,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // joins it, whatever the master's state. Clicking a member
             // toggles it and takes it out of the group again. A linked pair
             // joins and leaves together.
+            // Stored mute-group fan-out is TCS-owned (a device override
+            // over the individual records); the GUI sends the origin
+            // write only and tracks the origin pair in the mute master.
             let targets = paired_channels(state, cid);
-            let propagated = propagation_set(state, cid, sidebar::GroupLink::Mute);
-            let joined: Vec<ChannelId> = propagated
-                .iter()
-                .flat_map(|other| paired_channels(state, *other))
-                .collect();
             let member = targets
                 .iter()
                 .any(|target| state.mute_master.members.contains(target));
@@ -12976,26 +12840,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.mute_master.members.push(target);
                     }
                 }
-            }
-            if m {
-                for target in joined {
-                    if !state.mute_master.members.contains(&target) {
-                        state.mute_master.members.push(target);
-                    }
-                }
             } else {
                 state
                     .mute_master
                     .members
-                    .retain(|channel| !joined.contains(channel));
+                    .retain(|channel| !targets.contains(channel));
             }
             select_strip(state, cid);
             set_channel_mute(state, cid, m);
             notify_osc(state, OscOutbound::Mute(cid, m));
-            for other in propagated {
-                set_channel_mute(state, other, m);
-                notify_osc(state, OscOutbound::Mute(other, m));
-            }
         }
         Message::Solo(cid, s) => {
             if group_edit_click(state, cid) {
@@ -13029,8 +12882,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Exclusive solo (host preference): soloing a strip
             // clears every other strip's individual solo at the
             // same destination, the reference setter's selector-7
-            // walk.  Group-propagated members of this press keep
-            // theirs (they are part of this solo action).
+            // walk.  TCS-owned solo-group members keep theirs: the
+            // served override re-applies after this origin write.
             if s
                 && state.control_room.exclusive_solo_pfl
                 && !state.control_room.pfl_replaces_solo
@@ -13055,12 +12908,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             // Same automatic group as mute, with the same pair handling.
+            // Stored solo-group fan-out is TCS-owned; origin write only.
             let targets = paired_channels(state, cid);
-            let propagated = propagation_set(state, cid, sidebar::GroupLink::Solo);
-            let joined: Vec<ChannelId> = propagated
-                .iter()
-                .flat_map(|other| paired_channels(state, *other))
-                .collect();
             let member = targets
                 .iter()
                 .any(|target| state.solo_master.members.contains(target));
@@ -13075,26 +12924,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.solo_master.members.push(target);
                     }
                 }
-            }
-            if s {
-                for target in joined {
-                    if !state.solo_master.members.contains(&target) {
-                        state.solo_master.members.push(target);
-                    }
-                }
             } else {
                 state
                     .solo_master
                     .members
-                    .retain(|channel| !joined.contains(channel));
+                    .retain(|channel| !targets.contains(channel));
             }
             select_strip(state, cid);
             set_channel_solo(state, cid, s);
             notify_osc(state, OscOutbound::Solo(cid, s));
-            for other in propagated {
-                set_channel_solo(state, other, s);
-                notify_osc(state, OscOutbound::Solo(other, s));
-            }
         }
         Message::GlobalMuteToggle => {
             if state.mute_master.suspended {
@@ -13982,14 +13820,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::VolumeChanged(cid, out, v) => {
             select_strip(state, cid);
-            apply_grouped_volume(state, cid, out, v);
+            apply_volume(state, cid, out, v);
         }
         Message::MatrixCellChanged(cid, block, v) => {
             if matches!(cid, ChannelId::Output(_)) {
                 // The Outputs row is each output channel's own master, not
                 // a matrix source.  Reuse the fader path so linked pairs
                 // and ganged faders behave like the output strips.
-                apply_grouped_volume(state, cid, 0, v);
+                apply_volume(state, cid, 0, v);
             } else {
                 apply_matrix_cell(state, cid, block, v);
             }
@@ -14024,7 +13862,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 };
                 let cur = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
                 let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-                apply_grouped_volume(state, cid, out, new_vol);
+                apply_volume(state, cid, out, new_vol);
             }
             state.last_activity = Instant::now();
         }
@@ -14033,7 +13871,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some((lo, hi)) = range {
                 state.drag_range = Some((cid, lo, hi));
             }
-            apply_grouped_volume(state, cid, out, v);
+            apply_volume(state, cid, out, v);
         }
         Message::RangeCleared(cid) => {
             // Letting go ends the gesture: the next drag is its own step.
@@ -14054,7 +13892,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 1.0
             };
-            apply_grouped_volume(state, cid, out, target);
+            apply_volume(state, cid, out, target);
             if state.drag_range.is_some_and(|(dc, _, _)| dc == cid) {
                 state.drag_range = None;
             }
@@ -14236,7 +14074,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         ChannelId::Output(i) => i,
                         _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
                     };
-                    apply_grouped_volume(state, cid, out, v);
+                    apply_volume(state, cid, out, v);
                 }
                 state.editing = None;
             }
@@ -15794,32 +15632,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         serde_json::json!({ "kind": kind, "slot": idx, "on": on }),
                     );
                 }
-                // Standalone (no TCS): the link itself mutes/solos its
-                // members.  With TCS the served override does it.
-                if state.tc_client.is_none() {
-                    let members = state.groups[idx].members(link).clone();
-                    match link {
-                        sidebar::GroupLink::Mute => {
-                            for member in members {
-                                if on && !channel_is_muted(state, member) {
-                                    let _ = update(state, Message::Mute(member, true));
-                                } else if !on && channel_is_muted(state, member) {
-                                    let _ = update(state, Message::Mute(member, false));
-                                }
-                            }
-                        }
-                        sidebar::GroupLink::Solo => {
-                            for member in members {
-                                if on && !channel_is_soloed(state, member) {
-                                    let _ = update(state, Message::Solo(member, true));
-                                } else if !on && channel_is_soloed(state, member) {
-                                    let _ = update(state, Message::Solo(member, false));
-                                }
-                            }
-                        }
-                        sidebar::GroupLink::Fader => {}
-                    }
-                }
+                // Member records are untouched: TCS reapplies its
+                // override from the synced flag, on and off alike.
             }
             notify_rme_page3(state);
         }
@@ -29557,7 +29371,10 @@ mod tests {
     }
 
     #[test]
-    fn group_mute_link_propagates_to_members() {
+    fn group_mute_link_sends_the_origin_write_only() {
+        // Stored-group fan-out is TCS-owned: the GUI sends the origin
+        // mute only, and TCS applies the group override.  Ganging
+        // itself is covered by the core_backend group tests.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -29570,8 +29387,8 @@ mod tests {
         let _ = update(&mut state, Message::Mute(a, true));
         assert!(state.device.inputs()[0].mute);
         assert!(
-            state.device.inputs()[4].mute,
-            "muting one mute-linked group member should mute the other"
+            !state.device.inputs()[4].mute,
+            "the GUI never fans a mute write out to a group peer"
         );
     }
 
@@ -29593,26 +29410,27 @@ mod tests {
     }
 
     #[test]
-    fn group_fader_link_moves_members_by_the_same_relative_delta() {
+    fn group_fader_link_sends_the_origin_write_only() {
+        // TCS owns the stored-group delta law; the GUI writes the
+        // origin only (see the core_backend group tests).
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a, b]);
+        let vol_b_before = state.device.inputs()[4].volumes[0];
 
-        // Both start at the default unity volume (1.0) — an equal
-        // relative move should land them at the same place.
         let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
         let vol_a = state.device.inputs()[0].volumes[0];
         let vol_b = state.device.inputs()[4].volumes[0];
         assert!((vol_a - 0.5).abs() < 1e-4);
-        assert!(
-            (vol_b - 0.5).abs() < 1e-4,
-            "fader-linked member starting at the same volume should track exactly: {vol_b}"
+        assert_eq!(
+            vol_b, vol_b_before,
+            "a fader-linked peer is never written by the GUI"
         );
     }
 
     #[test]
-    fn clear_then_place_clears_one_group_and_unmutes_its_members() {
+    fn clear_then_place_clears_one_group_membership_only() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
@@ -29631,8 +29449,8 @@ mod tests {
         assert!(state.groups[0].mute_members.is_empty());
         assert!(!state.groups[0].mute_linked);
         assert!(
-            !channel_is_muted(&state, a),
-            "clearing a mute group unmutes its members"
+            channel_is_muted(&state, a),
+            "clearing syncs membership only; the individual record is              untouched (TCS unmutes the device leaf)"
         );
         assert!(state.group_edit.is_none());
     }
@@ -29692,15 +29510,20 @@ mod tests {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(channel_is_muted(&state, a), "engaged after assign");
+        assert!(state.groups[0].mute_linked, "engaged after assign");
+        assert!(
+            !channel_is_muted(&state, a),
+            "assign never rewrites the member record in the GUI"
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
         let _ = update(&mut state, Message::GroupEditToggle);
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
         assert!(!state.groups[0].mute_linked, "suspended while editing");
-        // Standalone has no override layer: suspending never rewrites
-        // the member's record (connected, TCS lifts the override).
+        // Suspending never rewrites the member's record: TCS lifts
+        // or reapplies its override from the synced flag.
         assert!(
             channel_is_muted(&state, a),
             "record untouched while suspended"
@@ -29854,35 +29677,33 @@ mod tests {
     }
 
     #[test]
-    fn a_client_write_never_fans_out_mute_or_solo() {
-        // Connected, TCS applies stored groups as overrides over the
-        // individual records.  The GUI sends only the origin write.
+    fn a_write_never_fans_out_mute_solo_or_fader_in_the_gui() {
+        // Every group kind is TCS-owned: stored groups as served
+        // overrides, the free (shift-click) fader group as the served
+        // free-group mask.  The GUI sends origin writes only, in every
+        // mode; a local fan-out would move each peer twice.
         let mut state = new(true, None, None);
-        let init = crate::tc_client::client("/nonexistent/tcg-test.sock");
-        state.tc_client = Some(init.handle);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         state.groups[0].mute_members = vec![a, b];
         state.groups[0].mute_linked = true;
         state.groups[0].solo_members = vec![a, b];
         state.groups[0].solo_linked = true;
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Mute).is_empty(),
-            "no mute fan-out in client mode"
-        );
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Solo).is_empty(),
-            "no solo fan-out in client mode"
-        );
-        // The free (shift-click) fader group is TCS-owned in client
-        // mode too: fanning it out locally as well moved every peer
-        // twice and read as a volume jump on the Phones pair.
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(channel_is_muted(&state, a));
+        assert!(!channel_is_muted(&state, b), "no mute fan-out in the GUI");
+        let _ = update(&mut state, Message::Solo(a, true));
+        assert!(channel_is_soloed(&state, a));
+        assert!(!channel_is_soloed(&state, b), "no solo fan-out in the GUI");
         state.selected.insert(a);
         state.selected.insert(b);
         state.fader_ganged = true;
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Fader).is_empty(),
-            "no free fader fan-out in client mode"
+        let b_before = state.device.inputs()[4].volumes[0];
+        let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
+        assert_eq!(
+            state.device.inputs()[4].volumes[0],
+            b_before,
+            "no free fader fan-out in the GUI"
         );
     }
 
@@ -29894,6 +29715,9 @@ mod tests {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        // Assigning syncs membership only; the muted record here is
+        // the served effective value TCS applies for the group.
+        super::set_channel_mute(&mut state, a, true);
         let p = super::finish_params(&state, strip_params(&state, a, 0));
         assert!(p.mute && p.mute_group_on);
         assert_eq!(strip::mute_face_label(&p), "M", "record on: plain face");
@@ -29972,39 +29796,49 @@ mod tests {
     }
 
     #[test]
-    fn group_card_link_toggles_mute_and_solo_standalone() {
+    fn group_card_link_toggles_sync_membership_only() {
+        // The Groups card toggles membership/link state only.  Member
+        // records move at TCS (override recompute on the flag and
+        // membership laws; covered by the core_backend group tests),
+        // never in the GUI.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(channel_is_muted(&state, a), "end edit engages: member muted");
-        // Link is on after assign; toggle off unmutes, then on: on mutes.
+        assert!(state.groups[0].mute_linked, "end edit engages the link");
+        assert!(
+            !channel_is_muted(&state, a),
+            "assign does not mute the member record"
+        );
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
-        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+        assert!(!state.groups[0].mute_linked, "link toggled off");
+        assert!(!channel_is_muted(&state, a), "record untouched by the toggle");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
-        assert!(channel_is_muted(&state, a), "link on mutes members");
-        let _ = update(
-            &mut state,
-            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
-        );
-        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+        assert!(state.groups[0].mute_linked, "link toggled on");
+        assert!(!channel_is_muted(&state, a), "record untouched by the toggle");
 
         let mut state = new(true, None, None);
         assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        assert!(state.groups[0].solo_linked, "solo link engages on commit");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
         );
+        assert!(!state.groups[0].solo_linked, "solo link toggled off");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
         );
-        assert!(channel_is_soloed(&state, a), "solo link on solos members");
+        assert!(state.groups[0].solo_linked, "solo link toggled on");
+        assert!(
+            !channel_is_soloed(&state, a),
+            "record untouched by the toggles"
+        );
     }
 
     #[test]
@@ -30833,7 +30667,7 @@ mod tests {
     }
 
     #[test]
-    fn the_temporary_group_gangs_within_a_row_only() {
+    fn the_temporary_group_does_not_move_peers_in_the_gui() {
         let mut state = new(true, None, None);
         let input = ChannelId::Input(0);
         let other_input = ChannelId::Input(4);
@@ -30844,10 +30678,12 @@ mod tests {
         state.fader_ganged = true;
         let output_before = state.device.outputs()[0].volume;
 
+        let other_before = state.device.inputs()[4].volumes[0];
         let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
-        assert!(
-            (state.device.inputs()[4].volumes[0] - 0.5).abs() < 1e-4,
-            "the other input fader follows"
+        assert_eq!(
+            state.device.inputs()[4].volumes[0],
+            other_before,
+            "the other input fader is not written by the GUI"
         );
         assert_eq!(
             output_before,
@@ -30857,10 +30693,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_fader_group_gangs_across_rows() {
-        // Unlike the temporary group above, a stored fader group
-        // spans rows: an input move carries its output member, and
-        // an output move carries the input member back.
+    fn a_stored_fader_group_sends_the_origin_write_only() {
+        // Stored-group ganging across rows is TCS-owned (covered by
+        // the core_backend group tests); the GUI writes the origin
+        // strip only, whichever row it is on.
         let mut state = new(true, None, None);
         let input = ChannelId::Input(0);
         let output = ChannelId::Output(0);
@@ -30877,15 +30713,15 @@ mod tests {
 
         let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
         assert!(
-            (state.device.outputs()[0].volume - 0.5).abs() < 1e-4,
-            "the output member follows an input move: {}",
+            (state.device.outputs()[0].volume - 1.0).abs() < 1e-4,
+            "the output member is not written by an input move: {}",
             state.device.outputs()[0].volume
         );
 
         let _ = update(&mut state, Message::VolumeChanged(output, 0, 0.25));
         assert!(
-            (state.device.inputs()[0].volumes[0] - 0.25).abs() < 1e-4,
-            "the input member follows an output move: {}",
+            (state.device.inputs()[0].volumes[0] - 0.5).abs() < 1e-4,
+            "the input member is not written by an output move: {}",
             state.device.inputs()[0].volumes[0]
         );
     }
@@ -30954,7 +30790,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fader_master_gangs_level_but_not_pan() {
+    fn the_fader_master_leaves_peers_alone_in_the_gui() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -30970,15 +30806,15 @@ mod tests {
             "pan stays per channel"
         );
 
-        // A fader move propagates the same relative amount: halving a's
-        // level halves b's, whatever their absolute starting points.
+        // Neither pan nor level fans out in the GUI: TCS gangs the
+        // free group by the same delta when it serves the write.
         let a_shown = state.device.inputs()[0].volumes[0] * trim_factor(channel_trim(&state, a));
         let b_before = state.device.inputs()[4].volumes[0];
         let _ = update(&mut state, Message::VolumeChanged(a, 0, a_shown * 0.5));
         let b_after = state.device.inputs()[4].volumes[0];
         assert!(
-            (b_after - b_before * 0.5).abs() < 1e-3,
-            "level follows the group: b {b_before} -> {b_after}"
+            (b_after - b_before).abs() < 1e-3,
+            "the GUI leaves the free-group peer's level alone: b {b_before} -> {b_after}"
         );
     }
 
@@ -34475,7 +34311,9 @@ mod tests {
     }
 
     #[test]
-    fn a_mute_group_joins_its_propagated_members_to_the_master_set() {
+    fn a_mute_group_write_joins_only_the_origin_pair_to_the_master_set() {
+        // Stored mute-group fan-out is TCS-owned; the GUI joins only
+        // the origin pair to the automatic mute master.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -34488,30 +34326,35 @@ mod tests {
         };
 
         let _ = update(&mut state, Message::Mute(a, true));
-        assert!(channel_is_muted(&state, b), "the linked group mutes b too");
+        assert!(
+            !channel_is_muted(&state, b),
+            "the GUI never fans the mute write out to b"
+        );
         assert!(state.mute_master.members.contains(&a));
         assert!(
-            state.mute_master.members.contains(&b),
-            "the propagated mute is part of the master's set"
+            !state.mute_master.members.contains(&b),
+            "only the origin pair joins the master's set"
         );
 
         let _ = update(&mut state, Message::GlobalMuteToggle);
         assert!(!channel_is_muted(&state, a));
         assert!(
             !channel_is_muted(&state, b),
-            "the master releases the group"
+            "b was never muted by the GUI"
         );
 
         let _ = update(&mut state, Message::Mute(a, false));
         assert!(!state.mute_master.members.contains(&a));
         assert!(
             !state.mute_master.members.contains(&b),
-            "unmuting the group releases the propagated member"
+            "b stays out of the master's set"
         );
     }
 
     #[test]
-    fn a_solo_group_joins_its_propagated_members_to_the_master_set() {
+    fn a_solo_group_write_joins_only_the_origin_pair_to_the_master_set() {
+        // Stored solo-group fan-out is TCS-owned; the GUI joins only
+        // the origin pair to the automatic solo master.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -34524,9 +34367,15 @@ mod tests {
         };
 
         let _ = update(&mut state, Message::Solo(a, true));
-        assert!(channel_is_soloed(&state, b));
+        assert!(
+            !channel_is_soloed(&state, b),
+            "the GUI never fans the solo write out to b"
+        );
         assert!(state.solo_master.members.contains(&a));
-        assert!(state.solo_master.members.contains(&b));
+        assert!(
+            !state.solo_master.members.contains(&b),
+            "only the origin pair joins the master's set"
+        );
 
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(!channel_is_soloed(&state, a));
