@@ -559,6 +559,12 @@ dialog edits only the external-controller hide columns (MIDI and OSC
 controllers 1..4); those flags are a separate record set and do not change
 `0x0030` or `0x0033`.  The open item for that record set is in §4.12.4.
 
+A strip-field write on a linked pair mirrors the written field to the
+partner channel. The mirror covers every strip field below `0x36` except
+link (`0x0000`), preamp gain (`0x0005`), phase (`0x0007`) and the group
+mask (`0x0033`).
+The client sends one channel record. The host mirror carries the partner.
+
 ### 4.6 Mixer cell
 
 A mixer cell stores a send from one source to one output channel. The key is
@@ -588,9 +594,13 @@ A linked pair is addressed by its even base channel and stands for both
 channels. An unlinked pair is addressed per channel. A linked output pair is
 addressed by its even base channel; a split output pair has one destination
 channel per record.
-A per-channel cell value written for one member of a linked pair is
-stored as a per-cell override for that member.
-The override is served for that member's own cell.
+At a linked destination, a cell write addressed to the odd member of a
+linked source pair is stored on the even member's cell.
+At a split destination, each member's cell is written and served per side.
+The pair mirror copies the even member's leaves to the odd member at a
+linked destination. At a split destination the flags leaf still mirrors.
+The level and pan leaves at a split destination are per-member
+contributions, not mirror copies.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -619,8 +629,10 @@ Channel or `0x0029` Listen Channel. Those are the monitoring sources, so their
 pairs keep their split state.
 
 The host preference `ResetBalPan` centres the pans instead of writing hard
-left/right. When it is set, the split rebuild writes `0` on both blocks and a
-join writes balance `0`. The default is off.
+left/right. The default is off. When it is set, a split at a linked
+destination writes pan `0` on both blocks and leaves both levels unchanged.
+A split at a split destination still writes the table levels below, with
+pan `0`. A join writes balance `0`.
 
 | Split value | Even source level | Even pan | Odd source level | Odd pan |
 |---|---|---|---|---|
@@ -640,7 +652,7 @@ channel's destination pair. The normaliser reads the even row.
 
 | Split value | Result |
 |---|---|
-| linked source pair | level `= even-row level + 6.02` (the offset is 0 with M/S) on both rows; pans `-1` on the even row and `+1` on the odd row; the even flags leaf is copied to the odd leaf |
+| linked source pair | level `= even-row level + 6.02` (the offset is 0 with M/S) on both rows; pans `-1` on the even row and `+1` on the odd row; the even flags leaf is copied to the odd leaf. With `ResetBalPan` set the levels are unchanged and both pans are `0` |
 | split source pair | `even = 20·log10(amp·sin((1 − P)·π/4))`, `odd = 20·log10(amp·sin((P + 1)·π/4))`; pans and flags unchanged |
 
 | Join value | Result |
@@ -648,10 +660,12 @@ channel's destination pair. The normaliser reads the even row.
 | linked source pair | level `= (L_even + L_odd)/2 − 6.02` (the offset is 0 with M/S), pan `= (P_even + P_odd)/2`; one cell on the even row |
 | split source pair | level and pan from the stereo combiner over the gated amplitudes (zero amplitude at or below -65 dB; both zero yields level -65 with the pan unchanged); one cell on the even row |
 
-The pair mirror copies the even source's
-level, pan and flags to the odd source for every linked source pair at every
-served row. It also folds the Main-bus column of a linked output pair. A
-split source pair is not mirrored.
+The pair mirror copies the even source's level, pan and flags to the odd
+source for a linked source pair at a linked destination and at the Main
+row. At a split destination the mirror copies only the flags leaf; the
+level and pan leaves are the per-member contributions. The mirror also
+folds the Main-bus column of a linked output pair. A split source pair is
+not mirrored.
 
 An input or playback link write recomputes the Main display for the written
 pair. An output link write recomputes it for every source. The output fader
@@ -706,8 +720,10 @@ The volume and the pan are in opposite record groups, as in a mixer cell.
 
 #### 4.7.1 Fader click, the current submix and the group mask
 
-A click on a fader sends its property-2 record.  The key's high property byte
-is the selected submix destination at the click:
+A fader click sends a property-2 record only when the record is dirty.
+The client serializer emits a dirty field-2 record. It emits no clean
+record. The key's high property byte is the selected submix destination
+at the click:
 
 | Fader | Key | Selection byte |
 |---|---|---|
@@ -726,9 +742,9 @@ server updates it from the destination byte of an output fader property-2
 set and leaves it unchanged for an input or playback cell set.
 
 A Remote's own output-fader or channel click selects the submix in that
-client's view and sends no record of its own.  The selection is client-local:
-a bare click changes no host state, and several clients keep independent
-views.  Follow Submix of Host makes a client follow the host selection.
+client's view. The selection is client-local. Several clients keep
+independent views. A click that marks no record dirty changes no host
+state. Follow Submix of Host makes a client follow the host selection.
 
 A plain click changes only the selection.  It does not add or remove a group
 member.  A member click leaves the mask at its current value; a non-member
@@ -770,7 +786,10 @@ moves. Pan never moves. A member at the displayed bottom remains there
 until the dragged member's move carries its internal level back above
 −65. Internal levels keep their offsets below the −65 display clamp.
 Dragging a member to the bottom writes the −300 off sentinel and takes
-every member to the displayed bottom. The top clamp is +6.
+every member to the displayed bottom. The top clamp is +6. A routed member
+above −130 dB that follows a rise of more than 130 dB takes the exception
+level `old − (−65 − mover_new)` instead of the plain delta. The exception
+applies to a direct cell write. Main-loop writes take the plain delta.
 
 The host owns group membership.  The Remote's Groups card displays the host
 groups and can use them, but it does not add or remove members.  The Remote
@@ -853,8 +872,8 @@ Remote.  Fader-group moves are visible in the Remote because the host
 writes the member levels as ordinary records.
 
 The Remote's Groups card writes only the block-3 enable flag and sends no
-membership record.  The client writes a fader record only when the fader value
-changes; a bare touch or click writes no record.  Group membership is
+membership record.  The client writes a fader record only when the record is
+dirty. A bare touch writes no record.  Group membership is
 therefore host state that the host supplies.
 
 The HTTP full-state fetch (`?t=all`) carries the stored cell masks and
@@ -939,17 +958,19 @@ therefore do not in general carry the same kind byte: the client form
 computes parity with destination `n` in the key, the state form with
 destination 0. Output 12 at destination 14 is set as `00 0e 0c 42` and
 served as `00 00 0c c2` (§4.8, §5.1). A set form whose kind byte was copied
-from the state record has even parity when `n` flips the fold, and the
-server drops it (§5.6).
+from the state record has even parity when `n` flips the fold. The client
+serializer never emits that form: it folds the parity over the whole
+four-byte key (§4.11).
 
-`ch` is the output channel. `n` is the destination index of §4.6 for the
-submix selected in the client view; it is not part of the control, and the
-server matches the write by `ch`. The low byte of the element holds the
-channel in both forms. The state record group for a channel is part of the
-state key; the client form does not select it. The channel and the value
-agree between the two forms. A capture showed `n = ch + 2` for a hardware
-pair and `n = 0` for the Main bus, so `n` follows the selected submix, not
-the channel.
+`ch` is the output channel. `n` is the destination byte in the client
+form. It is not part of the control. The server matches the write by `ch`.
+The low byte of the element holds the channel in both forms. The state
+record group for a channel is part of the state key. The client form does
+not select it. The channel and the value agree between the two forms.
+The client serializer emits `n = ch + 2` for a hardware output and `n = 0`
+for the Main bus. The serializer indexes the fader entry by matrix row
+`ch + 2`. No decoded path rewrites `n` from a selected-submix variable
+before the flush.
 
 A server matches the client form to the state record by the channel and
 writes that record. A state delta may carry either form; a client applies
@@ -997,9 +1018,14 @@ group = c(block) ^ parity(channel) ^ parity(property)
 | 4 | 1 | Output fader, kind `0x42` |
 
 For a channel record the channel is `element >> 4` and the element low nibble
-is the record kind. For an output fader the channel is the element low byte,
-the property is `0` for the volume, `1` for the pan and `2` for property 2,
-and the kind is `0x42 | group << 7`.
+is the record kind. For an output fader the channel is the element low byte.
+The property is `0` for the volume, `1` for the pan and `2` for property 2.
+The kind is `0x42 | group << 7`. The state form has destination `0`, so the
+formula above gives its group. The client form carries destination `n` in
+the key. Its group is
+`c(4) ^ parity(channel) ^ parity(property) ^ parity(n)`.
+The two forms therefore differ in the kind byte exactly when
+`parity(n)` is odd.
 
 A mixer cell has its own rule. The key is `00 <dest> <src> <kind>`, the
 property low byte is the field (`0` level, `1` pan, `2` property 2) and the
@@ -1009,10 +1035,14 @@ kind is `0x40 | group << 7 | source block`:
 group = parity(src) ^ parity(dest) ^ source block ^ parity(field)
 ```
 
-The group bit is the bit that makes the 32-bit key have odd parity. The host
-validates that parity when it applies a set frame; a value written with the
-wrong group bit is ignored. A writer computes the bit from the parameter, and
-a reader uses the same rule to verify a key it receives.
+The group bit is the bit that makes the 32-bit key have odd parity.
+A writer computes the bit from the parameter. The client serializer folds
+the parity over the whole 32-bit key for every record it emits. The client
+apply path drops a received record whose whole-key parity is even.
+The TotalMix FX set-frame parser masks a cell kind byte to its low two
+bits. It does not validate bit 7 for a cell. The TotalControl server masks
+bit 7 on receive for cells and output faders. It matches an output fader
+write by channel.
 
 The rules were checked against 13621 channel and fader records and 5292 cell
 records from eleven state blobs of the same unit, with no mismatch. The mixer
@@ -1626,7 +1656,8 @@ This section states what the host synchronizes with a Remote client and what it 
 | Window, panel, row-mode and scroll state | Not served | Not sent | Per-client local. |
 | Channel wide/narrow (collapsed) state | Not served as view state | Not sent as view state | Per-client local. See the open item in §4.14.1. |
 
-**Never synced.** The following state is local to each client. It is never written to host state by a client click: the selected submix in the client's view; window position and size; panel open and closed states; FX panel visibility; two-row and three-row mode; scroll position. A bare output-fader click sends only its property-2 record. The selection it displays stays local.
+**Never synced.** The following state is local to each client. It is never written to host state by a client click: the selected submix in the client's view; window position and size; panel open and closed states; FX panel visibility; two-row and three-row mode; scroll position. A bare output-fader click sends a property-2 record only when that record
+is dirty. The selection it displays stays local.
 
 **Host-owned.** Group membership is host state. The Remote displays host groups and writes only block-3 enable flags. Snapshot contents, layout preset contents, and preset payloads are host state. Only their names and selectors are served.
 
@@ -2369,6 +2400,9 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 | Reset selector exclusions | The Reset Mix law (§4.12.6) leaves excluded family/selector combinations unlisted. | Captures of each excluded combination against the host. |
 | Client scene-load replay order | The client call site that loads a scene into the model, and the resulting blob record order on the next flush, are unknown. §4.3.1 states the server builder order only. | A dump of the client scene-load entry with its flush trace. |
 | Meter trim use-site scale | The client stores trim bytes unscaled at decode (§6.4). The scale applied when the UI consumes them is not re-verified in the current dumps. | The trim consumption site in update_meter_ui and its callees. |
+| Output-fader set-frame parity validation | The TotalMix FX set-frame parser masks a cell kind byte to its low two bits (§4.11). The fader parse branch is not in the fresh decode set. TotalControl masks bit 7 and matches by channel (§4.11). | A TotalMix FX probe with a wrong-parity fader kind byte, or a decode of the fader parse branch. |
+| Output-fader destination byte source | The client serializer emits `n = ch + 2` for a hardware output and `n = 0` for Main (§4.10). No decoded path rewrites `n` from a selected-submix variable before the flush. | A capture that selects submix X in the client and drags a fader whose own destination is not X, read at the set key. |
+| Fader click dirty marking | The serializer sends a property-2 record only when it is dirty (§4.7.1). Which clicks mark it dirty is not decoded. | A client UI decode of the fader click path, or a capture per click kind with the resulting set body. |
 
 ## 7. Decode status
 

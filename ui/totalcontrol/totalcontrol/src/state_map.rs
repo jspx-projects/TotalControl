@@ -54,10 +54,13 @@ pub fn fader_key(channel: u8, field: u8) -> Key {
 ///
 /// The destination is the selected submix at the time of the write.  A click
 /// carries the clicked output's destination, which selects that submix.
+/// The group bit is the odd-parity bit of the whole four-byte key, so the
+/// destination byte enters the fold: the client form does not in general
+/// carry the state form's kind byte (§4.10, §4.11).
 pub fn fader_set_key(dest: u8, channel: u8, field: u8) -> Key {
-    let mut key = fader_key(channel, field);
-    key[1] = dest;
-    key
+    let group = group(BLOCK_FADER, channel, field as u16) ^ parity(dest as u16);
+    let kind = 0x42 | (group << 7);
+    [field, dest, channel, kind]
 }
 
 /// The record group of a mixer cell.  The group bit is the odd-parity bit
@@ -104,6 +107,12 @@ mod tests {
         );
         assert_eq!(fader_key(8, 0), [0x00, 0x00, 0x08, 0x42]);
         assert_eq!(fader_key(12, 0), [0x00, 0x00, 0x0c, 0xc2]);
+        // The client form recomputes the parity bit with the destination
+        // byte in the fold (spec section 4.10): output 12 at destination
+        // 14 is set as 00 0e 0c 42 and served as 00 00 0c c2.
+        assert_eq!(fader_set_key(14, 12, 0), [0x00, 0x0e, 0x0c, 0x42]);
+        assert_eq!(fader_set_key(14, 6, 0), [0x00, 0x0e, 0x06, 0x42]);
+        assert_eq!(fader_set_key(0, 12, 0), [0x00, 0x00, 0x0c, 0xc2]);
         assert_eq!(fader_key(6, 1), [0x01, 0x00, 0x06, 0x42]);
         assert_eq!(cell_key(8, 10, 0, 0), [0x00, 0x0a, 0x08, 0xc0]);
         assert_eq!(cell_key(0, 10, 0, 0), [0x00, 0x0a, 0x00, 0x40]);
@@ -146,6 +155,19 @@ mod tests {
             let volume = fader_key(channel, 0)[3] >> 7;
             let pan = fader_key(channel, 1)[3] >> 7;
             assert_ne!(volume, pan, "channel {channel}");
+        }
+    }
+
+    #[test]
+    fn every_client_fader_key_has_odd_parity() {
+        for dest in 0..20u8 {
+            for channel in 0..18u8 {
+                for field in 0..3u8 {
+                    let key = fader_set_key(dest, channel, field);
+                    let bits: u32 = key.iter().map(|byte| byte.count_ones()).sum();
+                    assert_eq!(bits & 1, 1, "{key:02x?}");
+                }
+            }
         }
     }
 
