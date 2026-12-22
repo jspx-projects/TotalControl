@@ -2109,6 +2109,11 @@ the group. A stored group colour replaces the global colour on a cap that
 belongs to both. A channel in an engaged stored fader group does not follow
 free-group moves.
 
+Two destinations can also be linked as one: when both Main and Speaker B have
+an output assigned, a send written at one destination is copied exactly —
+level, pan and mute/solo flags — to the same send at the other. An output
+carrying a Mirror value behaves the same way toward the destination it names.
+
 Group editing works the same way in TotalControl and TotalMix FX:
 
 - Opening an edit session suspends the group being edited. The other
