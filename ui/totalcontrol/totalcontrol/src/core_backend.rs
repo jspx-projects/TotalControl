@@ -7990,24 +7990,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.redo_stack.push(current);
         self.journal_evict();
-        self.journal_suppressed = true;
-        let result = self.load_live_state_seeded(&entry, None);
-        self.journal_suppressed = false;
-        // The restore load writes only records that changed against the
-        // model. Replay the full mixer so cells the device holds outside
-        // the differential (the startup full write writes every primary
-        // cell) converge to the restored model as well.
-        if result.is_ok() {
-            let outcome = self.write_full_mixer();
-            if !matches!(
-                outcome,
-                crate::mixer_model::WriteOutcome::Acked
-                    | crate::mixer_model::WriteOutcome::Confirmed
-            ) {
-                log::warn!("undo full-mixer replay was not acknowledged: {outcome:?}");
-            }
-        }
-        result
+        self.journal_replay_load(&entry, "undo")
     }
 
     fn journal_redo_inner(&mut self) -> Result<Vec<Record>, String> {
@@ -8020,20 +8003,44 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
         self.journal_evict();
+        self.journal_replay_load(&entry, "redo")
+    }
+
+    /// Load one journal entry and return the one coherent delta for it.
+    ///
+    /// The load's own changed list is computed part-way through the
+    /// load, before the exact-store restore and its repairs settle.
+    /// Broadcasting that list leaves clients on intermediate values,
+    /// and cells those repairs move never reach them at all. Return
+    /// the before/after blob diff instead, as every discrete action
+    /// does, so one delta carries the final served values.
+    ///
+    /// The restore load writes only records that changed against the
+    /// model. Replay the full mixer so cells the device holds outside
+    /// the differential (the startup full write writes every primary
+    /// cell) converge to the restored model as well.
+    fn journal_replay_load(
+        &mut self,
+        entry: &[u8],
+        what: &str,
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
         self.journal_suppressed = true;
-        let result = self.load_live_state_seeded(&entry, None);
+        let result = self.load_live_state_seeded(entry, None);
         self.journal_suppressed = false;
-        if result.is_ok() {
-            let outcome = self.write_full_mixer();
-            if !matches!(
-                outcome,
-                crate::mixer_model::WriteOutcome::Acked
-                    | crate::mixer_model::WriteOutcome::Confirmed
-            ) {
-                log::warn!("redo full-mixer replay was not acknowledged: {outcome:?}");
-            }
+        result?;
+        let outcome = self.write_full_mixer();
+        if !matches!(
+            outcome,
+            crate::mixer_model::WriteOutcome::Acked
+                | crate::mixer_model::WriteOutcome::Confirmed
+        ) {
+            log::warn!("{what} full-mixer replay was not acknowledged: {outcome:?}");
         }
-        result
+        let changed = self.blob_diff_since(&before);
+        self.absorb_diff_baseline(&changed);
+        Ok(changed)
     }
 
     fn blob_diff_since(
@@ -16113,6 +16120,53 @@ mod tests {
         let after: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&after[&key]), start);
+    }
+
+    #[test]
+    fn undo_returns_the_final_before_after_diff() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The gesture-test cell: a Main display-cell write opens no
+        // journal entry in the mock, so this uses a hardware cell.
+        // The law under test is the same for every cell: the returned
+        // delta is the final before/after diff, not the load's
+        // part-way changed list (live link capture, 2026-12-22).
+        let key = cell_key(0, 4, 0, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = before[&key];
+        backend.journal_begin(1, Some(7));
+        backend.apply(&[(key, f32_value(-3.0))]);
+        backend.journal_close_gesture();
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per gesture");
+
+        let pre_undo: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let changed = backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+
+        // The returned delta is exactly the before/after blob diff
+        // (minus the session and static-status records), at final
+        // served values, so clients converge in one step.
+        let expected: std::collections::BTreeMap<_, _> = after
+            .iter()
+            .filter(|(k, v)| {
+                **k != SEQUENCE_KEY
+                    && **k != SESSION_ID_KEY
+                    && pre_undo.get(*k) != Some(*v)
+                    && !is_static_status_record(k)
+            })
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        let returned: std::collections::BTreeMap<_, _> = changed.into_iter().collect();
+        assert_eq!(returned, expected);
+        assert_eq!(
+            returned.get(&key),
+            Some(&start),
+            "the reverted cell rides the undo delta at its final value"
+        );
     }
 
     #[test]
