@@ -423,6 +423,17 @@ impl RmeDevice for Recorder {
         { if let Some(r) = cell_pan(base, block, pan as f32 / 100.0) { self.records.push(r); } }
         self.inner.set_pair_block_pan(channel, block, pan)
     }
+    /// A mono source's pan at one destination block is one pan record
+    /// at that block; the inner mock stores it as the block balance.
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        { if let Some(r) = cell_pan(channel, block, pan as f32 / 100.0) { self.records.push(r); } }
+        self.inner.set_cell_pan(channel, block, pan)
+    }
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         if output == crate::addressing::MAIN_PAIR {
             use totalcontrol_core::ChannelId;
@@ -1046,6 +1057,20 @@ mod tests {
             rec.records,
             vec![crate::payload::cell_record(7, 8, false, 1, 0.25)]
         );
+    }
+
+    #[test]
+    fn cell_pan_intent_emits_one_record_at_its_block() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_cell_pan(ChannelId::Input(5), 8, 10).unwrap();
+        rec.records.clear();
+        rec.set_cell_pan(ChannelId::Input(5), 9, -25).unwrap();
+        assert_eq!(
+            rec.records,
+            vec![crate::payload::cell_record(9, 5, false, 1, -0.25)]
+        );
+        assert_eq!(rec.cell_pan(ChannelId::Input(5), 9), Some(-25));
+        assert_eq!(rec.cell_pan(ChannelId::Input(5), 8), Some(10));
     }
 
     #[test]

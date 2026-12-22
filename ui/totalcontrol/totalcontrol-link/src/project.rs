@@ -690,7 +690,9 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             // block's stored balance, served under the base source.
             // Readers index the balance by the display block, so store
             // both sides at their own block indices; the pair-index
-            // slot above cannot carry the right side's value.
+            // slot above cannot carry the right side's value.  A mono
+            // source carries its own pan leaf per block, stored the
+            // same way on its own channel.
             if dest_split && linked {
                 for block in [b0, b1] {
                     if let Some(p) = cells.pan.get(&(base, block)) {
@@ -708,6 +710,29 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                                 }
                             } else if let Some(c) = scene.inputs.get_mut(index) {
                                 set_balance(&mut c.balance);
+                            }
+                        }
+                    }
+                }
+            }
+            if dest_split && !linked {
+                for src in [base, base + 1] {
+                    for block in [b0, b1] {
+                        if let Some(p) = cells.pan.get(&(src, block)) {
+                            let balance100 = (p * 100.0).round() as i8;
+                            let balance = if is_playback {
+                                scene
+                                    .playbacks
+                                    .get_mut(src - 18)
+                                    .map(|c| &mut c.balance)
+                            } else {
+                                scene.inputs.get_mut(src).map(|c| &mut c.balance)
+                            };
+                            if let Some(balance) = balance {
+                                if balance.len() <= block {
+                                    balance.resize(block + 1, 0);
+                                }
+                                balance[block] = balance100;
                             }
                         }
                     }
@@ -1093,7 +1118,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "H37: mono cell pan per destination block needs a core per-block pan accessor"]
     fn audit_mono_source_split_dest_pan_is_per_block() {
         let records = vec![
             (key(0x0000, 0, 0), f32_value(0.0)),

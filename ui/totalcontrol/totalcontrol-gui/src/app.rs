@@ -629,6 +629,17 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_pair_block_pan(channel, block, pan))
     }
+    fn cell_pan(&self, channel: ChannelId, block: usize) -> Option<i8> {
+        delegate!(self, cell_pan(channel, block))
+    }
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_cell_pan(channel, block, pan))
+    }
     fn pair_block_level(&self, channel: ChannelId, block: usize) -> f32 {
         delegate!(self, pair_block_level(channel, block))
     }
@@ -7485,6 +7496,15 @@ fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
         }
         return state.device.linked_pair_balance(cid, out);
     }
+    // A mono source at a split block shows that block's own pan leaf.
+    if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
+        if let Some(block) = split_block_for(state, out) {
+            return state
+                .device
+                .cell_pan(cid, block)
+                .unwrap_or_else(|| state.device.pan(cid, out).unwrap_or(0));
+        }
+    }
     state.device.pan(cid, out).unwrap_or(0)
 }
 
@@ -7503,6 +7523,8 @@ fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8
             if pair_linked(state, cid) {
                 let (left, _) = stereo_pair(cid);
                 let _ = state.device.set_pair_block_pan(left, block, pan);
+            } else {
+                let _ = state.device.set_cell_pan(cid, block, pan);
             }
             return;
         }
@@ -21517,7 +21539,10 @@ fn strip_params<'a>(
                         state.device.pair_block_balance(cid, block).unwrap_or(0),
                     )
                 } else {
-                    (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
+                    (
+                        state.device.matrix_cell(cid, block).unwrap_or(0.0),
+                        state.device.cell_pan(cid, block).unwrap_or(0),
+                    )
                 }
             } else if linked {
                 let left = i & !1;
@@ -21619,7 +21644,10 @@ fn strip_params<'a>(
                         state.device.pair_block_balance(cid, block).unwrap_or(0),
                     )
                 } else {
-                    (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
+                    (
+                        state.device.matrix_cell(cid, block).unwrap_or(0.0),
+                        state.device.cell_pan(cid, block).unwrap_or(0),
+                    )
                 }
             } else if linked {
                 let left = i & !1;
@@ -33973,6 +34001,37 @@ mod tests {
 
         state.device.set_matrix_cell(an2, block, 0.4).unwrap();
         assert!((super::channel_level(&state, an2, out) - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_mono_source_pan_at_a_split_block_is_per_block() {
+        // Mono AN2 into split pair 0, right block selected. The pan
+        // knob reads and writes that block's own pan leaf; the left
+        // block keeps its value.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+        let other = state.device.matrix_blocks_for_pair(0)[0];
+
+        state.device.set_cell_pan(an2, other, 10).unwrap();
+        super::set_channel_pan(&mut state, an2, out, -50);
+        assert_eq!(state.device.cell_pan(an2, block), Some(-50));
+        assert_eq!(state.device.cell_pan(an2, other), Some(10));
+        assert_eq!(super::channel_pan(&state, an2, out), -50);
+        assert_eq!(strip_params(&state, an2, out).pan, -50);
+
+        state.sel_out_side = 0;
+        assert_eq!(super::channel_pan(&state, an2, out), 10);
+        super::set_channel_pan(&mut state, an2, out, 25);
+        assert_eq!(state.device.cell_pan(an2, other), Some(25));
+        assert_eq!(state.device.cell_pan(an2, block), Some(-50));
     }
 
     #[test]
