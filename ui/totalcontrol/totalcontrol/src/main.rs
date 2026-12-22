@@ -326,23 +326,6 @@ fn bind_udp_reuse(address: &str) -> std::io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
-/// The default Remote reply port for a UDP bind address.
-///
-/// A same-machine Remote client binds the wildcard host port without any
-/// reuse option, so its bind fails while this server holds the port. The
-/// client still reads replies on its per-connection sockets, so on a
-/// loopback bind every reply goes to the datagram's source port (`None`).
-/// A non-loopback bind keeps the TMFX law: every reply goes to the host
-/// port the client binds.
-fn default_reply_port(udp_address: &str) -> Option<u16> {
-    let target: std::net::SocketAddr = udp_address.parse().ok()?;
-    if target.ip().is_loopback() {
-        None
-    } else {
-        Some(target.port())
-    }
-}
-
 /// The legacy live-state file for one served device.
 ///
 /// This is a migration input.  New state is stored per unit by
@@ -3117,13 +3100,14 @@ fn main() {
     // command line overrides it.
     // `--reply-port 0` replies to the datagram's source port.  A client build
     // that sends from connected sockets without binding the host port needs
-    // this.  Without an override, a loopback bind replies to the source
-    // port (see `default_reply_port`); a non-loopback bind keeps the
-    // host-port reply.
+    // this; the default keeps the documented host-port reply.
     let reply_port = match config.reply_port {
         Some(0) => None,
         Some(port) => Some(port),
-        None => default_reply_port(&config.udp),
+        None => config
+            .udp
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok()),
     };
     info!("udp replies to client port {}", reply_port.unwrap_or(0));
     let udp_backend = Arc::clone(&backend);
@@ -3188,7 +3172,6 @@ fn main() {
 mod presence_tests {
     use super::{
         apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
-        default_reply_port,
         identity_matches, is_config_error, legacy_state_path, open_core_unit,
         poll_device_changes, release_unit,
         Answer, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison, UcxComparison,
@@ -3206,17 +3189,6 @@ mod presence_tests {
     use totalcontrol::remote_session::RemoteSessions;
     use totalcontrol_core::mock::MockDevice;
     use totalcontrol_core::RmeDevice;
-
-    /// A loopback bind replies to the datagram source port; a non-loopback
-    /// bind keeps the TMFX fixed host-port reply.
-    #[test]
-    fn default_reply_port_is_source_port_on_loopback_and_fixed_port_otherwise() {
-        assert_eq!(default_reply_port("127.0.0.2:7010"), None);
-        assert_eq!(default_reply_port("127.0.0.1:7009"), None);
-        assert_eq!(default_reply_port("192.168.1.10:7010"), Some(7010));
-        assert_eq!(default_reply_port("0.0.0.0:7010"), Some(7010));
-        assert_eq!(default_reply_port("not an address"), None);
-    }
 
     /// `XDG_DATA_HOME` is process-global, so the state tests run one at a time.
     static STATE_ENV: Mutex<()> = Mutex::new(());
