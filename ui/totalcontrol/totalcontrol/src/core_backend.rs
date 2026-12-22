@@ -7935,6 +7935,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
     const JOURNAL_CAP: usize = 50;
+    /// Total journal bytes bound. One entry is a full JSON document
+    /// (~1.6 MB on the desk UCX), so the entry count alone would let
+    /// the stacks hold ~80 MB. Eviction keeps at least the newest
+    /// entry of each stack.
+    const JOURNAL_BYTES_CAP: usize = 32 << 20;
+
+    /// Evict oldest journal entries until both stacks fit the entry
+    /// and byte bounds.
+    fn journal_evict(&mut self) {
+        let mut undo_bytes: usize = self.undo_stack.iter().map(|e| e.len()).sum();
+        while self.undo_stack.len() > 1
+            && (self.undo_stack.len() > Self::JOURNAL_CAP
+                || undo_bytes > Self::JOURNAL_BYTES_CAP)
+        {
+            undo_bytes -= self.undo_stack.front().expect("len > 1").len();
+            self.undo_stack.pop_front();
+        }
+        let mut redo_bytes: usize = self.redo_stack.iter().map(|e| e.len()).sum();
+        while self.redo_stack.len() > 1 && redo_bytes > Self::JOURNAL_BYTES_CAP {
+            redo_bytes -= self.redo_stack[0].len();
+            self.redo_stack.remove(0);
+        }
+    }
 
     fn journal_push_now(&mut self) {
         if self.journal_suppressed {
@@ -7942,18 +7965,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let snapshot = self.persist_live_state();
         self.undo_stack.push_back(snapshot);
-        while self.undo_stack.len() > Self::JOURNAL_CAP {
-            self.undo_stack.pop_front();
-        }
+        self.journal_evict();
         self.redo_stack.clear();
     }
 
     fn journal_finish_entry(&mut self, entry: Option<Vec<u8>>) {
         if let Some(entry) = entry {
             self.undo_stack.push_back(entry);
-            while self.undo_stack.len() > Self::JOURNAL_CAP {
-                self.undo_stack.pop_front();
-            }
+            self.journal_evict();
             self.redo_stack.clear();
         }
     }
@@ -7970,6 +7989,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_window_start = None;
         let current = self.persist_live_state();
         self.redo_stack.push(current);
+        self.journal_evict();
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(&entry, None);
         self.journal_suppressed = false;
@@ -7999,6 +8019,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_window_start = None;
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
+        self.journal_evict();
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(&entry, None);
         self.journal_suppressed = false;
@@ -8113,9 +8134,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         for document in documents {
             self.undo_stack.push_back(document.to_vec());
         }
-        while self.undo_stack.len() > Self::JOURNAL_CAP {
-            self.undo_stack.pop_front();
-        }
+        self.journal_evict();
         self.redo_stack.clear();
     }
 
@@ -16135,6 +16154,19 @@ mod tests {
         backend.journal_begin_windowed();
         backend.apply(&[(key, f32_value(-12.0))]);
         assert_eq!(backend.undo_stack.len(), 2);
+    }
+
+    #[test]
+    fn the_journal_evicts_oldest_entries_over_the_byte_bound() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let eleven_mb = vec![7u8; 11 << 20];
+        for _ in 0..3 {
+            backend.journal_finish_entry(Some(eleven_mb.clone()));
+        }
+        let bytes: usize = backend.undo_stack.iter().map(|e| e.len()).sum();
+        assert!(bytes <= CoreBackend::<MockDevice>::JOURNAL_BYTES_CAP);
+        assert_eq!(backend.undo_stack.len(), 2);
+        assert_eq!(backend.undo_stack.back().unwrap().len(), 11 << 20);
     }
 
     #[test]
