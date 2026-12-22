@@ -2841,7 +2841,10 @@ only the member the linked read projection serves. A linked pair therefore
 produces one item for each pair-wide difference, not one per side. The
 hardware-input mixer-send group is decoded from the same dump as a typed cell
 comparison. It is offered after the channel choice establishes the link, trim
-and No-Trim predicates.
+and No-Trim predicates. The mixer-send comparison decodes each record to
+float dB and pan. A level difference above `0.07 dB` or a pan difference
+above `0.007` is a difference. A value at or below `−65 dB` is off and
+is no difference.
 The Main Out and Speaker B assignments, the Speaker B switch, Dim, the
 output-mute enable, the Mono flag, the pair links, the reverb and echo
 blocks, the

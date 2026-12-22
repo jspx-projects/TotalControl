@@ -5829,6 +5829,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         out
     }
 
+    /// Whether one device record differs from the stored cell under the
+    /// startup tolerance law: the record is decoded to float dB (trim
+    /// undone) and pan hundredths, a level difference above 0.07 dB or
+    /// a pan difference above 0.007 flags, and a value at or below
+    /// -65 dB is off. TotalMix compares the host matrix in this float
+    /// space, so a one-tenth encode difference from a continuous host
+    /// leaf does not flag.
+    fn input_mix_record_differs(
+        &self,
+        input: usize,
+        trim_output: Option<usize>,
+        dest: usize,
+        device: (i16, i8),
+        compare_pan: bool,
+    ) -> bool {
+        let expected_level = self.input_mix_cell_level(input, dest);
+        let device_level = if device.0 <= ucx::MINUS_INF_TENTHS {
+            f32::NEG_INFINITY
+        } else {
+            self.input_mix_untrim_db(input, trim_output, device.0 as f32 / 10.0)
+        };
+        let both_off = device_level <= -65.0 && expected_level <= -65.0;
+        let level_differs =
+            !both_off && (device_level - expected_level).abs() > 0.07;
+        let pan_live = expected_level > -65.0 || device_level > -65.0;
+        let expected_pan = self.cell(serialize::BLOCK_SOURCE_INPUT, input, dest).pan;
+        let pan_differs = compare_pan
+            && pan_live
+            && (device.1 as f32 / 100.0 - expected_pan).abs() > 0.007;
+        level_differs || pan_differs
+    }
+
     fn input_mix_compare_law(&self, dump: &UcxDump) -> Vec<String> {
         let mut out = Vec::new();
         if dump.words.is_empty() {
@@ -5873,7 +5905,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 let level_differs =
                                     !both_off && (device - expected).abs() > 0.07;
                                 let pan_differs = device > -65.0
-                                    && (device_pan - expected_pan).abs() > 0.01;
+                                    && (device_pan - expected_pan).abs() > 0.007;
                                 if level_differs || pan_differs {
                                     let side_name = match side {
                                         MixSide::Left => "left",
@@ -5933,8 +5965,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     let compare_pan = compare_pan
                         && (expected.0 > ucx::MINUS_INF_TENTHS
                             || device.0 > ucx::MINUS_INF_TENTHS);
-                    let differs = device.0 != expected.0
-                        || (compare_pan && device.1 != expected.1);
+                    let differs = self.input_mix_record_differs(
+                        input,
+                        trim_output,
+                        dest,
+                        device,
+                        compare_pan,
+                    );
                     if differs {
                         out.push(Self::input_mix_message(
                             input,
@@ -5974,9 +6011,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         expected > ucx::MINUS_INF_TENTHS || device > ucx::MINUS_INF_TENTHS
                     };
                     let even_pan = pan_live(expected_even.0, device_even.0);
-                    if device_even.0 != expected_even.0
-                        || (even_pan && device_even.1 != expected_even.1)
-                    {
+                    let even_differs = self.input_mix_record_differs(
+                        even,
+                        Some(trim_even),
+                        dest,
+                        device_even,
+                        even_pan,
+                    );
+                    if even_differs {
                         out.push(Self::input_mix_message(
                             even,
                             pair,
@@ -5986,9 +6028,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         ));
                     }
                     let odd_pan = pan_live(expected_odd.0, device_odd.0);
-                    if device_odd.0 != expected_odd.0
-                        || (odd_pan && device_odd.1 != expected_odd.1)
-                    {
+                    let odd_differs = self.input_mix_record_differs(
+                        odd,
+                        Some(trim_odd),
+                        dest,
+                        device_odd,
+                        odd_pan,
+                    );
+                    if odd_differs {
                         out.push(Self::input_mix_message(
                             odd,
                             pair,
@@ -17044,6 +17091,57 @@ mod tests {
         let dump = UcxDump::new(words);
         let items = backend.input_mix_differences(&dump);
         assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn the_input_mix_comparator_uses_the_startup_tolerances() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        device.inputs_mut()[0].trim = -6.0;
+        let mut backend = CoreBackend::new(device);
+        // AN 1 at the AN 1/2 destination: a split source at a linked
+        // destination compares as a mono record through the -6 dB trim.
+        // The host leaves are continuous floats with no exact tenth or
+        // hundredth encoding.
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-3.3333)),
+            (cell_key(0, 2, 1, 0), f32_value(0.2551)),
+        ]);
+        let dump_with = |level_tenths: i16, pan_hundredths: i16| {
+            let mut words = HashMap::new();
+            words.insert(0x12a0, ucx::fader_level(level_tenths));
+            words.insert(0x12a1, pan_hundredths as u16);
+            UcxDump::new(words)
+        };
+
+        // One tenth below the forward encode (-93) decodes within the
+        // 0.07 dB tolerance, and pan 25 within the 0.007 tolerance of
+        // the stored leaf: no flag.
+        let items = backend.input_mix_differences(&dump_with(-94, 25));
+        assert!(items.is_empty(), "{items:?}");
+
+        // A level beyond the tolerance flags.
+        let items = backend.input_mix_differences(&dump_with(-110, 25));
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].contains("AN1"), "{items:?}");
+
+        // A pan beyond the tolerance flags at the exact level word.
+        let items = backend.input_mix_differences(&dump_with(-93, 24));
+        assert_eq!(items.len(), 1, "{items:?}");
+
+        // Both off does not flag; one off flags.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-300.0))]);
+        let items = backend.input_mix_differences(&dump_with(ucx::MINUS_INF_TENTHS, 25));
+        assert!(items.is_empty(), "{items:?}");
+        let items = backend.input_mix_differences(&dump_with(-93, 25));
+        assert_eq!(items.len(), 1, "{items:?}");
     }
 
     #[test]

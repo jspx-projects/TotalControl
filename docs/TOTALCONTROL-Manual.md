@@ -2531,7 +2531,9 @@ Control Room monitor state is not a difference either.
 The stored input-mix
 sends are compared from the same dump as a second group of mixer differences.
 The comparison covers the hardware-input sends; software-playback sends and
-the output fader are not part of it.
+the output fader are not part of it. A send that differs only within the
+comparison tolerance — 0.07 dB in level or 0.007 in pan — is not listed.
+A send at or below −65 dB is off and is not listed.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
