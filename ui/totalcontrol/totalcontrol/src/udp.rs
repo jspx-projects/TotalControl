@@ -67,6 +67,16 @@ pub fn is_session_record(key: &[u8; 4]) -> bool {
     *key == SESSION_KEY
 }
 
+/// Whether a four-byte key has odd whole-key parity.
+///
+/// The TotalMix FX set apply folds the key and skips every record whose
+/// parity is even, before any branch dispatch. The client serializer folds
+/// the parity over the whole key, so a correct client never emits an even
+/// key.
+fn key_has_odd_parity(key: &[u8; 4]) -> bool {
+    key.iter().map(|b| b.count_ones()).sum::<u32>() % 2 == 1
+}
+
 /// Apply one set frame and return the records to echo in the delta.
 ///
 /// The registration record is not a device parameter; it is always echoed so
@@ -97,7 +107,7 @@ fn set_response(
     }
     let model: Vec<Record> = writes
         .iter()
-        .filter(|(key, _)| !is_session_record(key))
+        .filter(|(key, _)| !is_session_record(key) && key_has_odd_parity(key))
         .copied()
         .collect();
     if !model.is_empty() {
@@ -1256,6 +1266,25 @@ mod tests {
         assert!(delta.contains(&(mute, f32_value(1.0))));
     }
 
+    #[test]
+    fn an_even_parity_record_is_dropped_before_apply() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+
+        let mut backend = crate::backend::BlobBackend::empty();
+        let mute = channel_key(0, 0, 0x0002, 0);
+        // Flip the parity bit: the masked kind is unchanged, the whole-key
+        // parity is now even, and the host apply skips the record.
+        let mut even = mute;
+        even[3] ^= 0x80;
+        assert!(!key_has_odd_parity(&even));
+        assert!(key_has_odd_parity(&mute));
+        let writes = vec![(even, f32_value(1.0))];
+        let delta = apply_set(&mut backend, &writes);
+        assert!(delta.is_empty());
+        assert!(decode_records(&backend.blob()).iter().all(|(k, _)| *k != even));
+    }
+
     /// A monitor assignment writes a derived link the client never sent.
     /// The writer must receive it, or its Control Room keeps the base
     /// channel only and leaves the odd channel behind.
@@ -1561,7 +1590,7 @@ mod tests {
         let magic = writer_magic;
         let first = [0x11, 0, 0, 0xb0];
         let second = [0x21, 0, 0, 0xb0];
-        let third = [0x31, 0, 0, 0xb0];
+        let third = [0x31, 0, 0, 0x30];
         let send_set = |sequence: u16, records: &[Record]| {
             let body = encode_records(records);
             writer

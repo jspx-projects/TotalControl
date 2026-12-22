@@ -332,6 +332,13 @@ families, per channel after its field loop) sit outside the order loop
 (§4.5.5). The tick build walks the same sections and emits only changed
 records; that tick buffer is the first span of every delta (§6.2).
 
+The Remote client applies an HTTP state blob through its blob-apply
+entry. The entry walks the blob records in blob order. It skips a record
+whose whole-key parity is even. It dispatches each remaining record by
+block into the per-block model arrays. The next flush emits records in
+the flush loop's fixed per-array order. The flush order is not blob
+order.
+
 ### 4.4 Sequence record
 
 | Key | Value |
@@ -1035,15 +1042,18 @@ The group bit is the bit that makes the 32-bit key have odd parity.
 A writer computes the bit from the parameter. The client serializer folds
 the parity over the whole 32-bit key for every record it emits. The client
 apply path drops a received record whose whole-key parity is even.
-The TotalMix FX set-frame parser masks a cell kind byte to its low two
-bits. It does not validate bit 7 for a cell. The TotalControl server masks
-bit 7 on receive for cells and output faders. It matches an output fader
-write by channel.
+The TotalMix FX set apply folds the whole 32-bit key at the top of its
+record loop. It proceeds only when the folded parity is odd. It skips an
+even-parity record for every branch before dispatch. The fader branch
+otherwise ignores the kind byte except for copying its low two bits into
+the record struct.
+The TotalControl server drops an even-parity record in the Remote set
+path before apply. The session-registration echo is not a model record.
 
 The rules were checked against 13621 channel and fader records and 5292 cell
 records from eleven state blobs of the same unit, with no mismatch. The mixer
-cell rule was confirmed against the TotalMix FX 2.1 server: the set-frame
-parser masks the kind byte to its low two bits, and the state-record builder
+cell rule was confirmed against the TotalMix FX 2.1 server: the set apply
+gates every record on whole-key odd parity, and the state-record builder
 sets bit 7 from the parity of the whole key.
 
 ### 4.12 Block 5 table
@@ -1190,6 +1200,8 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x000b` | Preset store | `0b 00 00 50` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + factory index` (one-based) |
 | `0x0004` | Command property, also a status record | `04 00 00 50` | Client set decodes to `(value/100000, (value%100000)/10000, value%1000)` at auth role 2 and copies the channel-strip settings from the source channel to the destination channel |
+| `0x0009` | Device-settings send by key | `09 00 00 d0` | Packed key: high field `value/100000`, low field the low 16 bits of `value%100000` |
+| `0x000d` | Workspace settings load by slot | `0d 00 00 50` | Zero-based workspace slot; forced load of `preset<slot+1>.tmws` |
 
 The sample rate is the block-5 status record `04 00 00 50`.  Its value is an
 index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
@@ -1200,6 +1212,32 @@ settings (fields `0x15`..`0x2f` plus `0x0b` and `0x03`) from the source
 channel to the destination channel named by the three integers above.
 The TotalControl server
 stores the record and does not dispatch it (§7.3).
+
+Block-5 property `0x0009` packs two fields into one integer value. The
+first field is `value / 100000`. The second field is the low 16 bits of
+`value % 100000`. The host dispatch passes both fields to the
+device-settings object at vtable slot `+0x70`. Most device-settings
+families inherit a no-op at that slot. Three families override it:
+`CUFXPDevSettings`, `CUCXUFXDevSettings` and `CUSBH19DevSettings`.
+`CUFXPDevSettings` and `CUSBH19DevSettings` forward the call to a shared
+sender on their settings block. `CUCXUFXDevSettings` implements the same
+sender inline, gated on its family word being 4. The sender forms the
+wire key from the first field plus a block offset in the high 16 bits,
+with the second field in the low 16 bits. On success, key part `0x009b`
+deletes element `second & 0x7fff` from the 16-byte-entry list and
+decrements its count. Key part `0x009a` with flag word 6 sets its flag
+word to 1. The slot `+0x68` getter copies the 88-byte settings block.
+
+Block-5 property `0x000d` loads a workspace settings file by slot. The
+dispatch runs only while its one-shot guard byte is zero. It then sets
+the guard byte to 10. The loader stores the slot in a global. It builds
+the filename `preset<slot+1>.tmws` in the workspace directory. It opens
+the file with force mode 2. Force mode 2 suppresses the
+discard-all-changes prompt for a dirty device. The loader parses the
+file into the model. It then clears every device dirty flag.
+
+The TotalControl server stores a block-5 `0x0009` or `0x000d` set
+opaquely. It does not dispatch either property.
 
 Block-5 subcommand 5 is the host flag. The client reads it as the
 disconnected indicator: 1.0 in the served state while a unit is held,
@@ -1220,7 +1258,7 @@ stays at its previous value. The store action captures the current state into
 the slot and also sets block 3 property `0x0000` to the one-based slot.
 A snapshot recall leaves strip name records unchanged.
 
-Properties `0x0002`, `0x0003`, `0x0009`, `0x000d`, `0x0011`..`0x0014`
+Properties `0x0002`, `0x0003`, `0x0011`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
 transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
 table; its indices are not wire block 5 properties.
@@ -1871,9 +1909,13 @@ it. There is no apply worker and no accept-then-apply split in the host.
 - The registration record (`0x1e`, with the capability present) sets a
   per-session flag and never enters the change log. The host sends no
   registration delta.
-- The device-write consumer that follows the model apply is unknown
-  (§6.8). The model apply itself contains no device call and does not
-  wait for one.
+- Each device slot has a dirty word in the model. A setter stamps the
+  addressed slot's word with 1. The session delta builder reads and
+  clears the word. It skips the session delta build when the word was 0
+  under its countdown conditions. Six per-family flush wrappers read and
+  clear the word. Each wrapper skips its device send when the word was 0
+  and its init flag is 0. The model apply itself contains no device call
+  and does not wait for one.
 
 #### 5.5.2 TotalControl server apply order
 
@@ -2237,6 +2279,19 @@ words. A capture carries 0 or 1 entries.
 | 2 | Channel index within the trim table |
 | 3 | Non-zero (any bit) selects the offset channel half, index plus the model's channel offset |
 
+The strip meter reader applies two corrections to the strip meter
+value. Each correction is gated by its strip flag. The first correction
+reads the byte-1 trim array as signed chars. The default byte is `0x7f`
+when the client trim flag is off or the channel index is at or beyond
+the channel count. The reader adds the channel offset when the strip
+bank field is 2. It scales the byte by `0.83194673`. It compares the
+scaled value against two strip thresholds. Above the high threshold it
+subtracts `(s - hi)` times the high strip gain from the meter value.
+Below the low threshold it adds `(s - lo)` times the low strip gain to
+the meter value. The second correction reads the byte-0 trim array as
+signed chars. It uses the same default and offset rule. It adds
+`byte * 0.5` to the meter value.
+
 After the entries an optional dword `1` makes the client request `?new`;
 the TM FX 2.1 server does not handle that request (§3.1). A bank whose
 slot count exceeds the model's channel count, or the remaining frame, is
@@ -2393,15 +2448,11 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 | Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are unknown. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
 | Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
 | Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |
-| Device-write consumer | The consumer that turns model dirty words into device writes after a Remote apply is unknown (§5.5.1). | A dump of the dirty-word consumer reachable from model_setter. |
 | TCP control session | A TCP control path exists only against a non-RME server. Its trigger is unknown. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |
-| Block-5 cases `0x09` and `0x0d` names | Cases `0x00` (undo step) and `0x01` (redo step) are decoded (§4.12.3). The targets of cases `0x09` and `0x0d` are decoded as calls; their semantic names are not established. | Dumps of the two target functions with their model consumers. |
 | Layout mask source fields | `0x0033` is computed from six sub-values of `0x0030` (§4.5.5). The meaning of each sub-value beyond the six layout bits is not stated. | A builder dump naming the six compared floats. |
-| Client scene-load replay order | The client call site that loads a scene into the model, and the resulting blob record order on the next flush, are unknown. §4.3.1 states the server builder order only. | A dump of the client scene-load entry with its flush trace. |
-| Meter trim use-site scale | The client stores trim bytes unscaled at decode (§6.4). The scale applied when the UI consumes them is not re-verified in the current dumps. | The trim consumption site in update_meter_ui and its callees. |
-| Output-fader set-frame parity validation | The TotalMix FX set-frame parser masks a cell kind byte to its low two bits (§4.11). The fader parse branch is not in the fresh decode set. TotalControl masks bit 7 and matches by channel (§4.11). | A TotalMix FX probe with a wrong-parity fader kind byte, or a decode of the fader parse branch. |
+| Client scene-load replay order | The client blob-apply entry and its in-order, parity-gated walk are decoded (§4.3.1). The exact per-array flush order mapping is not stated. | A dump mapping each per-block model array to its flush position. |
 | Output-fader destination byte source | The client serializer emits `n = ch + 2` for a hardware output and `n = 0` for Main (§4.10). No decoded path rewrites `n` from a selected-submix variable before the flush. | A capture that selects submix X in the client and drags a fader whose own destination is not X, read at the set key. |
-| Fader click dirty marking | The serializer sends a property-2 record only when it is dirty (§4.7.1). Which clicks mark it dirty is not decoded. | A client UI decode of the fader click path, or a capture per click kind with the resulting set body. |
+| Fader click dirty marking | The flush emits and clears a property-2 record when its per-channel dirty word is nonzero. The writers that mark the word nonzero are not identified. | A client UI decode of the fader click path, or a capture per click kind with the resulting set body. |
 
 ## 7. Decode status
 
@@ -2433,7 +2484,7 @@ without interpreting the device operation.
 | Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
 | Block 5 | Snapshot, preset and layout labels, the action scalars `0x0007`, `0x0008`, `0x000a`, `0x000b`, `0x000c`, `0x000e` and `0x000f`, and the current submix scalar `0x0032`. Every label is a 32-byte slot in the eight chunks of §4.12.1. Assigning a preset rewrites the label tail, not a separate payload |
 | User authentication | The token law, failure reply and client `(no access)` state of §3.2. TCS validates the token against its user list and carries the user's rights on the session |
-| Meter calibration | The fourth meter section carries per-channel meter trim (§6.4). The client stores the trim bytes unscaled and uses them in its meter level calculation; byte 3 non-zero selects the offset channel half |
+| Meter calibration | The fourth meter section carries per-channel meter trim (§6.4). The client stores the trim bytes unscaled and applies the signed `0.83194673` piecewise and `0.5` linear corrections in its meter level calculation; byte 3 non-zero selects the offset channel half |
 | Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
 
 The channel-name table, the Control Room mapping and the block 5 label tails
@@ -2464,7 +2515,7 @@ block-3 rows above.
 | Channel property table | Mapped controls and status records | Payload semantics, not framing |
 | Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |
 | Block 5 tables | Names, action scalars and the opaque bytes after each name | Payload semantics, not framing |
-| Meter word and fourth-section structure | Yes for layout and decode; the trim use-site scale is open (§6.8) | Payload semantics, not framing |
+| Meter word and fourth-section structure | Yes for layout, decode and trim consumption (§6.4) | Payload semantics, not framing |
 | Device write mapping | Defined in the UC protocol specification | No |
 | TCP control session | Non-RME server only; trigger open | No, outside this contract |
 
