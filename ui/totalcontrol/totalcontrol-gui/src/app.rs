@@ -2538,6 +2538,9 @@ pub enum Message {
     Reset(ChannelId, usize, f32),
 
     PanChanged(ChannelId, usize, i8),
+    /// One mono cell's pan leaf at one display block, addressed by a
+    /// Global OSC `/mix/.../balpan` at a split destination channel.
+    CellPanChanged(ChannelId, usize, i8),
     PanReset(ChannelId, usize),
     ToggleCollapse(ChannelId),
     /// Opens/closes one strip's flyout (route bus picker or settings —
@@ -3743,6 +3746,7 @@ fn undo_gesture(message: &Message) -> Option<UndoGesture> {
             UndoGesture::Volume(*cid, *out)
         }
         Message::PanChanged(cid, out, _) => UndoGesture::Pan(*cid, *out),
+        Message::CellPanChanged(cid, block, _) => UndoGesture::Pan(*cid, block / 2),
         Message::Gain(idx, _)
         | Message::GainLeft(idx, _)
         | Message::GainRight(idx, _)
@@ -8598,20 +8602,35 @@ fn global_mix_messages(
     let Some(cid) = global_channel(state, source, channel) else {
         return Vec::new();
     };
+    // The wire submix is one zero-based display output channel, side
+    // included.  The GUI addresses pairs internally and blocks by
+    // display block, so translate once here.
+    let order = state.device.output_display_order();
+    let display_pair = submix / 2;
+    let side = submix % 2;
+    let pair = order.get(display_pair).copied().unwrap_or(display_pair);
     match control {
         crate::osc_global::MixControl::Fader(db) => {
             vec![Message::MatrixCellChanged(
                 cid,
-                submix,
+                pair * 2 + side,
                 db_to_vol(*db).clamp(0.0, 2.0),
             )]
         }
         crate::osc_global::MixControl::FaderLin(norm) => {
             let gain = crate::osc_rme::fader_gain(&OscType::Float(*norm)).unwrap_or(0.0);
-            vec![Message::MatrixCellChanged(cid, submix, gain)]
+            vec![Message::MatrixCellChanged(cid, pair * 2 + side, gain)]
         }
         crate::osc_global::MixControl::Balance(balance) => {
-            vec![Message::PanChanged(cid, submix, global_pan(*balance))]
+            if state.device.output_linked(pair) {
+                vec![Message::PanChanged(cid, pair, global_pan(*balance))]
+            } else {
+                vec![Message::CellPanChanged(
+                    cid,
+                    display_pair * 2 + side,
+                    global_pan(*balance),
+                )]
+            }
         }
         _ => Vec::new(),
     }
@@ -8922,6 +8941,7 @@ fn global_matrix_state(
 ) -> Vec<crate::osc_global::GlobalCommand> {
     use crate::osc_global::{Bus, GlobalCommand, MixControl};
     let pairs = state.device.output_pair_count();
+    let order = state.device.output_display_order();
     let mut out = Vec::new();
     for (bus, count) in [
         (Bus::Input, state.device.inputs().len()),
@@ -8931,6 +8951,22 @@ fn global_matrix_state(
             let Some(cid) = global_channel(state, bus, channel) else {
                 continue;
             };
+            // Per addressed cell (TMFX Global OSC drain law): the odd
+            // source channel is sent only when its pair is split.
+            let src_pair = channel / 2;
+            let src_split = match bus {
+                Bus::Input => !state.device.input_pair_linked(src_pair),
+                Bus::Playback => state
+                    .device
+                    .playbacks()
+                    .get(channel)
+                    .is_some_and(|c| c.split),
+                Bus::Output => false,
+            };
+            if channel % 2 == 1 && !src_split {
+                continue;
+            }
+            let (left_cid, _) = stereo_pair(cid);
             for pair in 0..pairs {
                 if only_pair.is_some_and(|only| only != pair) {
                     continue;
@@ -8938,23 +8974,45 @@ fn global_matrix_state(
                 let Ok(volume) = state.device.volume(cid, pair) else {
                     continue;
                 };
-                let db = global_gain_db(volume);
-                if mode == 2 && db <= -65.0 {
-                    continue;
+                let dest_split = !state.device.output_linked(pair);
+                let display_pair = order
+                    .iter()
+                    .position(|&p| p == pair)
+                    .unwrap_or(pair);
+                for side in 0..2usize {
+                    if side == 1 && !dest_split {
+                        continue;
+                    }
+                    let block = display_pair * 2 + side;
+                    let (vol, pan) = if dest_split {
+                        let src = if pair_linked(state, cid) { left_cid } else { cid };
+                        (
+                            state.device.matrix_cell(src, block).unwrap_or(volume),
+                            state
+                                .device
+                                .cell_pan(src, block)
+                                .unwrap_or_else(|| channel_pan(state, cid, pair)),
+                        )
+                    } else {
+                        (volume, channel_pan(state, cid, pair))
+                    };
+                    let db = global_gain_db(vol);
+                    if mode == 2 && db <= -65.0 {
+                        continue;
+                    }
+                    out.push(GlobalCommand::Mix {
+                        source: bus,
+                        channel,
+                        submix: block,
+                        control: MixControl::Fader(db),
+                    });
+                    out.push(GlobalCommand::Mix {
+                        source: bus,
+                        channel,
+                        submix: block,
+                        control: MixControl::Balance(f32::from(pan) / 100.0),
+                    });
                 }
-                let submix = pair * 2;
-                out.push(GlobalCommand::Mix {
-                    source: bus,
-                    channel,
-                    submix,
-                    control: MixControl::Fader(db),
-                });
-                out.push(GlobalCommand::Mix {
-                    source: bus,
-                    channel,
-                    submix,
-                    control: MixControl::Balance(f32::from(channel_pan(state, cid, pair)) / 100.0),
-                });
             }
         }
     }
@@ -9102,7 +9160,9 @@ fn global_state_commands(
         SendControl::SendChannel { bus, channel } => global_channel_state(state, *bus, *channel),
         SendControl::SendMix(mode) => global_matrix_state(state, *mode, None),
         SendControl::SendSubmix { submix, mode } => {
-            global_matrix_state(state, *mode, Some(submix / 2))
+            let order = state.device.output_display_order();
+            let pair = order.get(submix / 2).copied().unwrap_or(submix / 2);
+            global_matrix_state(state, *mode, Some(pair))
         }
         SendControl::SendState => global_status_state(state),
     }
@@ -9129,7 +9189,19 @@ fn send_osc(state: &mut TotalControl, addr: String, args: Vec<OscType>) {
     }
 }
 
-fn global_feedback(msg: &OscOutbound) -> Option<crate::osc_global::GlobalCommand> {
+fn global_feedback(
+    msg: &OscOutbound,
+    display_order: &[usize],
+) -> Option<crate::osc_global::GlobalCommand> {
+    // `out` on OscOutbound is an internal pair; the wire submix is
+    // its display channel.
+    let wire_pair = |out: usize| -> usize {
+        display_order
+            .iter()
+            .position(|&p| p == out)
+            .unwrap_or(out)
+            * 2
+    };
     use crate::osc_global::{Bus, ChannelControl, GlobalCommand, MixControl};
     match msg {
         OscOutbound::Volume(cid, out, gain) => {
@@ -9147,13 +9219,13 @@ fn global_feedback(msg: &OscOutbound) -> Option<crate::osc_global::GlobalCommand
                 ChannelId::Input(i) => GlobalCommand::Mix {
                     source: Bus::Input,
                     channel: *i,
-                    submix: out * 2,
+                    submix: wire_pair(*out),
                     control: MixControl::Fader(db),
                 },
                 ChannelId::Playback(i) => GlobalCommand::Mix {
                     source: Bus::Playback,
                     channel: *i,
-                    submix: out * 2,
+                    submix: wire_pair(*out),
                     control: MixControl::Fader(db),
                 },
             })
@@ -9169,13 +9241,13 @@ fn global_feedback(msg: &OscOutbound) -> Option<crate::osc_global::GlobalCommand
                 ChannelId::Input(i) => GlobalCommand::Mix {
                     source: Bus::Input,
                     channel: *i,
-                    submix: out * 2,
+                    submix: wire_pair(*out),
                     control: MixControl::Balance(value),
                 },
                 ChannelId::Playback(i) => GlobalCommand::Mix {
                     source: Bus::Playback,
                     channel: *i,
-                    submix: out * 2,
+                    submix: wire_pair(*out),
                     control: MixControl::Balance(value),
                 },
             })
@@ -9216,7 +9288,9 @@ fn notify_osc(state: &mut TotalControl, msg: OscOutbound) {
         }
         other => {
             if state.osc_dialect == crate::osc::OscDialect::Global {
-                if let Some(command) = global_feedback(&other) {
+                if let Some(command) =
+                    global_feedback(&other, &state.device.output_display_order())
+                {
                     send_global(state, command);
                 }
                 return;
@@ -9515,8 +9589,8 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     if let Some(phase) = phase {
         rme_bool(state, "/2/phase".into(), phase);
     }
-    if let Some(phase) = phase_right {
-        rme_bool(state, "/2/phaseRight".into(), phase);
+    if let Some(phase_right) = phase_right {
+        rme_bool(state, "/2/phaseRight".into(), phase_right);
     }
     rme_bool(state, "/2/stereo".into(), linked);
 
@@ -13963,6 +14037,39 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::PanChanged(cid, out, pan) => {
             set_channel_pan(state, cid, out, pan);
             notify_osc(state, OscOutbound::Pan(cid, out, pan));
+        }
+        Message::CellPanChanged(cid, block, pan) => {
+            if pair_linked(state, cid)
+                && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+            {
+                let (left, _) = stereo_pair(cid);
+                let _ = state.device.set_pair_block_pan(left, block, pan);
+            } else {
+                let _ = state.device.set_cell_pan(cid, block, pan);
+            }
+            if state.osc_dialect == crate::osc::OscDialect::Global {
+                let source = match cid {
+                    ChannelId::Input(_) => crate::osc_global::Bus::Input,
+                    ChannelId::Playback(_) => crate::osc_global::Bus::Playback,
+                    ChannelId::Output(_) => crate::osc_global::Bus::Output,
+                };
+                let channel = match cid {
+                    ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
+                };
+                notify_osc(
+                    state,
+                    OscOutbound::Global(crate::osc_global::GlobalCommand::Mix {
+                        source,
+                        channel,
+                        submix: block,
+                        control: crate::osc_global::MixControl::Balance(
+                            f32::from(pan) / 100.0,
+                        ),
+                    }),
+                );
+            } else {
+                notify_osc(state, OscOutbound::Pan(cid, block / 2, pan));
+            }
         }
         Message::PanReset(cid, out) => {
             set_channel_pan(state, cid, out, 0);
@@ -32691,11 +32798,50 @@ mod tests {
                 control: crate::osc_global::MixControl::Fader(-12.0),
             },
         );
-        let volume = state.device.inputs()[1].volumes[0];
+        // Wire submix 0 is display channel 0 (AN 1/2), internal pair 1
+        // on the UCX mock: pairs[display] = [1, 2, 3, 0, ...].
+        let volume = state.device.inputs()[1].volumes[1];
         assert!(
             (volume - 0.251).abs() < 0.01,
             "expected -12 dB, got {volume}"
         );
+    }
+
+    #[test]
+    fn global_osc_balpan_at_a_split_destination_writes_the_addressed_block() {
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_ucx();
+        // Internal pair 1 (display pair 0, AN 1/2) split; wire submix 1
+        // is its odd channel, display block 1.
+        state.device.set_output_linked(1, false).unwrap();
+        let msgs = global_messages(
+            &state,
+            &crate::osc_global::GlobalCommand::Mix {
+                source: crate::osc_global::Bus::Input,
+                channel: 4,
+                submix: 1,
+                control: crate::osc_global::MixControl::Balance(0.5),
+            },
+        );
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::CellPanChanged(ChannelId::Input(4), 1, 50)]
+        ));
+        // A linked destination still takes the pair pan message.
+        state.device.set_output_linked(1, true).unwrap();
+        let msgs = global_messages(
+            &state,
+            &crate::osc_global::GlobalCommand::Mix {
+                source: crate::osc_global::Bus::Input,
+                channel: 4,
+                submix: 0,
+                control: crate::osc_global::MixControl::Balance(-0.25),
+            },
+        );
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::PanChanged(ChannelId::Input(4), 1, -25)]
+        ));
     }
 
     #[test]
@@ -32807,7 +32953,11 @@ mod tests {
     #[test]
     fn global_feedback_uses_native_paths_and_values() {
         use crate::osc_global::{Bus, ChannelControl, GlobalCommand, MixControl};
-        let volume = global_feedback(&OscOutbound::Volume(ChannelId::Input(2), 4, 0.25118864));
+        let order = [1, 2, 3, 0, 4, 5, 6, 7, 8];
+        let volume = global_feedback(
+            &OscOutbound::Volume(ChannelId::Input(2), 4, 0.25118864),
+            &order,
+        );
         assert!(matches!(
             volume,
             Some(GlobalCommand::Mix {
@@ -32817,7 +32967,7 @@ mod tests {
                 control: MixControl::Fader(db),
             }) if (db + 12.0).abs() < 0.01
         ));
-        let pan = global_feedback(&OscOutbound::Pan(ChannelId::Output(0), 0, -50));
+        let pan = global_feedback(&OscOutbound::Pan(ChannelId::Output(0), 0, -50), &order);
         assert!(matches!(
             pan,
             Some(GlobalCommand::Channel {

@@ -112,6 +112,11 @@ page-1 navigation. The page-2 paths carry no channel index.
 `setSubmix` selects the hardware output whose submix is edited. Page-1 faders
 and pans are sends into that submix. Output faders are the submix masters.
 
+The classic session holds one output channel word for the selected
+submix.  A pan send reads the addressed cell's pan leaf.  At a split
+destination pair the word carries the pair's even channel, so the
+send reads the even block's leaf.
+
 ## 4. Navigation
 
 These paths have no page prefix.
@@ -735,7 +740,7 @@ current device and channel type support.
 | `autoset` | Boolean | input |
 | `volume` | dB | playback, output |
 | `faderlin` | `0.0..1.0` | playback, output |
-| `balpan` | `-100..100` | playback, output |
+| `balpan` | `-1..+1` | playback, output |
 | `fxsend` | dB | input, playback |
 | `fxreturn` | dB | output |
 | `crossfeed` | dB | output |
@@ -759,12 +764,21 @@ expose those paths.
 |---|---|
 | `fader` | dB |
 | `faderlin` | `0.0..1.0` |
-| `balpan` | `-100..100` |
+| `balpan` | `-1..+1` |
 | `solo` | Boolean |
 | `groupflags` | Integer bit mask |
 
-A matrix write addresses one source and one output submix.  The application
-writes the source's send level and pan for that submix.
+A matrix write addresses one source channel and one output channel.
+The application writes the addressed cell's send level and pan.
+
+Feedback sends one message per addressed cell.  An odd source channel
+appears only when its pair is split.  An odd output channel appears
+only when its pair is split.  A linked pair therefore appears once, at
+its even channel, with the pair send.  At a split destination each
+side carries its own cell level and its own `balpan` leaf.
+
+A `solo` write at an even output channel sets the pair's solo flags.
+A `solo` write at an odd output channel sets that cell's flag only.
 
 ### 13.5 Control Room
 
@@ -820,6 +834,11 @@ and supports the following dump requests:
 Feedback uses the same paths and native values as control.  Meter levels are
 sent as `/level/{in\|pb\|out}/{channel}` with dB values; connection and DSP
 state use `/status/connection`, `/status/device` and `/status/dsp`.
+
+`/sendsubmix/{n}` also selects the session submix.  A channel `volume`,
+`faderlin` or `balpan` write on an input or playback strip addresses the
+selected submix.  A `/mix` write moves the selection to its addressed
+submix.
 
 A state dump is a sequence of ordinary OSC messages or bundles.  The receiver
 does not need to acknowledge a dump and does not use the bank/page state of

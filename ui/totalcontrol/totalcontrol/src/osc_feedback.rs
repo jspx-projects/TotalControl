@@ -141,31 +141,42 @@ fn channel_volume(ctx: &FbCtx, cid: ChannelId) -> (f32, usize) {
     }
 }
 
-/// Pan for feedback: the pair pan for a linked source, the block
-/// balance for a split source into a split destination block's even
-/// side approximated by the pair pan otherwise.  (The GUI derives
-/// the linked-into-mono balance from split cell levels; the served
-/// record set carries those cells, but the projection folds them
-/// into pair volume + balance — this reads the pair pan.)
-fn channel_pan(ctx: &FbCtx, cid: ChannelId) -> i8 {
-    let (_, out) = channel_volume(ctx, cid);
+/// Pan of one source into one output pair, from a projected scene.
+/// At a split destination pair the classic session submix word
+/// carries the pair's even channel (TMFX decode: the classic
+/// session holds one channel word and no side field), so the send
+/// reads the even block's own balpan leaf: the projection stores
+/// split-destination leaves in `balance` at display block indices.
+pub(crate) fn scene_channel_pan(scene: &Scene, cid: ChannelId, out: usize) -> i8 {
+    let split_leaf = |balance: &[i8]| -> Option<i8> {
+        if scene.settings.output_link.get(out).copied() == Some(false) {
+            let block =
+                totalcontrol_link::addressing::DisplayOrder::for_model(&scene.model)
+                    .display_pair(out)
+                    * 2;
+            balance.get(block).copied()
+        } else {
+            None
+        }
+    };
     match cid {
-        ChannelId::Input(i) => ctx
-            .scene
+        ChannelId::Input(i) => scene
             .inputs
             .get(i)
-            .and_then(|c| c.pans.get(out))
-            .copied()
+            .and_then(|c| split_leaf(&c.balance).or_else(|| c.pans.get(out).copied()))
             .unwrap_or(0),
-        ChannelId::Playback(i) => ctx
-            .scene
+        ChannelId::Playback(i) => scene
             .playbacks
             .get(i)
-            .and_then(|c| c.pans.get(out))
-            .copied()
+            .and_then(|c| split_leaf(&c.balance).or_else(|| c.pans.get(out).copied()))
             .unwrap_or(0),
-        ChannelId::Output(i) => ctx.scene.outputs.get(i).map(|c| c.balance).unwrap_or(0),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.balance).unwrap_or(0),
     }
+}
+
+fn channel_pan(ctx: &FbCtx, cid: ChannelId) -> i8 {
+    let (_, out) = channel_volume(ctx, cid);
+    scene_channel_pan(ctx.scene, cid, out)
 }
 
 fn page1_meter(ctx: &FbCtx, idx: usize) -> f32 {
@@ -434,8 +445,8 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     if let Some(phase) = phase {
         ctx.boolean("/2/phase".into(), phase);
     }
-    if let Some(phase) = phase_right {
-        ctx.boolean("/2/phaseRight".into(), phase);
+    if let Some(phase_right) = phase_right {
+        ctx.boolean("/2/phaseRight".into(), phase_right);
     }
     ctx.boolean("/2/stereo".into(), linked);
 
@@ -598,5 +609,58 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     }
     let name = scene_name(ctx.scene, cid);
     ctx.string("/2/trackname".into(), name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx_out(scene: &Scene, rme: &RmeState) -> Vec<(String, OscType)> {
+        let mut ctx = FbCtx {
+            scene,
+            rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page2_channel(&mut ctx, ChannelId::Input(rme.channel));
+        ctx.out
+            .iter()
+            .filter_map(|p| match p {
+                OscPacket::Message(m) => m.args.first().map(|a| (m.addr.clone(), a.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gain_right_serves_the_right_value_at_the_pairs_scale() {
+        // Pair starting at input 2 (IN 3/4): raw steps are half-dB, so
+        // raw 30 on the right preamp serves 15.0 dB, not the left
+        // channel's 90 dB norm or its raw value.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.inputs[2].gain = Some(20);
+        scene.inputs[2].gain_right = Some(30);
+        let rme = RmeState {
+            channel: 2,
+            gain_max_34: 24,
+            ..RmeState::default()
+        };
+        let out = ctx_out(&scene, &rme);
+        let gain_right = out
+            .iter()
+            .find(|(addr, _)| addr == "/2/gainRightVal")
+            .expect("/2/gainRightVal sent");
+        assert!(matches!(&gain_right.1, OscType::String(s) if s == "15.0 dB"));
+        let gain = out
+            .iter()
+            .find(|(addr, _)| addr == "/2/gainVal")
+            .expect("/2/gainVal sent");
+        assert!(matches!(&gain.1, OscType::String(s) if s == "10.0 dB"));
+    }
 }
 

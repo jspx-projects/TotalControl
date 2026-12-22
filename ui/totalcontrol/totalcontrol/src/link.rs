@@ -192,6 +192,32 @@ struct Shared {
     units: Arc<UnitsSlot>,
     served_mock: Arc<std::sync::atomic::AtomicBool>,
     switch: crate::settings::SwitchFn,
+    /// The last engine-status text and when it was built. The status is
+    /// global, so sessions share one build per 250 ms window instead of
+    /// rebuilding (and re-enumerating audio state) per session.
+    engine_cache: Mutex<Option<(std::time::Instant, String)>>,
+}
+
+impl Shared {
+    fn engine_status_text(
+        &self,
+        backend: &Arc<Mutex<Box<dyn Backend>>>,
+        settings: &Arc<Mutex<TcsSettings>>,
+    ) -> String {
+        if let Ok(guard) = self.engine_cache.lock() {
+            if let Some((built, text)) = guard.as_ref() {
+                if built.elapsed() < Duration::from_millis(250) {
+                    return text.clone();
+                }
+            }
+        }
+        let text = serde_json::to_string(&engine_status_json(backend, &self.engine, settings))
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.engine_cache.lock() {
+            *guard = Some((std::time::Instant::now(), text.clone()));
+        }
+        text
+    }
 }
 
 /// The mock unit entry every present list carries. Model naming must
@@ -336,6 +362,7 @@ pub fn serve(
         units,
         served_mock,
         switch,
+        engine_cache: Mutex::new(None),
     });
     let tcp_enabled = settings
         .lock()
@@ -933,8 +960,7 @@ fn run_session(
         }
         if last_engine_build.elapsed() >= Duration::from_millis(250) {
             last_engine_build = std::time::Instant::now();
-            let status = engine_status_json(backend, &shared.engine, settings);
-            let text = serde_json::to_string(&status).unwrap_or_default();
+            let text = shared.engine_status_text(backend, settings);
             if last_engine_text.as_deref() != Some(text.as_str()) {
                 last_engine_text = Some(text.clone());
                 let _ = send(
@@ -2567,6 +2593,7 @@ mod tests {
             units: Arc::new(UnitsSlot::new()),
             served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
+            engine_cache: Mutex::new(None),
         });
         let rig = TestRig {
             backend: Arc::clone(&backend),
@@ -2787,6 +2814,7 @@ mod tests {
             units: Arc::new(UnitsSlot::new()),
             served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
+            engine_cache: Mutex::new(None),
         });
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
