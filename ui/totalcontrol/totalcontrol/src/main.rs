@@ -28,7 +28,7 @@ use totalcontrol::core_backend::Device as CoreDevice;
 use totalcontrol::http::{self, Device};
 use totalcontrol::live_state;
 use totalcontrol::mismatch::{
-    Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
+    log_items, Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
     Slot as MismatchSlot, UcComparison, UcxComparison,
 };
 use totalcontrol::record::{parse_key, Key};
@@ -898,6 +898,7 @@ fn apply_uc_choice(
     if items.is_empty() {
         return Ok(false);
     }
+    log_items(MismatchGroup::DeviceSettings, &items);
     match policy.effective() {
         StartupSync::TotalControl => {
             info!(
@@ -983,6 +984,7 @@ fn apply_ucx_choice(
         if items.is_empty() {
             continue;
         }
+        log_items(group, &items);
         match policy {
             StartupSync::TotalControl => {
                 info!(
