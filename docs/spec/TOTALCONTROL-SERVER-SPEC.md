@@ -165,6 +165,11 @@ state before it registers on the new identity.
 While no unit is served, the Remote client shows `(offline)`. TotalControl accepts the
 next device-list request after it enters `Serving` again.
 
+On a loopback UDP bind, TCS sends every Remote reply to the datagram's source port.
+On a non-loopback bind, TCS sends every reply to the client address at the bind port.
+An explicit `--reply-port` overrides both laws. `--reply-port 0` selects the source
+port on any bind.
+
 The settings socket is `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`. A mock
 server, started explicitly with `--core mock`, owns
 `settings-mock.sock` instead and marks every answer with
