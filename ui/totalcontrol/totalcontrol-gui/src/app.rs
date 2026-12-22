@@ -7445,7 +7445,7 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
                 output_block_for_pair(
                     &state.device.output_display_order(),
                     pair,
-                    state.sel_out_side,
+                    bound_block_side(state, cid, pair),
                 )
             }
         });
@@ -7491,14 +7491,14 @@ fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
     // A linked pair into one mono block shows that block's stored
     // balance; the fader never changes it.
     if pair_linked(state, cid) && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
+        if let Some(block) = bound_split_block(state, cid, out) {
             return state.device.pair_block_balance(cid, block).unwrap_or(0);
         }
         return state.device.linked_pair_balance(cid, out);
     }
     // A mono source at a split block shows that block's own pan leaf.
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
+        if let Some(block) = bound_split_block(state, cid, out) {
             return state
                 .device
                 .cell_pan(cid, block)
@@ -7519,7 +7519,7 @@ fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8
         return;
     }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
+        if let Some(block) = bound_split_block(state, cid, out) {
             if pair_linked(state, cid) {
                 let (left, _) = stereo_pair(cid);
                 let _ = state.device.set_pair_block_pan(left, block, pan);
@@ -21527,9 +21527,7 @@ fn strip_params<'a>(
             });
             let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
                 main_send_for(state, cid)
-            } else if let Some(block) =
-                selected_output_block(state).filter(|_| output_idx == state.sel_out)
-            {
+            } else if let Some(block) = bound_split_block(state, cid, output_idx) {
                 // A split output reads the mono cells: a linked pair
                 // takes the device-served pair level and stored block
                 // balance, a mono source its one cell.
@@ -21635,9 +21633,7 @@ fn strip_params<'a>(
             let linked = state.device.playback_linked(i / 2);
             let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
                 main_send_for(state, cid)
-            } else if let Some(block) =
-                selected_output_block(state).filter(|_| output_idx == state.sel_out)
-            {
+            } else if let Some(block) = bound_split_block(state, cid, output_idx) {
                 if linked {
                     (
                         state.device.pair_block_level(cid, block),
@@ -22093,13 +22089,41 @@ fn bound_output_is_mono(state: &TotalControl, pair: usize) -> bool {
     state.device.outputs_one_per_pair() || !state.device.output_linked(pair)
 }
 
-/// The selected mono output block, when `out` is the current send and the
-/// selected output pair is split.
-fn split_block_for(state: &TotalControl, out: usize) -> Option<usize> {
-    if out != state.sel_out {
+/// Which side of a split bound pair a channel's fader edits.  Submix mode
+/// follows the selected output side.  Free mode has no global selection:
+/// a mono source edits the block of its own parity (GUI spec 8.1.2 keeps
+/// source parity in every case) and a linked pair edits the left block.
+/// Display and write both go through this one law, so they cannot
+/// disagree (H38).
+fn bound_block_side(state: &TotalControl, cid: ChannelId, _pair: usize) -> usize {
+    match state.routing_mode {
+        RoutingMode::Free => {
+            if pair_linked(state, cid) {
+                0
+            } else {
+                channel_parity(cid)
+            }
+        }
+        RoutingMode::Submix => state.sel_out_side.min(1),
+    }
+}
+
+/// The mono block a channel's fader edits for `out`, when the channel's
+/// bound pair for `out` is split.  `None` everywhere else, where the
+/// per-pair send is the state.
+fn bound_split_block(state: &TotalControl, cid: ChannelId, out: usize) -> Option<usize> {
+    if out == totalcontrol_link::addressing::MAIN_PAIR
+        || state.device.outputs_one_per_pair()
+        || !matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
         return None;
     }
-    selected_output_block(state)
+    let bound = strip_target_pair(state, cid)?;
+    if bound != out || state.device.output_linked(bound) {
+        return None;
+    }
+    let side = bound_block_side(state, cid, bound);
+    output_block_for_pair(&state.device.output_display_order(), bound, side)
 }
 
 /// The level a channel's fader shows for `out`.  On a split mono block a
@@ -22110,7 +22134,7 @@ fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
         return main_send_for(state, cid).0;
     }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
+        if let Some(block) = bound_split_block(state, cid, out) {
             if pair_linked(state, cid) {
                 return state.device.pair_block_level(cid, block);
             }
@@ -34032,6 +34056,61 @@ mod tests {
         super::set_channel_pan(&mut state, an2, out, 25);
         assert_eq!(state.device.cell_pan(an2, other), Some(25));
         assert_eq!(state.device.cell_pan(an2, block), Some(-50));
+    }
+
+    #[test]
+    fn free_mode_mono_fader_edits_its_parity_block_at_a_split_target() {
+        // H38: AN2's Free target is split pair 0 while another pair is
+        // the selected submix. Display and write both use AN2's parity
+        // block, never the selected submix's side.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        let _ = update(&mut state, Message::SetRoutingMode(RoutingMode::Free));
+        let _ = update(&mut state, Message::SetFreeTarget(an2, 0));
+        state.sel_out = 1;
+        state.sel_out_side = 0;
+        let blocks = state.device.matrix_blocks_for_pair(0);
+
+        state.device.set_matrix_cell(an2, blocks[0], 0.2).unwrap();
+        state.device.set_matrix_cell(an2, blocks[1], 0.7).unwrap();
+        assert!((super::channel_level(&state, an2, 0) - 0.7).abs() < 1e-4);
+
+        super::set_channel_volume(&mut state, an2, 0, 0.3);
+        assert!((state.device.matrix_cell(an2, blocks[1]).unwrap() - 0.3).abs() < 1e-4);
+        assert!((state.device.matrix_cell(an2, blocks[0]).unwrap() - 0.2).abs() < 1e-4);
+        assert!((super::channel_level(&state, an2, 0) - 0.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn free_mode_linked_fader_edits_the_left_block_at_a_split_target() {
+        // H38: a linked pair's Free target is split pair 0 while the
+        // selected submix is another pair's right side. Display and
+        // write both use the pair's left block.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        assert!(super::pair_linked(&state, left));
+        state.device.set_output_linked(0, false).unwrap();
+        let _ = update(&mut state, Message::SetRoutingMode(RoutingMode::Free));
+        let _ = update(&mut state, Message::SetFreeTarget(left, 0));
+        state.sel_out = 1;
+        state.sel_out_side = 1;
+        let blocks = state.device.matrix_blocks_for_pair(0);
+
+        state.device.set_matrix_cell(left, blocks[0], 0.4).unwrap();
+        state.device.set_matrix_cell(right, blocks[0], 0.9).unwrap();
+        state.device.set_matrix_cell(left, blocks[1], 0.1).unwrap();
+        state.device.set_matrix_cell(right, blocks[1], 0.2).unwrap();
+        assert!((super::channel_level(&state, left, 0) - 0.9).abs() < 1e-4);
+
+        super::set_channel_volume(&mut state, left, 0, 0.5);
+        assert!((state.device.pair_block_level(left, blocks[0]) - 0.5).abs() < 1e-4);
+        assert!((state.device.pair_block_level(left, blocks[1]) - 0.2).abs() < 1e-4);
     }
 
     #[test]
