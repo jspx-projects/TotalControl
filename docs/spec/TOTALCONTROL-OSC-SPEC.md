@@ -835,6 +835,11 @@ Feedback uses the same paths and native values as control.  Meter levels are
 sent as `/level/{in\|pb\|out}/{channel}` with dB values; connection and DSP
 state use `/status/connection`, `/status/device` and `/status/dsp`.
 
+`/sendsubmix/{n}` also selects the session submix.  A channel `volume`,
+`faderlin` or `balpan` write on an input or playback strip addresses the
+selected submix.  A `/mix` write moves the selection to its addressed
+submix.
+
 A state dump is a sequence of ordinary OSC messages or bundles.  The receiver
 does not need to acknowledge a dump and does not use the bank/page state of
 OSC 1.96.

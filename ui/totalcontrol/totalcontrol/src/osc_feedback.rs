@@ -611,3 +611,56 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     ctx.string("/2/trackname".into(), name);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx_out(scene: &Scene, rme: &RmeState) -> Vec<(String, OscType)> {
+        let mut ctx = FbCtx {
+            scene,
+            rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page2_channel(&mut ctx, ChannelId::Input(rme.channel));
+        ctx.out
+            .iter()
+            .filter_map(|p| match p {
+                OscPacket::Message(m) => m.args.first().map(|a| (m.addr.clone(), a.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gain_right_serves_the_right_value_at_the_pairs_scale() {
+        // Pair starting at input 2 (IN 3/4): raw steps are half-dB, so
+        // raw 30 on the right preamp serves 15.0 dB, not the left
+        // channel's 90 dB norm or its raw value.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.inputs[2].gain = Some(20);
+        scene.inputs[2].gain_right = Some(30);
+        let rme = RmeState {
+            channel: 2,
+            gain_max_34: 24,
+            ..RmeState::default()
+        };
+        let out = ctx_out(&scene, &rme);
+        let gain_right = out
+            .iter()
+            .find(|(addr, _)| addr == "/2/gainRightVal")
+            .expect("/2/gainRightVal sent");
+        assert!(matches!(&gain_right.1, OscType::String(s) if s == "15.0 dB"));
+        let gain = out
+            .iter()
+            .find(|(addr, _)| addr == "/2/gainVal")
+            .expect("/2/gainVal sent");
+        assert!(matches!(&gain.1, OscType::String(s) if s == "10.0 dB"));
+    }
+}
+

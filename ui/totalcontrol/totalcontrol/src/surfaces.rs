@@ -655,6 +655,11 @@ fn translate_global(
             "layout_recall".into(),
             serde_json::json!({ "slot": n.saturating_sub(1) }),
         )),
+        // /sendsubmix selects the session submix: channel volume and
+        // balpan on the input/playback buses address that submix.
+        GlobalCommand::Send(SendControl::SendSubmix { submix: dest, .. }) => {
+            *submix = *dest;
+        }
         GlobalCommand::Durec(_)
         | GlobalCommand::ShowWindow(_)
         | GlobalCommand::Send(_)
@@ -2029,5 +2034,40 @@ mod tests {
         // internal pair 1 is display pair 0, submix 0.
         assert!(mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 0));
         assert!(!mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 1));
+    }
+
+    #[test]
+    fn sendsubmix_selects_the_submix_for_channel_volume() {
+        let scene = split_pan_scene();
+        let mut rec = Recorder::new("Fireface UCX");
+        let mut actions = Vec::new();
+        let mut submix = 0usize;
+        let mut slot = 0usize;
+        translate_global(
+            &GlobalCommand::Send(SendControl::SendSubmix { submix: 9, mode: 1 }),
+            &scene,
+            &mut rec,
+            &mut actions,
+            &mut submix,
+            &mut slot,
+        );
+        translate_global(
+            &GlobalCommand::Channel {
+                bus: GBus::Playback,
+                channel: 2,
+                control: ChannelControl::Volume(-6.0),
+            },
+            &scene,
+            &mut rec,
+            &mut actions,
+            &mut submix,
+            &mut slot,
+        );
+        let expected =
+            totalcontrol_link::payload::cell_record(9, 2, true, 0, -6.0);
+        assert!(
+            rec.records.contains(&expected),
+            "playback volume must land on the /sendsubmix-selected block 9"
+        );
     }
 }
