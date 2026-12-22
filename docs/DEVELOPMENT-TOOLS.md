@@ -221,22 +221,21 @@ The client begins its UDP session when it connects to a device: it fetches
 `?t=deviceList` and `?t=all`, then sends the `01` heartbeat and `05`
 registration. The server logs `set 1e 00 00 b0 = 0`, then meter frames.
 
-A daemon restart does **not** make a connected client start a new UDP
-session. The client fetches HTTP and shows online for about one second, then
-goes offline. The server log shows only `GET`, with no `set 1e` and no meter
-frames. Changing the device id or the state sequence does not change this: a
-new device id makes the client refetch the state, but it still does not send
-the UDP handshake. A fresh client start is what begins the session.
+A daemon restart closes the live UDP sessions before it exits. A heartbeat
+or registration that reaches the new daemon with a stale nonce receives
+`11`. The client fetches the state and registers under the new nonce. The
+client therefore attaches to the restarted daemon by itself.
 
 Therefore:
 
-- Do not restart the daemon while the client is connected. Batch daemon
-  changes and apply them when the client can be restarted.
-- If the daemon must restart, quit the client **gracefully** first. A
+- Restart the daemon freely. Do not restart the client for a daemon
+  restart.
+- Verify after a daemon restart: within about ten seconds the debug server
+  log shows `set 1e 00 00 b0 = 0` and repeated `meters` lines for the
+  existing client.
+- If the client is still offline after that, quit it **gracefully**. A
   graceful quit saves its window and zoom; a forced kill loses them. Then
   start the daemon, then the client.
-- If the client is offline and the server log has no `set 1e`, restart the
-  client. A server id or sequence change will not recover it.
 
 Verification after a start:
 

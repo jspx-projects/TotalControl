@@ -758,6 +758,10 @@ fn serve_with_stop(
     let mut sessions: HashMap<ClientKey, Session> = HashMap::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     let mut last_poll = Instant::now();
+    let mut last_expiry_sweep = Instant::now();
+    // The last stale-nonce session close sent per client key.  One close per
+    // second is enough: the decoded client refetches the state on the first.
+    let mut stale_close_sent: HashMap<ClientKey, Instant> = HashMap::new();
     let mut last_epoch = session_epoch
         .as_ref()
         .map_or(0, |epoch| epoch.load(Ordering::SeqCst));
@@ -797,6 +801,36 @@ fn serve_with_stop(
             drop_datagram = true;
         }
         drain_results(&result_rx, &mut sessions, &remote, last_epoch, &barrier);
+        // Expire idle sessions on a timer, not only on a receive timeout.
+        // A live client's heartbeat stream keeps resetting the 500 ms read
+        // timeout, so a timeout-only sweep never runs while any client
+        // talks and dead sessions leak their sockets without bound.
+        if last_expiry_sweep.elapsed() >= Duration::from_millis(100) {
+            last_expiry_sweep = Instant::now();
+            let now = Instant::now();
+            let expired: Vec<ClientKey> = sessions
+                .iter()
+                .filter(|(key, session)| {
+                    now.duration_since(session.last_seen) >= SESSION_IDLE_TIMEOUT
+                        || !remote.lock().map(|remote| remote.contains(**key)).unwrap_or(false)
+                })
+                .map(|(key, _)| *key)
+                .collect();
+            if !expired.is_empty() {
+                save_now.store(true, Ordering::Relaxed);
+            }
+            for key in expired {
+                if let Some(session) = sessions.remove(&key) {
+                    if let Ok(mut remote) = remote.lock() {
+                        remote.remove_udp(key);
+                    }
+                    let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
+                    let _ = session.send(&close);
+                }
+            }
+            stale_close_sent
+                .retain(|_, sent| now.duration_since(*sent) < Duration::from_secs(1));
+        }
         let (read, peer) = match socket.recv_from(&mut buf) {
             Ok(value) => value,
             Err(error)
@@ -805,27 +839,6 @@ fn serve_with_stop(
                     || error.kind() == io::ErrorKind::Interrupted =>
             {
                 drain_results(&result_rx, &mut sessions, &remote, last_epoch, &barrier);
-                let now = Instant::now();
-                let expired: Vec<ClientKey> = sessions
-                    .iter()
-                    .filter(|(key, session)| {
-                        now.duration_since(session.last_seen) >= SESSION_IDLE_TIMEOUT
-                            || !remote.lock().map(|remote| remote.contains(**key)).unwrap_or(false)
-                    })
-                    .map(|(key, _)| *key)
-                    .collect();
-                if !expired.is_empty() {
-                    save_now.store(true, Ordering::Relaxed);
-                }
-                for key in expired {
-                    if let Some(session) = sessions.remove(&key) {
-                        if let Ok(mut remote) = remote.lock() {
-                            remote.remove_udp(key);
-                        }
-                        let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-                        let _ = session.send(&close);
-                    }
-                }
                 continue;
             }
             Err(error) => return Err(error),
@@ -866,14 +879,46 @@ fn serve_with_stop(
                 continue;
             };
             // A UDP frame is accepted only when its nonce and client IPv4
-            // address match a session entry created by `?t=all`.  A stale nonce
-            // is dropped without a reply, so the client refetches the state.
+            // address match a session entry created by `?t=all`.  The decoded
+            // host drops a frame with no live entry without a reply.  TCS
+            // answers a heartbeat or a registration set with no live entry
+            // with a session close instead: the decoded client returns to
+            // the state-fetch state on `0x11`, takes a new nonce from the
+            // next `?t=all` and registers again, so an already-running
+            // client attaches to a restarted server at once instead of
+            // waiting for its watchdog.  Every other frame with no live
+            // entry is dropped without a reply, as on the host.
             if !remote
                 .lock()
                 .map(|remote| remote.contains(key))
                 .unwrap_or(false)
             {
-                debug!("frame from {peer} has no live session for {key:?}; dropped");
+                let attaches = parsed.command == CMD_HEARTBEAT
+                    || (parsed.command == CMD_SET
+                        && (data.len() - HEADER_LEN) % 8 == 0
+                        && decode_records(&data[HEADER_LEN..])
+                            .iter()
+                            .any(|(record_key, _)| is_session_record(record_key)));
+                if attaches {
+                    let now = Instant::now();
+                    let due = stale_close_sent
+                        .get(&key)
+                        .map_or(true, |sent| {
+                            now.duration_since(*sent) >= Duration::from_secs(1)
+                        });
+                    if due {
+                        stale_close_sent.insert(key, now);
+                        let close = frame(CMD_SESSION_CLOSE, parsed.magic, 0, &[]);
+                        let target = reply_target(peer, reply_port);
+                        let _ = socket.send_to(&close, target);
+                        debug!(
+                            "frame from {peer} has no live session for {key:?}; \
+                             session close sent to {target}"
+                        );
+                    }
+                } else {
+                    debug!("frame from {peer} has no live session for {key:?}; dropped");
+                }
                 continue;
             }
             // Device-originated changes (front panel, another controller) are one
@@ -927,7 +972,16 @@ fn serve_with_stop(
                 }
             };
             session.magic = parsed.magic;
-            session.peer = peer;
+            if session.peer != peer {
+                // The source port is not part of the session key.  A client
+                // that rebinds keeps its entry; move the connected reply
+                // socket to the new source address so replies still arrive.
+                session.peer = peer;
+                let target = reply_target(peer, reply_port);
+                if let Err(error) = session.socket.connect(target) {
+                    warn!("session socket reconnect to {target} failed: {error}");
+                }
+            }
             session.last_seen = Instant::now();
             if let Ok(mut remote) = remote.lock() {
                 remote.note_frame(key);
@@ -1881,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_with_an_unknown_nonce_is_dropped() {
+    fn a_stale_heartbeat_is_closed_and_a_stale_set_is_dropped() {
         let backend: Arc<Mutex<Box<dyn Backend>>> =
             Arc::new(Mutex::new(Box::new(crate::backend::BlobBackend::empty())));
         let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
@@ -1914,20 +1968,112 @@ mod tests {
             .expect("server");
         });
 
+        // A heartbeat with a stale nonce is answered with a session close
+        // carrying that nonce, so an already-running client refetches the
+        // state and registers under a new nonce instead of waiting for its
+        // watchdog.
+        let stale = [0x5a, 0x30, 0x40];
         client
-            .send_to(&frame(CMD_HEARTBEAT, [0x5a, 0x30, 0x40], 0, &[]), server_addr)
+            .send_to(&frame(CMD_HEARTBEAT, stale, 0, &[]), server_addr)
             .expect("stale heartbeat");
-        let mut buf = [0u8; 64];
-        assert!(
-            client.recv_from(&mut buf).is_err(),
-            "a stale nonce received a reply"
-        );
+        let (close, _) = recv_command(&client, CMD_SESSION_CLOSE);
+        assert_eq!(close.magic, stale, "the close carries the stale nonce");
+
+        // A stale parameter set is dropped without a reply and not applied.
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x00, 0x09, 0x08, 0xc0]);
+        body.extend_from_slice(&1.0f32.to_le_bytes());
+        client
+            .send_to(&frame(CMD_SET, stale, 1, &body), server_addr)
+            .expect("stale set");
+        expect_no_frame(&client);
 
         client
             .send_to(&frame(CMD_HEARTBEAT, live, 0, &[]), server_addr)
             .expect("live heartbeat");
         recv_command(&client, CMD_METERS);
 
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().expect("server thread");
+    }
+
+    #[test]
+    fn an_idle_session_expires_while_another_client_talks() {
+        // The expiry sweep must not depend on a receive timeout: a second
+        // client's heartbeat stream keeps resetting the server's read
+        // timeout, and an idle session must still expire.
+        let backend: Arc<Mutex<Box<dyn Backend>>> =
+            Arc::new(Mutex::new(Box::new(crate::backend::BlobBackend::empty())));
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let server_addr = server.local_addr().expect("server address");
+        let client_a = UdpSocket::bind("127.0.0.1:0").expect("client a socket");
+        let client_b = UdpSocket::bind("127.0.0.1:0").expect("client b socket");
+        client_b
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("client b timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let save_now = Arc::new(AtomicBool::new(false));
+        let remote = test_remote();
+        let magic_a = [0x5a, 0x51, 0x52];
+        let magic_b = [0x5a, 0x53, 0x54];
+        register(&remote, magic_a);
+        register(&remote, magic_b);
+        let server_remote = Arc::clone(&remote);
+        let server_stop = Arc::clone(&stop);
+        let server_thread = std::thread::spawn(move || {
+            serve_with_stop(
+                server,
+                backend,
+                server_remote,
+                None,
+                None,
+                save_now,
+                Some(server_stop),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
+                None,
+            )
+            .expect("server");
+        });
+
+        client_a
+            .send_to(&frame(CMD_HEARTBEAT, magic_a, 0, &[]), server_addr)
+            .expect("client a heartbeat");
+        recv_command(&client_a, CMD_METERS);
+
+        let b_socket = client_b.try_clone().expect("client b clone");
+        let b_stop = Arc::new(AtomicBool::new(false));
+        let b_thread_stop = Arc::clone(&b_stop);
+        let b_thread = std::thread::spawn(move || {
+            let mut buf = vec![0u8; MAX_DATAGRAM];
+            while !b_thread_stop.load(Ordering::Relaxed) {
+                let _ =
+                    b_socket.send_to(&frame(CMD_HEARTBEAT, magic_b, 0, &[]), server_addr);
+                let _ = b_socket.recv_from(&mut buf);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+
+        // Client a stays silent while client b talks.  The server must
+        // still expire a's session and close it.
+        client_a
+            .set_read_timeout(Some(Duration::from_secs(6)))
+            .expect("client a timeout");
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        loop {
+            let (len, _) = client_a
+                .recv_from(&mut buf)
+                .expect("session close for the idle client");
+            let parsed = header(&buf[..len]).expect("close header");
+            if parsed.command == CMD_SESSION_CLOSE {
+                assert_eq!(parsed.magic, magic_a);
+                break;
+            }
+        }
+
+        b_stop.store(true, Ordering::SeqCst);
+        b_thread.join().expect("client b thread");
         stop.store(true, Ordering::SeqCst);
         server_thread.join().expect("server thread");
     }

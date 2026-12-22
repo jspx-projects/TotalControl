@@ -1900,7 +1900,7 @@ frame is handled in order by the same receive call.
 |---|---|---|
 | Type word is not `0x5a01`, `0x5a05` or `0x5a0e` (wrong magic byte included) | Frame skipped silently; the walk continues with the next frame | Server type words are `0x5a03`, `0x5a09`, `0x5a0b`, `0x5a11`; any other word is ignored |
 | Fewer than 8 bytes remain, or a frame length exceeds the remaining datagram | The rest of the datagram is dropped with no reply | Same walk rule on receive |
-| Nonce or client IPv4 matches no live UDP entry | Frame dropped with no reply | A datagram whose source or nonce matches no connection is dropped |
+| Nonce or client IPv4 matches no live UDP entry | Frame dropped with no reply. The TotalControl server answers a heartbeat or a registration set with no live entry with `11` (§6.1.5) | A datagram whose source or nonce matches no connection is dropped |
 | Set body length is not a multiple of 8 | The sequence is stored and `09` is sent; the body is not applied | — |
 | Set sequence equals the last accepted set sequence | `09` is sent; the body is not applied again | A retransmitted set repeats the pending sequence and body |
 | Set session is not among the ten state sessions, or the device is invalid | `09` is still sent on a matched UDP entry; the apply is skipped | — |
@@ -2015,6 +2015,9 @@ A `?t=all` response creates the Remote connection.
   as the UDP nonce.
 - A UDP frame is accepted when its nonce and client IPv4 address match a
   live UDP session entry. The UDP source port is not part of the key.
+- A frame for a live entry from a new source port moves the session reply
+  socket to that address. Replies therefore reach a client that rebinds its
+  socket mid-session.
 - The client sends a heartbeat and then the registration set. The server
   starts the meter stream on the first heartbeat and acknowledges the
   registration.
@@ -2099,6 +2102,13 @@ state. The next server start supplies a new state session and nonce, so
 the client registers against the new process. TotalMix FX shutdown
 closing is unknown (§6.8); the client watchdog and refetch path
 recover a restart without it.
+
+A heartbeat or registration set that reaches a server process with a
+stale nonce receives `11` carrying that nonce. The TotalMix FX host
+drops such a frame without a reply (§5.6). The TotalControl server
+sends the close instead. The client fetches the state and registers
+under the new nonce. An already-running client therefore attaches to a
+restarted server without a client restart.
 
 ### 6.2 State delta
 
