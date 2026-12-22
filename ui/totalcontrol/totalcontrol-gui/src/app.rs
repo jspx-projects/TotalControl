@@ -33976,6 +33976,33 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_pair_at_a_silent_split_block_reads_zero() {
+        // Linked AN1/2 into split pair 0, right block selected: both
+        // member cells silent while the per-pair slots are audible.
+        // The pair strip reads the block peak, which is zero.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        assert!(super::pair_linked(&state, left));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        state.device.set_volume(left, out, 0.5).unwrap();
+        state.device.set_volume(right, out, 0.5).unwrap();
+        state.device.set_matrix_cell(left, block, 0.0).unwrap();
+        state.device.set_matrix_cell(right, block, 0.0).unwrap();
+        assert_eq!(super::channel_level(&state, left, out), 0.0);
+
+        state.device.set_matrix_cell(left, block, 0.2).unwrap();
+        state.device.set_matrix_cell(right, block, 0.8).unwrap();
+        assert!((super::channel_level(&state, left, out) - 0.8).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_mono_input_keeps_its_pan_at_zero_volume() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(2);
