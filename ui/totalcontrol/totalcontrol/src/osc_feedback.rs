@@ -141,31 +141,42 @@ fn channel_volume(ctx: &FbCtx, cid: ChannelId) -> (f32, usize) {
     }
 }
 
-/// Pan for feedback: the pair pan for a linked source, the block
-/// balance for a split source into a split destination block's even
-/// side approximated by the pair pan otherwise.  (The GUI derives
-/// the linked-into-mono balance from split cell levels; the served
-/// record set carries those cells, but the projection folds them
-/// into pair volume + balance — this reads the pair pan.)
-fn channel_pan(ctx: &FbCtx, cid: ChannelId) -> i8 {
-    let (_, out) = channel_volume(ctx, cid);
+/// Pan of one source into one output pair, from a projected scene.
+/// At a split destination pair the classic session submix word
+/// carries the pair's even channel (TMFX decode: the classic
+/// session holds one channel word and no side field), so the send
+/// reads the even block's own balpan leaf: the projection stores
+/// split-destination leaves in `balance` at display block indices.
+pub(crate) fn scene_channel_pan(scene: &Scene, cid: ChannelId, out: usize) -> i8 {
+    let split_leaf = |balance: &[i8]| -> Option<i8> {
+        if scene.settings.output_link.get(out).copied() == Some(false) {
+            let block =
+                totalcontrol_link::addressing::DisplayOrder::for_model(&scene.model)
+                    .display_pair(out)
+                    * 2;
+            balance.get(block).copied()
+        } else {
+            None
+        }
+    };
     match cid {
-        ChannelId::Input(i) => ctx
-            .scene
+        ChannelId::Input(i) => scene
             .inputs
             .get(i)
-            .and_then(|c| c.pans.get(out))
-            .copied()
+            .and_then(|c| split_leaf(&c.balance).or_else(|| c.pans.get(out).copied()))
             .unwrap_or(0),
-        ChannelId::Playback(i) => ctx
-            .scene
+        ChannelId::Playback(i) => scene
             .playbacks
             .get(i)
-            .and_then(|c| c.pans.get(out))
-            .copied()
+            .and_then(|c| split_leaf(&c.balance).or_else(|| c.pans.get(out).copied()))
             .unwrap_or(0),
-        ChannelId::Output(i) => ctx.scene.outputs.get(i).map(|c| c.balance).unwrap_or(0),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.balance).unwrap_or(0),
     }
+}
+
+fn channel_pan(ctx: &FbCtx, cid: ChannelId) -> i8 {
+    let (_, out) = channel_volume(ctx, cid);
+    scene_channel_pan(ctx.scene, cid, out)
 }
 
 fn page1_meter(ctx: &FbCtx, idx: usize) -> f32 {
