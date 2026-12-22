@@ -1006,6 +1006,108 @@ mod tests {
         assert_eq!(cell(7), Some(0.0), "silent dest-9 cell must be an explicit gain-0 override");
     }
 
+    // Client-model audit (2026-12-22): source link state times
+    // destination link state times audible/silent, at the projection
+    // layer. Display pair 0 is internal pair 1 on the UCX; its blocks
+    // are destination blocks 0 and 1.
+
+    #[test]
+    fn audit_linked_source_linked_dest_silent_reads_zero_slot() {
+        let records = vec![
+            (key(0x0000, 0, 0), f32_value(1.0)),
+            (key(0x0000, 2, 0), f32_value(1.0)),
+            crate::payload::cell_level_record(0, 0, false, -300.0),
+            crate::payload::cell_level_record(1, 0, false, -300.0),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.inputs[0].volumes[1], 0.0);
+        assert_eq!(scene.inputs[1].volumes[1], 0.0);
+    }
+
+    #[test]
+    fn audit_linked_source_split_dest_keeps_every_member_cell() {
+        let amp6 = 10f32.powf(-6.0 / 20.0);
+        let mut records = vec![
+            (key(0x0000, 0, 0), f32_value(1.0)),
+            (key(0x0000, 2, 0), f32_value(0.0)),
+        ];
+        for src in [0u8, 1u8] {
+            records.push(crate::payload::cell_level_record(0, src, false, -6.0));
+            records.push(crate::payload::cell_level_record(1, src, false, -300.0));
+        }
+        records.push(crate::payload::cell_record(0, 0, false, 1, -1.0));
+        records.push(crate::payload::cell_record(1, 0, false, 1, 1.0));
+        let scene = records_to_scene("Fireface UCX", &records);
+        let gain = |src: usize, block: usize| {
+            scene
+                .matrix_overrides
+                .iter()
+                .find(|c| c.source == src && c.block == block)
+                .map(|c| c.gain)
+        };
+        assert_eq!(gain(0, 0), Some(amp6));
+        assert_eq!(gain(1, 0), Some(amp6));
+        assert_eq!(gain(0, 1), Some(0.0), "silent member cell keeps its override");
+        assert_eq!(gain(1, 1), Some(0.0));
+        // Per-block pans ride in balance at the display block index.
+        assert_eq!(scene.inputs[0].balance[0], -100);
+        assert_eq!(scene.inputs[0].balance[1], 100);
+    }
+
+    #[test]
+    fn audit_mono_source_linked_dest_slot_ignores_the_silent_folded_row() {
+        let records = vec![
+            (key(0x0000, 0, 2), f32_value(0.0)),
+            (key(0x0000, 2, 0), f32_value(1.0)),
+            crate::payload::cell_level_record(0, 2, false, -10.0),
+            crate::payload::cell_level_record(1, 2, false, -300.0),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let want = 10f32.powf(-10.0 / 20.0);
+        assert!((scene.inputs[2].volumes[1] - want).abs() < 1e-4, "{:?}", scene.inputs[2].volumes);
+        let folded = scene
+            .matrix_overrides
+            .iter()
+            .find(|c| c.source == 2 && c.block == 1)
+            .map(|c| c.gain);
+        assert_eq!(folded, Some(0.0));
+    }
+
+    #[test]
+    fn audit_mono_playback_split_dest_silent_cell_keeps_its_override() {
+        let records = vec![
+            (key(0x0000, 2, 0), f32_value(0.0)),
+            crate::payload::cell_level_record(0, 0, true, -12.0),
+            crate::payload::cell_level_record(1, 0, true, -300.0),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let gain = |block: usize| {
+            scene
+                .matrix_overrides
+                .iter()
+                .find(|c| c.source == 18 && c.block == block)
+                .map(|c| c.gain)
+        };
+        assert_eq!(gain(0), Some(10f32.powf(-12.0 / 20.0)));
+        assert_eq!(gain(1), Some(0.0));
+    }
+
+    #[test]
+    #[ignore = "H37: mono cell pan per destination block needs a core per-block pan accessor"]
+    fn audit_mono_source_split_dest_pan_is_per_block() {
+        let records = vec![
+            (key(0x0000, 0, 0), f32_value(0.0)),
+            (key(0x0000, 2, 0), f32_value(0.0)),
+            crate::payload::cell_level_record(0, 0, false, -6.0),
+            crate::payload::cell_level_record(1, 0, false, -6.0),
+            crate::payload::cell_record(0, 0, false, 1, 0.0),
+            crate::payload::cell_record(1, 0, false, 1, -0.5),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.inputs[0].balance[0], 0);
+        assert_eq!(scene.inputs[0].balance[1], -50);
+    }
+
     #[test]
     fn a_linked_output_fader_stands_for_both_sides() {
         // PH 7/8 is display pair 3 = internal pair 0. The served fader
