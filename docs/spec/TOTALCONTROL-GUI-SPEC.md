@@ -2137,10 +2137,12 @@ output pair shows `MONO`; a linked pair shows its balance knob.
 
 When the selected submix is one channel of a split output pair, a linked
 pair's balance works on that one mono block. Its two source cells default to
-hard left and hard right; the knob reads their peak as the pair level and
-their ratio as the balance, and writes both cells into that block. Each mono
-output has its own balance and the other block is not written. A mono source
-has one cell and no balance into a mono target, so its T2 shows `MONO`.
+hard left and hard right. The fader shows the pair level and writes it as
+one pair-level intent; the knob shows the block's stored balance and writes
+it as one pan intent. The device layer derives both source cells from the
+level and the stored balance. Each mono output has its own balance and the
+other block is not written. A mono source has one cell and no balance into a
+mono target, so its T2 shows `MONO`.
 
 Linking the output pair folds each source's natural cells — left source into
 the left output, right source into the right output — into one pair level.
@@ -2151,7 +2153,9 @@ each source's two mono blocks to hard left and hard right.
 
 Balance is independent of the fader level: it keeps its value at 0 and is
 applied when the fader rises. This applies to a linked input or playback pair
-and to each mono block of a split output.
+and to each mono block of a split output. A fader move on a mono block writes
+the two source levels only; it does not write the block balance. The block
+balance changes only on a pan gesture.
 
 ### 8.1 Routing mode: Submix and Free
 

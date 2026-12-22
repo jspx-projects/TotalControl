@@ -677,6 +677,33 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     c.balance[balance_block] = pan;
                 }
             }
+            // At a split destination each side's pan leaf is that
+            // block's stored balance, served under the base source.
+            // Readers index the balance by the display block, so store
+            // both sides at their own block indices; the pair-index
+            // slot above cannot carry the right side's value.
+            if dest_split && linked {
+                for block in [b0, b1] {
+                    if let Some(p) = cells.pan.get(&(base, block)) {
+                        let balance100 = (p * 100.0).round() as i8;
+                        let mut set_balance = |balance: &mut Vec<i8>| {
+                            if balance.len() <= block {
+                                balance.resize(block + 1, 0);
+                            }
+                            balance[block] = balance100;
+                        };
+                        for index in [base, base + 1] {
+                            if is_playback {
+                                if let Some(c) = scene.playbacks.get_mut(index - 18) {
+                                    set_balance(&mut c.balance);
+                                }
+                            } else if let Some(c) = scene.inputs.get_mut(index) {
+                                set_balance(&mut c.balance);
+                            }
+                        }
+                    }
+                }
+            }
             // Channel solo from cell solo flags (bit 6).  A linked pair
             // is one strip: a flag on either member solos both.  A split
             // pair keeps per-channel solo: each member follows only its
