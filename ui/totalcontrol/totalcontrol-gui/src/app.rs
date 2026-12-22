@@ -613,6 +613,28 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_pair_block_balance(channel, block, balance))
     }
+    fn set_pair_block_level(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        level: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_pair_block_level(channel, block, level))
+    }
+    fn set_pair_block_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_pair_block_pan(channel, block, pan))
+    }
+    fn pair_block_level(&self, channel: ChannelId, block: usize) -> f32 {
+        delegate!(self, pair_block_level(channel, block))
+    }
+    fn linked_pair_balance(&self, channel: ChannelId, output: usize) -> i8 {
+        delegate!(self, linked_pair_balance(channel, output))
+    }
     fn set_pan(
         &mut self,
         ch: ChannelId,
@@ -7417,27 +7439,13 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
             }
         });
         if let Some(block) = block {
-            // A linked pair keeps its balance across the two source cells
-            // while the fader moves the pair level.  At level 0 the cells
-            // are silent, so the stored balance is the only state left.
+            // One pair-level intent at the named block.  The device
+            // layer owns the member split (from the stored balance);
+            // a fader move never writes the block balance.
             if pair_linked(state, cid) {
-                let (left, right) = stereo_pair(cid);
-                if let Some((_, _, level, current)) = split_pair_levels(state, cid, block) {
-                    let balance = if level > 0.0 {
-                        current
-                    } else {
-                        state
-                            .device
-                            .pair_block_balance(cid, block)
-                            .unwrap_or(current)
-                    };
-                    let (left_level, right_level) = output_balance_to_volumes(send, balance);
-                    let _ = state.device.set_matrix_cell(left, block, left_level);
-                    let _ = state.device.set_matrix_cell(right, block, right_level);
-                    let _ = state.device.set_pair_block_balance(left, block, balance);
-                    let _ = state.device.set_pair_block_balance(right, block, balance);
-                    return;
-                }
+                let (left, _) = stereo_pair(cid);
+                let _ = state.device.set_pair_block_level(left, block, send);
+                return;
             }
             let _ = state.device.set_matrix_cell(cid, block, send);
             return;
@@ -7463,79 +7471,26 @@ fn set_channel_mute(state: &mut TotalControl, cid: ChannelId, m: bool) {
     };
 }
 
-/// The balance shown for a linked pair, derived from its two channel
-/// volumes. Split channels use their own pan.
+/// The balance or pan shown for a channel: the stored value the
+/// device layer serves. Split channels use their own pan.
 fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
     if out == totalcontrol_link::addressing::MAIN_PAIR {
         return main_send_for(state, cid).1;
     }
-    // A linked pair into one mono output is a balance between its two
-    // source cells: the default is hard L on the left block and hard R on
-    // the right, and the knob moves the two source levels into that block.
+    // A linked pair into one mono block shows that block's stored
+    // balance; the fader never changes it.
     if pair_linked(state, cid) && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         if let Some(block) = split_block_for(state, out) {
-            if let Some((_, _, level, balance)) = split_pair_levels(state, cid, block) {
-                if level > 0.0 {
-                    return balance;
-                }
-            }
             return state.device.pair_block_balance(cid, block).unwrap_or(0);
         }
+        return state.device.linked_pair_balance(cid, out);
     }
-    match cid {
-        ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
-            let left = state
-                .device
-                .inputs()
-                .get(i & !1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            let right = state
-                .device
-                .inputs()
-                .get(i | 1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            if left.max(right) <= 0.0 {
-                let block = state.device.matrix_blocks_for_pair(out)[0];
-                if let Some(balance) = state.device.pair_block_balance(cid, block) {
-                    return balance;
-                }
-            }
-            output_balance_from_volumes(left, right)
-        }
-        ChannelId::Playback(i) if state.device.playback_linked(i / 2) => {
-            let left = state
-                .device
-                .playbacks()
-                .get(i & !1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            let right = state
-                .device
-                .playbacks()
-                .get(i | 1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            if left.max(right) <= 0.0 {
-                let block = state.device.matrix_blocks_for_pair(out)[0];
-                if let Some(balance) = state.device.pair_block_balance(cid, block) {
-                    return balance;
-                }
-            }
-            output_balance_from_volumes(left, right)
-        }
-        _ => state.device.pan(cid, out).unwrap_or(0),
-    }
+    state.device.pan(cid, out).unwrap_or(0)
 }
 
-/// Apply a pan/balance move. A linked pair has no separate balance
-/// parameter: its balance is the difference between the two channel
-/// volumes, so the knob sets the quieter side's level.
+/// Apply a pan/balance move. At a mono block a linked pair's knob
+/// writes that block's stored balance as one intent; the device layer
+/// re-splits the source cells. A mono source has no balance there.
 fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8) {
     if out == totalcontrol_link::addressing::MAIN_PAIR
         && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
@@ -7545,20 +7500,9 @@ fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8
     }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         if let Some(block) = split_block_for(state, out) {
-            // A linked pair stores the balance for this one mono block even
-            // when the fader is at 0; the cells follow only when the pair
-            // level is non-zero.  A mono source has no balance here.
             if pair_linked(state, cid) {
-                let (left, right) = stereo_pair(cid);
-                if let Some((_, _, level, _)) = split_pair_levels(state, cid, block) {
-                    if level > 0.0 {
-                        let (left_level, right_level) = output_balance_to_volumes(level, pan);
-                        let _ = state.device.set_matrix_cell(left, block, left_level);
-                        let _ = state.device.set_matrix_cell(right, block, right_level);
-                    }
-                }
-                let _ = state.device.set_pair_block_balance(left, block, pan);
-                let _ = state.device.set_pair_block_balance(right, block, pan);
+                let (left, _) = stereo_pair(cid);
+                let _ = state.device.set_pair_block_pan(left, block, pan);
             }
             return;
         }
@@ -21750,50 +21694,37 @@ fn strip_params<'a>(
             } else if let Some(block) =
                 selected_output_block(state).filter(|_| output_idx == state.sel_out)
             {
-                // A split output reads the mono cells: a linked pair takes
-                // the peak of its two source cells and their balance, a
-                // mono source its one cell.
+                // A split output reads the mono cells: a linked pair
+                // takes the device-served pair level and stored block
+                // balance, a mono source its one cell.
                 if linked {
-                    split_pair_levels(state, cid, block)
-                        .map(|(_, _, level, balance)| {
-                            let pan = if level > 0.0 {
-                                balance
-                            } else {
-                                state.device.pair_block_balance(cid, block).unwrap_or(0)
-                            };
-                            (level, pan)
-                        })
-                        .unwrap_or_else(|| (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0))
+                    (
+                        state.device.pair_block_level(cid, block),
+                        state.device.pair_block_balance(cid, block).unwrap_or(0),
+                    )
                 } else {
                     (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
                 }
             } else if linked {
                 let left = i & !1;
                 let right = left + 1;
-                let left_volume = state
+                let peak = state
                     .device
                     .inputs()
                     .get(left)
                     .and_then(|c| c.volumes.get(output_idx))
                     .copied()
-                    .unwrap_or(0.0);
-                let right_volume = state
-                    .device
-                    .inputs()
-                    .get(right)
-                    .and_then(|c| c.volumes.get(output_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                {
-                    let peak = left_volume.max(right_volume);
-                    let pan = if peak > 0.0 {
-                        output_balance_from_volumes(left_volume, right_volume)
-                    } else {
-                        let block = state.device.matrix_blocks_for_pair(output_idx)[0];
-                        state.device.pair_block_balance(cid, block).unwrap_or(0)
-                    };
-                    (peak, pan)
-                }
+                    .unwrap_or(0.0)
+                    .max(
+                        state
+                            .device
+                            .inputs()
+                            .get(right)
+                            .and_then(|c| c.volumes.get(output_idx))
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
+                (peak, state.device.linked_pair_balance(cid, output_idx))
             } else {
                 (ch.volumes[output_idx], ch.pans[output_idx])
             };
@@ -21869,46 +21800,33 @@ fn strip_params<'a>(
                 selected_output_block(state).filter(|_| output_idx == state.sel_out)
             {
                 if linked {
-                    split_pair_levels(state, cid, block)
-                        .map(|(_, _, level, balance)| {
-                            let pan = if level > 0.0 {
-                                balance
-                            } else {
-                                state.device.pair_block_balance(cid, block).unwrap_or(0)
-                            };
-                            (level, pan)
-                        })
-                        .unwrap_or_else(|| (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0))
+                    (
+                        state.device.pair_block_level(cid, block),
+                        state.device.pair_block_balance(cid, block).unwrap_or(0),
+                    )
                 } else {
                     (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
                 }
             } else if linked {
                 let left = i & !1;
                 let right = left + 1;
-                let left_volume = state
+                let peak = state
                     .device
                     .playbacks()
                     .get(left)
                     .and_then(|c| c.volumes.get(output_idx))
                     .copied()
-                    .unwrap_or(0.0);
-                let right_volume = state
-                    .device
-                    .playbacks()
-                    .get(right)
-                    .and_then(|c| c.volumes.get(output_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                {
-                    let peak = left_volume.max(right_volume);
-                    let pan = if peak > 0.0 {
-                        output_balance_from_volumes(left_volume, right_volume)
-                    } else {
-                        let block = state.device.matrix_blocks_for_pair(output_idx)[0];
-                        state.device.pair_block_balance(cid, block).unwrap_or(0)
-                    };
-                    (peak, pan)
-                }
+                    .unwrap_or(0.0)
+                    .max(
+                        state
+                            .device
+                            .playbacks()
+                            .get(right)
+                            .and_then(|c| c.volumes.get(output_idx))
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
+                (peak, state.device.linked_pair_balance(cid, output_idx))
             } else {
                 (ch.volumes[output_idx], ch.pans[output_idx])
             };
@@ -21969,7 +21887,7 @@ fn strip_params<'a>(
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
-                output_balance_from_volumes(
+                totalcontrol_core::device::output_balance_from_volumes(
                     state.device.outputs()[left].volume,
                     state.device.outputs()[right].volume,
                 )
@@ -22314,30 +22232,7 @@ fn rendered_strip_width(state: &TotalControl, cid: ChannelId) -> f32 {
     w * state.ui_scale
 }
 
-/// Derive a stereo balance from the two hardware-output levels.  Output
-/// balance is not stored anywhere: the per-channel volumes are the state,
-/// exactly as on the UC wire (two unequal `0x1a` codes).
-fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
-    let peak = left.max(right);
-    if peak <= 0.0 {
-        0
-    } else {
-        (((right - left) / peak) * 100.0)
-            .round()
-            .clamp(-100.0, 100.0) as i8
-    }
-}
 
-/// Split a pair level into its two channel levels for a balance.  The
-/// inverse of [`output_balance_from_volumes`]; a balance attenuates one
-/// side and leaves the other at the pair level.
-fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
-    let volume = volume.clamp(0.0, 2.0);
-    let balance = balance.clamp(-100, 100) as f32 / 100.0;
-    let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };
-    let right = volume * if balance < 0.0 { 1.0 + balance } else { 1.0 };
-    (left, right)
-}
 
 /// Whether the selected submix is a single mono bus.  That is one side of a
 /// split output pair, or a backend that lays outputs out one channel per bus.
@@ -22365,29 +22260,8 @@ fn split_block_for(state: &TotalControl, out: usize) -> Option<usize> {
     selected_output_block(state)
 }
 
-/// A linked pair's two source cells into one mono block, with the pair
-/// level and balance they encode.  The default matrix cells are hard left
-/// and hard right, so the first read is L100 or R100.
-fn split_pair_levels(
-    state: &TotalControl,
-    cid: ChannelId,
-    block: usize,
-) -> Option<(ChannelId, ChannelId, f32, i8)> {
-    let (left, right) = stereo_pair(cid);
-    // A cell with no level is no routing (GUI spec 8.1.1), so an absent cell
-    // is a zero side here rather than "no pair to balance".
-    let left_level = state.device.matrix_cell(left, block).unwrap_or(0.0);
-    let right_level = state.device.matrix_cell(right, block).unwrap_or(0.0);
-    Some((
-        left,
-        right,
-        left_level.max(right_level),
-        output_balance_from_volumes(left_level, right_level),
-    ))
-}
-
 /// The level a channel's fader shows for `out`.  On a split mono block a
-/// linked pair reads the peak of its two source cells; a mono source reads
+/// linked pair reads the device-served pair level; a mono source reads
 /// its one cell.  Everywhere else the per-pair send is the state.
 fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
     if out == totalcontrol_link::addressing::MAIN_PAIR {
@@ -22396,9 +22270,7 @@ fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         if let Some(block) = split_block_for(state, out) {
             if pair_linked(state, cid) {
-                if let Some((_, _, level, _)) = split_pair_levels(state, cid, block) {
-                    return level;
-                }
+                return state.device.pair_block_level(cid, block);
             } else if let Some(level) = state.device.matrix_cell(cid, block) {
                 return level;
             }
@@ -34193,6 +34065,51 @@ mod tests {
         let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
         assert!((state.device.inputs()[0].volumes[0] - 0.5).abs() < 1e-4);
         assert!((state.device.inputs()[1].volumes[0] - 0.25).abs() < 1e-4);
+    }
+
+    /// The split-destination law: a fader drag on a mono block writes
+    /// levels only.  It never writes the stored block balance (the
+    /// reference level setter stores the level leaf, never the pan
+    /// leaf), so asymmetric cells left by an echo cannot wander the
+    /// balance — and its pan records — during the drag.  Only a pan
+    /// gesture writes the balance.
+    #[test]
+    fn a_mono_block_fader_drag_never_writes_the_block_balance() {
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, true));
+        state.device.set_input_volume(0, 0, 0, 1.0).unwrap();
+        state.device.set_input_volume(0, 1, 0, 1.0).unwrap();
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        // A pan gesture centres the right block; the stored balance is 0.
+        let _ = update(&mut state, Message::PanChanged(left, out, 0));
+        assert_eq!(state.device.pair_block_balance(left, block), Some(0));
+
+        // Asymmetric cells: the balance derived from the cells differs
+        // from the stored balance.
+        state.device.set_matrix_cell(left, block, 1.95).unwrap();
+        state.device.set_matrix_cell(right, block, 0.04).unwrap();
+
+        // The knob shows the stored balance, never the cell ratio.
+        assert_eq!(super::channel_pan(&state, left, out), 0);
+
+        for v in [0.8f32, 0.3, 1.2, 0.5] {
+            let _ = update(&mut state, Message::VolumeChanged(left, out, v));
+            assert_eq!(
+                state.device.pair_block_balance(left, block),
+                Some(0),
+                "drag to {v} rewrote the stored balance"
+            );
+            assert_eq!(state.device.pair_block_balance(right, block), Some(0));
+            assert_eq!(super::channel_pan(&state, left, out), 0);
+        }
     }
 
     #[test]

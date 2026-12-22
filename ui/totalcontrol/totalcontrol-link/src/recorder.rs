@@ -398,6 +398,31 @@ impl RmeDevice for Recorder {
         { if let Some(r) = cell_pan(channel, block, balance as f32 / 100.0) { self.records.push(r); } }
         self.inner.set_pair_block_balance(channel, block, balance)
     }
+    /// A linked pair's level at a mono block is one pair-level record
+    /// naming the pair base; the server derives both members'
+    /// contributions from the stored pan.  The inner mock still splits
+    /// into member cells for its own model.
+    fn set_pair_block_level(&mut self, channel: ChannelId, block: usize, level: f32) -> Result<(), Error> {
+        let base = match channel {
+            ChannelId::Input(i) => ChannelId::Input(i & !1),
+            ChannelId::Playback(i) => ChannelId::Playback(i & !1),
+            ChannelId::Output(i) => ChannelId::Output(i & !1),
+        };
+        { if let Some(r) = cell_level(base, block, level) { self.records.push(r); } }
+        self.inner.set_pair_block_level(channel, block, level)
+    }
+    /// A balance-knob gesture at a mono block is one pan record naming
+    /// the pair base; the server rewrites both members' contributions
+    /// from the stored level and the new pan.
+    fn set_pair_block_pan(&mut self, channel: ChannelId, block: usize, pan: i8) -> Result<(), Error> {
+        let base = match channel {
+            ChannelId::Input(i) => ChannelId::Input(i & !1),
+            ChannelId::Playback(i) => ChannelId::Playback(i & !1),
+            ChannelId::Output(i) => ChannelId::Output(i & !1),
+        };
+        { if let Some(r) = cell_pan(base, block, pan as f32 / 100.0) { self.records.push(r); } }
+        self.inner.set_pair_block_pan(channel, block, pan)
+    }
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         if output == crate::addressing::MAIN_PAIR {
             use totalcontrol_core::ChannelId;
@@ -1004,6 +1029,22 @@ mod tests {
         assert_eq!(
             rec.records[0],
             crate::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+    }
+
+    #[test]
+    fn pair_block_intents_emit_one_record_naming_the_pair_base() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_pair_block_level(ChannelId::Input(9), 7, 0.5).unwrap();
+        assert_eq!(
+            rec.records,
+            vec![crate::payload::cell_level_record(7, 8, false, db_of(0.5))]
+        );
+        rec.records.clear();
+        rec.set_pair_block_pan(ChannelId::Input(9), 7, 25).unwrap();
+        assert_eq!(
+            rec.records,
+            vec![crate::payload::cell_record(7, 8, false, 1, 0.25)]
         );
     }
 

@@ -19243,6 +19243,49 @@ mod tests {
         assert!(backend.main_cell(1, 10, 1).abs() < 0.01);
     }
 
+    /// The split-destination law (MIXER-STATE-SPEC §6.4/§12.7): a
+    /// level write at a split destination stores the level leaf only.
+    /// The pan leaf changes only on a pan write, and the delta of a
+    /// level write carries no pan record for the addressed cell.
+    #[test]
+    fn a_level_write_at_a_split_destination_never_writes_the_pan_leaf() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_source_block;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(4, true)
+            .expect("link input pair 4 (SPDIF 8/9)");
+        let split_pair = wire_pair(backend.device(), 4);
+        backend
+            .device_mut()
+            .set_output_linked(split_pair, false)
+            .expect("split the destination pair");
+        // Asymmetric side cells with centred stored pans.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 4, 5.79, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 5, -23.49, 0.0, 0.0);
+        for level in [-28.3f32, -40.0, -57.4, -30.0, -11.2] {
+            let changed = backend.apply(&[(cell_key(8, 5, 0, 0), f32_value(level))]);
+            let pan_leaf = backend.cell(serialize::BLOCK_SOURCE_INPUT, 8, 5).pan;
+            assert!(pan_leaf.abs() < 0.001, "leaf pan moved: {pan_leaf}");
+            assert!(
+                !changed.iter().any(|(key, _)| {
+                    key[0] == 1
+                        && cell_source_block(key) == Some(serialize::BLOCK_SOURCE_INPUT)
+                        && key[1] == 5
+                        && key[2] == 8
+                }),
+                "level write emitted a pan record for the addressed cell: {changed:02x?}"
+            );
+        }
+        // The pan write is the only write that moves the pan leaf.
+        backend.apply(&[(cell_key(8, 5, 1, 0), f32_value(0.3))]);
+        let pan_leaf = backend.cell(serialize::BLOCK_SOURCE_INPUT, 8, 5).pan;
+        assert!((pan_leaf - 0.3).abs() < 0.001, "pan write stored: {pan_leaf}");
+    }
+
     #[test]
     fn a_later_send_raises_the_main_to_the_maximum() {
         use crate::record::f32_value;
