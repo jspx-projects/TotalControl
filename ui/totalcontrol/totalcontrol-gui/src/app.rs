@@ -4927,6 +4927,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             sel_out: state.sel_out,
             routing_mode: state.routing_mode,
             free_target: state.free_target.clone(),
+            free_targets_are_elements: true,
             sel_out_side: state.sel_out_side,
             quick_channel: state.quick_channel,
             show_original_names: state.show_original_names,
@@ -5076,6 +5077,25 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .sel_out
         .min(state.device.output_pair_count().saturating_sub(1));
     state.sel_out_side = workspace.view.sel_out_side.min(1);
+    state.routing_mode = workspace.view.routing_mode;
+    // Stored Free targets are destination elements (side included).
+    // Files written before that encoding stored pair indices; migrate
+    // each to its pair's even element once, on load.
+    state.free_target = workspace
+        .view
+        .free_target
+        .iter()
+        .map(|(key, value)| {
+            (
+                *key,
+                if workspace.view.free_targets_are_elements {
+                    *value
+                } else {
+                    value.saturating_mul(2)
+                },
+            )
+        })
+        .collect();
     state.quick_channel = workspace.view.quick_channel;
     state.show_original_names = workspace.view.show_original_names;
     state.matrix_mono = workspace.view.matrix_mono;
@@ -7322,10 +7342,8 @@ fn strip_target_pair(state: &TotalControl, cid: ChannelId) -> Option<usize> {
         // one shows its first routing, which is what TotalMix's Free view
         // displays.  Never fall back to the global selection, or every
         // channel would follow it again.
-        RoutingMode::Free => state
-            .free_target
-            .get(&free_target_key(state, cid))
-            .copied()
+        RoutingMode::Free => free_target_element(state, cid)
+            .map(|element| element / 2)
             .or_else(|| state.device.routed_pairs_for(cid).first().copied()),
     }
 }
@@ -7350,16 +7368,28 @@ fn channel_with_parity(cid: ChannelId, parity: usize) -> ChannelId {
     }
 }
 
-/// Key for `free_target`.  A routing target belongs to a *pair*, not to each
-/// side: a linked pair selects one target for both channels, and a split pair
-/// selects one per side (GUI spec 8.1).  The key space keeps inputs,
-/// playback and outputs apart.
+/// Key for `free_target`.  A linked pair selects one target for both
+/// channels, keyed by the pair.  A split pair selects one per side,
+/// keyed by the channel itself: each mono strip carries its own
+/// destination element, as TMFX strips do (GUI spec 8.1).  The key
+/// space keeps inputs, playback and outputs apart.
 fn free_target_key(state: &TotalControl, cid: ChannelId) -> usize {
     let sides = state.device.outputs_one_per_pair();
+    let linked = match cid {
+        ChannelId::Input(i) => state.device.input_pair_linked(i / 2),
+        ChannelId::Playback(i) => state.device.playback_linked(i / 2),
+        ChannelId::Output(i) => state.device.output_linked(i / 2),
+    };
+    let index = match cid {
+        ChannelId::Input(i) => i,
+        ChannelId::Playback(i) => i,
+        ChannelId::Output(i) => i,
+    };
+    let key = if sides || linked { index / if sides { 1 } else { 2 } } else { index };
     match cid {
-        ChannelId::Input(i) => i / if sides { 1 } else { 2 },
-        ChannelId::Playback(i) => 1000 + i / if sides { 1 } else { 2 },
-        ChannelId::Output(i) => 2000 + i / if sides { 1 } else { 2 },
+        ChannelId::Input(_) => key,
+        ChannelId::Playback(_) => 1000 + key,
+        ChannelId::Output(_) => 2000 + key,
     }
 }
 
@@ -7385,15 +7415,23 @@ fn free_target_channels(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> 
     }
 }
 
-/// Set a channel's Free-mode routing target.  Only Free mode has per-channel
-/// targets; in Submix the selected output is the one global target.
-fn set_free_target(state: &mut TotalControl, cid: ChannelId, pair: usize) {
+/// The destination element a Free-mode strip edits: an internal output
+/// channel index, side included (strip_dest_element_law.c).  The stored
+/// value is the element; the pair is its even half.
+fn free_target_element(state: &TotalControl, cid: ChannelId) -> Option<usize> {
+    state.free_target.get(&free_target_key(state, cid)).copied()
+}
+
+/// Set a channel's Free-mode routing target element.  Only Free mode has
+/// per-channel targets; in Submix the selected output is the one global
+/// target.
+fn set_free_target(state: &mut TotalControl, cid: ChannelId, element: usize) {
     if state.routing_mode != RoutingMode::Free {
         return;
     }
     for channel in free_target_channels(state, cid) {
         let key = free_target_key(state, channel);
-        state.free_target.insert(key, pair);
+        state.free_target.insert(key, element);
     }
 }
 
@@ -13858,15 +13896,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.routing_mode = mode;
             state.last_activity = Instant::now();
         }
-        Message::SetFreeTarget(cid, pair) => {
-            // Free mode targets are per pair and never touch the global
-            // submix; Submix keeps one global target for every channel.
+        Message::SetFreeTarget(cid, element) => {
+            // Free mode targets are per-strip destination elements and
+            // never touch the global submix; Submix keeps one global
+            // target for every channel.
             if state.routing_mode == RoutingMode::Free {
-                set_free_target(state, cid, pair);
+                set_free_target(state, cid, element);
                 state.last_activity = Instant::now();
             } else {
-                state.sel_out = pair.min(state.device.output_pair_count().saturating_sub(1));
-                state.sel_out_side = 0;
+                state.sel_out = (element / 2)
+                    .min(state.device.output_pair_count().saturating_sub(1));
+                state.sel_out_side = element % 2;
                 state.show_main = false;
                 note_submix_selected(state);
                 state.last_activity = Instant::now();
@@ -22090,20 +22130,23 @@ fn bound_output_is_mono(state: &TotalControl, pair: usize) -> bool {
 }
 
 /// Which side of a split bound pair a channel's fader edits.  Submix mode
-/// follows the selected output side.  Free mode has no global selection:
-/// a mono source edits the block of its own parity (GUI spec 8.1.2 keeps
-/// source parity in every case) and a linked pair edits the left block.
-/// Display and write both go through this one law, so they cannot
-/// disagree (H38).
-fn bound_block_side(state: &TotalControl, cid: ChannelId, _pair: usize) -> usize {
+/// follows the selected output side.  Free mode edits the side of the
+/// strip's chosen destination element (strip_dest_element_law.c).
+/// A strip that never chose a target falls back to its source parity,
+/// or the left block for a linked pair.  Display and write both go
+/// through this one law, so they cannot disagree (H38).
+fn bound_block_side(state: &TotalControl, cid: ChannelId, pair: usize) -> usize {
     match state.routing_mode {
-        RoutingMode::Free => {
-            if pair_linked(state, cid) {
-                0
-            } else {
-                channel_parity(cid)
-            }
-        }
+        RoutingMode::Free => free_target_element(state, cid)
+            .filter(|element| *element / 2 == pair)
+            .map(|element| element % 2)
+            .unwrap_or_else(|| {
+                if pair_linked(state, cid) {
+                    0
+                } else {
+                    channel_parity(cid)
+                }
+            }),
         RoutingMode::Submix => state.sel_out_side.min(1),
     }
 }
@@ -22280,7 +22323,9 @@ fn route_popover(
     let display_to_internal = state.device.output_display_order();
     // Submix: every channel's field shows the one selected output.  Free:
     // the field belongs to this channel, so it shows and edits that
-    // channel's own target (GUI spec 8.1).
+    // channel's own target (GUI spec 8.1).  A Free target is a destination
+    // element: a mono strip picks one output channel of a split pair,
+    // a linked strip picks the pair (its even element).
     let current_pair = match state.routing_mode {
         RoutingMode::Submix => state.sel_out,
         RoutingMode::Free => strip_target_pair(state, cid)
@@ -22288,24 +22333,53 @@ fn route_popover(
             .unwrap_or(state.sel_out),
     };
     let current_display = state.device.display_pair_index(current_pair);
+    let current_element = match state.routing_mode {
+        RoutingMode::Submix => state.sel_out * 2 + state.sel_out_side.min(1),
+        RoutingMode::Free => free_target_element(state, cid).unwrap_or(current_pair * 2),
+    };
+    let mono_entries = state.routing_mode == RoutingMode::Free && !pair_linked(state, cid);
     for (display, label) in labels.iter().enumerate() {
         let internal = display_to_internal.get(display).copied().unwrap_or(display);
-        let message = match state.routing_mode {
-            RoutingMode::Submix => Message::SelectOutput(internal),
-            RoutingMode::Free => Message::SetFreeTarget(cid, internal),
-        };
-        list = list.push(
-            button(strip::left_label_wide(
-                label.clone(),
-                theme::TEXT_DIALOG * scale,
-            ))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            // The bus a channel routes to is a position, not an "on"
-            // state: the graphite thumb, not the white fill.
-            .style(theme::segment_button(display == current_display))
-            .on_press(message),
-        );
+        // (entry label, destination element) rows for this pair.
+        let split_rows: Vec<(String, usize)> =
+            if mono_entries && !state.device.outputs_one_per_pair() && !state.device.output_linked(internal) {
+                let outs = state.device.outputs();
+                [0usize, 1]
+                    .iter()
+                    .filter_map(|side| {
+                        outs.get(internal * 2 + side).map(|out| {
+                            (
+                                short_label(out.name.as_str()).to_string(),
+                                internal * 2 + side,
+                            )
+                        })
+                    })
+                    .collect()
+            } else {
+                vec![(label.clone(), internal * 2)]
+            };
+        for (entry_label, element) in split_rows {
+            let message = match state.routing_mode {
+                RoutingMode::Submix => Message::SelectOutput(internal),
+                RoutingMode::Free => Message::SetFreeTarget(cid, element),
+            };
+            let selected = match state.routing_mode {
+                RoutingMode::Submix => display == current_display,
+                RoutingMode::Free => element == current_element,
+            };
+            list = list.push(
+                button(strip::left_label_wide(
+                    entry_label,
+                    theme::TEXT_DIALOG * scale,
+                ))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .width(Length::Fill)
+                // The bus a channel routes to is a position, not an "on"
+                // state: the graphite thumb, not the white fill.
+                .style(theme::segment_button(selected))
+                .on_press(message),
+            );
+        }
     }
     // Floats over the next strips, so it is a raised card with a shadow,
     // like the device popover; it used to be the top bar's flat fill and
@@ -31324,14 +31398,15 @@ mod tests {
         let before = state.sel_out;
 
         // Choosing a destination in one channel's routing field must change
-        // only that channel's target, never the global submix.
-        let _ = update(&mut state, Message::SetFreeTarget(a, 3));
+        // only that channel's target, never the global submix.  The
+        // message carries the destination element (pair 3 = element 6).
+        let _ = update(&mut state, Message::SetFreeTarget(a, 6));
         assert_eq!(state.sel_out, before, "Free mode must not move the submix");
         assert_eq!(strip_target_pair(&state, a), Some(3));
         let b_target = strip_target_pair(&state, b);
         assert_ne!(b_target, Some(3), "another channel keeps its own target");
 
-        let _ = update(&mut state, Message::SetFreeTarget(b, 1));
+        let _ = update(&mut state, Message::SetFreeTarget(b, 2));
         assert_eq!(strip_target_pair(&state, b), Some(1));
         assert_eq!(
             strip_target_pair(&state, a),
@@ -34059,10 +34134,12 @@ mod tests {
     }
 
     #[test]
-    fn free_mode_mono_fader_edits_its_parity_block_at_a_split_target() {
-        // H38: AN2's Free target is split pair 0 while another pair is
-        // the selected submix. Display and write both use AN2's parity
-        // block, never the selected submix's side.
+    fn free_mode_mono_fader_edits_its_chosen_block_at_a_split_target() {
+        // H38: AN2's Free target element is pair 0's right channel
+        // while another pair is the selected submix. Display and
+        // write both use that element's block, never the selected
+        // submix's side. With no chosen element the block falls back
+        // to the source parity.
         let mut state = new(true, None, None);
         state.device = DeviceHandle::open_mock_uc();
         let left = ChannelId::Input(0);
@@ -34070,7 +34147,14 @@ mod tests {
         let _ = update(&mut state, Message::StereoLinkChanged(left, false));
         state.device.set_output_linked(0, false).unwrap();
         let _ = update(&mut state, Message::SetRoutingMode(RoutingMode::Free));
-        let _ = update(&mut state, Message::SetFreeTarget(an2, 0));
+        assert_eq!(super::bound_block_side(&state, an2, 0), 1, "parity fallback");
+        let _ = update(&mut state, Message::SetFreeTarget(an2, 1));
+        assert_eq!(super::bound_block_side(&state, an2, 0), 1, "chosen element");
+        // The even source chooses the odd channel just as explicitly:
+        // AN1 (parity 0) targeting element 1 edits the right block.
+        let _ = update(&mut state, Message::SetFreeTarget(left, 1));
+        assert_eq!(super::bound_block_side(&state, left, 0), 1);
+        let _ = update(&mut state, Message::SetFreeTarget(an2, 1));
         state.sel_out = 1;
         state.sel_out_side = 0;
         let blocks = state.device.matrix_blocks_for_pair(0);
