@@ -101,6 +101,7 @@ fn set_response(
         .copied()
         .collect();
     if !model.is_empty() {
+        backend.journal_begin_windowed();
         delta.extend(backend.apply_client(&model));
     }
     delta

@@ -194,6 +194,13 @@ pub trait Backend: Send {
     /// describes applies.  `origin` distinguishes concurrent sessions.
     fn journal_begin(&mut self, _origin: u64, _gesture: Option<u64>) {}
 
+    /// Open the journal time window for one set from a surface without
+    /// gesture identifiers (Remote, OSC, MIDI). Sets inside the window
+    /// coalesce into one journal entry, matching TotalMix's 400 ms
+    /// undo grouping. Called under the backend lock immediately before
+    /// the set applies.
+    fn journal_begin_windowed(&mut self) {}
+
     /// Close any open gesture (timeout or session close).
     fn journal_close_gesture(&mut self) {}
 

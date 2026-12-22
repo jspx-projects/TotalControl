@@ -372,6 +372,25 @@ struct WriteAction {
     derived: bool,
 }
 
+/// Bring one persisted cell level into the range its leaf can carry.
+///
+/// The cell level leaf descriptor bounds the matrix level to
+/// `-300.0 … 6.0` dB in the reference (descriptor at `DAT_1401e6fb0`:
+/// min `DAT_1401e6ff8`, max `DAT_1401cacec`); a linked source pair at a
+/// split destination displays `cell_level_max` with the pair-sum
+/// offset added.  `max_db` is that leaf maximum.  A non-finite level
+/// reads as the off level.  This law owns every persistence boundary
+/// (typed load, legacy load, host document, mixer overlay) so a
+/// corrupt saved value can never round-trip; live client writes keep
+/// the reference setter's verbatim store.
+pub fn sanitized_cell_level(level: f32, max_db: f32) -> f32 {
+    if level.is_finite() {
+        level.clamp(serialize::CELL_OFF_DB, max_db)
+    } else {
+        serialize::CELL_OFF_DB
+    }
+}
+
 /// Validate a typed mixer against a device profile before any write.
 ///
 /// The check rejects a document that cannot describe this device: an unknown
@@ -647,6 +666,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     journal_gesture: Option<(u64, u64)>,
     /// Snapshot taken at gesture begin, consumed by its first change.
     journal_pending: Option<Vec<u8>>,
+    /// Start tick of the current journal time window (Remote/OSC/MIDI
+    /// sets). Sets inside the window coalesce into the window's entry.
+    journal_window_start: Option<std::time::Instant>,
     /// True while an undo/redo load runs: its load pushes no entry.
     journal_suppressed: bool,
 }
@@ -1143,6 +1165,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             redo_stack: Vec::new(),
             journal_gesture: None,
             journal_pending: None,
+            journal_window_start: None,
             journal_suppressed: false,
         };
         let profile = mixer_profile::for_device(backend.device.as_device());
@@ -1377,8 +1400,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 block,
                 source,
                 destination,
-                level: cell.level,
-                pan: cell.pan,
+                // The persisted host store takes the same sanitize
+                // law as the load boundary, so a verbatim live leaf
+                // outside the descriptor range cannot round-trip
+                // into the next startup.
+                level: sanitized_cell_level(
+                    cell.level,
+                    self.cell_level_max(block, source as usize, destination as usize),
+                ),
+                pan: cell.pan.clamp(-1.0, 1.0),
                 flags: cell.flags,
                 materialised: cell.materialised,
             })
@@ -5239,6 +5269,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A linked destination stores the fader level.  A split destination
     /// stores the mono matrix level; a linked source pair adds the `+6.02 dB`
     /// pair-sum display offset.  The device fader maximum is linear `2.0`.
+    /// The highest Main-row level one source can display: the largest
+    /// hardware-destination maximum of the source (a linked source at a
+    /// split destination displays with the pair-sum offset on Main too).
+    fn main_level_max(&self, source_block: u8, source: usize) -> f32 {
+        (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + self.device.outputs().len())
+            .map(|dest| self.cell_level_max(source_block, source, dest))
+            .fold(6.0206, f32::max)
+    }
+
     fn cell_level_max(&self, source_block: u8, source: usize, dest: usize) -> f32 {
         const FADER_MAX_DB: f32 = 6.0206;
         if dest < HARDWARE_DESTINATION_BASE {
@@ -5677,6 +5716,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// The untrimmed per-input gains one linked-pair side cell at a
+    /// split destination writes into the two members' same-side record
+    /// fields: the inverse of the Phase-C solve below. The display
+    /// level is the solved pair level, so the larger contribution is
+    /// half the display gain with M/S coding off and the full display
+    /// gain with it on; the smaller contribution follows the pan
+    /// ratio. With M/S coding on a positive pan has no positive-gain
+    /// inverse (the pair difference would exceed the sum), so the odd
+    /// contribution clamps to silence.
+    fn input_mix_split_contributions(level_db: f32, pan: f32, ms: bool) -> (f32, f32) {
+        if level_db <= -65.0 {
+            return (0.0, 0.0);
+        }
+        let top = db_to_linear(level_db);
+        let pan = pan.clamp(-1.0, 1.0);
+        let (pair0, pair1) = if pan <= 0.0 {
+            (top, top * (1.0 + pan))
+        } else {
+            (top * (1.0 - pan), top)
+        };
+        if ms {
+            ((pair0 + pair1) / 2.0, ((pair0 - pair1) / 2.0).max(0.0))
+        } else {
+            (pair0 / 2.0, pair1 / 2.0)
+        }
+    }
+
     /// Solve a linked source pair's records at a split destination the
     /// way TotalMix FX solves them: one level and pan per destination
     /// side, from both records' same-side gains. With M/S coding on,
@@ -5738,6 +5804,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         Some([solve_side(MixSide::Left), solve_side(MixSide::Right)])
     }
 
+    /// Raw evidence for a flagged split-side residual: both members' record
+    /// words, the M/S state and the member trim factors. The solved level and
+    /// pan alone cannot distinguish a one-tenth member-word asymmetry from a
+    /// crossed-off field or a trim-induced ratio; the words and trims decide
+    /// it. Logged only when a residual actually flags.
+    fn split_residual_evidence(&self, dump: &UcxDump, pair: usize, even: usize) -> String {
+        let odd = even + 1;
+        let words = |input: usize| match dump.input_mix_record(pair, input) {
+            Some((level, pan)) => format!("{level:04x} {pan:04x}"),
+            None => "absent".to_string(),
+        };
+        format!(
+            "even[{}] odd[{}] ms={} trim_even_left={:.4} trim_odd_right={:.4}",
+            words(even),
+            words(odd),
+            self.ms_on(serialize::BLOCK_SOURCE_INPUT, even),
+            self.input_trim_factor(even, pair * 2),
+            self.input_trim_factor(odd, pair * 2 + 1),
+        )
+    }
+
     /// Compare the unit's stored hardware-input records with the server cells.
     ///
     /// The comparison is a word round-trip: it builds the record words the
@@ -5765,6 +5852,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         out
+    }
+
+    /// Whether one device record differs from the stored cell under the
+    /// startup tolerance law: the record is decoded to float dB (trim
+    /// undone) and pan hundredths, a level difference above 0.07 dB or
+    /// a pan difference above 0.007 flags, and a value at or below
+    /// -65 dB is off. TotalMix compares the host matrix in this float
+    /// space, so a one-tenth encode difference from a continuous host
+    /// leaf does not flag.
+    fn input_mix_record_differs(
+        &self,
+        input: usize,
+        trim_output: Option<usize>,
+        dest: usize,
+        device: (i16, i8),
+        compare_pan: bool,
+    ) -> bool {
+        let expected_level = self.input_mix_cell_level(input, dest);
+        let device_level = if device.0 <= ucx::MINUS_INF_TENTHS {
+            f32::NEG_INFINITY
+        } else {
+            self.input_mix_untrim_db(input, trim_output, device.0 as f32 / 10.0)
+        };
+        let both_off = device_level <= -65.0 && expected_level <= -65.0;
+        let level_differs =
+            !both_off && (device_level - expected_level).abs() > 0.07;
+        let pan_live = expected_level > -65.0 || device_level > -65.0;
+        let expected_pan = self.cell(serialize::BLOCK_SOURCE_INPUT, input, dest).pan;
+        let pan_differs = compare_pan
+            && pan_live
+            && (device.1 as f32 / 100.0 - expected_pan).abs() > 0.007;
+        level_differs || pan_differs
     }
 
     fn input_mix_compare_law(&self, dump: &UcxDump) -> Vec<String> {
@@ -5811,12 +5930,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 let level_differs =
                                     !both_off && (device - expected).abs() > 0.07;
                                 let pan_differs = device > -65.0
-                                    && (device_pan - expected_pan).abs() > 0.01;
+                                    && (device_pan - expected_pan).abs() > 0.007;
                                 if level_differs || pan_differs {
                                     let side_name = match side {
                                         MixSide::Left => "left",
                                         MixSide::Right => "right",
                                     };
+                                    log::warn!(
+                                        "split residual AN{} -> {} {side_name} side: {}",
+                                        even + 1,
+                                        output_pair_label(pair),
+                                        self.split_residual_evidence(dump, pair, even)
+                                    );
                                     out.push(format!(
                                         "AN{} -> {} {side_name} side: device {:.2} dB / pan {:.2}, TotalControl {:.2} dB / pan {:.2}",
                                         even + 1,
@@ -5836,13 +5961,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             trim_output,
                             Self::input_mix_side_db(Some(record), side, split_offset),
                         ) + offset;
-                        let expected = self.input_mix_cell_level(input, dest);
+                        // A linked pair stores both sides under its
+                        // base member; the odd target's own cell is
+                        // hidden state the store never writes.
+                        let expected_input = if split_offset { input & !1 } else { input };
+                        let expected = self.input_mix_cell_level(expected_input, dest);
                         let both_off = device <= -65.0 && expected <= -65.0;
                         if !both_off && (device - expected).abs() > 0.07 {
                             let side_name = match side {
                                 MixSide::Left => "left",
                                 MixSide::Right => "right",
                             };
+                            if split_offset {
+                                log::warn!(
+                                    "split residual AN{} -> {} {side_name} side: {}",
+                                    input + 1,
+                                    output_pair_label(pair),
+                                    self.split_residual_evidence(dump, pair, input & !1)
+                                );
+                            }
                             out.push(format!(
                                 "AN{} -> {} {side_name} side: device {:.2} dB, TotalControl {:.2} dB",
                                 input + 1,
@@ -5867,8 +6004,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     let compare_pan = compare_pan
                         && (expected.0 > ucx::MINUS_INF_TENTHS
                             || device.0 > ucx::MINUS_INF_TENTHS);
-                    let differs = device.0 != expected.0
-                        || (compare_pan && device.1 != expected.1);
+                    let differs = self.input_mix_record_differs(
+                        input,
+                        trim_output,
+                        dest,
+                        device,
+                        compare_pan,
+                    );
                     if differs {
                         out.push(Self::input_mix_message(
                             input,
@@ -5908,9 +6050,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         expected > ucx::MINUS_INF_TENTHS || device > ucx::MINUS_INF_TENTHS
                     };
                     let even_pan = pan_live(expected_even.0, device_even.0);
-                    if device_even.0 != expected_even.0
-                        || (even_pan && device_even.1 != expected_even.1)
-                    {
+                    let even_differs = self.input_mix_record_differs(
+                        even,
+                        Some(trim_even),
+                        dest,
+                        device_even,
+                        even_pan,
+                    );
+                    if even_differs {
                         out.push(Self::input_mix_message(
                             even,
                             pair,
@@ -5920,9 +6067,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         ));
                     }
                     let odd_pan = pan_live(expected_odd.0, device_odd.0);
-                    if device_odd.0 != expected_odd.0
-                        || (odd_pan && device_odd.1 != expected_odd.1)
-                    {
+                    let odd_differs = self.input_mix_record_differs(
+                        odd,
+                        Some(trim_odd),
+                        dest,
+                        device_odd,
+                        odd_pan,
+                    );
+                    if odd_differs {
                         out.push(Self::input_mix_message(
                             odd,
                             pair,
@@ -6073,14 +6225,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             trim_output,
                             Self::input_mix_side_db(Some(record), side, split_offset),
                         ) + offset;
-                        let stored = self.input_mix_cell_level(input, dest);
+                        // A linked pair stocks both sides under its
+                        // base member, like the compare law.
+                        let expected_input = if split_offset { input & !1 } else { input };
+                        let stored = self.input_mix_cell_level(expected_input, dest);
                         if (level <= -65.0 && stored <= -65.0)
                             || (level >= 6.0 && stored >= 6.0)
                         {
                             continue;
                         }
                         adoptions.push(InputMixAdoption {
-                            input,
+                            input: expected_input,
                             dest,
                             level,
                             pan: None,
@@ -7288,7 +7443,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let cell = self.cell_mut(source_block, source as usize, 0);
         match field {
             0 => cell.level = value,
-            1 => cell.pan = value,
+            // The reference pan write clamps the stored leaf to
+            // [-1, 1] (model_setter kind-1 field-1); Main pan leaves
+            // take the same law.
+            1 => cell.pan = value.clamp(-1.0, 1.0),
             2 => cell.flags = value,
             _ => {}
         }
@@ -7812,6 +7970,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
     const JOURNAL_CAP: usize = 50;
+    /// Total journal bytes bound. One entry is a full JSON document
+    /// (~1.6 MB on the desk UCX), so the entry count alone would let
+    /// the stacks hold ~80 MB. Eviction keeps at least the newest
+    /// entry of each stack.
+    const JOURNAL_BYTES_CAP: usize = 32 << 20;
+
+    /// Evict oldest journal entries until both stacks fit the entry
+    /// and byte bounds.
+    fn journal_evict(&mut self) {
+        let mut undo_bytes: usize = self.undo_stack.iter().map(|e| e.len()).sum();
+        while self.undo_stack.len() > 1
+            && (self.undo_stack.len() > Self::JOURNAL_CAP
+                || undo_bytes > Self::JOURNAL_BYTES_CAP)
+        {
+            undo_bytes -= self.undo_stack.front().expect("len > 1").len();
+            self.undo_stack.pop_front();
+        }
+        let mut redo_bytes: usize = self.redo_stack.iter().map(|e| e.len()).sum();
+        while self.redo_stack.len() > 1 && redo_bytes > Self::JOURNAL_BYTES_CAP {
+            redo_bytes -= self.redo_stack[0].len();
+            self.redo_stack.remove(0);
+        }
+    }
 
     fn journal_push_now(&mut self) {
         if self.journal_suppressed {
@@ -7819,18 +8000,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let snapshot = self.persist_live_state();
         self.undo_stack.push_back(snapshot);
-        while self.undo_stack.len() > Self::JOURNAL_CAP {
-            self.undo_stack.pop_front();
-        }
+        self.journal_evict();
         self.redo_stack.clear();
     }
 
     fn journal_finish_entry(&mut self, entry: Option<Vec<u8>>) {
         if let Some(entry) = entry {
             self.undo_stack.push_back(entry);
-            while self.undo_stack.len() > Self::JOURNAL_CAP {
-                self.undo_stack.pop_front();
-            }
+            self.journal_evict();
             self.redo_stack.clear();
         }
     }
@@ -7839,48 +8016,66 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(entry) = self.undo_stack.pop_back() else {
             return Err("nothing to undo".into());
         };
+        // Undo ends any coalescing group: the next accepted change
+        // opens a fresh entry. Drop a staged snapshot so the undo load
+        // cannot push it back as a new undo entry.
+        self.journal_pending = None;
+        self.journal_gesture = None;
+        self.journal_window_start = None;
         let current = self.persist_live_state();
         self.redo_stack.push(current);
-        self.journal_suppressed = true;
-        let result = self.load_live_state_seeded(&entry, None);
-        self.journal_suppressed = false;
-        // The restore load writes only records that changed against the
-        // model. Replay the full mixer so cells the device holds outside
-        // the differential (the startup full write writes every primary
-        // cell) converge to the restored model as well.
-        if result.is_ok() {
-            let outcome = self.write_full_mixer();
-            if !matches!(
-                outcome,
-                crate::mixer_model::WriteOutcome::Acked
-                    | crate::mixer_model::WriteOutcome::Confirmed
-            ) {
-                log::warn!("undo full-mixer replay was not acknowledged: {outcome:?}");
-            }
-        }
-        result
+        self.journal_evict();
+        self.journal_replay_load(&entry, "undo")
     }
 
     fn journal_redo_inner(&mut self) -> Result<Vec<Record>, String> {
         let Some(entry) = self.redo_stack.pop() else {
             return Err("nothing to redo".into());
         };
+        self.journal_pending = None;
+        self.journal_gesture = None;
+        self.journal_window_start = None;
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
+        self.journal_evict();
+        self.journal_replay_load(&entry, "redo")
+    }
+
+    /// Load one journal entry and return the one coherent delta for it.
+    ///
+    /// The load's own changed list is computed part-way through the
+    /// load, before the exact-store restore and its repairs settle.
+    /// Broadcasting that list leaves clients on intermediate values,
+    /// and cells those repairs move never reach them at all. Return
+    /// the before/after blob diff instead, as every discrete action
+    /// does, so one delta carries the final served values.
+    ///
+    /// The restore load writes only records that changed against the
+    /// model. Replay the full mixer so cells the device holds outside
+    /// the differential (the startup full write writes every primary
+    /// cell) converge to the restored model as well.
+    fn journal_replay_load(
+        &mut self,
+        entry: &[u8],
+        what: &str,
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
         self.journal_suppressed = true;
-        let result = self.load_live_state_seeded(&entry, None);
+        let result = self.load_live_state_seeded(entry, None);
         self.journal_suppressed = false;
-        if result.is_ok() {
-            let outcome = self.write_full_mixer();
-            if !matches!(
-                outcome,
-                crate::mixer_model::WriteOutcome::Acked
-                    | crate::mixer_model::WriteOutcome::Confirmed
-            ) {
-                log::warn!("redo full-mixer replay was not acknowledged: {outcome:?}");
-            }
+        result?;
+        let outcome = self.write_full_mixer();
+        if !matches!(
+            outcome,
+            crate::mixer_model::WriteOutcome::Acked
+                | crate::mixer_model::WriteOutcome::Confirmed
+        ) {
+            log::warn!("{what} full-mixer replay was not acknowledged: {outcome:?}");
         }
-        result
+        let changed = self.blob_diff_since(&before);
+        self.absorb_diff_baseline(&changed);
+        Ok(changed)
     }
 
     fn blob_diff_since(
@@ -7937,9 +8132,32 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
     }
 
+    fn journal_begin_windowed(&mut self) {
+        if self.journal_suppressed {
+            return;
+        }
+        // A staged snapshot (gesture begin or an unconsumed window
+        // begin) already owns the next entry. An open gesture owns
+        // journaling while it runs.
+        if self.journal_pending.is_some() || self.journal_gesture.is_some() {
+            return;
+        }
+        // Inside the window the entry is already pushed; sets
+        // coalesce into it. TotalMix groups undo steps by a 400 ms
+        // window from the group's first entry (AddToUndo decode).
+        if let Some(start) = self.journal_window_start {
+            if start.elapsed() < std::time::Duration::from_millis(400) {
+                return;
+            }
+        }
+        self.journal_window_start = Some(std::time::Instant::now());
+        self.journal_pending = Some(self.persist_live_state());
+    }
+
     fn journal_close_gesture(&mut self) {
         self.journal_gesture = None;
         self.journal_pending = None;
+        self.journal_window_start = None;
     }
 
     fn journal_seed_startup(&mut self, document: &[u8]) {
@@ -7949,6 +8167,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn journal_seed_startup_groups(&mut self, documents: &[&[u8]]) {
         self.journal_pending = None;
         self.journal_gesture = None;
+        self.journal_window_start = None;
         // Replace the startup load's entry (a snapshot of the fresh
         // backend) so the first undo reaches the pre-choice document,
         // not factory state underneath it. Group documents follow
@@ -7957,9 +8176,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         for document in documents {
             self.undo_stack.push_back(document.to_vec());
         }
-        while self.undo_stack.len() > Self::JOURNAL_CAP {
-            self.undo_stack.pop_front();
-        }
+        self.journal_evict();
         self.redo_stack.clear();
     }
 
@@ -8672,9 +8889,19 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 continue;
             };
             if channel.family == Family::Input && cell.level.meta.sync == Sync::InSync {
-                mixer
-                    .cells
-                    .insert((*source, *destination), cell.clone());
+                // The persisted mixer cells take the same sanitize
+                // law as the host store: the widest leaf maximum
+                // (linked source, split destination) bounds the
+                // overlay, and the load boundary narrows it to the
+                // cell's own maximum on the next startup.
+                let mut cell = cell.clone();
+                if let crate::mixer_model::Value::Number(level) = &mut cell.level.value {
+                    *level = sanitized_cell_level(*level, 12.0406);
+                }
+                if let crate::mixer_model::Value::Number(pan) = &mut cell.pan.value {
+                    *pan = pan.clamp(-1.0, 1.0);
+                }
+                mixer.cells.insert((*source, *destination), cell);
             }
         }
         // Save the link state from the device.  A link changed in the unit
@@ -8778,6 +9005,29 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.journal_suppressed = true;
             let changed = self.load_state(&records);
             self.journal_suppressed = was_suppressed;
+            // The legacy record path stores leaves verbatim and never
+            // reaches the typed restore clamp.  Sanitize the store at
+            // this boundary with the same law, then let the model
+            // Main cells follow the sanitized store.
+            let maxima: Vec<((u8, u8, u8), f32)> = self
+                .cells
+                .keys()
+                .map(|&(block, source, dest)| {
+                    let max = if dest == 0 {
+                        self.main_level_max(block, source as usize)
+                    } else {
+                        self.cell_level_max(block, source as usize, dest as usize)
+                    };
+                    ((block, source, dest), max)
+                })
+                .collect();
+            for (key, max) in maxima {
+                if let Some(cell) = self.cells.get_mut(&key) {
+                    cell.level = sanitized_cell_level(cell.level, max);
+                    cell.pan = cell.pan.clamp(-1.0, 1.0);
+                }
+            }
+            self.sync_main_cells();
             if !changed.is_empty() {
                 if let Some(entry) = self.journal_pending.take() {
                     self.journal_finish_entry(Some(entry));
@@ -9037,8 +9287,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 (
                     (cell.block, cell.source, cell.destination),
                     CellValue {
-                        level: cell.level.min(max),
-                        pan: cell.pan,
+                        level: sanitized_cell_level(cell.level, max),
+                        pan: cell.pan.clamp(-1.0, 1.0),
                         flags: cell.flags,
                         materialised: cell.materialised,
                     },
@@ -9208,12 +9458,15 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // between the state before and after the write.  A record that leaves
         // the state cannot be expressed in a key/value delta; the client
         // rebuilds it from the link record, as TotalMix Remote does.
+        // The journal entry comes only from a staged snapshot
+        // (journal_begin / journal_begin_windowed). A batch with no
+        // staged snapshot is inside an open gesture or time window
+        // whose entry is already pushed, or no surface opened a
+        // group for it: it snapshots nothing and pushes nothing.
         let journal_entry = if self.journal_suppressed {
             None
-        } else if let Some(pending) = self.journal_pending.take() {
-            Some(pending)
         } else {
-            Some(self.persist_live_state())
+            self.journal_pending.take()
         };
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
@@ -9345,6 +9598,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.generation = self.generation.wrapping_add(1);
         if !changed.is_empty() {
             self.journal_finish_entry(journal_entry);
+        } else if let Some(entry) = journal_entry {
+            // Nothing changed: the staged snapshot still describes
+            // the group start, so the group's first real change
+            // opens its entry from it.
+            self.journal_pending = Some(entry);
         }
         changed.extend(echoes);
         changed
@@ -9602,10 +9860,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.device.playback_linked(source / 2)
         };
         if linked_source {
-            if split_destination && source % 2 != side {
-                return false;
-            }
-            if !split_destination && source % 2 == 1 {
+            // A linked pair stores both sides under its even base source;
+            // the odd source's own cell is hidden state the store never
+            // writes.  Replay the base cell at each side, not the physical
+            // side's odd member, or the full write replays a stale leaf.
+            if source % 2 == 1 {
                 return false;
             }
         }
@@ -10787,6 +11046,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         {
             return;
         }
+        // The reference delta helper caps both endpoints at the leaf
+        // ceiling before differencing (cell_helper_c: param_4/param_5
+        // capped at DAT_1401cacec, 6.0 dB).  On the display leaves
+        // this layer stores, the ceiling is the mover cell's own
+        // maximum and the floor is the off level, so an in-range
+        // drag is unchanged and an out-of-range leaf cannot fan its
+        // garbage delta out to the group.
+        let max_db = match family {
+            Family::Output => 6.0206,
+            Family::Input | Family::Playback if dest == 0 => {
+                self.main_level_max(source_block, source)
+            }
+            Family::Input | Family::Playback => {
+                self.cell_level_max(source_block, source, dest)
+            }
+        };
+        let old_basis = written_new - delta;
+        let delta = sanitized_cell_level(written_new, max_db)
+            - sanitized_cell_level(old_basis, max_db);
+        if delta == 0.0 {
+            return;
+        }
         // The mover's mask is the addressed cell's own leaf,
         // captured by the store law before normalization and
         // mirroring could substitute the even half's leaf.
@@ -10869,18 +11150,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     if !Self::fader_follows(moved_mask, candidate, enabled_stored, free_allowed) {
                         continue;
                     }
-                    let old = self.cell(block, index, target).level;
+                    // The candidate leaf is the stored leaf: a
+                    // linked pair stores under its base member at
+                    // every destination, so an odd member at a split
+                    // destination reads the base cell, never its own
+                    // hidden cell (the store never updates that one;
+                    // a pending write addressed to it lands on the
+                    // base cell with this value).
+                    let basis_index = if self.source_linked(block, index) {
+                        index & !1
+                    } else {
+                        index
+                    };
+                    let old = self.cell(block, basis_index, target).level;
                     // The fan-out delta moves every member cell,
                     // silent ones included.  A routed member
                     // (old > -130) with a large positive delta takes
-                    // the reference exception: subtract
-                    // (-65 - written_new) from the plain delta move.
+                    // the reference exception (cell_followup
+                    // 14001bf10): the new level is
+                    // `old - (-65 - written_new)`, with no delta term
+                    // — the silent mover's basis floors at -65.
                     let mut new_level = old + delta;
                     // The reference exception applies only to a direct
                     // cell write (followup flag 0); the Main-loop
                     // writes carry flag 1 and take the plain delta.
                     if dest != 0 && old > -130.0 && delta > 130.0 {
-                        new_level -= -65.0 - written_new;
+                        new_level = old - (-65.0 - written_new);
                     }
                     pending_cells.push((block, index, target, new_level));
                 }
@@ -10917,6 +11212,138 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         for (index, new_level) in pending_outputs {
             self.set_output_number(index, FieldId::OutputFaderLevel, new_level);
+        }
+        self.group_fanout = false;
+    }
+
+    /// The wire destination row of one internal output channel.
+    fn wire_dest_of_output(&self, internal_channel: usize) -> usize {
+        let order = self.device.output_display_order();
+        let pair = internal_channel / 2;
+        let display_pair = order
+            .iter()
+            .position(|&candidate| candidate == pair)
+            .unwrap_or(pair);
+        HARDWARE_DESTINATION_BASE + display_pair * 2 + internal_channel % 2
+    }
+
+    /// The destinations grouped with `dest` (FUN_14001cc30,
+    /// `rebuild_destination_groups`; model_setter 14001e6xx..).
+    ///
+    /// Two unions build the groups. An output channel whose
+    /// `MirrorTo` strip field (property 0x13, host state) reads
+    /// above 0.5 unions its own destination row with the row the
+    /// field names; a linked pair is visited at its even channel
+    /// only. The MainA and MainB assignment rows union whenever
+    /// both assignments are set. The groups are rebuilt from the
+    /// leaves on every call, so a MirrorTo or assignment change
+    /// takes effect on the next direct write.
+    fn destination_group_dests(&self, dest: usize) -> Vec<usize> {
+        let outputs = self.device.outputs().len();
+        let mut parent: Vec<usize> = (0..outputs).collect();
+        fn find(parent: &mut [usize], mut node: usize) -> usize {
+            while parent[node] != node {
+                let next = parent[node];
+                parent[node] = parent[parent[node]];
+                node = next;
+            }
+            node
+        }
+        fn union(parent: &mut [usize], a: usize, b: usize) {
+            let (ra, rb) = (find(parent, a), find(parent, b));
+            if ra != rb {
+                parent[ra] = rb;
+            }
+        }
+        let order = self.device.output_display_order();
+        for pair in 0..outputs.div_ceil(2) {
+            let visited: &[usize] = if self.device.output_linked(pair) {
+                &[pair * 2]
+            } else {
+                &[pair * 2, pair * 2 + 1]
+            };
+            for &channel in visited {
+                if channel >= outputs {
+                    continue;
+                }
+                let display_pair = order
+                    .iter()
+                    .position(|&candidate| candidate == pair)
+                    .unwrap_or(pair);
+                let display_channel = display_pair * 2 + channel % 2;
+                let key = crate::state_map::channel_key(2, display_channel as u8, 0x0013, 0);
+                let mirror = self.host_fields.get(&key).copied().unwrap_or(0.0);
+                if mirror > 0.5 {
+                    let target = mirror.round() as usize;
+                    if (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs)
+                        .contains(&target)
+                    {
+                        union(
+                            &mut parent,
+                            self.wire_dest_of_output(channel) - HARDWARE_DESTINATION_BASE,
+                            target - HARDWARE_DESTINATION_BASE,
+                        );
+                    }
+                }
+            }
+        }
+        let settings = self.device.settings();
+        if let (Some(main_a), Some(main_b)) = (settings.main_out, settings.main_b_out) {
+            if main_a != main_b && main_a * 2 < outputs && main_b * 2 < outputs {
+                union(
+                    &mut parent,
+                    self.wire_dest_of_output(main_a * 2) - HARDWARE_DESTINATION_BASE,
+                    self.wire_dest_of_output(main_b * 2) - HARDWARE_DESTINATION_BASE,
+                );
+            }
+        }
+        if dest < HARDWARE_DESTINATION_BASE || dest >= HARDWARE_DESTINATION_BASE + outputs {
+            return Vec::new();
+        }
+        let root_dest_group = find(&mut parent, dest - HARDWARE_DESTINATION_BASE);
+        (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs)
+            .filter(|&candidate| {
+                candidate != dest
+                    && find(&mut parent, candidate - HARDWARE_DESTINATION_BASE) == root_dest_group
+            })
+            .collect()
+    }
+
+    /// The destination-group follow (model_setter after the
+    /// cell-followup call, 14001e6xx): a direct cell write at a
+    /// hardware destination copies the written field verbatim to
+    /// the same source's cells at every other destination in its
+    /// destination group, and to the linked partner source when
+    /// the source pair is linked. Level, pan and flags all copy.
+    /// Follower writes run under `group_fanout`, so they neither
+    /// re-enter this follow nor gang a fader group a second time;
+    /// their Main display still rescans through the cell row.
+    fn destination_group_follow_law(&mut self, context: &CellLawContext) {
+        if self.group_fanout || self.loading || self.scene_apply {
+            return;
+        }
+        if context.dest < HARDWARE_DESTINATION_BASE || context.field > 2 {
+            return;
+        }
+        let dests = self.destination_group_dests(context.dest);
+        if dests.is_empty() {
+            return;
+        }
+        let mut sources = vec![context.addressed_source];
+        if context.linked {
+            sources.push(context.addressed_source ^ 1);
+        }
+        self.group_fanout = true;
+        for target in dests {
+            for &source in &sources {
+                let key = crate::state_map::cell_key(
+                    source as u8,
+                    target as u8,
+                    context.field as u8,
+                    context.source_block,
+                );
+                self.write_record(key, crate::record::f32_value(context.number));
+            }
         }
         self.group_fanout = false;
     }
@@ -11011,8 +11438,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.cell_reconcile_law(continuation.as_ref());
                 }
                 LawId::GroupFader => {
-                    if field == 0 {
-                        if let Some(context) = &continuation {
+                    if let Some(context) = &continuation {
+                        if field == 0 {
                             if let Some(old) = context.fader_old {
                                 let family = if context.source_block
                                     == serialize::BLOCK_SOURCE_INPUT
@@ -11032,6 +11459,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 );
                             }
                         }
+                        // The destination-group follow runs after the
+                        // fader-group fan-out in the reference setter
+                        // and applies to level, pan and flags alike.
+                        let context = context.clone();
+                        self.destination_group_follow_law(&context);
                     }
                 }
                 LawId::CellLevelStore
@@ -11186,6 +11618,43 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Emit both members' split fader words at one output block for a
+    /// linked source pair side cell. Each member record always carries
+    /// its own trim, whichever block is addressed, matching the
+    /// per-record untrim of the Phase-C solve.
+    fn emit_split_pair_contributions(
+        &mut self,
+        source_block: u8,
+        channel: ChannelId,
+        pair: usize,
+        block: usize,
+        level_db: f32,
+        pan: f32,
+    ) {
+        let base = match channel {
+            ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+            ChannelId::Output(index) => index & !1,
+        };
+        let ms = self.ms_on(source_block, base);
+        let (even_gain, odd_gain) = Self::input_mix_split_contributions(level_db, pan, ms);
+        for (index, contribution) in [(base, even_gain), (base + 1, odd_gain)] {
+            let trim_output = if index == base { pair * 2 } else { pair * 2 + 1 };
+            let (trim, target) = match channel {
+                ChannelId::Input(_) => (
+                    self.input_trim_factor(index, trim_output),
+                    ChannelId::Input(index),
+                ),
+                ChannelId::Playback(_) => (1.0, ChannelId::Playback(index)),
+                ChannelId::Output(i) => (1.0, ChannelId::Output(i & !1)),
+            };
+            self.emit(WriteOp::SplitSourceFader {
+                channel: target,
+                block,
+                gain: contribution * trim,
+            });
+        }
+    }
+
     /// The Cell row's level/pan/flags body.
     ///
     /// Only `run_cell_laws` calls this.  A direct action never reaches the
@@ -11283,16 +11752,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 } else {
                     Family::Playback
                 };
+                // The delta basis takes the cell_helper_c endpoint
+                // law (see group_fader_law): both Main endpoints
+                // clamp to the source's own leaf range before the
+                // difference, so the routed-send shift and the group
+                // fan-out share one basis.
+                let main_max = self.main_level_max(source_block, addressed_source);
+                let main_delta = sanitized_cell_level(number, main_max)
+                    - sanitized_cell_level(old, main_max);
                 self.group_fader_law(
                     family,
                     source_block,
                     addressed_source,
                     0,
-                    number - old,
+                    main_delta,
                     number,
                     Some(hw_leaf_union),
                 );
-                self.apply_main_delta(channel, number - old);
+                self.apply_main_delta(channel, main_delta);
             }
             if field == 1 {
                 if !self.source_is_routed(source_block, source) {
@@ -11421,7 +11898,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // A hardware send writes only its own cell.  The Main display
         // moves only on a Main cell write or on a reset.
         let fader_old = if field == 0 {
-            Some(self.cell(source_block, source, dest).level)
+            // The delta basis reads the leaf the store below writes.
+            // A linked pair stores under its base member at every
+            // destination (`store_sources`); at a split destination
+            // the addressed odd member's own cell is hidden state the
+            // store never updates, so reading it would replay the
+            // same stale basis on every drag tick and accumulate the
+            // full offset into every group follower each time.
+            let basis_source = if linked { source & !1 } else { source };
+            Some(self.cell(source_block, basis_source, dest).level)
         } else {
             None
         };
@@ -11499,15 +11984,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // the input trim, like the pair fader record the
                     // comparator's forward law expects; the matrix
                     // coefficient above stays untrimmed.
-                    let trim = match target {
-                        ChannelId::Input(i) => self.input_trim_factor(i, pair * 2 + side),
-                        _ => 1.0,
-                    };
-                    self.emit(WriteOp::SplitSourceFader {
-                        channel: target,
-                        block,
-                        gain: gain * trim,
-                    });
+                    //
+                    // A linked pair writes both members' words at this
+                    // block: each member record carries both side
+                    // gains, and the crossed entries are this side's
+                    // contributions, not stale pair-record values.
+                    if linked {
+                        let base = match channel {
+                            ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+                            ChannelId::Output(index) => index,
+                        };
+                        let side_pan = self.cell(source_block, base, dest).pan;
+                        self.emit_split_pair_contributions(
+                            source_block,
+                            channel,
+                            pair,
+                            block,
+                            number,
+                            side_pan,
+                        );
+                    } else {
+                        let trim = match target {
+                            ChannelId::Input(i) => {
+                                self.input_trim_factor(i, pair * 2 + side)
+                            }
+                            _ => 1.0,
+                        };
+                        self.emit(WriteOp::SplitSourceFader {
+                            channel: target,
+                            block,
+                            gain: gain * trim,
+                        });
+                    }
                 }
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
@@ -11531,10 +12039,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         pan: balance,
                     });
                 }
+                // At a split destination the side pan rides the two
+                // members' fader contributions for this block, so a
+                // pan write rewrites them from the stored level and
+                // the new pan.
+                if split && linked {
+                    let base = match channel {
+                        ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+                        ChannelId::Output(index) => index,
+                    };
+                    let side_level = self.cell(source_block, base, dest).level;
+                    self.emit_split_pair_contributions(
+                        source_block,
+                        channel,
+                        pair,
+                        block,
+                        side_level,
+                        number,
+                    );
+                }
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
                     let cell = self.cell_mut(source_block, index, dest);
-                    cell.pan = number;
+                    // The reference pan write clamps the stored leaf
+                    // to the pan descriptor range [-1, 1]
+                    // (model_setter kind-1 field-1).
+                    cell.pan = number.clamp(-1.0, 1.0);
                     cell.materialised = materialised;
                 }
                 true
@@ -15606,6 +16136,141 @@ mod tests {
     }
 
     #[test]
+    fn a_gesture_opens_one_journal_entry_for_all_its_batches() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = value_f32(&before[&key]);
+        for v in [-10.0f32, -10.37, -10.74] {
+            backend.journal_begin(1, Some(7));
+            backend.apply(&[(key, f32_value(v))]);
+        }
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per gesture");
+        backend.journal_close_gesture();
+        // Undo returns to the gesture-start state, not an
+        // intermediate batch state.
+        backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&after[&key]), start);
+    }
+
+    #[test]
+    fn undo_returns_the_final_before_after_diff() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The gesture-test cell: a Main display-cell write opens no
+        // journal entry in the mock, so this uses a hardware cell.
+        // The law under test is the same for every cell: the returned
+        // delta is the final before/after diff, not the load's
+        // part-way changed list (live link capture, 2026-12-22).
+        let key = cell_key(0, 4, 0, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = before[&key];
+        backend.journal_begin(1, Some(7));
+        backend.apply(&[(key, f32_value(-3.0))]);
+        backend.journal_close_gesture();
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per gesture");
+
+        let pre_undo: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let changed = backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+
+        // The returned delta is exactly the before/after blob diff
+        // (minus the session and static-status records), at final
+        // served values, so clients converge in one step.
+        let expected: std::collections::BTreeMap<_, _> = after
+            .iter()
+            .filter(|(k, v)| {
+                **k != SEQUENCE_KEY
+                    && **k != SESSION_ID_KEY
+                    && pre_undo.get(*k) != Some(*v)
+                    && !is_static_status_record(k)
+            })
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        let returned: std::collections::BTreeMap<_, _> = changed.into_iter().collect();
+        assert_eq!(returned, expected);
+        assert_eq!(
+            returned.get(&key),
+            Some(&start),
+            "the reverted cell rides the undo delta at its final value"
+        );
+    }
+
+    #[test]
+    fn a_no_change_first_batch_keeps_the_gesture_entry_open() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        backend.journal_begin(1, Some(9));
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(backend.undo_stack.len(), 1);
+        backend.journal_close_gesture();
+        // A gesture whose first batch changes nothing still journals
+        // its first real change, from the gesture-start state.
+        backend.journal_begin(1, Some(10));
+        let current: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        backend.apply(&[(key, current[&key])]);
+        assert_eq!(backend.undo_stack.len(), 1, "no change, no entry yet");
+        assert!(backend.journal_pending.is_some(), "snapshot stays staged");
+        backend.apply(&[(key, f32_value(-9.0))]);
+        assert_eq!(backend.undo_stack.len(), 2, "first real change opens the entry");
+    }
+
+    #[test]
+    fn windowed_sets_coalesce_into_one_entry_per_window() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        for v in [-10.0f32, -10.37, -10.74] {
+            backend.journal_begin_windowed();
+            backend.apply(&[(key, f32_value(v))]);
+        }
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per 400 ms window");
+        // Expire the window: the next set opens a fresh entry.
+        backend.journal_window_start =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(500));
+        backend.journal_begin_windowed();
+        backend.apply(&[(key, f32_value(-12.0))]);
+        assert_eq!(backend.undo_stack.len(), 2);
+    }
+
+    #[test]
+    fn the_journal_evicts_oldest_entries_over_the_byte_bound() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let eleven_mb = vec![7u8; 11 << 20];
+        for _ in 0..3 {
+            backend.journal_finish_entry(Some(eleven_mb.clone()));
+        }
+        let bytes: usize = backend.undo_stack.iter().map(|e| e.len()).sum();
+        assert!(bytes <= CoreBackend::<MockDevice>::JOURNAL_BYTES_CAP);
+        assert_eq!(backend.undo_stack.len(), 2);
+        assert_eq!(backend.undo_stack.back().unwrap().len(), 11 << 20);
+    }
+
+    #[test]
+    fn an_apply_without_a_begin_pushes_no_journal_entry() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(backend.undo_stack.len(), 0);
+        assert!(backend.journal_pending.is_none());
+    }
+
+    #[test]
     fn a_tc_client_solo_batch_reaches_the_device_and_the_blob() {
         // The exact records the TC GUI sends for S on input 3
         // while its Phones submix (internal pair 0, display
@@ -16408,7 +17073,7 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_source_into_a_split_destination_writes_one_source_per_side() {
+    fn a_joined_source_into_a_split_destination_writes_both_sources_per_side() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -16463,11 +17128,14 @@ mod tests {
             "the left source fader leaf is written"
         );
         assert!(
-            backend
+            (backend
                 .device()
                 .split_source_fader(ChannelId::Input(1), left_block)
-                .is_none(),
-            "the right source fader leaf is not written"
+                .expect("right source left-block fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the right source shares the centre-pan left contribution"
         );
 
         backend.apply(&[(cell_key(0, 5, 0, 0), f32_value(-18.0))]);
@@ -16508,11 +17176,14 @@ mod tests {
             "the right source fader leaf is written"
         );
         assert!(
-            backend
+            (backend
                 .device()
                 .split_source_fader(ChannelId::Input(0), right_block)
-                .is_none(),
-            "the left source fader leaf is not written"
+                .expect("left source right-block fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the left source shares the centre-pan right contribution"
         );
     }
 
@@ -16665,6 +17336,57 @@ mod tests {
     }
 
     #[test]
+    fn the_input_mix_comparator_uses_the_startup_tolerances() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        device.inputs_mut()[0].trim = -6.0;
+        let mut backend = CoreBackend::new(device);
+        // AN 1 at the AN 1/2 destination: a split source at a linked
+        // destination compares as a mono record through the -6 dB trim.
+        // The host leaves are continuous floats with no exact tenth or
+        // hundredth encoding.
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-3.3333)),
+            (cell_key(0, 2, 1, 0), f32_value(0.2551)),
+        ]);
+        let dump_with = |level_tenths: i16, pan_hundredths: i16| {
+            let mut words = HashMap::new();
+            words.insert(0x12a0, ucx::fader_level(level_tenths));
+            words.insert(0x12a1, pan_hundredths as u16);
+            UcxDump::new(words)
+        };
+
+        // One tenth below the forward encode (-93) decodes within the
+        // 0.07 dB tolerance, and pan 25 within the 0.007 tolerance of
+        // the stored leaf: no flag.
+        let items = backend.input_mix_differences(&dump_with(-94, 25));
+        assert!(items.is_empty(), "{items:?}");
+
+        // A level beyond the tolerance flags.
+        let items = backend.input_mix_differences(&dump_with(-110, 25));
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].contains("AN1"), "{items:?}");
+
+        // A pan beyond the tolerance flags at the exact level word.
+        let items = backend.input_mix_differences(&dump_with(-93, 24));
+        assert_eq!(items.len(), 1, "{items:?}");
+
+        // Both off does not flag; one off flags.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-300.0))]);
+        let items = backend.input_mix_differences(&dump_with(ucx::MINUS_INF_TENTHS, 25));
+        assert!(items.is_empty(), "{items:?}");
+        let items = backend.input_mix_differences(&dump_with(-93, 25));
+        assert_eq!(items.len(), 1, "{items:?}");
+    }
+
+    #[test]
     fn the_input_mix_comparator_solves_a_linked_pair_balance() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -16733,7 +17455,7 @@ mod tests {
         // record right side is -18 dB.  The served split-destination cell
         // carries the +6.02 dB display offset.
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.02, 0.25, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -11.98, -0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -11.98, -0.25, 0.0);
         let mut words = HashMap::new();
         words.insert(0x12a0, 0xfc4d);
         words.insert(0x12a1, 0x0076);
@@ -16744,12 +17466,12 @@ mod tests {
         assert!(items.is_empty(), "{items:?}");
 
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.25, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, -0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, -0.25, 0.0);
         let items = backend.input_mix_differences(&dump);
         assert_eq!(items.len(), 2, "{items:?}");
         backend.adopt_input_mix(&dump);
         let even = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
-        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
         assert!(
             (even.level - 0.02).abs() < 0.02,
             "the +6.02 dB display offset is restored, got {}",
@@ -17157,6 +17879,94 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_pair_split_write_round_trips_through_the_unit_records() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        // The firmware mirror packs one member record per input from
+        // that input's two block fader entries.
+        let split_record = |left: i16, right: i16| -> (u16, u16) {
+            let right12 = (right as u16) & 0xfff;
+            (
+                (((left as u16) & 0xfff) << 4) | 0x8 | ((right12 >> 8) & 0x7),
+                right12 & 0xff,
+            )
+        };
+        let pack_dump = |backend: &CoreBackend<MockDevice>| {
+            let blocks = backend.device().matrix_blocks_for_pair(1);
+            let tenths = |input: usize, block: usize| {
+                backend
+                    .device()
+                    .split_source_fader(ChannelId::Input(input), block)
+                    .map(|gain| ucx::linear_to_tenths(gain) as i16)
+                    .unwrap_or(ucx::MINUS_INF_TENTHS)
+            };
+            let mut words = HashMap::new();
+            for input in 0..2usize {
+                let (w0, w1) = split_record(
+                    tenths(input, blocks[0]),
+                    tenths(input, blocks[1]),
+                );
+                words.insert(0x12a0 + (input as u16) * 2, w0);
+                words.insert(0x12a1 + (input as u16) * 2, w1);
+                // Both crossed entries are written by the pair law.
+                assert!(
+                    backend
+                        .device()
+                        .split_source_fader(ChannelId::Input(input), blocks[0])
+                        .is_some(),
+                    "input {input} has no left-block fader word"
+                );
+                assert!(
+                    backend
+                        .device()
+                        .split_source_fader(ChannelId::Input(input), blocks[1])
+                        .is_some(),
+                    "input {input} has no right-block fader word"
+                );
+            }
+            UcxDump::new(words)
+        };
+
+        // The live desk shape: per-side pans at the extremes.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split AN 1/2");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link AN 1/2 inputs");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(0.0)),
+            (cell_key(0, 2, 1, 0), f32_value(0.0)),
+            (cell_key(0, 3, 0, 0), f32_value(-2.91)),
+            (cell_key(0, 3, 1, 0), f32_value(1.0)),
+        ]);
+        let dump = pack_dump(&backend);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "level+pan writes must round-trip: {items:?}");
+
+        // A pan-only move rewrites the side contributions.
+        backend.apply(&[(cell_key(0, 2, 1, 0), f32_value(-1.0))]);
+        let dump = pack_dump(&backend);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "pan-only write must round-trip: {items:?}");
+
+        // Adoption of the packed records keeps the written cells.
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level - 0.0).abs() < 0.05, "left level {}", left.level);
+        assert!((left.pan + 1.0).abs() < 0.01, "left pan {}", left.pan);
+        assert!((right.level + 2.91).abs() < 0.05, "right level {}", right.level);
+        assert!((right.pan - 1.0).abs() < 0.01, "right pan {}", right.pan);
+    }
+
+    #[test]
     fn a_muted_input_is_not_compared_or_adopted() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -17444,7 +18254,7 @@ mod tests {
         // no pan-law attenuation (verified on the UCX, pair 8 records
         // -180 and -300 tenths).
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
         let mut words = HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-180));
         words.insert(0x12a1, 0);
@@ -17458,12 +18268,12 @@ mod tests {
         );
 
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, 0.0, 0.0, 0.0);
         let items = backend.input_mix_differences(&dump);
         assert_eq!(items.len(), 2, "{items:?}");
         backend.adopt_input_mix(&dump);
         let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
-        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
         assert!((left.level - -5.98).abs() < 0.1, "left {}", left.level);
         assert!((right.level - -17.98).abs() < 0.1, "right {}", right.level);
     }
@@ -19192,7 +20002,7 @@ mod tests {
             .set_matrix_cell(ChannelId::Input(1), right, 0.0)
             .expect("clear right");
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
         backend.write_full_mixer();
         assert!(
             backend
@@ -19209,6 +20019,40 @@ mod tests {
                 .unwrap_or(0.0)
                 > 0.0,
             "the odd source reaches the right side"
+        );
+    }
+
+    #[test]
+    fn write_full_mixer_replays_the_base_cell_at_a_split_right_side() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the destination pair");
+        let mut backend = CoreBackend::new(device);
+        let right = wire_block(backend.device(), 3);
+        // The store keeps both sides under the even base source; the odd
+        // source's own right cell is hidden state and may be stale.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -300.0, 0.0, 0.0);
+        backend.write_full_mixer();
+        let gain = backend
+            .device()
+            .matrix_cell(ChannelId::Input(1), right)
+            .unwrap_or(0.0);
+        assert!(
+            gain > 0.0,
+            "the split right side must replay the base cell (-18 dB), got gain {gain}"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3).level,
+            -18.0,
+            "the full write must not overwrite the base right cell from the hidden odd leaf"
         );
     }
 
@@ -21099,6 +21943,253 @@ mod tests {
     }
 
     #[test]
+    fn the_enable_pass_clamps_output_faders_and_the_main_cell() {
+        // The enable pass covers the Main destination row and the
+        // output fader column, not only hardware cells.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair");
+        let profile = mixer_profile::for_device(backend.device());
+        let mut members = group_members(&backend, Family::Input, &[0]);
+        let output0 =
+            mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        members.insert(output0);
+        backend.set_group_members(GroupKind::Fader, 0, members);
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, 10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -250.0, 0.0, bit);
+        backend.device_mut().outputs_mut()[0].volume = 4.0;
+
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 0).level,
+            6.0,
+            "the Main-row member cell caps at +6"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 2).level, 6.0,
+            "the hot hardware member caps at +6"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level,
+            -300.0,
+            "a member at or below -200 rewrites to the off sentinel"
+        );
+        let output = backend
+            .output_number(0, FieldId::OutputFaderLevel)
+            .expect("output level");
+        assert!(
+            (output - 6.0).abs() < 0.05,
+            "the output fader member caps at +6, reads {output}"
+        );
+    }
+
+    #[test]
+    fn a_direct_write_copies_verbatim_to_the_main_b_destination_group() {
+        // The MainA and MainB assignment rows form one destination
+        // group (rebuild_destination_groups). A direct write at the
+        // MainA row copies the written field verbatim — not by
+        // delta — to the same source at the MainB row; pan copies
+        // too, and ungrouped destinations do not move.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().main_b_out = Some(1);
+        // UCX wire rows: internal pair 0 (MainA) is dest 8, internal
+        // pair 1 (MainB) is dest 2, internal pair 2 is dest 4.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -44.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -44.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 0, 8).level, -6.0);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -6.0,
+            "the MainB row takes the written level verbatim"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level, -44.0,
+            "an ungrouped destination does not move"
+        );
+
+        backend.apply(&[(cell_key(0, 8, 1, 0), f32_value(0.4))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).pan, 0.4,
+            "pan copies verbatim to the grouped destination"
+        );
+    }
+
+    #[test]
+    fn a_mirror_to_field_groups_its_destination_with_the_named_row() {
+        // An output channel's MirrorTo strip field names a
+        // destination row; the two rows form a destination group
+        // and direct writes copy between them in both directions.
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        // Display channel 6 is internal output 0 (wire dest 8);
+        // mirror it to wire dest 4 (internal pair 2, left row).
+        backend.apply(&[(channel_key(2, 6, 0x0013, 0), f32_value(4.0))]);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -33.0, 0.0, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
+        assert_eq!(backend.cell(0, 0, 4).level, -10.0, "mirrored row follows");
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-12.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 8).level, -12.0,
+            "the follow runs in both directions"
+        );
+    }
+
+    #[test]
+    fn an_output_drag_gangs_both_a_stored_group_and_the_free_group() {
+        // An output mover carries the dummy destination 0 in
+        // TotalControl, so the one-scan narrowing of a direct cell
+        // write does not apply: one output drag gangs its stored
+        // group and the free group in the same move.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_output_linked(pair, false)
+                .expect("split output pair");
+        }
+        for index in [0, 1, 2] {
+            backend.set_output_number(index, FieldId::OutputFaderLevel, -20.0);
+        }
+        let id0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        let id1 = mixer_projection::output_id(backend.device(), profile, 1).expect("output 1");
+        let id2 = mixer_projection::output_id(backend.device(), profile, 2).expect("output 2");
+        backend.set_group_members(
+            GroupKind::Fader,
+            0,
+            std::collections::BTreeSet::from([id0, id2]),
+        );
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+        backend.toggle_global_fader_member(id0);
+        backend.toggle_global_fader_member(id1);
+
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -6.0);
+        for index in [1, 2] {
+            let level = backend
+                .output_number(index, FieldId::OutputFaderLevel)
+                .expect("output level");
+            assert!(
+                (level + 6.0).abs() < 0.01,
+                "output {index} follows the drag by the same delta, reads {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_main_shift_skips_no_trim_destinations() {
+        // The Main-row shift reaches every routed send except a
+        // No Trim destination, whose stored level stays put.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -30.0, 0.0, 0.0);
+        let output = display_to_internal(backend.device(), 4 - HARDWARE_DESTINATION_BASE);
+        for side in 0..2 {
+            backend.device_mut().outputs_mut()[output + side].no_trim = true;
+        }
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
+
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(-10.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -10.0,
+            "the trimmed destination shifts with the Main drag"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).level, -30.0,
+            "the No Trim destination does not shift"
+        );
+    }
+
+    #[test]
+    fn a_group_follower_main_display_rescans_after_the_fan_out() {
+        // A follower cell write rescans its source's Main display:
+        // the follower's own hotter destination becomes the new
+        // display maximum. The fan-out never moves an FX send.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -30.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 4, -25.0, 0.0, 0.0);
+        backend.device_mut().inputs_mut()[2].fx_send_db = -6.0;
+        backend.recompute_main_display();
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0),
+            -25.0,
+            "the follower display starts at its hottest send"
+        );
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -16.0,
+            "the follower moves by the mover delta"
+        );
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0),
+            -16.0,
+            "the follower Main display rescans to the moved send"
+        );
+        assert_eq!(
+            backend.device().inputs()[2].fx_send_db, -6.0,
+            "a fader gang does not move the FX send"
+        );
+    }
+
+    #[test]
     fn an_odd_linked_member_drags_its_group_by_its_own_leaf() {
         // AN4 (input 3, odd half of linked pair AN3/4) carries
         // Fader Group 2 on its own leaf only — the shape membership
@@ -21787,6 +22878,149 @@ mod tests {
             value_f32(&records[&[0x32, 0x00, 0x00, 0x50]]),
             4.0,
             "an input cell property changed the current submix"
+        );
+    }
+
+    #[test]
+    fn a_split_destination_pair_drag_gangs_by_the_tick_delta_only() {
+        // Desk shape: AN4 (source 3, mono-odd, pair split) and the
+        // linked AN9/10 pair (sources 8/9) share Fader Group 2.
+        // The pair's strip at the split Phones destination writes
+        // both side cells per drag tick. The store holds a linked
+        // pair under its base member at every destination, so the
+        // odd member's own split-destination cells are hidden state
+        // the store never updates (-300 / -36.31 below). The fan-out
+        // delta basis and every candidate read must use the stored
+        // base leaf: reading the hidden leaf replayed the stale
+        // basis each tick and accumulated the offset into AN4.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        fn desk_backend() -> CoreBackend<MockDevice> {
+            let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            backend
+                .device_mut()
+                .set_input_pair_linked(1, false)
+                .expect("split AN3/4");
+            backend
+                .device_mut()
+                .set_input_pair_linked(4, true)
+                .expect("link AN9/10");
+            // Split every output pair: the display order remaps
+            // pairs, and the desk Phones pair (wire dest 8/9) is split.
+            for pair in 0..backend.device().output_pair_count() {
+                backend
+                    .device_mut()
+                    .set_output_linked(pair, false)
+                    .expect("split output pair");
+            }
+            let bit = crate::groups::fader_group_bit(1) as f32;
+            for dest in 2..20usize {
+                let right_row = (dest - 2) % 2 == 1;
+                backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, dest, -20.0, 0.0, bit);
+                backend.set_cell(
+                    serialize::BLOCK_SOURCE_INPUT,
+                    8,
+                    dest,
+                    if right_row { -285.48065 } else { -20.0 },
+                    0.0,
+                    bit,
+                );
+                backend.set_cell(
+                    serialize::BLOCK_SOURCE_INPUT,
+                    9,
+                    dest,
+                    if right_row { -285.48065 } else { -20.0 },
+                    0.0,
+                    bit,
+                );
+            }
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 8, -40.0, -1.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 9, -40.0, 0.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 9, 8, -300.0, -1.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 9, 9, -36.31357, 0.0, bit);
+            backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+            backend
+        }
+
+        // Both side cells per tick (the strip write for a linked
+        // pair at a split destination): the first side write's
+        // fan-out already carries the partner side cell, so the
+        // second side write's delta is zero and the pair move
+        // applies once per tick — AN4 gains one +0.5 step per tick.
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[
+                (cell_key(8, 8, 0, 0), f32_value(n)),
+                (cell_key(9, 9, 0, 0), f32_value(n)),
+            ]);
+        }
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            -10.5,
+            "AN4 follows the pair drag by the tick deltas only"
+        );
+        assert_eq!(backend.cell(0, 8, 9).level, -30.5);
+
+        // One side cell per tick (a matrix crosspoint drag): the
+        // right cell reads its stored base leaf, not the hidden
+        // odd cell, so the basis advances with the drag.
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[(cell_key(9, 9, 0, 0), f32_value(n))]);
+        }
+        assert_eq!(backend.cell(0, 3, 2).level, -10.5);
+        assert_eq!(backend.cell(0, 8, 8).level, -30.5);
+
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[(cell_key(8, 8, 0, 0), f32_value(n))]);
+        }
+        assert_eq!(backend.cell(0, 3, 2).level, -10.5);
+        assert_eq!(
+            backend.cell(0, 8, 8).level,
+            -30.5,
+            "the mover cell keeps the written value, not a hidden-cell pending write"
+        );
+        assert_eq!(backend.cell(0, 8, 9).level, -30.5);
+    }
+
+    #[test]
+    fn a_rise_from_silence_floors_the_follower_basis_at_minus_65() {
+        // cell_followup exception: a routed follower (old > -130)
+        // on a direct write whose mover rises by more than 130
+        // lands at old - (-65 - written_new), with no delta term.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        backend
+            .device_mut()
+            .set_input_pair_linked(4, true)
+            .expect("link AN9/10");
+        backend
+            .device_mut()
+            .set_output_linked(3, false)
+            .expect("split Phones pair");
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 8, -300.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(8, 8, 0, 0), f32_value(-40.0))]);
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            5.0,
+            "the follower basis floors at -65: -20 - (-65 - -40)"
         );
     }
 
@@ -22518,6 +23752,119 @@ mod tests {
             (cell.level - 6.0206).abs() < 0.01,
             "restored level {}",
             cell.level
+        );
+    }
+
+    #[test]
+    fn a_typed_load_clamps_every_representation_of_an_over_range_cell() {
+        use totalcontrol_core::RmeDevice as _;
+
+        // The desk fault: a mono-odd source (AN4, index 3) whose stored
+        // cell levels are far outside any fader range, at Main and at
+        // hardware destinations.  The typed load must clamp the working
+        // store, the served model and the next persisted document, for
+        // both representations (mixer cells and host cells), and in
+        // both directions (the AN7 shape carries levels below -300).
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link Phones pair");
+        source
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        for dest in [0usize, 2, 3, 4, 5] {
+            source.set_cell(0, 3, dest, 17823.13671875, 0.0, 8322.0);
+        }
+        source.set_cell(0, 6, 2, -311.11737060546875, 0.0, 0.0);
+        let typed = source.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link Phones pair");
+        restored
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.last_action_outcome, WriteOutcome::Acked);
+
+        let mut violations = Vec::new();
+        for dest in [0usize, 2, 3, 4, 5] {
+            let level = restored.cell(0, 3, dest).level;
+            if !(level <= 12.05 && level >= -300.0) {
+                violations.push(format!("store AN4 dest {dest} level {level}"));
+            }
+        }
+        let an7 = restored.cell(0, 6, 2).level;
+        if an7 < -300.0 {
+            violations.push(format!("store AN7 level {an7}"));
+        }
+        for ((src, dst), cell) in &restored.state.cells {
+            if let crate::mixer_model::Value::Number(level) = &cell.level.value {
+                if !(*level <= 12.05 && *level >= -300.0) {
+                    violations.push(format!("model {src:?} {dst:?} level {level}"));
+                }
+            }
+        }
+        let reparsed = crate::live_state::parse(&restored.persist_live_state())
+            .expect("re-persisted document parses");
+        let mixer = reparsed.mixer.expect("typed mixer");
+        for ((src, dst), cell) in &mixer.cells {
+            if let crate::mixer_model::Value::Number(level) = &cell.level.value {
+                if !(*level <= 12.05 && *level >= -300.0) {
+                    violations.push(format!("document mixer {src:?} {dst:?} level {level}"));
+                }
+            }
+        }
+        let host = reparsed.host.expect("host stores");
+        for cell in &host.cells {
+            if !(cell.level <= 12.05 && cell.level >= -300.0) {
+                violations.push(format!(
+                    "document host src {} dest {} level {}",
+                    cell.source, cell.destination, cell.level
+                ));
+            }
+        }
+        assert!(violations.is_empty(), "{}", violations.join("\n"));
+    }
+
+    #[test]
+    fn a_legacy_load_clamps_an_over_range_cell_and_pan() {
+        // The legacy record blob stores leaves verbatim and never
+        // reaches the typed restore clamp; the same sanitize law
+        // owns this boundary (both directions, pan included).
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.set_cell(0, 3, 2, 17823.13671875, 4.5, 8322.0);
+        source.set_cell(0, 6, 2, -311.11737060546875, -2.5, 0.0);
+        let legacy = source.persist();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&legacy).expect("legacy load");
+        let an4 = restored.cell(0, 3, 2);
+        assert!(
+            an4.level <= 12.05 && an4.level >= -300.0,
+            "legacy AN4 level {}",
+            an4.level
+        );
+        assert!(
+            an4.pan.abs() <= 1.0,
+            "legacy AN4 pan {} in the leaf range",
+            an4.pan
+        );
+        let an7 = restored.cell(0, 6, 2);
+        assert!(
+            an7.level >= -300.0,
+            "legacy AN7 level {}",
+            an7.level
+        );
+        assert!(
+            an7.pan.abs() <= 1.0,
+            "legacy AN7 pan {} in the leaf range",
+            an7.pan
         );
     }
 

@@ -220,6 +220,16 @@ pair split or Talk/Listen input join stops a clean load and is reported.
 When a GUI connects, TotalControl pushes the current TCS-state. The GUI restores its
 own GUI config for that unit. The GUI config does not restore mixer values.
 
+On every load path (typed document and legacy record blob), TotalControl clamps each
+restored cell level into its leaf range before the level reaches the cell store, the
+model or a device write. The lower bound is the cell off level, −300 dB. The upper
+bound is the cell's own maximum: +6.02 dB, or +12.04 dB for a linked source pair at a
+split destination. TotalControl clamps each restored cell pan into [−1, 1]. The same
+clamp applies when a document is written: the host cell store and the persisted mixer
+cells carry only in-range levels and pans. A client write during operation keeps the
+live store law; the next save and the next load sanitize its result at those
+boundaries.
+
 ### 5.2 Device reconnect
 
 A reconnect while TotalControl is running keeps TCS-state in memory. TotalControl applies it to

@@ -188,7 +188,5 @@ TCS serves the unit.
 
 | Item | Condition | Missing |
 |---|---|---|
-| TCS-state file and API | TCS | Implemented for the per-unit file, autosave and `apply_scene`. |
-| Default Control Room values | Model | The exact default assignments for each model are taken from its factory state |
+| Default Control Room values | Model | The exact default assignments for each model are taken from its factory state where captured. Per-model capture remains open. |
 | Snapshot, layout and group libraries | TCS-state | The typed host store does not yet carry the snapshot library. TODO. |
-| Startup mismatch dialogs | TCS | Implemented: UCX channel/FX and mixer groups, UC device-settings group, pending-dialog state and per-unit policy. |

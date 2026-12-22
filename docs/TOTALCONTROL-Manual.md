@@ -342,7 +342,9 @@ after a USB removal. Control Room monitor state — the Main and Speaker B
 assignments, Speaker B and Dim — is not a startup difference; it
 comes from TCS-state. After the chosen state is written TCS checks the
 unit again. If that check cannot verify the unit, the tray shows a
-synchronization warning and TCS does not save the new state yet.
+synchronization warning and TCS does not save the new state yet. A saved
+cell level outside the fader range is clamped into range when the state
+loads, so a damaged state file cannot leave a fader pinned at maximum.
 
 Several TotalMix Remote clients can connect at once. They share the current
 mix: a change from one client reaches the others, while each client keeps its
@@ -2059,7 +2061,9 @@ can carry a section for an individual interface model. The collapsed/expanded
 strip state is GUI config.
 
 Undo restores the mix as it was before your last mix-changing step; every
-continuous drag of one control counts as a single step. Redo reapplies what
+continuous drag of one control counts as a single step. A drag in
+TotalMix Remote groups into undo steps the same way while it moves
+quickly. Redo reapplies what
 you undid. Device settings and window layout are not part of undo.
 
 ### Groups
@@ -2106,6 +2110,11 @@ the group colour and their levels move together; pressing `F` off deletes
 the group. A stored group colour replaces the global colour on a cap that
 belongs to both. A channel in an engaged stored fader group does not follow
 free-group moves.
+
+Two destinations can also be linked as one: when both Main and Speaker B have
+an output assigned, a send written at one destination is copied exactly —
+level, pan and mute/solo flags — to the same send at the other. An output
+carrying a Mirror value behaves the same way toward the destination it names.
 
 Group editing works the same way in TotalControl and TotalMix FX:
 
@@ -2524,7 +2533,9 @@ Control Room monitor state is not a difference either.
 The stored input-mix
 sends are compared from the same dump as a second group of mixer differences.
 The comparison covers the hardware-input sends; software-playback sends and
-the output fader are not part of it.
+the output fader are not part of it. A send that differs only within the
+comparison tolerance — 0.07 dB in level or 0.007 in pan — is not listed.
+A send at or below −65 dB is off and is not listed.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
