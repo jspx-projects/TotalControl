@@ -5712,6 +5712,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// The untrimmed per-input gains one linked-pair side cell at a
+    /// split destination writes into the two members' same-side record
+    /// fields: the inverse of the Phase-C solve below. The display
+    /// level is the solved pair level, so the larger contribution is
+    /// half the display gain with M/S coding off and the full display
+    /// gain with it on; the smaller contribution follows the pan
+    /// ratio. With M/S coding on a positive pan has no positive-gain
+    /// inverse (the pair difference would exceed the sum), so the odd
+    /// contribution clamps to silence.
+    fn input_mix_split_contributions(level_db: f32, pan: f32, ms: bool) -> (f32, f32) {
+        if level_db <= -65.0 {
+            return (0.0, 0.0);
+        }
+        let top = db_to_linear(level_db);
+        let pan = pan.clamp(-1.0, 1.0);
+        let (pair0, pair1) = if pan <= 0.0 {
+            (top, top * (1.0 + pan))
+        } else {
+            (top * (1.0 - pan), top)
+        };
+        if ms {
+            ((pair0 + pair1) / 2.0, ((pair0 - pair1) / 2.0).max(0.0))
+        } else {
+            (pair0 / 2.0, pair1 / 2.0)
+        }
+    }
+
     /// Solve a linked source pair's records at a split destination the
     /// way TotalMix FX solves them: one level and pan per destination
     /// side, from both records' same-side gains. With M/S coding on,
@@ -5871,7 +5898,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             trim_output,
                             Self::input_mix_side_db(Some(record), side, split_offset),
                         ) + offset;
-                        let expected = self.input_mix_cell_level(input, dest);
+                        // A linked pair stores both sides under its
+                        // base member; the odd target's own cell is
+                        // hidden state the store never writes.
+                        let expected_input = if split_offset { input & !1 } else { input };
+                        let expected = self.input_mix_cell_level(expected_input, dest);
                         let both_off = device <= -65.0 && expected <= -65.0;
                         if !both_off && (device - expected).abs() > 0.07 {
                             let side_name = match side {
@@ -6108,14 +6139,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             trim_output,
                             Self::input_mix_side_db(Some(record), side, split_offset),
                         ) + offset;
-                        let stored = self.input_mix_cell_level(input, dest);
+                        // A linked pair stocks both sides under its
+                        // base member, like the compare law.
+                        let expected_input = if split_offset { input & !1 } else { input };
+                        let stored = self.input_mix_cell_level(expected_input, dest);
                         if (level <= -65.0 && stored <= -65.0)
                             || (level >= 6.0 && stored >= 6.0)
                         {
                             continue;
                         }
                         adoptions.push(InputMixAdoption {
-                            input,
+                            input: expected_input,
                             dest,
                             level,
                             pan: None,
@@ -11293,6 +11327,43 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Emit both members' split fader words at one output block for a
+    /// linked source pair side cell. Each member record always carries
+    /// its own trim, whichever block is addressed, matching the
+    /// per-record untrim of the Phase-C solve.
+    fn emit_split_pair_contributions(
+        &mut self,
+        source_block: u8,
+        channel: ChannelId,
+        pair: usize,
+        block: usize,
+        level_db: f32,
+        pan: f32,
+    ) {
+        let base = match channel {
+            ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+            ChannelId::Output(index) => index & !1,
+        };
+        let ms = self.ms_on(source_block, base);
+        let (even_gain, odd_gain) = Self::input_mix_split_contributions(level_db, pan, ms);
+        for (index, contribution) in [(base, even_gain), (base + 1, odd_gain)] {
+            let trim_output = if index == base { pair * 2 } else { pair * 2 + 1 };
+            let (trim, target) = match channel {
+                ChannelId::Input(_) => (
+                    self.input_trim_factor(index, trim_output),
+                    ChannelId::Input(index),
+                ),
+                ChannelId::Playback(_) => (1.0, ChannelId::Playback(index)),
+                ChannelId::Output(i) => (1.0, ChannelId::Output(i & !1)),
+            };
+            self.emit(WriteOp::SplitSourceFader {
+                channel: target,
+                block,
+                gain: contribution * trim,
+            });
+        }
+    }
+
     /// The Cell row's level/pan/flags body.
     ///
     /// Only `run_cell_laws` calls this.  A direct action never reaches the
@@ -11622,15 +11693,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // the input trim, like the pair fader record the
                     // comparator's forward law expects; the matrix
                     // coefficient above stays untrimmed.
-                    let trim = match target {
-                        ChannelId::Input(i) => self.input_trim_factor(i, pair * 2 + side),
-                        _ => 1.0,
-                    };
-                    self.emit(WriteOp::SplitSourceFader {
-                        channel: target,
-                        block,
-                        gain: gain * trim,
-                    });
+                    //
+                    // A linked pair writes both members' words at this
+                    // block: each member record carries both side
+                    // gains, and the crossed entries are this side's
+                    // contributions, not stale pair-record values.
+                    if linked {
+                        let base = match channel {
+                            ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+                            ChannelId::Output(index) => index,
+                        };
+                        let side_pan = self.cell(source_block, base, dest).pan;
+                        self.emit_split_pair_contributions(
+                            source_block,
+                            channel,
+                            pair,
+                            block,
+                            number,
+                            side_pan,
+                        );
+                    } else {
+                        let trim = match target {
+                            ChannelId::Input(i) => {
+                                self.input_trim_factor(i, pair * 2 + side)
+                            }
+                            _ => 1.0,
+                        };
+                        self.emit(WriteOp::SplitSourceFader {
+                            channel: target,
+                            block,
+                            gain: gain * trim,
+                        });
+                    }
                 }
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
@@ -11653,6 +11747,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         pair,
                         pan: balance,
                     });
+                }
+                // At a split destination the side pan rides the two
+                // members' fader contributions for this block, so a
+                // pan write rewrites them from the stored level and
+                // the new pan.
+                if split && linked {
+                    let base = match channel {
+                        ChannelId::Input(index) | ChannelId::Playback(index) => index & !1,
+                        ChannelId::Output(index) => index,
+                    };
+                    let side_level = self.cell(source_block, base, dest).level;
+                    self.emit_split_pair_contributions(
+                        source_block,
+                        channel,
+                        pair,
+                        block,
+                        side_level,
+                        number,
+                    );
                 }
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
@@ -16534,7 +16647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_source_into_a_split_destination_writes_one_source_per_side() {
+    fn a_joined_source_into_a_split_destination_writes_both_sources_per_side() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -16589,11 +16702,14 @@ mod tests {
             "the left source fader leaf is written"
         );
         assert!(
-            backend
+            (backend
                 .device()
                 .split_source_fader(ChannelId::Input(1), left_block)
-                .is_none(),
-            "the right source fader leaf is not written"
+                .expect("right source left-block fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the right source shares the centre-pan left contribution"
         );
 
         backend.apply(&[(cell_key(0, 5, 0, 0), f32_value(-18.0))]);
@@ -16634,11 +16750,14 @@ mod tests {
             "the right source fader leaf is written"
         );
         assert!(
-            backend
+            (backend
                 .device()
                 .split_source_fader(ChannelId::Input(0), right_block)
-                .is_none(),
-            "the left source fader leaf is not written"
+                .expect("left source right-block fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the left source shares the centre-pan right contribution"
         );
     }
 
@@ -16859,7 +16978,7 @@ mod tests {
         // record right side is -18 dB.  The served split-destination cell
         // carries the +6.02 dB display offset.
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.02, 0.25, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -11.98, -0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -11.98, -0.25, 0.0);
         let mut words = HashMap::new();
         words.insert(0x12a0, 0xfc4d);
         words.insert(0x12a1, 0x0076);
@@ -16870,12 +16989,12 @@ mod tests {
         assert!(items.is_empty(), "{items:?}");
 
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.25, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, -0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, -0.25, 0.0);
         let items = backend.input_mix_differences(&dump);
         assert_eq!(items.len(), 2, "{items:?}");
         backend.adopt_input_mix(&dump);
         let even = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
-        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
         assert!(
             (even.level - 0.02).abs() < 0.02,
             "the +6.02 dB display offset is restored, got {}",
@@ -17283,6 +17402,94 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_pair_split_write_round_trips_through_the_unit_records() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        // The firmware mirror packs one member record per input from
+        // that input's two block fader entries.
+        let split_record = |left: i16, right: i16| -> (u16, u16) {
+            let right12 = (right as u16) & 0xfff;
+            (
+                (((left as u16) & 0xfff) << 4) | 0x8 | ((right12 >> 8) & 0x7),
+                right12 & 0xff,
+            )
+        };
+        let pack_dump = |backend: &CoreBackend<MockDevice>| {
+            let blocks = backend.device().matrix_blocks_for_pair(1);
+            let tenths = |input: usize, block: usize| {
+                backend
+                    .device()
+                    .split_source_fader(ChannelId::Input(input), block)
+                    .map(|gain| ucx::linear_to_tenths(gain) as i16)
+                    .unwrap_or(ucx::MINUS_INF_TENTHS)
+            };
+            let mut words = HashMap::new();
+            for input in 0..2usize {
+                let (w0, w1) = split_record(
+                    tenths(input, blocks[0]),
+                    tenths(input, blocks[1]),
+                );
+                words.insert(0x12a0 + (input as u16) * 2, w0);
+                words.insert(0x12a1 + (input as u16) * 2, w1);
+                // Both crossed entries are written by the pair law.
+                assert!(
+                    backend
+                        .device()
+                        .split_source_fader(ChannelId::Input(input), blocks[0])
+                        .is_some(),
+                    "input {input} has no left-block fader word"
+                );
+                assert!(
+                    backend
+                        .device()
+                        .split_source_fader(ChannelId::Input(input), blocks[1])
+                        .is_some(),
+                    "input {input} has no right-block fader word"
+                );
+            }
+            UcxDump::new(words)
+        };
+
+        // The live desk shape: per-side pans at the extremes.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split AN 1/2");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link AN 1/2 inputs");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(0.0)),
+            (cell_key(0, 2, 1, 0), f32_value(0.0)),
+            (cell_key(0, 3, 0, 0), f32_value(-2.91)),
+            (cell_key(0, 3, 1, 0), f32_value(1.0)),
+        ]);
+        let dump = pack_dump(&backend);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "level+pan writes must round-trip: {items:?}");
+
+        // A pan-only move rewrites the side contributions.
+        backend.apply(&[(cell_key(0, 2, 1, 0), f32_value(-1.0))]);
+        let dump = pack_dump(&backend);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "pan-only write must round-trip: {items:?}");
+
+        // Adoption of the packed records keeps the written cells.
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level - 0.0).abs() < 0.05, "left level {}", left.level);
+        assert!((left.pan + 1.0).abs() < 0.01, "left pan {}", left.pan);
+        assert!((right.level + 2.91).abs() < 0.05, "right level {}", right.level);
+        assert!((right.pan - 1.0).abs() < 0.01, "right pan {}", right.pan);
+    }
+
+    #[test]
     fn a_muted_input_is_not_compared_or_adopted() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -17570,7 +17777,7 @@ mod tests {
         // no pan-law attenuation (verified on the UCX, pair 8 records
         // -180 and -300 tenths).
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, 0.0, 0.0);
         let mut words = HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-180));
         words.insert(0x12a1, 0);
@@ -17584,12 +17791,12 @@ mod tests {
         );
 
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
-        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, 0.0, 0.0, 0.0);
         let items = backend.input_mix_differences(&dump);
         assert_eq!(items.len(), 2, "{items:?}");
         backend.adopt_input_mix(&dump);
         let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
-        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
         assert!((left.level - -5.98).abs() < 0.1, "left {}", left.level);
         assert!((right.level - -17.98).abs() < 0.1, "right {}", right.level);
     }
