@@ -5804,6 +5804,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         Some([solve_side(MixSide::Left), solve_side(MixSide::Right)])
     }
 
+    /// Raw evidence for a flagged split-side residual: both members' record
+    /// words, the M/S state and the member trim factors. The solved level and
+    /// pan alone cannot distinguish a one-tenth member-word asymmetry from a
+    /// crossed-off field or a trim-induced ratio; the words and trims decide
+    /// it. Logged only when a residual actually flags.
+    fn split_residual_evidence(&self, dump: &UcxDump, pair: usize, even: usize) -> String {
+        let odd = even + 1;
+        let words = |input: usize| match dump.input_mix_record(pair, input) {
+            Some((level, pan)) => format!("{level:04x} {pan:04x}"),
+            None => "absent".to_string(),
+        };
+        format!(
+            "even[{}] odd[{}] ms={} trim_even_left={:.4} trim_odd_right={:.4}",
+            words(even),
+            words(odd),
+            self.ms_on(serialize::BLOCK_SOURCE_INPUT, even),
+            self.input_trim_factor(even, pair * 2),
+            self.input_trim_factor(odd, pair * 2 + 1),
+        )
+    }
+
     /// Compare the unit's stored hardware-input records with the server cells.
     ///
     /// The comparison is a word round-trip: it builds the record words the
@@ -5915,6 +5936,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                         MixSide::Left => "left",
                                         MixSide::Right => "right",
                                     };
+                                    log::warn!(
+                                        "split residual AN{} -> {} {side_name} side: {}",
+                                        even + 1,
+                                        output_pair_label(pair),
+                                        self.split_residual_evidence(dump, pair, even)
+                                    );
                                     out.push(format!(
                                         "AN{} -> {} {side_name} side: device {:.2} dB / pan {:.2}, TotalControl {:.2} dB / pan {:.2}",
                                         even + 1,
@@ -5945,6 +5972,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 MixSide::Left => "left",
                                 MixSide::Right => "right",
                             };
+                            if split_offset {
+                                log::warn!(
+                                    "split residual AN{} -> {} {side_name} side: {}",
+                                    input + 1,
+                                    output_pair_label(pair),
+                                    self.split_residual_evidence(dump, pair, input & !1)
+                                );
+                            }
                             out.push(format!(
                                 "AN{} -> {} {side_name} side: device {:.2} dB, TotalControl {:.2} dB",
                                 input + 1,
