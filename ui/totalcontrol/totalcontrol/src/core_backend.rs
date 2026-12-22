@@ -18288,6 +18288,15 @@ mod tests {
             "block-5 undo restores the saved document, got {}",
             cell.level
         );
+        // The even-parity form `01 00 00 d0` is dropped by the parity
+        // gate and must not replay the redo step.
+        backend.apply(&[([0x01, 0x00, 0x00, 0xd0], f32_value(0.0))]);
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -6.0).abs() < 0.01,
+            "even-parity redo form is dropped, got {}",
+            cell.level
+        );
         backend.apply(&[(block5_key(0x0001), f32_value(0.0))]);
         let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
         assert!(

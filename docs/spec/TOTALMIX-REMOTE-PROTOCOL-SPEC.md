@@ -1188,7 +1188,7 @@ ordinary set records in a `05` frame and are not stored as state.
 | Property | Action | Wire set key | Value |
 |---|---|---|---|
 | `0x0000` | Undo step (client) | `00 00 00 d0` | 0.0 |
-| `0x0001` | Redo step | `01 00 00 d0` | 0.0 |
+| `0x0001` | Redo step | `01 00 00 50` | 0.0 |
 | `0x0010` | Sync Channel Layouts request | `10 00 00 50` | 12345.0; the host marks every channel hide leaf dirty and the layout records re-emit |
 | `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
 | `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
@@ -1250,7 +1250,9 @@ not write the block-5 named slots.
 
 The client undo button sends the sequence key `00 00 00 d0` with value 0.0.
 The server must treat that set as an undo command, not as a sequence write.
-The redo command is not captured.
+The redo command key is `01 00 00 50` with value 0.0.
+The form `01 00 00 d0` has even parity.
+The §4.11 gate drops it.
 
 The actions are consumed. A snapshot recall sets block 3 property `0x0000`
 to the one-based slot and changes TCS-state; the `0x0008` record itself

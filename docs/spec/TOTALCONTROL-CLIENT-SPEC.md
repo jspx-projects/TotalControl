@@ -341,7 +341,8 @@ Origin rules:
 The Remote undo record is a journal undo command.
 It is the block-5 record `00 00 00 d0` with value `0.0`, sent as an ordinary set.
 TCS treats that set as undo, never as a sequence write.
-The Remote redo record is unknown (§12).
+The Remote redo record is `01 00 00 50` with value `0.0`.
+TCS treats that set as redo, never as a state write.
 
 A scoped client sends no undo.
 TCS refuses Undo and Redo from a scoped session.
@@ -909,14 +910,14 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Link sets and Acks | implemented: atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. Cross-reconnect dedupe by (instance id, request id). |
 | Served-unit selection | implemented: HelloAck and `units_changed` events carry the present list plus the mock device; the `switch_unit` action serves any listed unit, mock included. Mock state is discarded on switch away. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
-| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains unknown (§14). |
+| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo and redo records execute it. |
 | Layout slot names | Slot names are the served block-5 name buffers. TotalControl clients show generic slot labels. |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. The `arc` page emits a menu definition (§9.1, §9.1.5) and validates assignment writes against it. |
 | Dialog plane | target model (slice H33): GUI-presented sequential mismatch dialogs over a reference snapshot, claim-at-offer presenter, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
-| Remote-protocol redo record | unknown |
+| Remote-protocol redo record | implemented in TCS (§6); real-client capture open (§14) |
 
 ## 14. Open items
 
