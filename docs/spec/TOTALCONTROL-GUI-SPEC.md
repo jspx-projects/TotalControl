@@ -2195,8 +2195,12 @@ routing.
 
 When a bound pair is split, the fader edits one mono block of that pair.
 In Submix mode it is the selected output block.
-In Free mode a mono source edits the block of its own parity.
-In Free mode a linked pair edits the left block.
+In Free mode the edited block is the side of the strip's chosen
+destination element.
+A mono strip chooses one output channel of a split pair.
+A linked strip chooses the pair.
+A strip that never chose a target falls back to its source parity
+block, or to the left block for a linked pair.
 The strip level, the strip pan and the write all use that block.
 
 The routing field lists the channel's routings. The entry for the routing the

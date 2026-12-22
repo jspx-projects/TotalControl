@@ -50,6 +50,11 @@ pub struct WorkspaceView {
     pub routing_mode: crate::app::RoutingMode,
     #[serde(default)]
     pub free_target: std::collections::HashMap<usize, usize>,
+    /// True when `free_target` values are destination elements
+    /// (internal output channel, side included). Files without the
+    /// marker store pair indices and migrate on load.
+    #[serde(default)]
+    pub free_targets_are_elements: bool,
     pub quick_channel: ChannelId,
     pub show_original_names: bool,
     pub matrix_mono: bool,
@@ -96,6 +101,7 @@ impl Default for WorkspaceView {
             sel_out_side: 0,
             routing_mode: crate::app::RoutingMode::Submix,
             free_target: std::collections::HashMap::new(),
+            free_targets_are_elements: false,
             quick_channel: ChannelId::Input(0),
             show_original_names: false,
             matrix_mono: false,
