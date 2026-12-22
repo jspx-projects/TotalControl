@@ -1045,6 +1045,27 @@ pub trait RmeDevice {
         self.set_pair_block_balance(right, block, pan)
     }
 
+    /// One mono source's pan leaf at one destination block.  At a split
+    /// destination each block carries its own pan; the stored per-block
+    /// balance is that leaf.  `None` when no per-block value is stored;
+    /// callers then fall back to the per-pair pan, whose pair index
+    /// they supply in their own numbering.
+    fn cell_pan(&self, channel: ChannelId, block: usize) -> Option<i8> {
+        self.pair_block_balance(channel, block)
+    }
+
+    /// Move one mono source's pan leaf at one destination block without
+    /// touching the other block.  Default backends store it as the
+    /// per-block balance; recorders emit the cell pan record instead.
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.set_pair_block_balance(channel, block, pan)
+    }
+
     /// The balance a linked pair shows into a linked destination pair:
     /// the current channel-volume ratio while the pair level is above
     /// zero, and the stored block balance at zero, where no ratio
