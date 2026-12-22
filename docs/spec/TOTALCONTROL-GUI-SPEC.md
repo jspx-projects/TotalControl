@@ -2193,6 +2193,12 @@ clicking a hardware output strip's routing field does not select a submix and
 does not change any channel's target either; the output row is inert for
 routing.
 
+When a bound pair is split, the fader edits one mono block of that pair.
+In Submix mode it is the selected output block.
+In Free mode a mono source edits the block of its own parity.
+In Free mode a linked pair edits the left block.
+The strip level, the strip pan and the write all use that block.
+
 The routing field lists the channel's routings. The entry for the routing the
 fader currently edits is in bold, and an entry carries a check mark while that
 routing is active.
