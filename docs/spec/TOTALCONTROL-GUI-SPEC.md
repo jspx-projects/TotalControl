@@ -194,7 +194,9 @@ colour; the global fader group tints them yellow while it is ganged.
 Joining writes the membership bit at the strip's active submix
 destination cell (at Main for the free group; a stored-group join at
 Main writes no record for an input or playback strip). A linked pair
-joins and leaves together, whichever half was clicked.
+joins and leaves together, whichever half was clicked. The GUI sends
+origin writes only. TCS applies every group effect, stored and free,
+for level, mute and solo, from the synced membership.
 
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers

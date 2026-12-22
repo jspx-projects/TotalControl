@@ -1203,7 +1203,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 .with_patterns(
                     &[AddressPattern::AllChannels],
                     &[AddressPattern::AllChannels],
-                    &[LawId::GroupMembership, LawId::GroupGlobal],
+                    &[LawId::GroupGlobal],
                     "the device holds the OR of the individual mute and the group",
                 ),
             LawDescriptor::new(LawId::GroupMembership, LawKind::Event, &[], &[])
@@ -1213,7 +1213,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                         AddressPattern::AllChannels,
                         AddressPattern::Cell(FieldId::CellFlags),
                     ],
-                    &[LawId::GroupGlobal],
+                    &[LawId::GroupMute, LawId::GroupGlobal],
                     "membership changes write the member leaves and re-apply the enabled group",
                 ),
             LawDescriptor::new(LawId::GroupGlobal, LawKind::Event, &[], &[])

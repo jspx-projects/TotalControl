@@ -21813,6 +21813,47 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_mute_group_unmutes_the_device_leaves() {
+        // The GUI sends membership edits only; clearing the members
+        // (flag still on) recomputes the override over the preserved
+        // individual records, so the device leaves unmute.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Input, &[0, 2]);
+        assert!(backend.set_group_members(GroupKind::Mute, 0, members.clone()));
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0003),
+            f32_value(1.0),
+        )]);
+        for index in [0, 1, 2, 3] {
+            assert!(backend.device().inputs()[index].mute, "input {index}");
+        }
+
+        assert!(backend.set_group_members(
+            GroupKind::Mute,
+            0,
+            Default::default()
+        ));
+        assert!(backend.groups.flag(GroupKind::Mute, 0));
+        for index in [0, 1, 2, 3] {
+            assert!(
+                !backend.device().inputs()[index].mute,
+                "input {index} unmuted after clear"
+            );
+        }
+        for member in &members {
+            assert_eq!(
+                backend.model_bool(*member, FieldId::Mute),
+                Some(false),
+                "the individual record was never rewritten"
+            );
+        }
+    }
+
+    #[test]
     fn group_membership_and_flags_round_trip_through_the_typed_state() {
         use crate::groups::GroupKind;
         use crate::record::value_f32;
