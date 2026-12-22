@@ -542,12 +542,12 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             for &src in mono_sources {
                 for block in [b0, b1] {
                     let Some(db) = level(src, block) else { continue };
-                    if db <= -65.0 {
-                        continue;
-                    }
                     let gain = amp(db);
                     let p = pan(src, block);
                     if pair_linked {
+                        if db <= -65.0 {
+                            continue;
+                        }
                         match pair_volume {
                             None => {
                                 pair_volume = Some(gain);
@@ -561,9 +561,18 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                             }
                         }
                     } else {
+                        // Every present mono cell records an override,
+                        // silent ones at gain 0: an explicit silent
+                        // cell suppresses pair-volume derivation in
+                        // readers, exactly as a gain-0 override does
+                        // on the core devices. The pair slot below
+                        // still never takes a silent block's level.
                         scene.matrix_overrides.push(
                             totalcontrol_core::scene::MatrixOverride { source: src, block, gain },
                         );
+                        if db <= -65.0 {
+                            continue;
+                        }
                         let slot = src - base;
                         if slot < 2 {
                             // At a linked destination the two rows are
@@ -969,6 +978,32 @@ mod tests {
             &[cell, (key(0x0000, 0, 0), f32_value(1.0))],
         );
         assert!((linkedscene.inputs[0].volumes[0] - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_silent_split_destination_cell_keeps_an_explicit_override() {
+        // AN6 (input 5, split from AN5) into PH 7/8 (display pair 3,
+        // split): dest block 6 audible at -16.3 dB, dest block 7
+        // silent. The silent cell must record a gain-0 override so
+        // readers cannot derive it from the pair slot, which the
+        // audible block fills.
+        let records = vec![
+            (key(0x0000, 0, 4), f32_value(0.0)),
+            (key(0x0000, 2, 6), f32_value(0.0)),
+            crate::payload::cell_level_record(6, 5, false, -16.2948),
+            crate::payload::cell_level_record(7, 5, false, -300.0),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let cell = |block: usize| {
+            scene
+                .matrix_overrides
+                .iter()
+                .find(|c| c.source == 5 && c.block == block)
+                .map(|c| c.gain)
+        };
+        let audible = cell(6).expect("audible dest-8 cell override");
+        assert!((audible - 10f32.powf(-16.2948 / 20.0)).abs() < 1e-3, "{audible}");
+        assert_eq!(cell(7), Some(0.0), "silent dest-9 cell must be an explicit gain-0 override");
     }
 
     #[test]

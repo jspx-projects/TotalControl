@@ -22085,9 +22085,11 @@ fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
         if let Some(block) = split_block_for(state, out) {
             if pair_linked(state, cid) {
                 return state.device.pair_block_level(cid, block);
-            } else if let Some(level) = state.device.matrix_cell(cid, block) {
-                return level;
             }
+            // A mono source at a split block shows its own cell: a
+            // silent cell reads 0, never the per-pair slot, which
+            // carries the other block's level.
+            return state.device.matrix_cell(cid, block).unwrap_or(0.0);
         }
     }
     state.device.volume(cid, out).unwrap_or(0.0)
@@ -33946,6 +33948,31 @@ mod tests {
             assert_eq!(state.device.pair_block_balance(right, block), Some(0));
             assert_eq!(super::channel_pan(&state, left, out), 0);
         }
+    }
+
+    #[test]
+    fn a_silent_cell_at_a_split_block_reads_zero_not_the_pair_slot() {
+        // Mono AN2 into split pair 0, right block selected: the cell
+        // is silent (explicit gain-0 override) while the per-pair
+        // slot still holds an audible level from the other block.
+        // The strip must show the cell, never the pair slot.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        state.device.set_volume(an2, out, 0.15).unwrap();
+        state.device.set_matrix_cell(an2, block, 0.0).unwrap();
+        assert_eq!(super::channel_level(&state, an2, out), 0.0);
+
+        state.device.set_matrix_cell(an2, block, 0.4).unwrap();
+        assert!((super::channel_level(&state, an2, out) - 0.4).abs() < 1e-4);
     }
 
     #[test]
