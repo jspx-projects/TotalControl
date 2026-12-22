@@ -313,6 +313,12 @@ Later batches of the same gesture add no entry.
 A batch flagged as the gesture end closes the gesture.
 A gesture also closes after 700 ms without a batch.
 A session close closes an open gesture.
+Sets from surfaces without a gesture identifier (Remote, OSC, MIDI) group by a 400 ms time window from the window's first set.
+Sets inside the window add no entry.
+The first set after the window expires opens the next entry.
+A batch or set that changes nothing opens no entry.
+The snapshot staged at group begin stays staged until the group's first change or the group closes.
+Undo and redo end any open group.
 Undo restores the newest entry and pushes the current state to the redo stack.
 Redo restores the newest redo entry.
 A new accepted change clears the redo stack.
@@ -326,8 +332,9 @@ A preset overwrite is not undoable.
 Origin rules:
 
 - A full client's gestures create journal entries.
-- A Remote client's sets create journal entries.
-- An OSC or MIDI surface's changes create journal entries.
+- A full client's discrete batches create one journal entry each.
+- A Remote client's sets create journal entries, grouped by the 400 ms window.
+- An OSC or MIDI surface's changes create journal entries, grouped by the 400 ms window.
 - The device itself creates no journal entry.
 - A restore (scene apply, snapshot recall, layout recall, reset) creates one entry for the whole restore.
 

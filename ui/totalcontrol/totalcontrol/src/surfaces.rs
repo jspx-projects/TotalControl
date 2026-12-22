@@ -183,6 +183,7 @@ fn apply_records(
     }
     let (changed, direct) = {
         let mut guard = backend.lock().unwrap();
+        guard.journal_begin_windowed();
         let direct: Vec<_> = records.iter().map(|(k, _)| guard.resolve(*k)).collect();
         (guard.apply_client(&records), direct)
     };

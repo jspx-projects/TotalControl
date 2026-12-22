@@ -2061,7 +2061,9 @@ can carry a section for an individual interface model. The collapsed/expanded
 strip state is GUI config.
 
 Undo restores the mix as it was before your last mix-changing step; every
-continuous drag of one control counts as a single step. Redo reapplies what
+continuous drag of one control counts as a single step. A drag in
+TotalMix Remote groups into undo steps the same way while it moves
+quickly. Redo reapplies what
 you undid. Device settings and window layout are not part of undo.
 
 ### Groups

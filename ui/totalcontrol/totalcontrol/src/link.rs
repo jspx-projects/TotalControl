@@ -1445,6 +1445,9 @@ pub(crate) fn dispatch_action(
     let apply_set = |records: Vec<Record>| -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
         let (changed, direct) = {
             let mut guard = backend.lock().unwrap();
+            // An action's record set is one discrete change: it
+            // opens its own journal entry.
+            guard.journal_begin(0, None);
             let direct: Vec<Key> = records.iter().map(|(k, _)| guard.resolve(*k)).collect();
             (guard.apply_client(&records), direct)
         };

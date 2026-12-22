@@ -666,6 +666,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     journal_gesture: Option<(u64, u64)>,
     /// Snapshot taken at gesture begin, consumed by its first change.
     journal_pending: Option<Vec<u8>>,
+    /// Start tick of the current journal time window (Remote/OSC/MIDI
+    /// sets). Sets inside the window coalesce into the window's entry.
+    journal_window_start: Option<std::time::Instant>,
     /// True while an undo/redo load runs: its load pushes no entry.
     journal_suppressed: bool,
 }
@@ -1162,6 +1165,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             redo_stack: Vec::new(),
             journal_gesture: None,
             journal_pending: None,
+            journal_window_start: None,
             journal_suppressed: false,
         };
         let profile = mixer_profile::for_device(backend.device.as_device());
@@ -7958,6 +7962,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(entry) = self.undo_stack.pop_back() else {
             return Err("nothing to undo".into());
         };
+        // Undo ends any coalescing group: the next accepted change
+        // opens a fresh entry. Drop a staged snapshot so the undo load
+        // cannot push it back as a new undo entry.
+        self.journal_pending = None;
+        self.journal_gesture = None;
+        self.journal_window_start = None;
         let current = self.persist_live_state();
         self.redo_stack.push(current);
         self.journal_suppressed = true;
@@ -7984,6 +7994,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(entry) = self.redo_stack.pop() else {
             return Err("nothing to redo".into());
         };
+        self.journal_pending = None;
+        self.journal_gesture = None;
+        self.journal_window_start = None;
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
         self.journal_suppressed = true;
@@ -8056,9 +8069,32 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
     }
 
+    fn journal_begin_windowed(&mut self) {
+        if self.journal_suppressed {
+            return;
+        }
+        // A staged snapshot (gesture begin or an unconsumed window
+        // begin) already owns the next entry. An open gesture owns
+        // journaling while it runs.
+        if self.journal_pending.is_some() || self.journal_gesture.is_some() {
+            return;
+        }
+        // Inside the window the entry is already pushed; sets
+        // coalesce into it. TotalMix groups undo steps by a 400 ms
+        // window from the group's first entry (AddToUndo decode).
+        if let Some(start) = self.journal_window_start {
+            if start.elapsed() < std::time::Duration::from_millis(400) {
+                return;
+            }
+        }
+        self.journal_window_start = Some(std::time::Instant::now());
+        self.journal_pending = Some(self.persist_live_state());
+    }
+
     fn journal_close_gesture(&mut self) {
         self.journal_gesture = None;
         self.journal_pending = None;
+        self.journal_window_start = None;
     }
 
     fn journal_seed_startup(&mut self, document: &[u8]) {
@@ -8068,6 +8104,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn journal_seed_startup_groups(&mut self, documents: &[&[u8]]) {
         self.journal_pending = None;
         self.journal_gesture = None;
+        self.journal_window_start = None;
         // Replace the startup load's entry (a snapshot of the fresh
         // backend) so the first undo reaches the pre-choice document,
         // not factory state underneath it. Group documents follow
@@ -9360,12 +9397,15 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // between the state before and after the write.  A record that leaves
         // the state cannot be expressed in a key/value delta; the client
         // rebuilds it from the link record, as TotalMix Remote does.
+        // The journal entry comes only from a staged snapshot
+        // (journal_begin / journal_begin_windowed). A batch with no
+        // staged snapshot is inside an open gesture or time window
+        // whose entry is already pushed, or no surface opened a
+        // group for it: it snapshots nothing and pushes nothing.
         let journal_entry = if self.journal_suppressed {
             None
-        } else if let Some(pending) = self.journal_pending.take() {
-            Some(pending)
         } else {
-            Some(self.persist_live_state())
+            self.journal_pending.take()
         };
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
@@ -9497,6 +9537,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.generation = self.generation.wrapping_add(1);
         if !changed.is_empty() {
             self.journal_finish_entry(journal_entry);
+        } else if let Some(entry) = journal_entry {
+            // Nothing changed: the staged snapshot still describes
+            // the group start, so the group's first real change
+            // opens its entry from it.
+            self.journal_pending = Some(entry);
         }
         changed.extend(echoes);
         changed
@@ -16026,6 +16071,81 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert!(!backend.device_mut().solo_at(ChannelId::Input(0), pair).unwrap());
+    }
+
+    #[test]
+    fn a_gesture_opens_one_journal_entry_for_all_its_batches() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = value_f32(&before[&key]);
+        for v in [-10.0f32, -10.37, -10.74] {
+            backend.journal_begin(1, Some(7));
+            backend.apply(&[(key, f32_value(v))]);
+        }
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per gesture");
+        backend.journal_close_gesture();
+        // Undo returns to the gesture-start state, not an
+        // intermediate batch state.
+        backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&after[&key]), start);
+    }
+
+    #[test]
+    fn a_no_change_first_batch_keeps_the_gesture_entry_open() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        backend.journal_begin(1, Some(9));
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(backend.undo_stack.len(), 1);
+        backend.journal_close_gesture();
+        // A gesture whose first batch changes nothing still journals
+        // its first real change, from the gesture-start state.
+        backend.journal_begin(1, Some(10));
+        let current: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        backend.apply(&[(key, current[&key])]);
+        assert_eq!(backend.undo_stack.len(), 1, "no change, no entry yet");
+        assert!(backend.journal_pending.is_some(), "snapshot stays staged");
+        backend.apply(&[(key, f32_value(-9.0))]);
+        assert_eq!(backend.undo_stack.len(), 2, "first real change opens the entry");
+    }
+
+    #[test]
+    fn windowed_sets_coalesce_into_one_entry_per_window() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        for v in [-10.0f32, -10.37, -10.74] {
+            backend.journal_begin_windowed();
+            backend.apply(&[(key, f32_value(v))]);
+        }
+        assert_eq!(backend.undo_stack.len(), 1, "one entry per 400 ms window");
+        // Expire the window: the next set opens a fresh entry.
+        backend.journal_window_start =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(500));
+        backend.journal_begin_windowed();
+        backend.apply(&[(key, f32_value(-12.0))]);
+        assert_eq!(backend.undo_stack.len(), 2);
+    }
+
+    #[test]
+    fn an_apply_without_a_begin_pushes_no_journal_entry() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 4, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(backend.undo_stack.len(), 0);
+        assert!(backend.journal_pending.is_none());
     }
 
     #[test]
