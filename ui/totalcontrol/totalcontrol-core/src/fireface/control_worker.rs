@@ -231,6 +231,10 @@ struct WorkerQueue {
     state: Mutex<QueueState>,
     cv: Condvar,
     closed: AtomicBool,
+    /// True from the moment a segment is handed to the writer until it has
+    /// been executed. The queue can be empty while a burst is still being
+    /// paced out, so a status read keys on this as well as the backlog.
+    busy: AtomicBool,
 }
 
 impl WorkerQueue {
@@ -242,7 +246,20 @@ impl WorkerQueue {
             }),
             cv: Condvar::new(),
             closed: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
         }
+    }
+
+    /// Whether a write is queued or still being executed. A status read
+    /// uses this to serve a cached value instead of sleeping behind the
+    /// device's burst pacing.
+    fn has_pending(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.segments.is_empty() || state.current.is_some() || self.busy.load(Ordering::Relaxed)
+    }
+
+    fn mark_idle(&self) {
+        self.busy.store(false, Ordering::Relaxed);
     }
 
     fn seal_current(state: &mut QueueState) {
@@ -415,10 +432,12 @@ impl WorkerQueue {
         let mut state = self.state.lock().unwrap();
         loop {
             if let Some(segment) = state.segments.pop_front() {
+                self.busy.store(true, Ordering::Relaxed);
                 self.cv.notify_all();
                 return Some(segment);
             }
             if state.current.is_some() {
+                self.busy.store(true, Ordering::Relaxed);
                 return state.current.take();
             }
             if self.closed.load(Ordering::Relaxed) {
@@ -553,6 +572,13 @@ impl AsyncWriter {
         })
     }
 
+    /// Whether a write is queued or still being paced out. A status read
+    /// serves a cached value while this is true rather than blocking behind
+    /// the write burst.
+    pub(crate) fn has_pending(&self) -> bool {
+        self.queue.has_pending()
+    }
+
     pub(crate) fn request_vendor(
         &self,
         request: u8,
@@ -617,6 +643,7 @@ fn writer_loop(
             Segment::Vendors(run) => execute_vendors(&sink, &run.writes, &frame_log),
             Segment::Barrier(command) => execute_barrier(&sink, command, &frame_log),
         }
+        queue.mark_idle();
     }
 }
 
@@ -1051,6 +1078,34 @@ mod tests {
             "the backlogged writes must coalesce to one value"
         );
         assert_eq!(words.iter().rev().find(|(addr, _)| *addr == 0x1000), Some(&(0x1000, 9999)));
+    }
+
+    /// A status read keys on a write being queued OR still being paced out.
+    /// The queue can be empty while the writer is inside a slow burst; the
+    /// busy flag must keep `has_pending` true until the burst finishes.
+    #[test]
+    fn has_pending_covers_an_in_flight_burst() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let gate = Arc::new(Gate {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let writer = writer_with(&log, Some(gate));
+
+        assert!(!writer.has_pending(), "an idle writer has nothing pending");
+
+        writer.send_words(vec![(0x2000, 0)]).expect("state write");
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the sink started");
+        // The writer is inside the burst; the queue itself is empty.
+        assert!(writer.has_pending(), "an in-flight burst is pending");
+
+        release_tx.send(()).expect("release the sink");
+        writer.flush().expect("flush");
+        assert!(!writer.has_pending(), "a drained writer is idle");
     }
 
     #[test]

@@ -1200,6 +1200,12 @@ pub struct Fireface {
     /// IF1 writer for a real unit.  Live writes are queued here so the UI
     /// thread never sleeps through the device's burst pacing.
     async_writer: Option<Arc<AsyncWriter>>,
+    /// Last read UCX `0x11` status word and when it was read. The
+    /// engine-status path derives the device rate and the input sync from
+    /// this one word often; a fresh blocking USB read each time would sleep
+    /// behind a queued write burst. Serve a recent word and refresh only
+    /// when no write is pending.
+    status_word_cache: Mutex<Option<(Instant, Option<u32>)>>,
 }
 
 /// Flushes the open UCX scene batch when `apply_scene` returns early.
@@ -1424,9 +1430,41 @@ impl Fireface {
     /// state word (EP0 IN request `0x11`). On internal clock this is the
     /// device's own clock setting; slaved to an external source it is the
     /// rate detected at that input. Distinct from the host graph rate.
+    /// The cached UCX `0x11` status word. The device rate and the input
+    /// sync both decode from this one word. The engine-status path reads it
+    /// often; a fresh blocking USB read each time sleeps behind a queued
+    /// write burst (a scene load or an undo/redo replay) while the backend
+    /// lock is held, stalling every other backend operation. Serve a recent
+    /// word; refresh only when no write is pending, at most once per TTL.
+    /// The word is a slowly-changing device fact, so a cached value is
+    /// correct here.
+    fn status_word(&self) -> Option<u32> {
+        const STATUS_CACHE_TTL: Duration = Duration::from_millis(1000);
+        let cached = *self.status_word_cache.lock().unwrap();
+        if let Some((at, word)) = cached {
+            if at.elapsed() < STATUS_CACHE_TTL {
+                return word;
+            }
+            let write_pending = self
+                .async_writer
+                .as_ref()
+                .map_or(false, |writer| writer.has_pending());
+            if write_pending {
+                return word;
+            }
+        }
+        let word = self
+            .vendor_in(protocol::req::STATUS, 0, 0, 4)
+            .ok()
+            .filter(|d| d.len() >= 4)
+            .map(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+        *self.status_word_cache.lock().unwrap() = Some((Instant::now(), word));
+        word
+    }
+
     pub fn device_rate(&self) -> Option<u32> {
-        let d = self.vendor_in(protocol::req::STATUS, 0, 0, 4).ok()?;
-        Self::decode_state_word_rate(&d)
+        let word = self.status_word()?;
+        Self::decode_state_word_rate(&word.to_le_bytes())
     }
 
     /// Decode the active-source rate from the four-byte `0x11` state word
@@ -1463,13 +1501,10 @@ impl Fireface {
         if self.model != Model::Ucx {
             return [None; 3];
         }
-        let Ok(d) = self.vendor_in(protocol::req::STATUS, 0, 0, 4) else {
-            return [None; 3];
-        };
-        if d.len() < 4 {
-            return [None; 3];
+        match self.status_word() {
+            Some(word) => Self::decode_ucx_input_sync(word),
+            None => [None; 3],
         }
-        Self::decode_ucx_input_sync(u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
     }
 
     /// Decode the per-input fields of the UCX `0x11` status word.
@@ -1663,6 +1698,7 @@ impl Fireface {
             routed_pairs: HashSet::new(),
             write_batch: Arc::new(Mutex::new(None)),
             async_writer: None,
+            status_word_cache: Mutex::new(None),
         };
         if async_writer {
             dev.async_writer = AsyncWriter::new(Arc::new(Mutex::new(Box::new(TransportSink(
@@ -10767,6 +10803,27 @@ mod tests {
         assert!(
             t1.elapsed() < Duration::from_millis(100),
             "the UCX write queued promptly"
+        );
+    }
+
+    /// The engine-status rate and input-sync read decode one cached `0x11`
+    /// status word. With a write burst queued (a scene load or an undo/redo
+    /// replay) the read must serve the cached word promptly, not sleep behind
+    /// the device's burst pacing while the backend lock is held.
+    #[test]
+    fn status_read_does_not_wait_behind_a_write_burst() {
+        let (mut dev, _writes) = open_delayed(Model::Ucx, 200, true);
+        // Warm the cache while the device is idle.
+        let _ = dev.device_rate();
+        // Queue a slowly-paced write, then read the status word.
+        dev.set_volume(ChannelId::Output(0), 0, 0.9).unwrap();
+        let t0 = std::time::Instant::now();
+        let _ = dev.device_rate();
+        let _ = dev.input_sync_status();
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "the status read waited behind the write burst: {:?}",
+            t0.elapsed()
         );
     }
 
