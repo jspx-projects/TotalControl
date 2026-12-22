@@ -68,7 +68,7 @@ impl Default for TalkbackConfig {
 /// Balance of a linked pair, from its two channel volumes. The louder
 /// side is the pair level, so this matches the linked fader. The same
 /// formula applies to input, playback and output pairs.
-pub(crate) fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
+pub fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
     let peak = left.max(right);
     if peak <= 0.0 {
         0
@@ -88,6 +88,15 @@ pub fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
     let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };
     let right = volume * if balance < 0.0 { 1.0 + balance } else { 1.0 };
     (left, right)
+}
+
+/// The two channel ids of the pair containing `channel`.
+pub(crate) fn pair_channels(channel: ChannelId) -> (ChannelId, ChannelId) {
+    match channel {
+        ChannelId::Input(i) => (ChannelId::Input(i & !1), ChannelId::Input(i | 1)),
+        ChannelId::Playback(i) => (ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)),
+        ChannelId::Output(i) => (ChannelId::Output(i & !1), ChannelId::Output(i | 1)),
+    }
 }
 
 /// Combine the two mono block gains of an unlinked source into the stereo
@@ -981,6 +990,110 @@ pub trait RmeDevice {
             ChannelId::Output(_) => {}
         }
         Ok(())
+    }
+
+    /// The pair level a linked source pair shows at one mono block: the
+    /// peak of its two source cells.
+    fn pair_block_level(&self, channel: ChannelId, block: usize) -> f32 {
+        let (left, right) = pair_channels(channel);
+        self.matrix_cell(left, block)
+            .unwrap_or(0.0)
+            .max(self.matrix_cell(right, block).unwrap_or(0.0))
+    }
+
+    /// Move a linked pair's level at one mono block.  The stored block
+    /// balance splits the level into the two source cells; it changes
+    /// only on a pan gesture, never on a fader move.  With no stored
+    /// balance the cells' current ratio supplies it.  Backends that
+    /// serve one record per write override this to emit the single
+    /// pair-level record and let the server derive the members.
+    fn set_pair_block_level(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        level: f32,
+    ) -> Result<(), Error> {
+        let (left, right) = pair_channels(channel);
+        let balance = self.pair_block_balance(left, block).unwrap_or_else(|| {
+            output_balance_from_volumes(
+                self.matrix_cell(left, block).unwrap_or(0.0),
+                self.matrix_cell(right, block).unwrap_or(0.0),
+            )
+        });
+        let (left_level, right_level) = output_balance_to_volumes(level, balance);
+        self.set_matrix_cell(left, block, left_level)?;
+        self.set_matrix_cell(right, block, right_level)
+    }
+
+    /// Move a linked pair's balance knob at one mono block: store the
+    /// block balance and re-split the current pair level into the two
+    /// source cells.  At level 0 only the stored balance changes.
+    fn set_pair_block_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        let (left, right) = pair_channels(channel);
+        let level = self.pair_block_level(left, block);
+        if level > 0.0 {
+            let (left_level, right_level) = output_balance_to_volumes(level, pan);
+            self.set_matrix_cell(left, block, left_level)?;
+            self.set_matrix_cell(right, block, right_level)?;
+        }
+        self.set_pair_block_balance(left, block, pan)?;
+        self.set_pair_block_balance(right, block, pan)
+    }
+
+    /// One mono source's pan leaf at one destination block.  At a split
+    /// destination each block carries its own pan; the stored per-block
+    /// balance is that leaf.  `None` when no per-block value is stored;
+    /// callers then fall back to the per-pair pan, whose pair index
+    /// they supply in their own numbering.
+    fn cell_pan(&self, channel: ChannelId, block: usize) -> Option<i8> {
+        self.pair_block_balance(channel, block)
+    }
+
+    /// Move one mono source's pan leaf at one destination block without
+    /// touching the other block.  Default backends store it as the
+    /// per-block balance; recorders emit the cell pan record instead.
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.set_pair_block_balance(channel, block, pan)
+    }
+
+    /// The balance a linked pair shows into a linked destination pair:
+    /// the current channel-volume ratio while the pair level is above
+    /// zero, and the stored block balance at zero, where no ratio
+    /// exists.
+    fn linked_pair_balance(&self, channel: ChannelId, output: usize) -> i8 {
+        let (left, right) = pair_channels(channel);
+        let volume = |cid: ChannelId| match cid {
+            ChannelId::Input(i) => self
+                .inputs()
+                .get(i)
+                .and_then(|c| c.volumes.get(output))
+                .copied()
+                .unwrap_or(0.0),
+            ChannelId::Playback(i) => self
+                .playbacks()
+                .get(i)
+                .and_then(|c| c.volumes.get(output))
+                .copied()
+                .unwrap_or(0.0),
+            ChannelId::Output(_) => 0.0,
+        };
+        let (left_volume, right_volume) = (volume(left), volume(right));
+        if left_volume.max(right_volume) > 0.0 {
+            return output_balance_from_volumes(left_volume, right_volume);
+        }
+        let block = self.matrix_blocks_for_pair(output)[0];
+        self.pair_block_balance(left, block)
+            .unwrap_or_else(|| output_balance_from_volumes(left_volume, right_volume))
     }
 
     /// Reset each source's stored balance for a freshly split output pair.

@@ -194,7 +194,9 @@ colour; the global fader group tints them yellow while it is ganged.
 Joining writes the membership bit at the strip's active submix
 destination cell (at Main for the free group; a stored-group join at
 Main writes no record for an input or playback strip). A linked pair
-joins and leaves together, whichever half was clicked.
+joins and leaves together, whichever half was clicked. The GUI sends
+origin writes only. TCS applies every group effect, stored and free,
+for level, mute and solo, from the synced membership.
 
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers
@@ -2137,10 +2139,12 @@ output pair shows `MONO`; a linked pair shows its balance knob.
 
 When the selected submix is one channel of a split output pair, a linked
 pair's balance works on that one mono block. Its two source cells default to
-hard left and hard right; the knob reads their peak as the pair level and
-their ratio as the balance, and writes both cells into that block. Each mono
-output has its own balance and the other block is not written. A mono source
-has one cell and no balance into a mono target, so its T2 shows `MONO`.
+hard left and hard right. The fader shows the pair level and writes it as
+one pair-level intent; the knob shows the block's stored balance and writes
+it as one pan intent. The device layer derives both source cells from the
+level and the stored balance. Each mono output has its own balance and the
+other block is not written. A mono source has one cell and no balance into a
+mono target, so its T2 shows `MONO`.
 
 Linking the output pair folds each source's natural cells — left source into
 the left output, right source into the right output — into one pair level.
@@ -2151,7 +2155,9 @@ each source's two mono blocks to hard left and hard right.
 
 Balance is independent of the fader level: it keeps its value at 0 and is
 applied when the fader rises. This applies to a linked input or playback pair
-and to each mono block of a split output.
+and to each mono block of a split output. A fader move on a mono block writes
+the two source levels only; it does not write the block balance. The block
+balance changes only on a pan gesture.
 
 ### 8.1 Routing mode: Submix and Free
 
@@ -2186,6 +2192,16 @@ selected output, so no other channel's target changes with it. In Free mode
 clicking a hardware output strip's routing field does not select a submix and
 does not change any channel's target either; the output row is inert for
 routing.
+
+When a bound pair is split, the fader edits one mono block of that pair.
+In Submix mode it is the selected output block.
+In Free mode the edited block is the side of the strip's chosen
+destination element.
+A mono strip chooses one output channel of a split pair.
+A linked strip chooses the pair.
+A strip that never chose a target falls back to its source parity
+block, or to the left block for a linked pair.
+The strip level, the strip pan and the write all use that block.
 
 The routing field lists the channel's routings. The entry for the routing the
 fader currently edits is in bold, and an entry carries a check mark while that

@@ -1053,6 +1053,36 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_pair_block_level(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        level: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_pair_block_level(channel, block, level));
+        Ok(())
+    }
+
+    fn set_pair_block_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_pair_block_pan(channel, block, pan));
+        Ok(())
+    }
+
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_cell_pan(channel, block, pan));
+        Ok(())
+    }
+
     fn set_input_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_input_mute(pair, which, mute));
         Ok(())

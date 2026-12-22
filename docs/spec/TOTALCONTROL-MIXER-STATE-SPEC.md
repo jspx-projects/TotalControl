@@ -808,7 +808,8 @@ its link: a split write there is acknowledged and the served link stays at 1.
 
 The cell pan of a split destination is stored but not written to the device;
 the side is the pan. A split cell level write updates the Main display level
-and pan.
+and pan. A split cell level write does not change the cell pan leaf. Only a
+split cell pan write changes the pan leaf.
 
 The Main destination is always represented. It is the derived `main_display`
 entry, not a primary cell in `cells`. The fader column is a separate

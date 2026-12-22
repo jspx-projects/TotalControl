@@ -613,6 +613,39 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_pair_block_balance(channel, block, balance))
     }
+    fn set_pair_block_level(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        level: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_pair_block_level(channel, block, level))
+    }
+    fn set_pair_block_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_pair_block_pan(channel, block, pan))
+    }
+    fn cell_pan(&self, channel: ChannelId, block: usize) -> Option<i8> {
+        delegate!(self, cell_pan(channel, block))
+    }
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_cell_pan(channel, block, pan))
+    }
+    fn pair_block_level(&self, channel: ChannelId, block: usize) -> f32 {
+        delegate!(self, pair_block_level(channel, block))
+    }
+    fn linked_pair_balance(&self, channel: ChannelId, output: usize) -> i8 {
+        delegate!(self, linked_pair_balance(channel, output))
+    }
     fn set_pan(
         &mut self,
         ch: ChannelId,
@@ -4894,6 +4927,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             sel_out: state.sel_out,
             routing_mode: state.routing_mode,
             free_target: state.free_target.clone(),
+            free_targets_are_elements: true,
             sel_out_side: state.sel_out_side,
             quick_channel: state.quick_channel,
             show_original_names: state.show_original_names,
@@ -5043,6 +5077,25 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .sel_out
         .min(state.device.output_pair_count().saturating_sub(1));
     state.sel_out_side = workspace.view.sel_out_side.min(1);
+    state.routing_mode = workspace.view.routing_mode;
+    // Stored Free targets are destination elements (side included).
+    // Files written before that encoding stored pair indices; migrate
+    // each to its pair's even element once, on load.
+    state.free_target = workspace
+        .view
+        .free_target
+        .iter()
+        .map(|(key, value)| {
+            (
+                *key,
+                if workspace.view.free_targets_are_elements {
+                    *value
+                } else {
+                    value.saturating_mul(2)
+                },
+            )
+        })
+        .collect();
     state.quick_channel = workspace.view.quick_channel;
     state.show_original_names = workspace.view.show_original_names;
     state.matrix_mono = workspace.view.matrix_mono;
@@ -7289,10 +7342,8 @@ fn strip_target_pair(state: &TotalControl, cid: ChannelId) -> Option<usize> {
         // one shows its first routing, which is what TotalMix's Free view
         // displays.  Never fall back to the global selection, or every
         // channel would follow it again.
-        RoutingMode::Free => state
-            .free_target
-            .get(&free_target_key(state, cid))
-            .copied()
+        RoutingMode::Free => free_target_element(state, cid)
+            .map(|element| element / 2)
             .or_else(|| state.device.routed_pairs_for(cid).first().copied()),
     }
 }
@@ -7317,16 +7368,28 @@ fn channel_with_parity(cid: ChannelId, parity: usize) -> ChannelId {
     }
 }
 
-/// Key for `free_target`.  A routing target belongs to a *pair*, not to each
-/// side: a linked pair selects one target for both channels, and a split pair
-/// selects one per side (GUI spec 8.1).  The key space keeps inputs,
-/// playback and outputs apart.
+/// Key for `free_target`.  A linked pair selects one target for both
+/// channels, keyed by the pair.  A split pair selects one per side,
+/// keyed by the channel itself: each mono strip carries its own
+/// destination element, as TMFX strips do (GUI spec 8.1).  The key
+/// space keeps inputs, playback and outputs apart.
 fn free_target_key(state: &TotalControl, cid: ChannelId) -> usize {
     let sides = state.device.outputs_one_per_pair();
+    let linked = match cid {
+        ChannelId::Input(i) => state.device.input_pair_linked(i / 2),
+        ChannelId::Playback(i) => state.device.playback_linked(i / 2),
+        ChannelId::Output(i) => state.device.output_linked(i / 2),
+    };
+    let index = match cid {
+        ChannelId::Input(i) => i,
+        ChannelId::Playback(i) => i,
+        ChannelId::Output(i) => i,
+    };
+    let key = if sides || linked { index / if sides { 1 } else { 2 } } else { index };
     match cid {
-        ChannelId::Input(i) => i / if sides { 1 } else { 2 },
-        ChannelId::Playback(i) => 1000 + i / if sides { 1 } else { 2 },
-        ChannelId::Output(i) => 2000 + i / if sides { 1 } else { 2 },
+        ChannelId::Input(_) => key,
+        ChannelId::Playback(_) => 1000 + key,
+        ChannelId::Output(_) => 2000 + key,
     }
 }
 
@@ -7352,15 +7415,23 @@ fn free_target_channels(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> 
     }
 }
 
-/// Set a channel's Free-mode routing target.  Only Free mode has per-channel
-/// targets; in Submix the selected output is the one global target.
-fn set_free_target(state: &mut TotalControl, cid: ChannelId, pair: usize) {
+/// The destination element a Free-mode strip edits: an internal output
+/// channel index, side included (strip_dest_element_law.c).  The stored
+/// value is the element; the pair is its even half.
+fn free_target_element(state: &TotalControl, cid: ChannelId) -> Option<usize> {
+    state.free_target.get(&free_target_key(state, cid)).copied()
+}
+
+/// Set a channel's Free-mode routing target element.  Only Free mode has
+/// per-channel targets; in Submix the selected output is the one global
+/// target.
+fn set_free_target(state: &mut TotalControl, cid: ChannelId, element: usize) {
     if state.routing_mode != RoutingMode::Free {
         return;
     }
     for channel in free_target_channels(state, cid) {
         let key = free_target_key(state, channel);
-        state.free_target.insert(key, pair);
+        state.free_target.insert(key, element);
     }
 }
 
@@ -7412,32 +7483,18 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
                 output_block_for_pair(
                     &state.device.output_display_order(),
                     pair,
-                    state.sel_out_side,
+                    bound_block_side(state, cid, pair),
                 )
             }
         });
         if let Some(block) = block {
-            // A linked pair keeps its balance across the two source cells
-            // while the fader moves the pair level.  At level 0 the cells
-            // are silent, so the stored balance is the only state left.
+            // One pair-level intent at the named block.  The device
+            // layer owns the member split (from the stored balance);
+            // a fader move never writes the block balance.
             if pair_linked(state, cid) {
-                let (left, right) = stereo_pair(cid);
-                if let Some((_, _, level, current)) = split_pair_levels(state, cid, block) {
-                    let balance = if level > 0.0 {
-                        current
-                    } else {
-                        state
-                            .device
-                            .pair_block_balance(cid, block)
-                            .unwrap_or(current)
-                    };
-                    let (left_level, right_level) = output_balance_to_volumes(send, balance);
-                    let _ = state.device.set_matrix_cell(left, block, left_level);
-                    let _ = state.device.set_matrix_cell(right, block, right_level);
-                    let _ = state.device.set_pair_block_balance(left, block, balance);
-                    let _ = state.device.set_pair_block_balance(right, block, balance);
-                    return;
-                }
+                let (left, _) = stereo_pair(cid);
+                let _ = state.device.set_pair_block_level(left, block, send);
+                return;
             }
             let _ = state.device.set_matrix_cell(cid, block, send);
             return;
@@ -7463,79 +7520,35 @@ fn set_channel_mute(state: &mut TotalControl, cid: ChannelId, m: bool) {
     };
 }
 
-/// The balance shown for a linked pair, derived from its two channel
-/// volumes. Split channels use their own pan.
+/// The balance or pan shown for a channel: the stored value the
+/// device layer serves. Split channels use their own pan.
 fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
     if out == totalcontrol_link::addressing::MAIN_PAIR {
         return main_send_for(state, cid).1;
     }
-    // A linked pair into one mono output is a balance between its two
-    // source cells: the default is hard L on the left block and hard R on
-    // the right, and the knob moves the two source levels into that block.
+    // A linked pair into one mono block shows that block's stored
+    // balance; the fader never changes it.
     if pair_linked(state, cid) && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
-            if let Some((_, _, level, balance)) = split_pair_levels(state, cid, block) {
-                if level > 0.0 {
-                    return balance;
-                }
-            }
+        if let Some(block) = bound_split_block(state, cid, out) {
             return state.device.pair_block_balance(cid, block).unwrap_or(0);
         }
+        return state.device.linked_pair_balance(cid, out);
     }
-    match cid {
-        ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
-            let left = state
+    // A mono source at a split block shows that block's own pan leaf.
+    if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
+        if let Some(block) = bound_split_block(state, cid, out) {
+            return state
                 .device
-                .inputs()
-                .get(i & !1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            let right = state
-                .device
-                .inputs()
-                .get(i | 1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            if left.max(right) <= 0.0 {
-                let block = state.device.matrix_blocks_for_pair(out)[0];
-                if let Some(balance) = state.device.pair_block_balance(cid, block) {
-                    return balance;
-                }
-            }
-            output_balance_from_volumes(left, right)
+                .cell_pan(cid, block)
+                .unwrap_or_else(|| state.device.pan(cid, out).unwrap_or(0));
         }
-        ChannelId::Playback(i) if state.device.playback_linked(i / 2) => {
-            let left = state
-                .device
-                .playbacks()
-                .get(i & !1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            let right = state
-                .device
-                .playbacks()
-                .get(i | 1)
-                .and_then(|c| c.volumes.get(out))
-                .copied()
-                .unwrap_or(0.0);
-            if left.max(right) <= 0.0 {
-                let block = state.device.matrix_blocks_for_pair(out)[0];
-                if let Some(balance) = state.device.pair_block_balance(cid, block) {
-                    return balance;
-                }
-            }
-            output_balance_from_volumes(left, right)
-        }
-        _ => state.device.pan(cid, out).unwrap_or(0),
     }
+    state.device.pan(cid, out).unwrap_or(0)
 }
 
-/// Apply a pan/balance move. A linked pair has no separate balance
-/// parameter: its balance is the difference between the two channel
-/// volumes, so the knob sets the quieter side's level.
+/// Apply a pan/balance move. At a mono block a linked pair's knob
+/// writes that block's stored balance as one intent; the device layer
+/// re-splits the source cells. A mono source has no balance there.
 fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8) {
     if out == totalcontrol_link::addressing::MAIN_PAIR
         && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
@@ -7544,21 +7557,12 @@ fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8
         return;
     }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
-            // A linked pair stores the balance for this one mono block even
-            // when the fader is at 0; the cells follow only when the pair
-            // level is non-zero.  A mono source has no balance here.
+        if let Some(block) = bound_split_block(state, cid, out) {
             if pair_linked(state, cid) {
-                let (left, right) = stereo_pair(cid);
-                if let Some((_, _, level, _)) = split_pair_levels(state, cid, block) {
-                    if level > 0.0 {
-                        let (left_level, right_level) = output_balance_to_volumes(level, pan);
-                        let _ = state.device.set_matrix_cell(left, block, left_level);
-                        let _ = state.device.set_matrix_cell(right, block, right_level);
-                    }
-                }
-                let _ = state.device.set_pair_block_balance(left, block, pan);
-                let _ = state.device.set_pair_block_balance(right, block, pan);
+                let (left, _) = stereo_pair(cid);
+                let _ = state.device.set_pair_block_pan(left, block, pan);
+            } else {
+                let _ = state.device.set_cell_pan(cid, block, pan);
             }
             return;
         }
@@ -7764,22 +7768,6 @@ fn paired_channels(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> {
     }
 }
 
-/// The other members of `cid`'s row in the ganged global fader group.
-/// Ganging is within one kind only: inputs with inputs, software playbacks
-/// with playbacks, hardware outputs with outputs.
-fn temporary_group_peers(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> {
-    if !state.fader_ganged || !state.selected.contains(&cid) {
-        return Vec::new();
-    }
-    let kind = std::mem::discriminant(&cid);
-    state
-        .selected
-        .iter()
-        .copied()
-        .filter(|other| *other != cid && std::mem::discriminant(other) == kind)
-        .collect()
-}
-
 /// Whether `cid` is a member of the suspended Mute master: it is unmuted
 /// and shows the pause mark. A click on it toggles the channel and removes
 /// it from the set.
@@ -7809,57 +7797,6 @@ pub(crate) fn any_channel_pfl(state: &TotalControl) -> bool {
     all_channel_ids(state)
         .into_iter()
         .any(|cid| channel_is_pfl(state, cid))
-}
-
-/// Every *other* channel that should move/mute/solo alongside `cid`
-/// right now: the ganged global fader group (level only) unioned with the
-/// membership of any of `state.groups` whose `link` is engaged and that
-/// `cid` belongs to. `cid` itself is never included, so callers can
-/// `is_empty()`-check this directly instead of re-deriving "is anything
-/// else supposed to move." A `HashSet` (not `Vec`) since a channel can
-/// be both ganged *and* in a linked group — the union must
-/// de-duplicate, not propagate to the same channel twice.
-fn propagation_set(
-    state: &TotalControl,
-    cid: ChannelId,
-    link: sidebar::GroupLink,
-) -> HashSet<ChannelId> {
-    // TC client: TCS applies every group itself, stored and free
-    // alike (membership syncs to the served leaves on every change;
-    // mute and solo are device overrides over the individual
-    // records).  The GUI sends only the origin write, so a group
-    // member's individual record is never rewritten by another
-    // member's click. Fanning the free group out locally as well
-    // would move every peer twice — once here and once at TCS,
-    // with the peer writes feeding back through the origin — which
-    // reads as a volume jump.
-    if state.tc_client.is_some() {
-        return HashSet::new();
-    }
-    let mut set = HashSet::new();
-    // The global fader group gangs level only, and only within one row —
-    // inputs with inputs, software playbacks with playbacks, outputs with
-    // outputs. Its stored membership is ignored while `F` is off.
-    if link == sidebar::GroupLink::Fader {
-        set.extend(temporary_group_peers(state, cid));
-    }
-    for g in &state.groups {
-        if g.linked(link) && g.members(link).contains(&cid) {
-            set.extend(g.members(link).iter().copied());
-        }
-    }
-    set.remove(&cid);
-    if link == sidebar::GroupLink::Fader {
-        // A linked partner moves with the origin's pair write;
-        // including it would apply the delta twice (pre-fix
-        // local double-move when both halves were members).
-        for partner in paired_channels(state, cid) {
-            if partner != cid {
-                set.remove(&partner);
-            }
-        }
-    }
-    set
 }
 
 /// Send one action to TCS as a TC client.  No-op without a session.
@@ -8005,11 +7942,6 @@ fn sync_temp_group(state: &mut TotalControl) {
 /// membership and link everywhere.  Clearing a mute group unmutes
 /// its former members; their buttons return to plain `M`.
 fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) {
-    let former = state
-        .groups
-        .get(slot)
-        .map(|g| g.members(link).clone())
-        .unwrap_or_default();
     if let Some(g) = state.groups.get_mut(slot) {
         g.members_mut(link).clear();
         match link {
@@ -8035,24 +7967,18 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
             serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
         );
     }
-    if matches!(link, sidebar::GroupLink::Mute) {
-        for member in former {
-            if channel_is_muted(state, member) {
-                let _ = update(state, Message::Mute(member, false));
-            }
-        }
-    }
+    // Clearing syncs empty membership + link off only.  TCS recomputes
+    // its mute override over the preserved individual records, so a
+    // member muted only by the group unmutes on the device while an
+    // individually muted member stays muted.
 }
 
 /// Store one group's membership and link state, locally and (when
 /// connected) at TCS.  While an edit session is open the edited place
 /// is suspended (`linked=false`): its effect is off until `end edit`
-/// re-engages it.  Connected, TCS applies the override and the served
-/// individual records stay untouched.  Standalone there is no
-/// override layer, so records are driven only on commit
-/// (`linked=true`): members take the group state, channels that left
-/// the membership lose it.  Suspending mid-session never rewrites a
-/// channel's individual record.
+/// re-engages it.  Member records are never rewritten here: TCS
+/// applies or lifts its override from the synced membership and
+/// flag, in every mode.
 /// The wire destination row a group assignment writes to: the
 /// strip's active submix destination (the reference producer
 /// writes the one cell at the strip's followed dest; Main is
@@ -8107,11 +8033,6 @@ fn apply_group_edit(
             serde_json::json!({ "kind": kind, "slot": group, "on": linked }),
         );
     }
-    let old_members = state
-        .groups
-        .get(group)
-        .map(|g| g.members(link).clone())
-        .unwrap_or_default();
     if let Some(g) = state.groups.get_mut(group) {
         *g.members_mut(link) = members.clone();
         match link {
@@ -8120,70 +8041,19 @@ fn apply_group_edit(
             sidebar::GroupLink::Fader => g.fader_linked = linked,
         }
     }
-    if state.tc_client.is_none() && linked {
-        // Standalone commit: the link drives the records directly.
-        // Channels that left the membership lose the group effect.
-        let mut affected: Vec<ChannelId> = old_members.clone();
-        for cid in &members {
-            if !affected.contains(cid) {
-                affected.push(*cid);
-            }
-        }
-        for cid in affected {
-            let want = members.contains(&cid);
-            match link {
-                sidebar::GroupLink::Mute => {
-                    set_channel_mute(state, cid, want);
-                    notify_osc(state, OscOutbound::Mute(cid, want));
-                }
-                sidebar::GroupLink::Solo => {
-                    set_channel_solo(state, cid, want);
-                    notify_osc(state, OscOutbound::Solo(cid, want));
-                }
-                sidebar::GroupLink::Fader => {}
-            }
-        }
-    }
+    // Membership/link changes never rewrite member records in the
+    // GUI: TCS re-applies its stored-group overrides from the synced
+    // membership (group_set_members / group_link actions above).
 }
 
-fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f32) {
-    let others = propagation_set(state, cid, sidebar::GroupLink::Fader);
-    if others.is_empty() {
-        set_channel_volume(state, cid, out, v);
-        notify_osc(state, OscOutbound::Volume(cid, out, v));
-        return;
-    }
-    let old = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
-    let delta_db = vol_to_db(v) - vol_to_db(old);
-    // Compute every peer's target from the pre-move levels first:
-    // a peer write can move its linked partner's level through
-    // the pair write, and reading it back mid-loop would apply
-    // the delta twice.
-    let mut writes: Vec<(ChannelId, usize, f32)> = Vec::new();
-    for &sel in &others {
-        // Hardware outputs carry their own index instead of a submix.
-        // In Free mode every channel keeps its own target; in Submix the
-        // one selected output is the shared target.
-        let peer_out = match sel {
-            ChannelId::Output(i) => i,
-            _ if state.routing_mode == RoutingMode::Free => {
-                strip_target_pair(state, sel).unwrap_or(out)
-            }
-            // An output origin carries its channel index in `out`;
-            // source peers move at that output's pair.
-            _ if matches!(cid, ChannelId::Output(_)) => out / 2,
-            _ => out,
-        };
-        let cur = channel_level(state, sel, peer_out) * trim_factor(channel_trim(state, sel));
-        let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-        writes.push((sel, peer_out, new_vol));
-    }
+/// Send one origin volume write. Stored and free fader-group fan-out
+/// is owned by TCS: membership syncs to the served group leaves, and
+/// TCS moves every member by the same delta. The GUI never writes a
+/// peer itself; a local fan-out would move each peer twice (once here,
+/// once at TCS) and read as a volume jump.
+fn apply_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f32) {
     set_channel_volume(state, cid, out, v);
     notify_osc(state, OscOutbound::Volume(cid, out, v));
-    for (sel, peer_out, new_vol) in writes {
-        set_channel_volume(state, sel, peer_out, new_vol);
-        notify_osc(state, OscOutbound::Volume(sel, peer_out, new_vol));
-    }
 }
 
 /// Apply one field of an output EQ by reading the live output model,
@@ -11166,7 +11036,7 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
         return;
     }
     match (source_linked, dest_linked) {
-        (true, true) => apply_grouped_volume(state, cid, block / 2, v),
+        (true, true) => apply_volume(state, cid, block / 2, v),
         (true, false) => {
             let source = channel_with_parity(cid, block % 2);
             if let Err(e) = state.device.set_matrix_cell(source, block, send) {
@@ -13012,12 +12882,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // joins it, whatever the master's state. Clicking a member
             // toggles it and takes it out of the group again. A linked pair
             // joins and leaves together.
+            // Stored mute-group fan-out is TCS-owned (a device override
+            // over the individual records); the GUI sends the origin
+            // write only and tracks the origin pair in the mute master.
             let targets = paired_channels(state, cid);
-            let propagated = propagation_set(state, cid, sidebar::GroupLink::Mute);
-            let joined: Vec<ChannelId> = propagated
-                .iter()
-                .flat_map(|other| paired_channels(state, *other))
-                .collect();
             let member = targets
                 .iter()
                 .any(|target| state.mute_master.members.contains(target));
@@ -13032,26 +12900,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.mute_master.members.push(target);
                     }
                 }
-            }
-            if m {
-                for target in joined {
-                    if !state.mute_master.members.contains(&target) {
-                        state.mute_master.members.push(target);
-                    }
-                }
             } else {
                 state
                     .mute_master
                     .members
-                    .retain(|channel| !joined.contains(channel));
+                    .retain(|channel| !targets.contains(channel));
             }
             select_strip(state, cid);
             set_channel_mute(state, cid, m);
             notify_osc(state, OscOutbound::Mute(cid, m));
-            for other in propagated {
-                set_channel_mute(state, other, m);
-                notify_osc(state, OscOutbound::Mute(other, m));
-            }
         }
         Message::Solo(cid, s) => {
             if group_edit_click(state, cid) {
@@ -13085,8 +12942,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Exclusive solo (host preference): soloing a strip
             // clears every other strip's individual solo at the
             // same destination, the reference setter's selector-7
-            // walk.  Group-propagated members of this press keep
-            // theirs (they are part of this solo action).
+            // walk.  TCS-owned solo-group members keep theirs: the
+            // served override re-applies after this origin write.
             if s
                 && state.control_room.exclusive_solo_pfl
                 && !state.control_room.pfl_replaces_solo
@@ -13111,12 +12968,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             // Same automatic group as mute, with the same pair handling.
+            // Stored solo-group fan-out is TCS-owned; origin write only.
             let targets = paired_channels(state, cid);
-            let propagated = propagation_set(state, cid, sidebar::GroupLink::Solo);
-            let joined: Vec<ChannelId> = propagated
-                .iter()
-                .flat_map(|other| paired_channels(state, *other))
-                .collect();
             let member = targets
                 .iter()
                 .any(|target| state.solo_master.members.contains(target));
@@ -13131,26 +12984,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.solo_master.members.push(target);
                     }
                 }
-            }
-            if s {
-                for target in joined {
-                    if !state.solo_master.members.contains(&target) {
-                        state.solo_master.members.push(target);
-                    }
-                }
             } else {
                 state
                     .solo_master
                     .members
-                    .retain(|channel| !joined.contains(channel));
+                    .retain(|channel| !targets.contains(channel));
             }
             select_strip(state, cid);
             set_channel_solo(state, cid, s);
             notify_osc(state, OscOutbound::Solo(cid, s));
-            for other in propagated {
-                set_channel_solo(state, other, s);
-                notify_osc(state, OscOutbound::Solo(other, s));
-            }
         }
         Message::GlobalMuteToggle => {
             if state.mute_master.suspended {
@@ -14038,14 +13880,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::VolumeChanged(cid, out, v) => {
             select_strip(state, cid);
-            apply_grouped_volume(state, cid, out, v);
+            apply_volume(state, cid, out, v);
         }
         Message::MatrixCellChanged(cid, block, v) => {
             if matches!(cid, ChannelId::Output(_)) {
                 // The Outputs row is each output channel's own master, not
                 // a matrix source.  Reuse the fader path so linked pairs
                 // and ganged faders behave like the output strips.
-                apply_grouped_volume(state, cid, 0, v);
+                apply_volume(state, cid, 0, v);
             } else {
                 apply_matrix_cell(state, cid, block, v);
             }
@@ -14054,15 +13896,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.routing_mode = mode;
             state.last_activity = Instant::now();
         }
-        Message::SetFreeTarget(cid, pair) => {
-            // Free mode targets are per pair and never touch the global
-            // submix; Submix keeps one global target for every channel.
+        Message::SetFreeTarget(cid, element) => {
+            // Free mode targets are per-strip destination elements and
+            // never touch the global submix; Submix keeps one global
+            // target for every channel.
             if state.routing_mode == RoutingMode::Free {
-                set_free_target(state, cid, pair);
+                set_free_target(state, cid, element);
                 state.last_activity = Instant::now();
             } else {
-                state.sel_out = pair.min(state.device.output_pair_count().saturating_sub(1));
-                state.sel_out_side = 0;
+                state.sel_out = (element / 2)
+                    .min(state.device.output_pair_count().saturating_sub(1));
+                state.sel_out_side = element % 2;
                 state.show_main = false;
                 note_submix_selected(state);
                 state.last_activity = Instant::now();
@@ -14080,7 +13924,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 };
                 let cur = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
                 let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-                apply_grouped_volume(state, cid, out, new_vol);
+                apply_volume(state, cid, out, new_vol);
             }
             state.last_activity = Instant::now();
         }
@@ -14089,7 +13933,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some((lo, hi)) = range {
                 state.drag_range = Some((cid, lo, hi));
             }
-            apply_grouped_volume(state, cid, out, v);
+            apply_volume(state, cid, out, v);
         }
         Message::RangeCleared(cid) => {
             // Letting go ends the gesture: the next drag is its own step.
@@ -14110,7 +13954,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 1.0
             };
-            apply_grouped_volume(state, cid, out, target);
+            apply_volume(state, cid, out, target);
             if state.drag_range.is_some_and(|(dc, _, _)| dc == cid) {
                 state.drag_range = None;
             }
@@ -14292,7 +14136,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         ChannelId::Output(i) => i,
                         _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
                     };
-                    apply_grouped_volume(state, cid, out, v);
+                    apply_volume(state, cid, out, v);
                 }
                 state.editing = None;
             }
@@ -15850,32 +15694,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         serde_json::json!({ "kind": kind, "slot": idx, "on": on }),
                     );
                 }
-                // Standalone (no TCS): the link itself mutes/solos its
-                // members.  With TCS the served override does it.
-                if state.tc_client.is_none() {
-                    let members = state.groups[idx].members(link).clone();
-                    match link {
-                        sidebar::GroupLink::Mute => {
-                            for member in members {
-                                if on && !channel_is_muted(state, member) {
-                                    let _ = update(state, Message::Mute(member, true));
-                                } else if !on && channel_is_muted(state, member) {
-                                    let _ = update(state, Message::Mute(member, false));
-                                }
-                            }
-                        }
-                        sidebar::GroupLink::Solo => {
-                            for member in members {
-                                if on && !channel_is_soloed(state, member) {
-                                    let _ = update(state, Message::Solo(member, true));
-                                } else if !on && channel_is_soloed(state, member) {
-                                    let _ = update(state, Message::Solo(member, false));
-                                }
-                            }
-                        }
-                        sidebar::GroupLink::Fader => {}
-                    }
-                }
+                // Member records are untouched: TCS reapplies its
+                // override from the synced flag, on and off alike.
             }
             notify_rme_page3(state);
         }
@@ -21747,53 +21567,41 @@ fn strip_params<'a>(
             });
             let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
                 main_send_for(state, cid)
-            } else if let Some(block) =
-                selected_output_block(state).filter(|_| output_idx == state.sel_out)
-            {
-                // A split output reads the mono cells: a linked pair takes
-                // the peak of its two source cells and their balance, a
-                // mono source its one cell.
+            } else if let Some(block) = bound_split_block(state, cid, output_idx) {
+                // A split output reads the mono cells: a linked pair
+                // takes the device-served pair level and stored block
+                // balance, a mono source its one cell.
                 if linked {
-                    split_pair_levels(state, cid, block)
-                        .map(|(_, _, level, balance)| {
-                            let pan = if level > 0.0 {
-                                balance
-                            } else {
-                                state.device.pair_block_balance(cid, block).unwrap_or(0)
-                            };
-                            (level, pan)
-                        })
-                        .unwrap_or_else(|| (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0))
+                    (
+                        state.device.pair_block_level(cid, block),
+                        state.device.pair_block_balance(cid, block).unwrap_or(0),
+                    )
                 } else {
-                    (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
+                    (
+                        state.device.matrix_cell(cid, block).unwrap_or(0.0),
+                        state.device.cell_pan(cid, block).unwrap_or(0),
+                    )
                 }
             } else if linked {
                 let left = i & !1;
                 let right = left + 1;
-                let left_volume = state
+                let peak = state
                     .device
                     .inputs()
                     .get(left)
                     .and_then(|c| c.volumes.get(output_idx))
                     .copied()
-                    .unwrap_or(0.0);
-                let right_volume = state
-                    .device
-                    .inputs()
-                    .get(right)
-                    .and_then(|c| c.volumes.get(output_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                {
-                    let peak = left_volume.max(right_volume);
-                    let pan = if peak > 0.0 {
-                        output_balance_from_volumes(left_volume, right_volume)
-                    } else {
-                        let block = state.device.matrix_blocks_for_pair(output_idx)[0];
-                        state.device.pair_block_balance(cid, block).unwrap_or(0)
-                    };
-                    (peak, pan)
-                }
+                    .unwrap_or(0.0)
+                    .max(
+                        state
+                            .device
+                            .inputs()
+                            .get(right)
+                            .and_then(|c| c.volumes.get(output_idx))
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
+                (peak, state.device.linked_pair_balance(cid, output_idx))
             } else {
                 (ch.volumes[output_idx], ch.pans[output_idx])
             };
@@ -21865,50 +21673,38 @@ fn strip_params<'a>(
             let linked = state.device.playback_linked(i / 2);
             let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
                 main_send_for(state, cid)
-            } else if let Some(block) =
-                selected_output_block(state).filter(|_| output_idx == state.sel_out)
-            {
+            } else if let Some(block) = bound_split_block(state, cid, output_idx) {
                 if linked {
-                    split_pair_levels(state, cid, block)
-                        .map(|(_, _, level, balance)| {
-                            let pan = if level > 0.0 {
-                                balance
-                            } else {
-                                state.device.pair_block_balance(cid, block).unwrap_or(0)
-                            };
-                            (level, pan)
-                        })
-                        .unwrap_or_else(|| (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0))
+                    (
+                        state.device.pair_block_level(cid, block),
+                        state.device.pair_block_balance(cid, block).unwrap_or(0),
+                    )
                 } else {
-                    (state.device.matrix_cell(cid, block).unwrap_or(0.0), 0)
+                    (
+                        state.device.matrix_cell(cid, block).unwrap_or(0.0),
+                        state.device.cell_pan(cid, block).unwrap_or(0),
+                    )
                 }
             } else if linked {
                 let left = i & !1;
                 let right = left + 1;
-                let left_volume = state
+                let peak = state
                     .device
                     .playbacks()
                     .get(left)
                     .and_then(|c| c.volumes.get(output_idx))
                     .copied()
-                    .unwrap_or(0.0);
-                let right_volume = state
-                    .device
-                    .playbacks()
-                    .get(right)
-                    .and_then(|c| c.volumes.get(output_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                {
-                    let peak = left_volume.max(right_volume);
-                    let pan = if peak > 0.0 {
-                        output_balance_from_volumes(left_volume, right_volume)
-                    } else {
-                        let block = state.device.matrix_blocks_for_pair(output_idx)[0];
-                        state.device.pair_block_balance(cid, block).unwrap_or(0)
-                    };
-                    (peak, pan)
-                }
+                    .unwrap_or(0.0)
+                    .max(
+                        state
+                            .device
+                            .playbacks()
+                            .get(right)
+                            .and_then(|c| c.volumes.get(output_idx))
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
+                (peak, state.device.linked_pair_balance(cid, output_idx))
             } else {
                 (ch.volumes[output_idx], ch.pans[output_idx])
             };
@@ -21969,7 +21765,7 @@ fn strip_params<'a>(
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
-                output_balance_from_volumes(
+                totalcontrol_core::device::output_balance_from_volumes(
                     state.device.outputs()[left].volume,
                     state.device.outputs()[right].volume,
                 )
@@ -22314,30 +22110,7 @@ fn rendered_strip_width(state: &TotalControl, cid: ChannelId) -> f32 {
     w * state.ui_scale
 }
 
-/// Derive a stereo balance from the two hardware-output levels.  Output
-/// balance is not stored anywhere: the per-channel volumes are the state,
-/// exactly as on the UC wire (two unequal `0x1a` codes).
-fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
-    let peak = left.max(right);
-    if peak <= 0.0 {
-        0
-    } else {
-        (((right - left) / peak) * 100.0)
-            .round()
-            .clamp(-100.0, 100.0) as i8
-    }
-}
 
-/// Split a pair level into its two channel levels for a balance.  The
-/// inverse of [`output_balance_from_volumes`]; a balance attenuates one
-/// side and leaves the other at the pair level.
-fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
-    let volume = volume.clamp(0.0, 2.0);
-    let balance = balance.clamp(-100, 100) as f32 / 100.0;
-    let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };
-    let right = volume * if balance < 0.0 { 1.0 + balance } else { 1.0 };
-    (left, right)
-}
 
 /// Whether the selected submix is a single mono bus.  That is one side of a
 /// split output pair, or a backend that lays outputs out one channel per bus.
@@ -22356,52 +22129,62 @@ fn bound_output_is_mono(state: &TotalControl, pair: usize) -> bool {
     state.device.outputs_one_per_pair() || !state.device.output_linked(pair)
 }
 
-/// The selected mono output block, when `out` is the current send and the
-/// selected output pair is split.
-fn split_block_for(state: &TotalControl, out: usize) -> Option<usize> {
-    if out != state.sel_out {
-        return None;
+/// Which side of a split bound pair a channel's fader edits.  Submix mode
+/// follows the selected output side.  Free mode edits the side of the
+/// strip's chosen destination element (strip_dest_element_law.c).
+/// A strip that never chose a target falls back to its source parity,
+/// or the left block for a linked pair.  Display and write both go
+/// through this one law, so they cannot disagree (H38).
+fn bound_block_side(state: &TotalControl, cid: ChannelId, pair: usize) -> usize {
+    match state.routing_mode {
+        RoutingMode::Free => free_target_element(state, cid)
+            .filter(|element| *element / 2 == pair)
+            .map(|element| element % 2)
+            .unwrap_or_else(|| {
+                if pair_linked(state, cid) {
+                    0
+                } else {
+                    channel_parity(cid)
+                }
+            }),
+        RoutingMode::Submix => state.sel_out_side.min(1),
     }
-    selected_output_block(state)
 }
 
-/// A linked pair's two source cells into one mono block, with the pair
-/// level and balance they encode.  The default matrix cells are hard left
-/// and hard right, so the first read is L100 or R100.
-fn split_pair_levels(
-    state: &TotalControl,
-    cid: ChannelId,
-    block: usize,
-) -> Option<(ChannelId, ChannelId, f32, i8)> {
-    let (left, right) = stereo_pair(cid);
-    // A cell with no level is no routing (GUI spec 8.1.1), so an absent cell
-    // is a zero side here rather than "no pair to balance".
-    let left_level = state.device.matrix_cell(left, block).unwrap_or(0.0);
-    let right_level = state.device.matrix_cell(right, block).unwrap_or(0.0);
-    Some((
-        left,
-        right,
-        left_level.max(right_level),
-        output_balance_from_volumes(left_level, right_level),
-    ))
+/// The mono block a channel's fader edits for `out`, when the channel's
+/// bound pair for `out` is split.  `None` everywhere else, where the
+/// per-pair send is the state.
+fn bound_split_block(state: &TotalControl, cid: ChannelId, out: usize) -> Option<usize> {
+    if out == totalcontrol_link::addressing::MAIN_PAIR
+        || state.device.outputs_one_per_pair()
+        || !matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
+        return None;
+    }
+    let bound = strip_target_pair(state, cid)?;
+    if bound != out || state.device.output_linked(bound) {
+        return None;
+    }
+    let side = bound_block_side(state, cid, bound);
+    output_block_for_pair(&state.device.output_display_order(), bound, side)
 }
 
 /// The level a channel's fader shows for `out`.  On a split mono block a
-/// linked pair reads the peak of its two source cells; a mono source reads
+/// linked pair reads the device-served pair level; a mono source reads
 /// its one cell.  Everywhere else the per-pair send is the state.
 fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
     if out == totalcontrol_link::addressing::MAIN_PAIR {
         return main_send_for(state, cid).0;
     }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
-        if let Some(block) = split_block_for(state, out) {
+        if let Some(block) = bound_split_block(state, cid, out) {
             if pair_linked(state, cid) {
-                if let Some((_, _, level, _)) = split_pair_levels(state, cid, block) {
-                    return level;
-                }
-            } else if let Some(level) = state.device.matrix_cell(cid, block) {
-                return level;
+                return state.device.pair_block_level(cid, block);
             }
+            // A mono source at a split block shows its own cell: a
+            // silent cell reads 0, never the per-pair slot, which
+            // carries the other block's level.
+            return state.device.matrix_cell(cid, block).unwrap_or(0.0);
         }
     }
     state.device.volume(cid, out).unwrap_or(0.0)
@@ -22540,7 +22323,9 @@ fn route_popover(
     let display_to_internal = state.device.output_display_order();
     // Submix: every channel's field shows the one selected output.  Free:
     // the field belongs to this channel, so it shows and edits that
-    // channel's own target (GUI spec 8.1).
+    // channel's own target (GUI spec 8.1).  A Free target is a destination
+    // element: a mono strip picks one output channel of a split pair,
+    // a linked strip picks the pair (its even element).
     let current_pair = match state.routing_mode {
         RoutingMode::Submix => state.sel_out,
         RoutingMode::Free => strip_target_pair(state, cid)
@@ -22548,24 +22333,53 @@ fn route_popover(
             .unwrap_or(state.sel_out),
     };
     let current_display = state.device.display_pair_index(current_pair);
+    let current_element = match state.routing_mode {
+        RoutingMode::Submix => state.sel_out * 2 + state.sel_out_side.min(1),
+        RoutingMode::Free => free_target_element(state, cid).unwrap_or(current_pair * 2),
+    };
+    let mono_entries = state.routing_mode == RoutingMode::Free && !pair_linked(state, cid);
     for (display, label) in labels.iter().enumerate() {
         let internal = display_to_internal.get(display).copied().unwrap_or(display);
-        let message = match state.routing_mode {
-            RoutingMode::Submix => Message::SelectOutput(internal),
-            RoutingMode::Free => Message::SetFreeTarget(cid, internal),
-        };
-        list = list.push(
-            button(strip::left_label_wide(
-                label.clone(),
-                theme::TEXT_DIALOG * scale,
-            ))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            // The bus a channel routes to is a position, not an "on"
-            // state: the graphite thumb, not the white fill.
-            .style(theme::segment_button(display == current_display))
-            .on_press(message),
-        );
+        // (entry label, destination element) rows for this pair.
+        let split_rows: Vec<(String, usize)> =
+            if mono_entries && !state.device.outputs_one_per_pair() && !state.device.output_linked(internal) {
+                let outs = state.device.outputs();
+                [0usize, 1]
+                    .iter()
+                    .filter_map(|side| {
+                        outs.get(internal * 2 + side).map(|out| {
+                            (
+                                short_label(out.name.as_str()).to_string(),
+                                internal * 2 + side,
+                            )
+                        })
+                    })
+                    .collect()
+            } else {
+                vec![(label.clone(), internal * 2)]
+            };
+        for (entry_label, element) in split_rows {
+            let message = match state.routing_mode {
+                RoutingMode::Submix => Message::SelectOutput(internal),
+                RoutingMode::Free => Message::SetFreeTarget(cid, element),
+            };
+            let selected = match state.routing_mode {
+                RoutingMode::Submix => display == current_display,
+                RoutingMode::Free => element == current_element,
+            };
+            list = list.push(
+                button(strip::left_label_wide(
+                    entry_label,
+                    theme::TEXT_DIALOG * scale,
+                ))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .width(Length::Fill)
+                // The bus a channel routes to is a position, not an "on"
+                // state: the graphite thumb, not the white fill.
+                .style(theme::segment_button(selected))
+                .on_press(message),
+            );
+        }
     }
     // Floats over the next strips, so it is a raised card with a shadow,
     // like the device popover; it used to be the top bar's flat fill and
@@ -29685,7 +29499,10 @@ mod tests {
     }
 
     #[test]
-    fn group_mute_link_propagates_to_members() {
+    fn group_mute_link_sends_the_origin_write_only() {
+        // Stored-group fan-out is TCS-owned: the GUI sends the origin
+        // mute only, and TCS applies the group override.  Ganging
+        // itself is covered by the core_backend group tests.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -29698,8 +29515,8 @@ mod tests {
         let _ = update(&mut state, Message::Mute(a, true));
         assert!(state.device.inputs()[0].mute);
         assert!(
-            state.device.inputs()[4].mute,
-            "muting one mute-linked group member should mute the other"
+            !state.device.inputs()[4].mute,
+            "the GUI never fans a mute write out to a group peer"
         );
     }
 
@@ -29721,26 +29538,27 @@ mod tests {
     }
 
     #[test]
-    fn group_fader_link_moves_members_by_the_same_relative_delta() {
+    fn group_fader_link_sends_the_origin_write_only() {
+        // TCS owns the stored-group delta law; the GUI writes the
+        // origin only (see the core_backend group tests).
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a, b]);
+        let vol_b_before = state.device.inputs()[4].volumes[0];
 
-        // Both start at the default unity volume (1.0) — an equal
-        // relative move should land them at the same place.
         let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
         let vol_a = state.device.inputs()[0].volumes[0];
         let vol_b = state.device.inputs()[4].volumes[0];
         assert!((vol_a - 0.5).abs() < 1e-4);
-        assert!(
-            (vol_b - 0.5).abs() < 1e-4,
-            "fader-linked member starting at the same volume should track exactly: {vol_b}"
+        assert_eq!(
+            vol_b, vol_b_before,
+            "a fader-linked peer is never written by the GUI"
         );
     }
 
     #[test]
-    fn clear_then_place_clears_one_group_and_unmutes_its_members() {
+    fn clear_then_place_clears_one_group_membership_only() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
@@ -29759,8 +29577,8 @@ mod tests {
         assert!(state.groups[0].mute_members.is_empty());
         assert!(!state.groups[0].mute_linked);
         assert!(
-            !channel_is_muted(&state, a),
-            "clearing a mute group unmutes its members"
+            channel_is_muted(&state, a),
+            "clearing syncs membership only; the individual record is              untouched (TCS unmutes the device leaf)"
         );
         assert!(state.group_edit.is_none());
     }
@@ -29820,15 +29638,20 @@ mod tests {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(channel_is_muted(&state, a), "engaged after assign");
+        assert!(state.groups[0].mute_linked, "engaged after assign");
+        assert!(
+            !channel_is_muted(&state, a),
+            "assign never rewrites the member record in the GUI"
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
         let _ = update(&mut state, Message::GroupEditToggle);
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
         assert!(!state.groups[0].mute_linked, "suspended while editing");
-        // Standalone has no override layer: suspending never rewrites
-        // the member's record (connected, TCS lifts the override).
+        // Suspending never rewrites the member's record: TCS lifts
+        // or reapplies its override from the synced flag.
         assert!(
             channel_is_muted(&state, a),
             "record untouched while suspended"
@@ -29982,35 +29805,33 @@ mod tests {
     }
 
     #[test]
-    fn a_client_write_never_fans_out_mute_or_solo() {
-        // Connected, TCS applies stored groups as overrides over the
-        // individual records.  The GUI sends only the origin write.
+    fn a_write_never_fans_out_mute_solo_or_fader_in_the_gui() {
+        // Every group kind is TCS-owned: stored groups as served
+        // overrides, the free (shift-click) fader group as the served
+        // free-group mask.  The GUI sends origin writes only, in every
+        // mode; a local fan-out would move each peer twice.
         let mut state = new(true, None, None);
-        let init = crate::tc_client::client("/nonexistent/tcg-test.sock");
-        state.tc_client = Some(init.handle);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         state.groups[0].mute_members = vec![a, b];
         state.groups[0].mute_linked = true;
         state.groups[0].solo_members = vec![a, b];
         state.groups[0].solo_linked = true;
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Mute).is_empty(),
-            "no mute fan-out in client mode"
-        );
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Solo).is_empty(),
-            "no solo fan-out in client mode"
-        );
-        // The free (shift-click) fader group is TCS-owned in client
-        // mode too: fanning it out locally as well moved every peer
-        // twice and read as a volume jump on the Phones pair.
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(channel_is_muted(&state, a));
+        assert!(!channel_is_muted(&state, b), "no mute fan-out in the GUI");
+        let _ = update(&mut state, Message::Solo(a, true));
+        assert!(channel_is_soloed(&state, a));
+        assert!(!channel_is_soloed(&state, b), "no solo fan-out in the GUI");
         state.selected.insert(a);
         state.selected.insert(b);
         state.fader_ganged = true;
-        assert!(
-            super::propagation_set(&state, a, sidebar::GroupLink::Fader).is_empty(),
-            "no free fader fan-out in client mode"
+        let b_before = state.device.inputs()[4].volumes[0];
+        let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
+        assert_eq!(
+            state.device.inputs()[4].volumes[0],
+            b_before,
+            "no free fader fan-out in the GUI"
         );
     }
 
@@ -30022,6 +29843,9 @@ mod tests {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        // Assigning syncs membership only; the muted record here is
+        // the served effective value TCS applies for the group.
+        super::set_channel_mute(&mut state, a, true);
         let p = super::finish_params(&state, strip_params(&state, a, 0));
         assert!(p.mute && p.mute_group_on);
         assert_eq!(strip::mute_face_label(&p), "M", "record on: plain face");
@@ -30100,39 +29924,49 @@ mod tests {
     }
 
     #[test]
-    fn group_card_link_toggles_mute_and_solo_standalone() {
+    fn group_card_link_toggles_sync_membership_only() {
+        // The Groups card toggles membership/link state only.  Member
+        // records move at TCS (override recompute on the flag and
+        // membership laws; covered by the core_backend group tests),
+        // never in the GUI.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(channel_is_muted(&state, a), "end edit engages: member muted");
-        // Link is on after assign; toggle off unmutes, then on: on mutes.
+        assert!(state.groups[0].mute_linked, "end edit engages the link");
+        assert!(
+            !channel_is_muted(&state, a),
+            "assign does not mute the member record"
+        );
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
-        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+        assert!(!state.groups[0].mute_linked, "link toggled off");
+        assert!(!channel_is_muted(&state, a), "record untouched by the toggle");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
         );
-        assert!(channel_is_muted(&state, a), "link on mutes members");
-        let _ = update(
-            &mut state,
-            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
-        );
-        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+        assert!(state.groups[0].mute_linked, "link toggled on");
+        assert!(!channel_is_muted(&state, a), "record untouched by the toggle");
 
         let mut state = new(true, None, None);
         assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        assert!(state.groups[0].solo_linked, "solo link engages on commit");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
         );
+        assert!(!state.groups[0].solo_linked, "solo link toggled off");
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
         );
-        assert!(channel_is_soloed(&state, a), "solo link on solos members");
+        assert!(state.groups[0].solo_linked, "solo link toggled on");
+        assert!(
+            !channel_is_soloed(&state, a),
+            "record untouched by the toggles"
+        );
     }
 
     #[test]
@@ -30961,7 +30795,7 @@ mod tests {
     }
 
     #[test]
-    fn the_temporary_group_gangs_within_a_row_only() {
+    fn the_temporary_group_does_not_move_peers_in_the_gui() {
         let mut state = new(true, None, None);
         let input = ChannelId::Input(0);
         let other_input = ChannelId::Input(4);
@@ -30972,10 +30806,12 @@ mod tests {
         state.fader_ganged = true;
         let output_before = state.device.outputs()[0].volume;
 
+        let other_before = state.device.inputs()[4].volumes[0];
         let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
-        assert!(
-            (state.device.inputs()[4].volumes[0] - 0.5).abs() < 1e-4,
-            "the other input fader follows"
+        assert_eq!(
+            state.device.inputs()[4].volumes[0],
+            other_before,
+            "the other input fader is not written by the GUI"
         );
         assert_eq!(
             output_before,
@@ -30985,10 +30821,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_fader_group_gangs_across_rows() {
-        // Unlike the temporary group above, a stored fader group
-        // spans rows: an input move carries its output member, and
-        // an output move carries the input member back.
+    fn a_stored_fader_group_sends_the_origin_write_only() {
+        // Stored-group ganging across rows is TCS-owned (covered by
+        // the core_backend group tests); the GUI writes the origin
+        // strip only, whichever row it is on.
         let mut state = new(true, None, None);
         let input = ChannelId::Input(0);
         let output = ChannelId::Output(0);
@@ -31005,15 +30841,15 @@ mod tests {
 
         let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
         assert!(
-            (state.device.outputs()[0].volume - 0.5).abs() < 1e-4,
-            "the output member follows an input move: {}",
+            (state.device.outputs()[0].volume - 1.0).abs() < 1e-4,
+            "the output member is not written by an input move: {}",
             state.device.outputs()[0].volume
         );
 
         let _ = update(&mut state, Message::VolumeChanged(output, 0, 0.25));
         assert!(
-            (state.device.inputs()[0].volumes[0] - 0.25).abs() < 1e-4,
-            "the input member follows an output move: {}",
+            (state.device.inputs()[0].volumes[0] - 0.5).abs() < 1e-4,
+            "the input member is not written by an output move: {}",
             state.device.inputs()[0].volumes[0]
         );
     }
@@ -31082,7 +30918,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fader_master_gangs_level_but_not_pan() {
+    fn the_fader_master_leaves_peers_alone_in_the_gui() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -31098,15 +30934,15 @@ mod tests {
             "pan stays per channel"
         );
 
-        // A fader move propagates the same relative amount: halving a's
-        // level halves b's, whatever their absolute starting points.
+        // Neither pan nor level fans out in the GUI: TCS gangs the
+        // free group by the same delta when it serves the write.
         let a_shown = state.device.inputs()[0].volumes[0] * trim_factor(channel_trim(&state, a));
         let b_before = state.device.inputs()[4].volumes[0];
         let _ = update(&mut state, Message::VolumeChanged(a, 0, a_shown * 0.5));
         let b_after = state.device.inputs()[4].volumes[0];
         assert!(
-            (b_after - b_before * 0.5).abs() < 1e-3,
-            "level follows the group: b {b_before} -> {b_after}"
+            (b_after - b_before).abs() < 1e-3,
+            "the GUI leaves the free-group peer's level alone: b {b_before} -> {b_after}"
         );
     }
 
@@ -31562,14 +31398,15 @@ mod tests {
         let before = state.sel_out;
 
         // Choosing a destination in one channel's routing field must change
-        // only that channel's target, never the global submix.
-        let _ = update(&mut state, Message::SetFreeTarget(a, 3));
+        // only that channel's target, never the global submix.  The
+        // message carries the destination element (pair 3 = element 6).
+        let _ = update(&mut state, Message::SetFreeTarget(a, 6));
         assert_eq!(state.sel_out, before, "Free mode must not move the submix");
         assert_eq!(strip_target_pair(&state, a), Some(3));
         let b_target = strip_target_pair(&state, b);
         assert_ne!(b_target, Some(3), "another channel keeps its own target");
 
-        let _ = update(&mut state, Message::SetFreeTarget(b, 1));
+        let _ = update(&mut state, Message::SetFreeTarget(b, 2));
         assert_eq!(strip_target_pair(&state, b), Some(1));
         assert_eq!(
             strip_target_pair(&state, a),
@@ -34195,6 +34032,198 @@ mod tests {
         assert!((state.device.inputs()[1].volumes[0] - 0.25).abs() < 1e-4);
     }
 
+    /// The split-destination law: a fader drag on a mono block writes
+    /// levels only.  It never writes the stored block balance (the
+    /// reference level setter stores the level leaf, never the pan
+    /// leaf), so asymmetric cells left by an echo cannot wander the
+    /// balance — and its pan records — during the drag.  Only a pan
+    /// gesture writes the balance.
+    #[test]
+    fn a_mono_block_fader_drag_never_writes_the_block_balance() {
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, true));
+        state.device.set_input_volume(0, 0, 0, 1.0).unwrap();
+        state.device.set_input_volume(0, 1, 0, 1.0).unwrap();
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        // A pan gesture centres the right block; the stored balance is 0.
+        let _ = update(&mut state, Message::PanChanged(left, out, 0));
+        assert_eq!(state.device.pair_block_balance(left, block), Some(0));
+
+        // Asymmetric cells: the balance derived from the cells differs
+        // from the stored balance.
+        state.device.set_matrix_cell(left, block, 1.95).unwrap();
+        state.device.set_matrix_cell(right, block, 0.04).unwrap();
+
+        // The knob shows the stored balance, never the cell ratio.
+        assert_eq!(super::channel_pan(&state, left, out), 0);
+
+        for v in [0.8f32, 0.3, 1.2, 0.5] {
+            let _ = update(&mut state, Message::VolumeChanged(left, out, v));
+            assert_eq!(
+                state.device.pair_block_balance(left, block),
+                Some(0),
+                "drag to {v} rewrote the stored balance"
+            );
+            assert_eq!(state.device.pair_block_balance(right, block), Some(0));
+            assert_eq!(super::channel_pan(&state, left, out), 0);
+        }
+    }
+
+    #[test]
+    fn a_silent_cell_at_a_split_block_reads_zero_not_the_pair_slot() {
+        // Mono AN2 into split pair 0, right block selected: the cell
+        // is silent (explicit gain-0 override) while the per-pair
+        // slot still holds an audible level from the other block.
+        // The strip must show the cell, never the pair slot.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        state.device.set_volume(an2, out, 0.15).unwrap();
+        state.device.set_matrix_cell(an2, block, 0.0).unwrap();
+        assert_eq!(super::channel_level(&state, an2, out), 0.0);
+
+        state.device.set_matrix_cell(an2, block, 0.4).unwrap();
+        assert!((super::channel_level(&state, an2, out) - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_mono_source_pan_at_a_split_block_is_per_block() {
+        // Mono AN2 into split pair 0, right block selected. The pan
+        // knob reads and writes that block's own pan leaf; the left
+        // block keeps its value.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+        let other = state.device.matrix_blocks_for_pair(0)[0];
+
+        state.device.set_cell_pan(an2, other, 10).unwrap();
+        super::set_channel_pan(&mut state, an2, out, -50);
+        assert_eq!(state.device.cell_pan(an2, block), Some(-50));
+        assert_eq!(state.device.cell_pan(an2, other), Some(10));
+        assert_eq!(super::channel_pan(&state, an2, out), -50);
+        assert_eq!(strip_params(&state, an2, out).pan, -50);
+
+        state.sel_out_side = 0;
+        assert_eq!(super::channel_pan(&state, an2, out), 10);
+        super::set_channel_pan(&mut state, an2, out, 25);
+        assert_eq!(state.device.cell_pan(an2, other), Some(25));
+        assert_eq!(state.device.cell_pan(an2, block), Some(-50));
+    }
+
+    #[test]
+    fn free_mode_mono_fader_edits_its_chosen_block_at_a_split_target() {
+        // H38: AN2's Free target element is pair 0's right channel
+        // while another pair is the selected submix. Display and
+        // write both use that element's block, never the selected
+        // submix's side. With no chosen element the block falls back
+        // to the source parity.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let an2 = ChannelId::Input(1);
+        let _ = update(&mut state, Message::StereoLinkChanged(left, false));
+        state.device.set_output_linked(0, false).unwrap();
+        let _ = update(&mut state, Message::SetRoutingMode(RoutingMode::Free));
+        assert_eq!(super::bound_block_side(&state, an2, 0), 1, "parity fallback");
+        let _ = update(&mut state, Message::SetFreeTarget(an2, 1));
+        assert_eq!(super::bound_block_side(&state, an2, 0), 1, "chosen element");
+        // The even source chooses the odd channel just as explicitly:
+        // AN1 (parity 0) targeting element 1 edits the right block.
+        let _ = update(&mut state, Message::SetFreeTarget(left, 1));
+        assert_eq!(super::bound_block_side(&state, left, 0), 1);
+        let _ = update(&mut state, Message::SetFreeTarget(an2, 1));
+        state.sel_out = 1;
+        state.sel_out_side = 0;
+        let blocks = state.device.matrix_blocks_for_pair(0);
+
+        state.device.set_matrix_cell(an2, blocks[0], 0.2).unwrap();
+        state.device.set_matrix_cell(an2, blocks[1], 0.7).unwrap();
+        assert!((super::channel_level(&state, an2, 0) - 0.7).abs() < 1e-4);
+
+        super::set_channel_volume(&mut state, an2, 0, 0.3);
+        assert!((state.device.matrix_cell(an2, blocks[1]).unwrap() - 0.3).abs() < 1e-4);
+        assert!((state.device.matrix_cell(an2, blocks[0]).unwrap() - 0.2).abs() < 1e-4);
+        assert!((super::channel_level(&state, an2, 0) - 0.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn free_mode_linked_fader_edits_the_left_block_at_a_split_target() {
+        // H38: a linked pair's Free target is split pair 0 while the
+        // selected submix is another pair's right side. Display and
+        // write both use the pair's left block.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        assert!(super::pair_linked(&state, left));
+        state.device.set_output_linked(0, false).unwrap();
+        let _ = update(&mut state, Message::SetRoutingMode(RoutingMode::Free));
+        let _ = update(&mut state, Message::SetFreeTarget(left, 0));
+        state.sel_out = 1;
+        state.sel_out_side = 1;
+        let blocks = state.device.matrix_blocks_for_pair(0);
+
+        state.device.set_matrix_cell(left, blocks[0], 0.4).unwrap();
+        state.device.set_matrix_cell(right, blocks[0], 0.9).unwrap();
+        state.device.set_matrix_cell(left, blocks[1], 0.1).unwrap();
+        state.device.set_matrix_cell(right, blocks[1], 0.2).unwrap();
+        assert!((super::channel_level(&state, left, 0) - 0.9).abs() < 1e-4);
+
+        super::set_channel_volume(&mut state, left, 0, 0.5);
+        assert!((state.device.pair_block_level(left, blocks[0]) - 0.5).abs() < 1e-4);
+        assert!((state.device.pair_block_level(left, blocks[1]) - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_linked_pair_at_a_silent_split_block_reads_zero() {
+        // Linked AN1/2 into split pair 0, right block selected: both
+        // member cells silent while the per-pair slots are audible.
+        // The pair strip reads the block peak, which is zero.
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_uc();
+        let left = ChannelId::Input(0);
+        let right = ChannelId::Input(1);
+        assert!(super::pair_linked(&state, left));
+        state.device.set_output_linked(0, false).unwrap();
+        state.sel_out = state.device.display_pair_index(0);
+        let out = state.sel_out;
+        state.sel_out_side = 1;
+        let block = state.device.matrix_blocks_for_pair(0)[1];
+
+        state.device.set_volume(left, out, 0.5).unwrap();
+        state.device.set_volume(right, out, 0.5).unwrap();
+        state.device.set_matrix_cell(left, block, 0.0).unwrap();
+        state.device.set_matrix_cell(right, block, 0.0).unwrap();
+        assert_eq!(super::channel_level(&state, left, out), 0.0);
+
+        state.device.set_matrix_cell(left, block, 0.2).unwrap();
+        state.device.set_matrix_cell(right, block, 0.8).unwrap();
+        assert!((super::channel_level(&state, left, out) - 0.8).abs() < 1e-4);
+    }
+
     #[test]
     fn a_mono_input_keeps_its_pan_at_zero_volume() {
         let mut state = new(true, None, None);
@@ -34558,7 +34587,9 @@ mod tests {
     }
 
     #[test]
-    fn a_mute_group_joins_its_propagated_members_to_the_master_set() {
+    fn a_mute_group_write_joins_only_the_origin_pair_to_the_master_set() {
+        // Stored mute-group fan-out is TCS-owned; the GUI joins only
+        // the origin pair to the automatic mute master.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -34571,30 +34602,35 @@ mod tests {
         };
 
         let _ = update(&mut state, Message::Mute(a, true));
-        assert!(channel_is_muted(&state, b), "the linked group mutes b too");
+        assert!(
+            !channel_is_muted(&state, b),
+            "the GUI never fans the mute write out to b"
+        );
         assert!(state.mute_master.members.contains(&a));
         assert!(
-            state.mute_master.members.contains(&b),
-            "the propagated mute is part of the master's set"
+            !state.mute_master.members.contains(&b),
+            "only the origin pair joins the master's set"
         );
 
         let _ = update(&mut state, Message::GlobalMuteToggle);
         assert!(!channel_is_muted(&state, a));
         assert!(
             !channel_is_muted(&state, b),
-            "the master releases the group"
+            "b was never muted by the GUI"
         );
 
         let _ = update(&mut state, Message::Mute(a, false));
         assert!(!state.mute_master.members.contains(&a));
         assert!(
             !state.mute_master.members.contains(&b),
-            "unmuting the group releases the propagated member"
+            "b stays out of the master's set"
         );
     }
 
     #[test]
-    fn a_solo_group_joins_its_propagated_members_to_the_master_set() {
+    fn a_solo_group_write_joins_only_the_origin_pair_to_the_master_set() {
+        // Stored solo-group fan-out is TCS-owned; the GUI joins only
+        // the origin pair to the automatic solo master.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -34607,9 +34643,15 @@ mod tests {
         };
 
         let _ = update(&mut state, Message::Solo(a, true));
-        assert!(channel_is_soloed(&state, b));
+        assert!(
+            !channel_is_soloed(&state, b),
+            "the GUI never fans the solo write out to b"
+        );
         assert!(state.solo_master.members.contains(&a));
-        assert!(state.solo_master.members.contains(&b));
+        assert!(
+            !state.solo_master.members.contains(&b),
+            "only the origin pair joins the master's set"
+        );
 
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(!channel_is_soloed(&state, a));
