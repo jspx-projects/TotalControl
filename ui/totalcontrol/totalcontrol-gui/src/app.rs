@@ -9515,8 +9515,8 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     if let Some(phase) = phase {
         rme_bool(state, "/2/phase".into(), phase);
     }
-    if let Some(phase) = phase_right {
-        rme_bool(state, "/2/phaseRight".into(), phase);
+    if let Some(phase_right) = phase_right {
+        rme_bool(state, "/2/phaseRight".into(), phase_right);
     }
     rme_bool(state, "/2/stereo".into(), linked);
 

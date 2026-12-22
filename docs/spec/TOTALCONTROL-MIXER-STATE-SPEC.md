@@ -1167,17 +1167,17 @@ is a TotalControl divergence. The resulting delta is applied verbatim with no
 further clamp: a silent member at −300 lands at −300−Δ, a routed member can
 land above +6 or below −65 in the leaf, and the device clamp applies only at
 the hardware write. A pan write clamps the stored pan leaf into [−1, 1]. A
-written value within 0.006 of the stored leaf stores the leaf in the binary
-and runs no mirror, group or Main follow-up. TotalControl does not implement
-that deadband. The output-fader helper is a separate law from the cell
+written value within 0.006 of the stored leaf stores the leaf
+and runs no mirror, group or Main follow-up and marks no device write dirty.
+TotalControl applies the same deadband on the live hardware path. Load and
+scene-apply replay write leaves directly and are not deadband-gated. The output-fader helper is a separate law from the cell
 fan-out. The helper clamps both delta endpoints to [−65, +6]. The helper
 gates on the follower leaf above −200. The helper zeroes a delta below 0.1.
 An output candidate at or below −200 is skipped by the helper. One exception
 applies to direct cell writes: when the written cell rises by more than 130
 dB and the member's old level is strictly above −130, the member lands at
 `old − (−65 − written_new)` instead of `old + Δ`. In the binary, a
-MainOut-pair member rise lands at `old + 2.0` instead; TotalControl does
-not implement that cross-write. Enabling a stored fader group re-applies each member cell's
+MainOut-pair member rise lands at `old + 2.0` instead of the verbatim copy. Enabling a stored fader group re-applies each member cell's
 level as `min(level, +6)`, with any result at or below −200 rewritten to
 −300, at every destination row including Main; unchanged levels emit no
 record. A Main-row write shifts every routed hardware send of the
@@ -1201,10 +1201,12 @@ copy runs after the fader-group fan-out and does not gang a second
 time. No law is gated on the device model: every profile supplies
 only counts, links, display order and assignments through the trait.
 
-In the binary, a follower write under the ResetBalPan preference at
-the MainA destination also shifts that source's FX send by the
-clamped helper delta. TotalControl does not implement that FX-send
-follow.
+Under the ResetBalPan preference, a follower write at the MainA
+destination also shifts that source's FX send. The shift is the level
+change with both endpoints clamped to [-65, +6]. A shift below 0.1 dB
+is dropped. A linked partner source receives the same absolute send.
+The law applies only for products in the host predicate set. The
+profile supplies the product value; no device branch sits in the law.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
