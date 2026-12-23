@@ -1648,6 +1648,19 @@ pub(crate) fn dispatch_action(
             let key = crate::serialize::block3_key(base + num("slot").unwrap_or(0) as u16);
             apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
         }
+        "global_master" => {
+            // The Mute/Solo Global masters are block-3 flags 0x0001/0x0002.
+            // The set routes through the same monitor write every origin
+            // uses; the backend suspends or re-applies the automatic set.
+            let property = match text("kind") {
+                "mute" => 0x0001u16,
+                "solo" => 0x0002,
+                _ => return (AckOutcome::Refused, Some("unknown global master".into()), None, None, None),
+            };
+            let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            let key = crate::serialize::block3_key(property);
+            apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
+        }
         "group_set_members" => {
             let slot = num("slot").unwrap_or(0) as u8;
             let members: Vec<(u8, u16)> = request

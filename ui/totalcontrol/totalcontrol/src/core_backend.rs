@@ -1499,20 +1499,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 value: *value,
             })
             .collect();
-        let global_fader_members = self
-            .groups
-            .global_members()
-            .iter()
-            .map(|channel| crate::live_state::GroupMemberDocument {
-                family: match channel.family {
-                    Family::Input => 0,
-                    Family::Playback => 1,
-                    Family::Output => 2,
-                },
-                port: channel.port.0,
-                lane: channel.lane,
-            })
-            .collect();
+        let member_docs = |set: &std::collections::BTreeSet<crate::mixer_model::ChannelId>| {
+            set.iter()
+                .map(|channel| crate::live_state::GroupMemberDocument {
+                    family: match channel.family {
+                        Family::Input => 0,
+                        Family::Playback => 1,
+                        Family::Output => 2,
+                    },
+                    port: channel.port.0,
+                    lane: channel.lane,
+                })
+                .collect::<Vec<_>>()
+        };
+        let global_fader_members = member_docs(self.groups.global_members());
+        let global_mute_members = member_docs(self.groups.mute_global_members());
+        let global_solo_members = member_docs(self.groups.solo_global_members());
         HostDocument {
             cells,
             host_fields,
@@ -1558,6 +1560,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             global_fader_members,
             global_fader_enabled: self.groups.global_enabled(),
             free_fader: self.groups.free_fader,
+            global_mute_enabled: self.groups.mute_global_enabled(),
+            global_mute_members,
+            global_solo_enabled: self.groups.solo_global_enabled(),
+            global_solo_members,
             sequence: self.sequence,
             retained: if self.retained.channels.is_empty() && self.retained.cells.is_empty() {
                 None
@@ -9243,24 +9249,33 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.surround_51 = host.runtime.surround_51;
         self.surround_71 = host.runtime.surround_71;
         self.groups = crate::groups::Groups::from_documents(&host.groups);
-        let global_members = host
-            .global_fader_members
-            .iter()
-            .filter_map(|member| {
-                let family = match member.family {
-                    0 => Family::Input,
-                    1 => Family::Playback,
-                    2 => Family::Output,
-                    _ => return None,
-                };
-                Some(crate::mixer_model::ChannelId::new(
-                    family, member.port, member.lane,
-                ))
-            })
-            .collect();
+        let decode_members = |docs: &[crate::live_state::GroupMemberDocument]| {
+            docs.iter()
+                .filter_map(|member| {
+                    let family = match member.family {
+                        0 => Family::Input,
+                        1 => Family::Playback,
+                        2 => Family::Output,
+                        _ => return None,
+                    };
+                    Some(crate::mixer_model::ChannelId::new(
+                        family, member.port, member.lane,
+                    ))
+                })
+                .collect()
+        };
+        let global_members = decode_members(&host.global_fader_members);
         self.groups.set_global_members(global_members);
         self.groups
             .set_global_enabled(host.global_fader_enabled || host.free_fader);
+        self.groups.set_mute_global(
+            host.global_mute_enabled,
+            decode_members(&host.global_mute_members),
+        );
+        self.groups.set_solo_global(
+            host.global_solo_enabled,
+            decode_members(&host.global_solo_members),
+        );
         self.layouts = Default::default();
         for layout in &host.layouts {
             let slot = layout.slot as usize;
@@ -10098,6 +10113,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             };
             if let Some(field_id) = bool_field {
                 let on = value_f32(value) >= 0.5;
+                if field_id == FieldId::Mute {
+                    self.maintain_mute_global_membership(Family::Input, index, on);
+                }
                 let outcome = self.set_input_bool(index, field_id, on);
                 self.last_action_outcome = outcome;
                 if outcome != WriteOutcome::Acked {
@@ -10173,8 +10191,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if block == 2 && kind == 0 && property == 0x0002 {
             let display = ((element >> 4) & 0xff) as usize;
             let index = display_to_internal(self.device.as_device(), display);
-            let outcome =
-                self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            let on = value_f32(value) >= 0.5;
+            self.maintain_mute_global_membership(Family::Output, index, on);
+            let outcome = self.set_output_bool(index, FieldId::Mute, on);
             if outcome != WriteOutcome::Acked {
                 log::warn!(
                     "output mute {display} write not acknowledged: {outcome:?}"
@@ -10308,8 +10327,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 1 && kind == 0 && property == 0x0002 {
             let index = ((element >> 4) & 0xff) as usize;
-            let outcome =
-                self.set_playback_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            let on = value_f32(value) >= 0.5;
+            self.maintain_mute_global_membership(Family::Playback, index, on);
+            let outcome = self.set_playback_bool(index, FieldId::Mute, on);
             if outcome != WriteOutcome::Acked {
                 log::warn!(
                     "playback mute {index} write not acknowledged: {outcome:?}"
@@ -14811,6 +14831,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
             return self.set_group_flag(kind, group, on);
         }
+        // The two global masters: block-3 0x0001 Mute Global, 0x0002 Solo
+        // Global.  A press suspends or re-applies the automatic member set.
+        if property == 0x0001 {
+            return self.set_global_master_inner(true, on);
+        }
+        if property == 0x0002 {
+            return self.set_global_master_inner(false, on);
+        }
         if property == 0x000f {
             return self.set_global_fader_enabled(on);
         }
@@ -15698,6 +15726,192 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.finish_law_transition(TransitionKind::Group, &before);
         result
+    }
+
+    /// Suspend or re-apply one global master (Mute Global `0x0001`, Solo
+    /// Global `0x0002`).  Membership is automatic: while a master is engaged
+    /// its set is exactly the channels the device holds muted (or soloed).
+    /// A press to suspend captures that set, holds it, and clears the state
+    /// on every member; a press to engage re-applies the held set.  The fan
+    /// out runs through the same semantic setters and cell-flag laws a
+    /// client write uses, so each member write validates its own law row.
+    fn set_global_master_inner(&mut self, mute: bool, on: bool) -> bool {
+        let members = if on {
+            if mute {
+                self.groups.mute_global_members().clone()
+            } else {
+                self.groups.solo_global_members().clone()
+            }
+        } else {
+            self.global_master_members(mute)
+        };
+        self.fan_out_global_master(mute, &members, on);
+        if mute {
+            self.groups.set_mute_global(on, members);
+        } else {
+            self.groups.set_solo_global(on, members);
+        }
+        true
+    }
+
+    /// The engaged global master's effective member set: every channel the
+    /// device currently holds muted (or soloed), across all three rows.
+    fn global_master_members(
+        &self,
+        mute: bool,
+    ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let mut set = std::collections::BTreeSet::new();
+        for index in 0..self.device.inputs().len() {
+            let channel = &self.device.inputs()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) = mixer_projection::family_id(profile, Family::Input, index) {
+                    set.insert(id);
+                }
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            let channel = &self.device.playbacks()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) = mixer_projection::family_id(profile, Family::Playback, index) {
+                    set.insert(id);
+                }
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            let channel = &self.device.outputs()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) =
+                    mixer_projection::output_id(self.device.as_device(), profile, index)
+                {
+                    set.insert(id);
+                }
+            }
+        }
+        set
+    }
+
+    /// Apply one master's state to every member.  A linked pair is one
+    /// control: the even base member carries the write and the mirror law
+    /// (mute) or the flags mirror (solo) reaches the partner, so the odd
+    /// half of a linked pair is skipped here.
+    fn fan_out_global_master(
+        &mut self,
+        mute: bool,
+        members: &std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+        on: bool,
+    ) {
+        for &channel in members {
+            let Some((family, index)) = self.channel_device_index(channel) else {
+                continue;
+            };
+            if family != Family::Output
+                && index % 2 == 1
+                && self.source_pair_linked(family, index)
+            {
+                continue;
+            }
+            if mute {
+                match family {
+                    Family::Input => {
+                        self.set_input_bool(index, FieldId::Mute, on);
+                    }
+                    Family::Playback => {
+                        self.set_playback_bool(index, FieldId::Mute, on);
+                    }
+                    Family::Output => {
+                        self.set_output_bool(index, FieldId::Mute, on);
+                    }
+                }
+            } else {
+                self.set_global_master_solo(channel, family, index, on);
+            }
+        }
+    }
+
+    /// Solo or unsolo one member over the current submix.  Inputs and
+    /// playbacks ride the destination cell flags (bit `0x40`) on both sides
+    /// of the submix pair, through the Cell row; outputs ride the device
+    /// solo registry, which the projection serves.
+    fn set_global_master_solo(
+        &mut self,
+        _channel: crate::mixer_model::ChannelId,
+        family: Family,
+        index: usize,
+        on: bool,
+    ) {
+        if family == Family::Output {
+            // Output solo rides the device solo registry, which the
+            // projection serves; submit through the gate like the reset
+            // solo clear.
+            let _ = self.device.submit_now(WriteOp::SoloAt {
+                channel: ChannelId::Output(index),
+                pair: index / 2,
+                on,
+            });
+            return;
+        }
+        let block = if family == Family::Input {
+            serialize::BLOCK_SOURCE_INPUT
+        } else {
+            serialize::BLOCK_SOURCE_PLAYBACK
+        };
+        let dest = self.current_submix_dest();
+        for side in [dest, dest + 1] {
+            let flags = self.cell(block, index, side).flags as i64 as u32;
+            let new = if on { flags | 0x40 } else { flags & !0x40 };
+            if new != flags {
+                self.run_cell_laws(block, index, side, 2, new as f32);
+            }
+        }
+    }
+
+    /// Keep the held Mute Global set in step with individual mute writes
+    /// while the master is suspended.  The law matches the strip click: a
+    /// write on a held member ejects it (the member toggle), a mute on a
+    /// non-member joins it, an unmute of a non-member changes nothing.  A
+    /// linked pair joins and leaves together.  The master fan-out calls the
+    /// semantic setters directly, so it never re-enters this path.  While
+    /// the master is engaged the set is the device mute state itself, so no
+    /// held-set bookkeeping is needed.
+    fn maintain_mute_global_membership(&mut self, family: Family, index: usize, on: bool) {
+        if self.loading || self.scene_apply || self.groups.mute_global_enabled() {
+            return;
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let resolve = |index: usize| match family {
+            Family::Input => mixer_projection::family_id(profile, Family::Input, index),
+            Family::Playback => mixer_projection::family_id(profile, Family::Playback, index),
+            Family::Output => {
+                mixer_projection::output_id(self.device.as_device(), profile, index)
+            }
+        };
+        let Some(id) = resolve(index) else {
+            return;
+        };
+        let mut targets = vec![id];
+        let linked = match family {
+            Family::Output => self.device.output_linked(index / 2),
+            _ => self.source_pair_linked(family, index),
+        };
+        if linked {
+            if let Some(partner) = resolve(index ^ 1) {
+                targets.push(partner);
+            }
+        }
+        let mut set = self.groups.mute_global_members().clone();
+        let member = targets.iter().any(|target| set.contains(target));
+        if member {
+            set.retain(|channel| !targets.contains(channel));
+        } else if on {
+            for target in targets {
+                set.insert(target);
+            }
+        }
+        self.groups.set_mute_global(false, set);
     }
 
     /// `GroupGlobal`: add or remove one shift-click member. The
@@ -22428,6 +22642,138 @@ mod tests {
         assert!(backend.groups.flag(GroupKind::Mute, 0));
         backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(0.0))]);
         assert!(!backend.groups.flag(GroupKind::Mute, 0));
+    }
+
+    #[test]
+    fn the_global_mute_master_suspends_and_reapplies_its_set() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0usize, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split the source pair");
+        }
+        let served_flag = |backend: &CoreBackend<MockDevice>| {
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            value_f32(&records[&crate::serialize::block3_key(0x0001)])
+        };
+        // Engaged from the first frame.
+        assert_eq!(served_flag(&backend), 1.0);
+        for index in [0u8, 2] {
+            backend.apply(&[(channel_key(0, index, 0x0002, 0), f32_value(1.0))]);
+        }
+        assert!(backend.device().inputs()[0].mute);
+        assert!(backend.device().inputs()[2].mute);
+        // Suspend: every member unmutes, the flag serves 0, the set is held.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].mute);
+        assert!(!backend.device().inputs()[2].mute);
+        assert_eq!(served_flag(&backend), 0.0);
+        assert_eq!(backend.groups.mute_global_members().len(), 2);
+        // Engage: the held set mutes again.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].mute);
+        assert!(backend.device().inputs()[2].mute);
+        assert_eq!(served_flag(&backend), 1.0);
+    }
+
+    #[test]
+    fn the_global_solo_master_suspends_and_reapplies_its_set() {
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let served_flag = |backend: &CoreBackend<MockDevice>| {
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            value_f32(&records[&crate::serialize::block3_key(0x0002)])
+        };
+        assert_eq!(served_flag(&backend), 1.0);
+        // Solo input 0 over the current submix (both sides of the pair).
+        let dest = backend.current_submix_dest();
+        for side in [dest, dest + 1] {
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, side, 2, 0x40 as f32);
+        }
+        assert!(backend.device().inputs()[0].solo, "solo engaged");
+        // Suspend: the member unsolos, the flag serves 0.
+        backend.apply(&[(crate::serialize::block3_key(0x0002), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].solo);
+        assert_eq!(served_flag(&backend), 0.0);
+        // Engage: the held set solos again.
+        backend.apply(&[(crate::serialize::block3_key(0x0002), f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].solo);
+        assert_eq!(served_flag(&backend), 1.0);
+    }
+
+    #[test]
+    fn a_suspended_mute_set_tracks_individual_mute_writes() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0usize, 1, 2] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split the source pair");
+        }
+        let id0 = group_members(&backend, Family::Input, &[0])
+            .into_iter()
+            .next()
+            .expect("model id");
+        let id4 = group_members(&backend, Family::Input, &[4])
+            .into_iter()
+            .next()
+            .expect("model id");
+        // Mute 0 and 2, then suspend: the held set is {0, 2}.
+        for index in [0u8, 2] {
+            backend.apply(&[(channel_key(0, index, 0x0002, 0), f32_value(1.0))]);
+        }
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].mute);
+        // While suspended a mute on non-member 4 joins the held set.
+        backend.apply(&[(channel_key(0, 4, 0x0002, 0), f32_value(1.0))]);
+        assert!(backend.groups.mute_global_members().contains(&id4));
+        // A mute on held member 0 ejects it (the member toggle) and mutes it.
+        backend.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        assert!(!backend.groups.mute_global_members().contains(&id0));
+        assert!(backend.device().inputs()[0].mute);
+        // Engage: the held set {2, 4} mutes; 0 stays individually muted.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(backend.device().inputs()[2].mute);
+        assert!(backend.device().inputs()[4].mute);
+        assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn the_global_masters_persist_across_a_reload() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split the source pair");
+        backend.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.groups.mute_global_enabled());
+        let document = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&document).expect("load");
+        assert!(!restored.groups.mute_global_enabled());
+        assert_eq!(restored.groups.mute_global_members().len(), 1);
+        assert!(restored.groups.solo_global_enabled());
+        // Engage re-applies the held mute after the reload.
+        restored.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(restored.device().inputs()[0].mute);
     }
 
     #[test]

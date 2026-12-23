@@ -145,6 +145,12 @@ membership only and never solos the channel. In PFL mode it shows `F` while an i
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
+In TC client mode the server owns both masters. A press sends the toggle
+intent and the served enable flag adopts the result, so a press from any
+client — TM Remote, OSC, another TC GUI — shows the same state here. The
+server holds the member set across suspend and engage and fans the state
+out to every member.
+
 The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the

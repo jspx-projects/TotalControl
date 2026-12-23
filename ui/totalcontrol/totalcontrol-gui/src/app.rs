@@ -11268,6 +11268,13 @@ fn apply_tc_client_update(
         }
         state.selected = update.free_group.0.iter().copied().collect();
         state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
+        // The Mute/Solo Global masters are served flags (block-3
+        // 0x0001/0x0002).  The GUI is a passive view: it adopts the served
+        // enable state so a press from any client (Remote, OSC, another TC
+        // GUI) is reflected here.  The member set stays a local display
+        // cache reconciled from the device state.
+        state.mute_master.suspended = !update.global_masters.0;
+        state.solo_master.suspended = !update.global_masters.1;
         state.layout_occupied = update.layout_occupied;
         if state.pending_layout_recall {
             state.pending_layout_recall = false;
@@ -13083,6 +13090,19 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc(state, OscOutbound::Solo(cid, s));
         }
         Message::GlobalMuteToggle => {
+            if state.tc_client.is_some() {
+                // TCS owns the master and its fan-out.  The GUI sends the
+                // toggle intent; the served flag adopts the result, so a
+                // press from any client shows the same state here.  The
+                // target enable is the current suspended flag: a suspended
+                // master engages, an engaged master suspends.
+                tc_action(
+                    state,
+                    "global_master",
+                    serde_json::json!({ "kind": "mute", "on": state.mute_master.suspended }),
+                );
+                return Task::none();
+            }
             if state.mute_master.suspended {
                 // Engage: mute every member; the set is kept.
                 state.mute_master.suspended = false;
@@ -13114,6 +13134,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     notify_osc(state, OscOutbound::Solo(cid, false));
                 }
                 state.solo_master = MasterSet::default();
+            } else if state.tc_client.is_some() {
+                // TCS owns the master and its fan-out; the GUI sends the
+                // toggle intent and adopts the served flag.  The PFL
+                // cancel above stays a host strip action in every mode.
+                tc_action(
+                    state,
+                    "global_master",
+                    serde_json::json!({ "kind": "solo", "on": state.solo_master.suspended }),
+                );
             } else if state.solo_master.suspended {
                 state.solo_master.suspended = false;
                 for cid in state.solo_master.members.clone() {
@@ -28528,6 +28557,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };
@@ -28561,6 +28591,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };
@@ -28751,6 +28782,7 @@ mod tests {
             groups_mute,
             groups_solo,
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };

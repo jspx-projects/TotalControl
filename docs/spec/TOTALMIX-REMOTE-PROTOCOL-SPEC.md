@@ -832,6 +832,19 @@ effectiveness is per destination cell. Global mute membership acts on
 every routing of the channel. Global solo membership acts on the cells
 of the selected submix.
 
+**Global masters in TCS.** The host serves `0x0001` and `0x0002` from its
+own master state. Each master is engaged from the first frame. A press to
+suspend captures the channels the device holds muted (or soloed), holds
+that set, and clears the state on every member. A press to engage re-applies
+the held set. The fan-out runs through the same semantic setters and
+cell-flag laws a client write uses. While the mute master is suspended, an
+individual mute write keeps the held set in step: a write on a held member
+ejects it, a mute on a non-member joins it, and a linked pair joins and
+leaves together. Every origin — TC client, TM Remote, OSC, MIDI — reaches
+the one transition, so the served flag and the member state are identical
+on every client. The master enable and its held set persist with the host
+document.
+
 **Host GUI faces.** The host strip button shows one face. The face
 priority is:
 

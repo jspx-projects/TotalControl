@@ -1072,6 +1072,11 @@ bright and dimmed faces. In PFL mode the same button becomes the PFL
 master: it shows `F` while an input or playback strip is listening, and
 pressing it cancels the active PFL rather than restoring it.
 
+The mute and solo masters are shared between TotalControl and any connected
+TM Remote or OSC controller. Pressing a master in one client shows the same
+state in every other client. The server keeps the remembered group, so it
+survives a restart.
+
 `F` is different: it gangs faders, but has no pause face and stores
 nothing. Shift+click a strip to add it to the global fader group; the first
 member turns `F` on with a bright outline in its colour, and gives the member's fader cap

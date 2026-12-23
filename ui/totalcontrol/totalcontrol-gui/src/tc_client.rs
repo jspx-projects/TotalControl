@@ -79,6 +79,9 @@ struct Shared {
     groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     /// Free (shift-click) fader group members and gate.
     free_group: (Vec<ChannelId>, bool),
+    /// Mute/Solo Global master enable flags (block-3 0x0001/0x0002).
+    /// Engaged from the first frame.
+    global_masters: (bool, bool),
     /// Channels whose served hide state (0x0030) is hidden.
     hidden_channels: Vec<ChannelId>,
     /// Layout slots with any served mask bit (0x0033) set.
@@ -112,6 +115,7 @@ pub struct TcClientUpdate {
     pub groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
     pub groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     pub free_group: (Vec<ChannelId>, bool),
+    pub global_masters: (bool, bool),
     pub hidden_channels: Vec<ChannelId>,
     pub layout_occupied: [bool; 6],
 }
@@ -196,6 +200,7 @@ impl TcClientHandle {
             groups_mute: shared.groups_mute.clone(),
             groups_solo: shared.groups_solo.clone(),
             free_group: shared.free_group.clone(),
+            global_masters: shared.global_masters,
             hidden_channels: shared.hidden_channels.clone(),
             layout_occupied: shared.layout_occupied,
         })
@@ -419,6 +424,7 @@ pub fn client(target: &str) -> TcClientInit {
         groups_mute: Default::default(),
         groups_solo: Default::default(),
         free_group: (Vec::new(), false),
+        global_masters: (true, true),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
     }));
@@ -521,6 +527,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
+    let mut global_masters = (true, true);
     let mut hidden_channels: Vec<ChannelId> = Vec::new();
     let mut layout_occupied = [false; 6];
     fn push_member(
@@ -541,6 +548,8 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         if block == 3 {
             let prop = u16::from_le_bytes([key[0], key[1]]);
             match prop {
+                0x0001 => global_masters.0 = v != 0.0,
+                0x0002 => global_masters.1 = v != 0.0,
                 0x0003..=0x0006 => {
                     groups_mute.1[(prop - 0x0003) as usize] = v != 0.0;
                 }
@@ -627,6 +636,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.groups_mute = groups_mute;
     shared.groups_solo = groups_solo;
     shared.free_group = free_group;
+    shared.global_masters = global_masters;
     shared.hidden_channels = hidden_channels;
     shared.layout_occupied = layout_occupied;
     shared.snapshot_names = names;
