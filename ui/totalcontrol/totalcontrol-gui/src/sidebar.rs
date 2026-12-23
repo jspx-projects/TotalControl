@@ -17,7 +17,8 @@
 //! * The device chip is the anchor: the only boxed, `TEXT_MD` element.
 //! * Panel headers carry the structure — accent tick + uppercase label +
 //!   trailing rule, the vocabulary `app.rs::section_header` already uses
-//!   in the mixer — and each panel's content is indented under them.
+//!   in the mixer. Panel content shares the column's left and right
+//!   border; the header alone carries the structure.
 //! * Full-strength `ACCENT` is reserved for things that are actually on
 //!   (`theme::toggle_button`: the M/S pair, a group link). "Which side a
 //!   switch points at" and "which slot is selected" use the dim
@@ -43,8 +44,10 @@ use crate::widgets::strip::{
 /// The sidebar's fixed logical width at scale 1. It is not
 /// user-resizable: Ctrl+wheel over the sidebar zooms it independently
 /// instead. Wide enough for the longest Options labels without
-/// wrapping; every control in it is `Fill`.
-pub const DEFAULT_WIDTH: f32 = 170.0;
+/// wrapping; every control in it is `Fill`. The panel content shares
+/// the column's left and right border (`SPACE_MD`), so the width is
+/// the content width plus those two borders alone.
+pub const DEFAULT_WIDTH: f32 = 162.0;
 /// Width of the collapsed rail: the panel toggle plus its padding, so
 /// collapsing reclaims most of the width for the mixer while the button
 /// that brings the column back stays exactly where it was.
@@ -54,26 +57,11 @@ pub const COLLAPSED_WIDTH: f32 = 34.0;
 const TOGGLE_W: f32 = 30.0;
 const TOGGLE_H: f32 = 25.0;
 
-/// Left indent of a panel's *content*, so it sits under the panel header's
-/// label rather than under its accent tick — the one bit of inset the
-/// column has, and what makes a panel read as one block.
-const CONTENT_INDENT: f32 = theme::SPACE_LG;
-
-/// A left-only padding of `left` (iced 0.14's `Padding` has no
-/// four-element array conversion, only `[vertical, horizontal]`).
-const fn indent(left: f32) -> iced::Padding {
-    iced::Padding {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left,
-    }
-}
-
 /// Width of the Options panel's caption column: the longest caption
-/// ("routing") at the panel label size, leaving the rest of the
-/// column width to the segmented buttons.
-const OPTIONS_LABEL_W: f32 = 56.0;
+/// ("routing", about 35 px at the panel label size) plus a small
+/// margin, leaving the rest of the column width to the segmented
+/// buttons.
+const OPTIONS_LABEL_W: f32 = 40.0;
 
 /// Which sidebar panel a `Message::ToggleSidebarPanel` collapses/expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -551,32 +539,35 @@ pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
     }
 }
 
-/// Real: pops/pushes `undo_stack`/`redo_stack` (see `Message::Undo`'s
-/// own doc comment for the capture granularity). Disabled (no
-/// `on_press`) when the relevant stack is empty, via `on_press_maybe`.
-/// Flat, and the only two rows here with nothing else to say: an empty
-/// stack now reads as "nothing to do" instead of as two disabled boxes.
+/// Undo/Redo. In direct mode they pop/push the local `undo_stack`/
+/// `redo_stack` (see `Message::Undo`'s own doc comment for the capture
+/// granularity). In TC-client mode the server journal is the authority and
+/// the buttons dim on the served undo/redo depths. A button carries no
+/// `on_press` while its stack or depth is empty, via `on_press_maybe`.
 fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
-    // In TC-client mode the server journal is the authority and the
-    // GUI-local stacks stay empty; gate on the local stacks only in
-    // direct mode, or the buttons read dead after a startup adoption.
-    let can_undo = state.tc_client.is_some() || !state.undo_stack.is_empty();
-    let can_redo = state.tc_client.is_some() || !state.redo_stack.is_empty();
+    // In TC-client mode the server journal is the authority: the buttons
+    // dim on the served undo/redo depths. In direct mode they gate on the
+    // local stacks.
+    let (can_undo, can_redo) = if state.tc_client.is_some() {
+        (state.tc_undo_depth > 0, state.tc_redo_depth > 0)
+    } else {
+        (!state.undo_stack.is_empty(), !state.redo_stack.is_empty())
+    };
     row![
         hint(
-            button(centered_label_wide("\u{2039} undo", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(centered_label_wide("\u{2039} undo", theme::TEXT_MD * scale))
+                .padding([theme::SPACE_MD * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::undo_redo_button(can_undo))
                 .on_press_maybe(can_undo.then_some(Message::Undo)),
             "Undo (Ctrl+Z)",
             scale,
         ),
         hint(
-            button(centered_label_wide("redo \u{203a}", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(centered_label_wide("redo \u{203a}", theme::TEXT_MD * scale))
+                .padding([theme::SPACE_MD * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::undo_redo_button(can_redo))
                 .on_press_maybe(can_redo.then_some(Message::Redo)),
             "Redo (Ctrl+Shift+Z)",
             scale,
@@ -1046,7 +1037,6 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     let mut body = column![]
         .spacing(theme::SPACE_SM * scale)
-        .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
     use crate::app::RowMode;
@@ -1131,7 +1121,6 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     let mut body = column![]
         .spacing(theme::SPACE_TIGHT * scale)
-        .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
     body = body.push(slot_grid(
@@ -1192,7 +1181,6 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     let mut body = column![]
         .spacing(theme::SPACE_TIGHT * scale)
-        .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
     // Column captions at the panel label size, over the `M1`/`S1`/`1`
@@ -1353,7 +1341,6 @@ fn layout_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     let mut body = column![]
         .spacing(theme::SPACE_TIGHT * scale)
-        .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
     // In TC-client mode the served slot occupancy decides the dots;

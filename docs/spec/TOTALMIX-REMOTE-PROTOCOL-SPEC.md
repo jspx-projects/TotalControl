@@ -339,22 +339,30 @@ block into the per-block model arrays. The next flush emits records in
 the flush loop's fixed per-array order. The flush order is not blob
 order.
 
-### 4.4 Sequence record
+### 4.4 Session id and product id records
 
 | Key | Value |
 |---|---|
-| `09 00 00 d0` | State sequence number, binary32 counter |
 | `00 00 00 d0` | State-session id, 32 bits, low 16 bits are the UDP nonce |
+| `09 00 00 d0` | Product id, an ordinary float equal to the TMFX product id |
 
-The sequence number increases by one on every change of the parameter set. It
-is otherwise stable. A `?t=all` fetch allocates a state-session id and writes
-it into the block-5 subcommand 0 record; a new fetch carries a new id. The
-host assigns the counter value `id + 1`; a wrap to zero becomes 2, so id 0
-is never issued. The low 16 bits of the id, in little-endian order, are the
-UDP session nonce.
+A `?t=all` fetch allocates a state-session id and writes it into the block-5
+subcommand 0 record; a new fetch carries a new id. The host assigns the
+counter value `id + 1`; a wrap to zero becomes 2, so id 0 is never issued.
+The low 16 bits of the id, in little-endian order, are the UDP session nonce.
 
-The client reads the nonce from subcommand 0, not from the state sequence at
-subcommand 9. The two records are distinct.
+The subcommand 9 record carries the product id of the connected unit as an
+ordinary float. The host copies the model product id into the per-device
+server object at construction and serves it in the full-state build. The
+record rides the fetch and the full retransmit, not the incremental delta.
+
+The client seeds its product id from the device name at connect. The client
+record-apply stores the subcommand 9 value into its product-id field only when
+the current product id is 15 or 23, the two HDSP products whose long name is
+shared by several product ids (§4.12.3). For every other product id the record
+leaves the product-id field unchanged.
+
+The client reads the nonce from subcommand 0. The two records are distinct.
 
 ### 4.5 Channel strip properties
 
@@ -824,6 +832,19 @@ effectiveness is per destination cell. Global mute membership acts on
 every routing of the channel. Global solo membership acts on the cells
 of the selected submix.
 
+**Global masters in TCS.** The host serves `0x0001` and `0x0002` from its
+own master state. Each master is engaged from the first frame. A press to
+suspend captures the channels the device holds muted (or soloed), holds
+that set, and clears the state on every member. A press to engage re-applies
+the held set. The fan-out runs through the same semantic setters and
+cell-flag laws a client write uses. While the mute master is suspended, an
+individual mute write keeps the held set in step: a write on a held member
+ejects it, a mute on a non-member joins it, and a linked pair joins and
+leaves together. Every origin — TC client, TM Remote, OSC, MIDI — reaches
+the one transition, so the served flag and the member state are identical
+on every client. The master enable and its held set persist with the host
+document.
+
 **Host GUI faces.** The host strip button shows one face. The face
 priority is:
 
@@ -1074,17 +1095,20 @@ A TCS-state carries 1012 block 5 records:
 | Layout names | 48 | 6 slots, eight four-byte chunks each |
 
 The scalar records are properties `0x0000`..`0x0012` and `0x0032`.
-Property `0x0000` with element `0xd000` is the protocol sequence counter. A
+Property `0x0000` with element `0xd000` is the state-session id (§4.4). A
 client set to this key is the undo command.
 Property `0x0032` is the current submix destination, the last fader click's
 selection byte (§4.7.1).
 Property `0x0002` is the DSP-software version word status record.
-The value's low 16 bits carry the word.
-The value is not a float.
+The value is an ordinary float.
+The client truncates the float to an integer and keeps the low 16 bits as the
+version word.
 The client stores the word in its model version field.
-The client derives the reverb algorithm generation from that word (§4.13).
+The client derives the reverb algorithm generation from the product id and
+that word (§4.13).
 The host sources the word from the device.
 On the UCX the word is the high byte of dump word `0x3f00`.
+The host serves the word as a float equal to the word's integer value.
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
 
@@ -1188,20 +1212,24 @@ ordinary set records in a `05` frame and are not stored as state.
 | Property | Action | Wire set key | Value |
 |---|---|---|---|
 | `0x0000` | Undo step (client) | `00 00 00 d0` | 0.0 |
-| `0x0001` | Redo step | `01 00 00 50` | 0.0 |
+| `0x0001` | Redo step (dual-use: host global refresh word) | `01 00 00 50` | 0.0 |
 | `0x0010` | Sync Channel Layouts request | `10 00 00 50` | 12345.0; the host marks every channel hide leaf dirty and the layout records re-emit |
 | `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
-| `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
-| `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
-| `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x0006` | Reset channel names / total-reset flag (dual-use: host undo availability flag) | `06 00 00 d0` | 0.0 |
+| `0x0007` | Snapshot store (dual-use: host redo availability flag) | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x0008` | Snapshot recall (dual-use: host monitor-assignment mode word) | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x000e` | Layout store | `0e 00 00 50` | Zero-based layout index `0`..`5` |
 | `0x000f` | Layout recall | `0f 00 00 d0` | Zero-based layout index `0`..`5` |
 | `0x000a` | Preset recall | `0a 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000b` | Preset store | `0b 00 00 50` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + factory index` (one-based) |
 | `0x0004` | Command property, also a status record | `04 00 00 50` | Client set decodes to `(value/100000, (value%100000)/10000, value%1000)` at auth role 2 and copies the channel-strip settings from the source channel to the destination channel |
-| `0x0009` | Device-settings send by key | `09 00 00 d0` | Packed key: high field `value/100000`, low field the low 16 bits of `value%100000` |
+| `0x0009` | Device-settings send by key (dual-use: host product-id record) | `09 00 00 d0` | Packed key: high field `value/100000`, low field the low 16 bits of `value%100000` |
 | `0x000d` | Workspace settings load by slot | `0d 00 00 50` | Zero-based workspace slot; forced load of `preset<slot+1>.tmws` |
+
+The preset, factory and layout command properties `0x000a`..`0x0010` are also
+dual-use: in the host-to-client direction they carry the channel-highlight
+ranges described below.
 
 The sample rate is the block-5 status record `04 00 00 50`.  Its value is an
 index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
@@ -1228,6 +1256,18 @@ deletes element `second & 0x7fff` from the 16-byte-entry list and
 decrements its count. Key part `0x009a` with flag word 6 sets its flag
 word to 1. The slot `+0x68` getter copies the 88-byte settings block.
 
+Block-5 property `0x0009` is dual-use. The table above gives its
+client-to-host command direction. In the host-to-client direction the record
+carries the product id (§4.4). The client record-apply truncates the served
+float to an integer and stores it in the product-id field only when the
+current product id is 15 or 23. Those are the two HDSP products whose long
+name is shared by several product ids. The store corrects the name-derived
+product id to the unit's true product id; the client then refreshes every
+window. For every other product id the record leaves the field unchanged.
+Verified against the client record-apply gate and the connect-time name
+handler. The TotalControl server currently serves its state-change counter at
+this key instead of the product id (§6.8).
+
 Block-5 property `0x000d` loads a workspace settings file by slot. The
 dispatch runs only while its one-shot guard byte is zero. It then sets
 the guard byte to 10. The loader stores the slot in a global. It builds
@@ -1243,6 +1283,23 @@ Block-5 subcommand 5 is the host flag. The client reads it as the
 disconnected indicator: 1.0 in the served state while a unit is held,
 0.0 when no unit is held. The host reads it from the model device-link
 word.
+
+Block-5 properties `0x0006` and `0x0007` are dual-use. The table above gives
+their client-to-host command direction. In the host-to-client direction they
+are the undo and redo availability flags. Property `0x0006` is the undo
+availability flag. A non-zero value means an undo step is available. Property
+`0x0007` is the redo availability flag. A non-zero value means a redo step is
+available. The host serves both flags in the fetch state. The host emits a
+delta record for a flag when that flag changes. A flag that does not change
+rides no delta record. The client enables its Undo button from `0x0006` and
+its Redo button from `0x0007`. The client record-apply stores `0x0006` in the
+model field that gates the Undo button and `0x0007` in the field that gates
+the Redo button. Every window's toolbar enable reads those two fields. The
+TotalControl server derives both flags from its journal depths: the undo flag
+is non-zero while the undo stack holds an entry, and the redo flag is non-zero
+while the redo stack holds an entry. Verified against the TotalMix Remote 2.0
+client record-apply and the four toolbar enable functions, and a VM capture
+where the host sends `07 00 00 50` = 1.0 after an undo and 0.0 after a redo.
 
 The reset channel names action writes an empty name prefix into every channel
 strip name. It leaves each old suffix after the terminator unchanged. It does
@@ -1260,11 +1317,58 @@ stays at its previous value. The store action captures the current state into
 the slot and also sets block 3 property `0x0000` to the one-based slot.
 A snapshot recall leaves strip name records unchanged.
 
-Properties `0x0002`, `0x0003`, `0x0011`..`0x0014`
-and the remaining scalars are not yet classified. They are not the DUREC
-transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
-table; its indices are not wire block 5 properties.
-DUREC transport framing remains open and is not exercised by the UC or UCX.
+Property `0x0013` has no decoded host-to-client status role; the client
+record-apply treats it as a no-op. It is not the DUREC transport. The recorder
+UI descriptor table at `0x14017ddc0` is a UI label table; its indices are not
+wire block 5 properties. DUREC transport framing remains open and is not
+exercised by the UC or UCX.
+
+The host-to-client direction of the action scalars carries status indicators.
+Property `0x0001` is a global refresh word. The client stores it and, when it
+changes, refreshes every window. Property `0x0003` is a global float scalar
+the client feeds to a type-4 control. Property `0x0008` is the control-room
+monitor-assignment mode word. The client name builder reads its low nibble and
+bit 0 to select the monitor-assignment channel-name modes. Properties
+`0x000a`..`0x0012` are the channel-highlight ranges: three ranges for each of
+three channel families. The client splits each value into `value/1000` (range
+start) and `value%1000` (range end). A channel is highlighted when its index
+falls inside a range. A negative value clears that family's ranges. The
+property-to-range mapping is:
+
+| Property | Family group | Range index |
+|---|---|---|
+| `0x000a` | 0 | 0 |
+| `0x000b` | 0 | 1 |
+| `0x000c` | 0 | 2 |
+| `0x000d` | 1 | 0 |
+| `0x000e` | 1 | 1 |
+| `0x000f` | 1 | 2 |
+| `0x0010` | 2 | 0 |
+| `0x0011` | 2 | 1 |
+| `0x0012` | 2 | 2 |
+
+The host computes the ranges per channel family through a range getter on the
+device object (the `CCardIO` vtable slot at `+0x60`). The getter returns a count
+of 0..3 ranges; the host packs each present range as `start*1000 + end` and
+emits -1 for a family with no ranges. On the base `CCardIO` class and on every
+Fireface USB device class (`CCardIOUC`, `CCardIOUX`, `CCardIOUCX`) the range
+getter is the shared `return 0` stub. These devices therefore serve
+`0x000a`..`0x0012` at -1.0 in every state, not only at idle. The ranges feed the
+TotalMix Remote Channel Layout dialog, where they highlight channels for the
+MIDI/OSC controller-visibility columns; with a zero count no range highlight is
+produced. The TotalControl server serves the same constant -1.0, which is
+complete for these devices. Verified against the TMFX state-delta builder, the
+`CCardIOUC`/`CCardIOUX`/`CCardIOUCX`/`CCardIO` vtables and the `return 0` stub,
+and the TotalMix Remote 2.0 client record-apply and channel-list builder.
+
+The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0. The
+TotalControl server serves the same idle values. These three and the ranges are
+session-derived display status, not mixer state, and are dropped from the
+persisted state; several share a client command key, so a stored one would
+replay as a command on a legacy load. The live trigger of `0x0001`, the exact
+role of the `0x0003` scalar and the live value of `0x0008` remain open. Verified
+against the TotalMix Remote 2.0 client record-apply and the monitor-assignment
+name builder.
 
 The client descriptor table names `Position`, stop, play, pause, record,
 previous, next, Play Mode and Record Mode, but no captured set record maps
@@ -1496,7 +1600,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are known, property `0x0004` is the sample-rate code, and property `0x0032` is the current submix destination. Properties `0x0001`..`0x0003`, `0x0009`, `0x000d` and `0x0010`..`0x0014` remain unclassified | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send (client) and the product-id record (host), `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (a global float scalar) and `0x0008` (monitor-assignment mode) are decoded and served at their idle values. The channel-highlight ranges `0x000a`..`0x0012` are served at a constant -1.0: the device range getter is a `return 0` stub on the base and Fireface USB classes, so these devices never emit a range. The live trigger of `0x0001`, the exact role of the `0x0003` scalar, the live value of `0x0008`, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
@@ -1600,6 +1704,8 @@ Kind names are never served.
 Each binary renders names from its own compiled-in tables.
 The served version word (block-5 property `0x0002`) and the product id select
 the generation.
+The client takes the product id from the device name at connect and corrects
+it from the block-5 `0x0009` record for the two ambiguous HDSP names (§4.4).
 The current generation shows the 15-entry table and applies the leaf↔wire
 permutation at the device boundary.
 The legacy generation shows the 7-entry table and uses identity indices.
@@ -2086,7 +2192,7 @@ A `?t=all` response creates the Remote connection.
 
 - The server allocates one of ten state sessions for the device. The
   response carries its 16-bit id in the block-5 subcommand 0 record
-  (`00 00 00 d0`). The state sequence is the separate subcommand 9 record
+  (`00 00 00 d0`). The product id is the separate subcommand 9 record
   (`09 00 00 d0`).
 - The server allocates one of thirty UDP session entries for the client IPv4
   address and that id. The entry owns a connected UDP socket to
@@ -2215,7 +2321,7 @@ full-state rebuild replaces them. The TotalControl server diverges: when
 a session's cursor falls below the oldest ring entry it sends the complete
 served state as one `0b` delta and moves that session's cursor to the end
 of the log. The resync body carries every served record except the
-sequence record and the session-id record. On both servers a delta body
+product-id record and the session-id record. On both servers a delta body
 at or above `0xff00` bytes takes the close path of §6.1.3.
 A capture of the matrix sweep contained 203 delta frames, sequences 1 to 203,
 with 477 captured records. The records are the same keys as the state blob.
@@ -2455,6 +2561,8 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 | Client scene-load replay order | The client blob-apply entry and its in-order, parity-gated walk are decoded (§4.3.1). The exact per-array flush order mapping is not stated. | A dump mapping each per-block model array to its flush position. |
 | Output-fader destination byte source | The client serializer emits `n = ch + 2` for a hardware output and `n = 0` for Main (§4.10). No decoded path rewrites `n` from a selected-submix variable before the flush. | A capture that selects submix X in the client and drags a fader whose own destination is not X, read at the set key. |
 | Fader click dirty marking | The flush emits and clears a property-2 record when its per-channel dirty word is nonzero. The writers that mark the word nonzero are not identified. | A client UI decode of the fader click path, or a capture per click kind with the resulting set body. |
+| Product-id record serving | The host serves the product id at block-5 `0x0009` (§4.4). TotalControl serves its internal state-change counter there. The client reads the record only for products 15 and 23 (the ambiguous HDSP names), so the deviation is latent on every bound USB Fireface. | Serve the product id at `0x0009` and decouple the internal change counter; the sequence-key rename goes through the user. |
+| URL forms `?new`, `?level`, `?set` | §3.1 lists the three forms. The client carries a URL template per form; only `?new` has a send site. TotalControl answers an empty `200` body. The role for any other caller is unknown. | A host decode of the three handlers, or a caller trace. |
 
 ## 7. Decode status
 
@@ -2568,7 +2676,7 @@ outside the repository.
 | Block 5 census | table address, the 118 named slots, the name tables and the rename and assignment effects |
 | Room EQ state | 63 block 3 properties and the output records `0x34`..`0x54` |
 | Block 3 pass | table address, group rule, global mute and solo, speaker B link, dim, mute FX and mono |
-| Direct driver | the state-sequence nonce, the host-port rule, and the set path for every channel property |
+| Direct driver | the state-session nonce, the host-port rule, and the set path for every channel property |
 | One-action runs | the key and the state change of each control |
 | Client trace | the set keys, the state deltas, the meter frames and the frame sizes |
 | Client rename trace | all eight chunks of a slot in one `05` frame, ascending, chunk 7 last |

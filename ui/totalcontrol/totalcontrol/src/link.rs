@@ -1648,6 +1648,19 @@ pub(crate) fn dispatch_action(
             let key = crate::serialize::block3_key(base + num("slot").unwrap_or(0) as u16);
             apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
         }
+        "global_master" => {
+            // The Mute/Solo Global masters are block-3 flags 0x0001/0x0002.
+            // The set routes through the same monitor write every origin
+            // uses; the backend suspends or re-applies the automatic set.
+            let property = match text("kind") {
+                "mute" => 0x0001u16,
+                "solo" => 0x0002,
+                _ => return (AckOutcome::Refused, Some("unknown global master".into()), None, None, None),
+            };
+            let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            let key = crate::serialize::block3_key(property);
+            apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
+        }
         "group_set_members" => {
             let slot = num("slot").unwrap_or(0) as u8;
             let members: Vec<(u8, u16)> = request
@@ -3321,11 +3334,12 @@ fn engine_status_json(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> serde_json::Value {
     let snap = engine.snapshot();
-    let audio_snapshot = backend
-        .lock()
-        .unwrap()
-        .audio_snapshot()
-        .unwrap_or(serde_json::json!({}));
+    let (audio_snapshot, undo_depth, redo_depth) = {
+        let guard = backend.lock().unwrap();
+        let (undo_depth, redo_depth) = guard.journal_depths();
+        (guard.audio_snapshot(), undo_depth, redo_depth)
+    };
+    let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
     let (latency_out, latency_in) = engine_latency(&snap, &audio_snapshot);
     let path = totalcontrol_core::audio_path::classify(snap.owner, None);
     let path_name = match path {
@@ -3370,6 +3384,10 @@ fn engine_status_json(
         "diagnostics": audio_snapshot.get("diagnostics").cloned().unwrap_or(serde_json::Value::Null),
         "latency_out": latency_out.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
         "latency_in": latency_in.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
+        // Journal depths for the client's Undo/Redo dimming. They ride the
+        // session-status plane so every client follows the server journal.
+        "undo_depth": undo_depth,
+        "redo_depth": redo_depth,
     })
 }
 

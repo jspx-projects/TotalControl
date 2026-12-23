@@ -3600,6 +3600,11 @@ pub struct TotalControl {
     /// Server-computed latency readouts as a TC client: (summary, breakdown).
     pub tc_latency_out: Option<(String, String)>,
     pub tc_latency_in: Option<(String, String)>,
+    /// Server journal depths as a TC client: entries available to undo and
+    /// to redo. The Undo/Redo buttons dim on these; the server journal is
+    /// the authority.
+    pub tc_undo_depth: usize,
+    pub tc_redo_depth: usize,
     /// Settings-page revisions already applied from the link cache.
     pub tc_applied_revs: std::collections::HashMap<String, u64>,
     /// The TC client session.  Its thread publishes scene
@@ -4292,6 +4297,8 @@ fn new_with_device_handle(
         tc_dialog: None,
         tc_latency_out: None,
         tc_latency_in: None,
+        tc_undo_depth: 0,
+        tc_redo_depth: 0,
         tc_applied_revs: std::collections::HashMap::new(),
         meter_bus: None,
         // The mock stands for the stock driver.
@@ -7880,7 +7887,7 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
     // memberships are additive instead (a channel can belong to M1 and
     // M2 at once), and the free fader group coexists with a stored
     // membership.  Like every invalid edit click, this one ejects
-    // every pending member; the group stays engaged.
+    // every pending member; an emptied place is off at end edit.
     if joining && matches!(link, sidebar::GroupLink::Fader) {
         let blocked = state.groups.iter().enumerate().any(|(slot, g)| {
             slot != group
@@ -7980,9 +7987,11 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
 /// Store one group's membership and link state, locally and (when
 /// connected) at TCS.  While an edit session is open the edited place
 /// is suspended (`linked=false`): its effect is off until `end edit`
-/// re-engages it.  Member records are never rewritten here: TCS
-/// applies or lifts its override from the synced membership and
-/// flag, in every mode.
+/// re-engages it.  A link engages only with members: committing an
+/// empty place leaves it off, the same rule a press on an empty place
+/// follows.  Member records are never rewritten here: TCS applies or
+/// lifts its override from the synced membership and flag, in every
+/// mode.
 /// The wire destination row a group assignment writes to: the
 /// strip's active submix destination (the reference producer
 /// writes the one cell at the strip's followed dest; Main is
@@ -8012,6 +8021,9 @@ fn apply_group_edit(
     linked: bool,
     dest: Option<i32>,
 ) {
+    // A link engages only with members: an empty commit leaves the
+    // place off, so an undefined group never lights.
+    let linked = linked && !members.is_empty();
     let kind = match link {
         sidebar::GroupLink::Mute => "mute",
         sidebar::GroupLink::Solo => "solo",
@@ -11188,6 +11200,8 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
     };
     state.tc_latency_out = lat("latency_out");
     state.tc_latency_in = lat("latency_in");
+    state.tc_undo_depth = status.get("undo_depth").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    state.tc_redo_depth = status.get("redo_depth").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 }
 
 /// Pull one link session publication into the application state:
@@ -11254,6 +11268,13 @@ fn apply_tc_client_update(
         }
         state.selected = update.free_group.0.iter().copied().collect();
         state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
+        // The Mute/Solo Global masters are served flags (block-3
+        // 0x0001/0x0002).  The GUI is a passive view: it adopts the served
+        // enable state so a press from any client (Remote, OSC, another TC
+        // GUI) is reflected here.  The member set stays a local display
+        // cache reconciled from the device state.
+        state.mute_master.suspended = !update.global_masters.0;
+        state.solo_master.suspended = !update.global_masters.1;
         state.layout_occupied = update.layout_occupied;
         if state.pending_layout_recall {
             state.pending_layout_recall = false;
@@ -13069,6 +13090,19 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc(state, OscOutbound::Solo(cid, s));
         }
         Message::GlobalMuteToggle => {
+            if state.tc_client.is_some() {
+                // TCS owns the master and its fan-out.  The GUI sends the
+                // toggle intent; the served flag adopts the result, so a
+                // press from any client shows the same state here.  The
+                // target enable is the current suspended flag: a suspended
+                // master engages, an engaged master suspends.
+                tc_action(
+                    state,
+                    "global_master",
+                    serde_json::json!({ "kind": "mute", "on": state.mute_master.suspended }),
+                );
+                return Task::none();
+            }
             if state.mute_master.suspended {
                 // Engage: mute every member; the set is kept.
                 state.mute_master.suspended = false;
@@ -13100,6 +13134,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     notify_osc(state, OscOutbound::Solo(cid, false));
                 }
                 state.solo_master = MasterSet::default();
+            } else if state.tc_client.is_some() {
+                // TCS owns the master and its fan-out; the GUI sends the
+                // toggle intent and adopts the served flag.  The PFL
+                // cancel above stays a host strip action in every mode.
+                tc_action(
+                    state,
+                    "global_master",
+                    serde_json::json!({ "kind": "solo", "on": state.solo_master.suspended }),
+                );
             } else if state.solo_master.suspended {
                 state.solo_master.suspended = false;
                 for cid in state.solo_master.members.clone() {
@@ -15775,6 +15818,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .unwrap_or_default();
                 apply_group_edit(state, idx, link, current, false, None);
             } else if let Some(g) = state.groups.get_mut(idx) {
+                // An empty group has nothing to toggle: a press on an
+                // undefined place neither engages the link nor lights
+                // the cell — the same rule the `F` master follows.
+                if g.members(link).is_empty() {
+                    return Task::none();
+                }
                 let on = match link {
                     sidebar::GroupLink::Mute => {
                         g.mute_linked = !g.mute_linked;
@@ -28508,6 +28557,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };
@@ -28541,6 +28591,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };
@@ -28731,6 +28782,7 @@ mod tests {
             groups_mute,
             groups_solo,
             free_group: (Vec::new(), false),
+            global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
         };
@@ -29838,7 +29890,7 @@ mod tests {
         );
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.groups[0].solo_members.is_empty());
-        assert!(state.groups[0].solo_linked, "the group stays engaged");
+        assert!(!state.groups[0].solo_linked, "an emptied group is off");
     }
 
     #[test]
@@ -29995,7 +30047,7 @@ mod tests {
         let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.groups[0].solo_members.is_empty(), "output click empties S1");
-        assert!(state.groups[0].solo_linked, "the group stays engaged");
+        assert!(!state.groups[0].solo_linked, "an emptied group is off");
     }
 
     #[test]
@@ -30092,9 +30144,49 @@ mod tests {
         assert!(edit.pending.is_empty());
         assert!(!state.groups[1].fader_linked, "the link engages on commit");
 
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::StripClicked(a));
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.group_edit.is_none());
         assert!(state.groups[1].fader_linked);
+    }
+
+    #[test]
+    fn an_empty_group_never_engages() {
+        let mut state = new(true, None, None);
+        // A plain press on an undefined place does nothing: no link,
+        // no light.
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked);
+        // Opening a place and ending the edit without members leaves
+        // it off as well.
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_members.is_empty());
+        assert!(!state.groups[0].mute_linked);
+        // With a member the same flow engages, and a plain press then
+        // toggles the link.
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::StripClicked(a));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_linked);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked);
     }
 
     #[test]

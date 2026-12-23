@@ -321,6 +321,11 @@ The snapshot staged at group begin stays staged until the group's first change o
 Undo and redo end any open group.
 Undo restores the newest entry and pushes the current state to the redo stack.
 Redo restores the newest redo entry.
+An undo or redo restore loads the entry against the pre-load device read-back:
+the load skips a record the device already holds (MIXER-STATE-SPEC §5.7). The
+full-mixer convergence pass then replays every primary cell, so a device that
+diverged from the model converges to the restored state. The returned delta is
+the before/after diff of the served state.
 A new accepted change clears the redo stack.
 The journal is bounded. The bound is an implementation value.
 
@@ -340,7 +345,7 @@ Origin rules:
 
 The Remote undo record is a journal undo command.
 It is the block-5 record `00 00 00 d0` with value `0.0`, sent as an ordinary set.
-TCS treats that set as undo, never as a sequence write.
+TCS treats that set as undo, never as a session-id write.
 The Remote redo record is `01 00 00 50` with value `0.0`.
 TCS treats that set as redo, never as a state write.
 
@@ -383,13 +388,17 @@ Engine status carries:
 - Latency in and Latency out, computed in TCS;
 - the transport diagnostics counters in their reset classes;
 - the digital input lock states;
-- the host sink volume.
+- the host sink volume;
+- the server journal's undo and redo depths.
 
 Rates are integer hertz.
 Quantum and period are integer frames.
 Latency values are float milliseconds.
 Transport counters are integer counts in their reset classes.
 Host sink volume is float percent and float decibels.
+Journal depths are integer entry counts.
+The client dims its Undo/Redo controls on the depths
+([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1).
 
 Engine status also carries, per picker, whether the value is editable,
 a report, or controlled by an named owner.

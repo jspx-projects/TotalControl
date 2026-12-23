@@ -45,12 +45,23 @@ scrolls with its strips.
 
 The right sidebar contains the device card, Undo/Redo, global mute/solo, the
 FX knob, group and snapshot controls, and layout. It stays in the layout as
-the window narrows. Its default width is 140 px; it accepts resizing and has
-its own collapse toggle at the bottom-right corner, below the panels. The
-column carries no title.
-In TotalControl-client mode the Undo/Redo buttons are always enabled.
+the window narrows. Its logical width is fixed at 162 px; Ctrl+wheel over the
+sidebar zooms it independently of the mixer. It has its own collapse toggle
+at the bottom-right corner, below the panels. The column carries no title.
+The column's left and right borders are equal (`SPACE_MD`); panel content
+shares them, with no extra left indent. The Options caption column is a
+fixed 40 px, sized to the longest caption (`routing`); the segmented controls
+fill the rest of the row.
+In TotalControl-client mode the Undo/Redo buttons dim on the server journal's
+undo and redo depths: a button is enabled only while its depth is non-zero.
 The server journal is the authority.
 In direct mode a button is enabled only while its local stack is non-empty.
+Both buttons keep a persistent slot-like face, like the snapshot buttons, so
+the pair always reads as buttons, and sit a little taller than a bare label.
+An enabled button carries the snapshot's selected surface — a little lighter
+than the resting button — with a primary-colour label; a disabled button a
+step darker, recessed toward the app background, with the shared disabled
+label. Press darkens an enabled button.
 
 The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the
@@ -80,6 +91,11 @@ Shift+wheel over a row scrolls that row sideways. Dragging a row's thumb
 scrolls that row only. The scrollbar width is fixed at 6 px at every UI
 scale, for the vertical channel and every row band alike; only the content
 scales.
+
+Content that overflows its viewport by one logical pixel or less counts as
+fitting: no thumb appears. Layout rounding must not light a full-height
+thumb that cannot move. The rule holds for every thumb, in both regions.
+The scroll range itself stays exact, so a real overflow scrolls to its end.
 
 Each row's viewport ends where the fixed block beside it begins. The source
 rows' viewports end at the control strip edge: they reserve the FX column's
@@ -129,6 +145,12 @@ membership only and never solos the channel. In PFL mode it shows `F` while an i
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
+In TC client mode the server owns both masters. A press sends the toggle
+intent and the served enable flag adopts the result, so a press from any
+client — TM Remote, OSC, another TC GUI — shows the same state here. The
+server holds the member set across suspend and engage and fans the state
+out to every member.
+
 The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
@@ -156,12 +178,18 @@ the `S`.
 
 The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
-and `clear` below.  `edit` opens a group-assignment session and every storage
+and `clear` below.  A plain press on a place with no members of that link
+kind does nothing: an undefined group never lights, whichever client presses
+it.  The server enables a group only while it has members, and the GUI lights
+a place only on the served enable flag, so a Remote, OSC or MIDI toggle of an
+empty place stays dark too.  `edit` opens a
+group-assignment session and every storage
 place flashes.  Choosing a place keeps only it flashing, seeds it with the
 group's current members, suspends that group until the session commits,
 and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
-engages the chosen link, choosing another place stores the current one and
+engages the chosen link when it has members; an empty commit leaves the
+place off.  Choosing another place stores the current one and
 starts the next, and Esc cancels the session.  A mute group holds hardware
 inputs and software playbacks, or hardware outputs.  It never holds both.
 Clicking a channel of the other domain during mute-group editing replaces
@@ -182,7 +210,7 @@ It does not change the channel's mute or solo state.  Joining is additive:
 a channel can belong to two named groups of the mute or solo kind.  A fader
 cap already in a stored fader group cannot join another stored fader
 group; free-group membership coexists with a stored one.  An invalid click
-empties the pending membership and the group stays engaged.  A channel
+empties the pending membership; an emptied place is off at end edit.  A channel
 that was already in the global mute or solo master set stays in that set as
 well as joining the group.  A created place — one with members, engaged
 or not — carries a small line at the very bottom of its cell in the group
@@ -988,7 +1016,7 @@ A zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
 Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
-The sidebar width is fixed at 170 logical pixels times its scale.
+The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
 The workspace, Options and Assign popup menus draw at the fit
 scale without the zoom floor.

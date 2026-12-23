@@ -118,6 +118,11 @@ pub struct RuntimeDocument {
     pub surround_71: bool,
 }
 
+/// Serde default for a flag that is on unless a document says otherwise.
+fn default_true() -> bool {
+    true
+}
+
 /// One channel in a group membership, by stable identity.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GroupMemberDocument {
@@ -185,6 +190,18 @@ pub struct HostDocument {
     /// Block-3 0x000f, the Free FaderGroup flag.
     #[serde(default)]
     pub free_fader: bool,
+    /// The Mute Global master (block-3 0x0001): enable flag and the members
+    /// held while it is suspended.  Engaged by default, including for a
+    /// document written before the master was persisted.
+    #[serde(default = "default_true")]
+    pub global_mute_enabled: bool,
+    #[serde(default)]
+    pub global_mute_members: Vec<GroupMemberDocument>,
+    /// The Solo Global master (block-3 0x0002).
+    #[serde(default = "default_true")]
+    pub global_solo_enabled: bool,
+    #[serde(default)]
+    pub global_solo_members: Vec<GroupMemberDocument>,
     #[serde(default)]
     pub sequence: u32,
     /// State for channels and destinations that are absent from the current

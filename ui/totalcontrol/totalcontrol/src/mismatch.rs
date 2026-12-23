@@ -59,6 +59,16 @@ pub struct Item {
     pub text: String,
 }
 
+/// Record every difference to the log, not only the count. Each item text
+/// carries the device and TotalControl values; keeping them makes a
+/// recurring startup mismatch analysable after the fact. Every start and
+/// switch path logs through this one helper.
+pub fn log_items(group: Group, items: &[String]) {
+    for item in items {
+        log::info!("startup mismatch item [{}]: {item}", group.id());
+    }
+}
+
 /// One pending startup question.
 #[derive(Clone, Debug)]
 pub struct Pending {

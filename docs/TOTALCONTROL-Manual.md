@@ -971,7 +971,9 @@ At very small window heights the lowest rows scroll instead of
 shrinking further. A vertical channel stands at the right edge of the left
 window, and each mixer row has its own horizontal scrollbar beneath it. A
 channel is always visible as a dark strip; a lighter thumb appears only while
-that direction overflows, and brightens while you hover or drag it. The wheel
+that direction overflows, and brightens while you hover or drag it. Content
+that fits to within a pixel of layout rounding counts as fitting, so the
+thumb stays hidden. The wheel
 scrolls the page vertically; Shift+wheel scrolls the row under the pointer
 sideways.
 
@@ -1069,6 +1071,11 @@ adds it, even while the group is off.
 bright and dimmed faces. In PFL mode the same button becomes the PFL
 master: it shows `F` while an input or playback strip is listening, and
 pressing it cancels the active PFL rather than restoring it.
+
+The mute and solo masters are shared between TotalControl and any connected
+TM Remote or OSC controller. Pressing a master in one client shows the same
+state in every other client. The server keeps the remembered group, so it
+survives a restart.
 
 `F` is different: it gangs faders, but has no pause face and stores
 nothing. Shift+click a strip to add it to the global fader group; the first
@@ -2064,7 +2071,13 @@ Undo restores the mix as it was before your last mix-changing step; every
 continuous drag of one control counts as a single step. A drag in
 TotalMix Remote groups into undo steps the same way while it moves
 quickly. Redo reapplies what
-you undid. Device settings and window layout are not part of undo.
+you undid. The Undo and Redo buttons dim when there is nothing to undo or
+redo. They keep a button face at all times, like the snapshot buttons: the
+snapshot's selected, lighter face when a step is available, a darker recessed
+face when not, so they always read as buttons without drawing the eye. TotalMix Remote's Undo
+and Redo buttons follow the same server journal:
+they enable when a step is available and dim when it is not. Device settings
+and window layout are not part of undo.
 
 ### Groups
 
@@ -2081,11 +2094,17 @@ To build one:
 3. Click strips to add or remove them. The session is modal, so a plain click
    is enough; Shift+click also works anywhere on a strip, including its fader.
 4. Press `end edit` to store. The place stops flashing and keeps its colour,
-   and the fader caps of the members take the same colour.
+   and the fader caps of the members take the same colour. A place left
+   empty stays off: an empty group never lights.
 
 Clicking another storage place stores the current one and starts the next, so
 `1`, `M1` and `S1` can be filled in one session. Esc leaves the session
-without storing what was just built. Member mute and solo buttons carry a
+without storing what was just built. Outside a session, pressing a place
+that has no members of its kind does nothing — define it with `edit` first.
+The rule holds whichever client presses it: the server enables a group only
+while it has members, so an empty place stays dark from TotalMix Remote, OSC
+or MIDI as well.
+Member mute and solo buttons carry a
 circled letter: bright while any containing group is on, dimmed while none
 is. A channel can belong to two mute groups or two solo groups at once.
 The circle does not show which groups they are.
@@ -2120,7 +2139,7 @@ Group editing works the same way in TotalControl and TotalMix FX:
 
 - Opening an edit session suspends the group being edited. The other
   groups keep working. `end edit` stores the membership and switches the
-  edited group back on.
+  edited group back on when it has members; an empty commit leaves it off.
 - During the session a member's button shows the place number, such as
   `M2`, instead of the circled letter, and it lights up like any pressed
   button.
@@ -2130,10 +2149,10 @@ Group editing works the same way in TotalControl and TotalMix FX:
   a stored fader group cannot join another stored fader group. Click the
   cap itself; clicks on the strip body only select it.
 - A click that does not fit the place throws every member out of the
-  pending group. The group stays switched on, now empty. This includes
+  pending group. This includes
   clicking a hardware output while building a solo group. Outputs have
   a Cue button in the Solo position, and clicking it counts as the same
-  invalid click.
+  invalid click. In TotalControl the emptied place is off at `end edit`.
 - A mute group never mixes domains. Clicking an output while building an
   input mute group throws the inputs out and keeps only the output.
 - The strip face shows the global state first. A member whose global

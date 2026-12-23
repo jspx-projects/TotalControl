@@ -679,6 +679,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     journal_window_start: Option<std::time::Instant>,
     /// True while an undo/redo load runs: its load pushes no entry.
     journal_suppressed: bool,
+    /// The pre-load served state, held while an undo/redo replay loads.
+    /// It is the device read-back baseline: a replay record whose value
+    /// equals it needs no device write (MIXER-STATE-SPEC §5.7). `None`
+    /// outside a replay, so a cold start or scene load writes every field.
+    replay_baseline: Option<std::collections::BTreeMap<Key, crate::record::Value>>,
 }
 
 /// How far a scene apply reached.
@@ -1177,6 +1182,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             journal_pending: None,
             journal_window_start: None,
             journal_suppressed: false,
+            replay_baseline: None,
         };
         let profile = mixer_profile::for_device(backend.device.as_device());
         backend.present_signature =
@@ -1493,20 +1499,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 value: *value,
             })
             .collect();
-        let global_fader_members = self
-            .groups
-            .global_members()
-            .iter()
-            .map(|channel| crate::live_state::GroupMemberDocument {
-                family: match channel.family {
-                    Family::Input => 0,
-                    Family::Playback => 1,
-                    Family::Output => 2,
-                },
-                port: channel.port.0,
-                lane: channel.lane,
-            })
-            .collect();
+        let member_docs = |set: &std::collections::BTreeSet<crate::mixer_model::ChannelId>| {
+            set.iter()
+                .map(|channel| crate::live_state::GroupMemberDocument {
+                    family: match channel.family {
+                        Family::Input => 0,
+                        Family::Playback => 1,
+                        Family::Output => 2,
+                    },
+                    port: channel.port.0,
+                    lane: channel.lane,
+                })
+                .collect::<Vec<_>>()
+        };
+        let global_fader_members = member_docs(self.groups.global_members());
+        let global_mute_members = member_docs(self.groups.mute_global_members());
+        let global_solo_members = member_docs(self.groups.solo_global_members());
         HostDocument {
             cells,
             host_fields,
@@ -1552,6 +1560,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             global_fader_members,
             global_fader_enabled: self.groups.global_enabled(),
             free_fader: self.groups.free_fader,
+            global_mute_enabled: self.groups.mute_global_enabled(),
+            global_mute_members,
+            global_solo_enabled: self.groups.solo_global_enabled(),
+            global_solo_members,
             sequence: self.sequence,
             retained: if self.retained.channels.is_empty() && self.retained.cells.is_empty() {
                 None
@@ -4674,6 +4686,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }) & crate::groups::GROUP_LEAF_MASK
             }
         }
+    }
+
+    /// Whether any leaf carries the group's membership bit.  The leaves
+    /// are the membership truth, so a group is populated exactly when some
+    /// input, playback or output channel belongs to it.  Every source
+    /// index is scanned, including a split pair's odd half and a linked
+    /// pair's hidden odd cell, so a membership held on either half counts.
+    fn group_has_leaf_member(&self, kind: crate::groups::GroupKind, group: usize) -> bool {
+        let bit = crate::groups::group_bit(kind, group);
+        for (block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+            (serialize::BLOCK_SOURCE_PLAYBACK, self.device.playbacks().len()),
+        ] {
+            for index in 0..count {
+                if let Some(id) = self.model_channel_id(block, index) {
+                    if self.leaf_group_bits(id) & bit != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        for index in 0..self.device.outputs().len() {
+            if let Some(id) =
+                mixer_projection::output_id(self.device.as_device(), profile, index)
+            {
+                if self.leaf_group_bits(id) & bit != 0 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Refresh the host membership projection of one channel from
@@ -8022,7 +8066,70 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Append the undo/redo availability flags (block-5 `0x0006`/`0x0007`)
+    /// that moved since `before_depths`, the journal depth pair captured
+    /// before the action ran.
+    ///
+    /// The flags are a pure function of the journal depths, but the served
+    /// diff is computed before the journal push in `apply` and the
+    /// self-journaling actions, and after the stack move in an undo/redo
+    /// replay. A pure blob diff therefore misses a flag-only transition.
+    /// This is the one place that emits the flag delta, so every path that
+    /// moves the stacks reports the same law. A key the diff already
+    /// carries is not repeated.
+    fn append_journal_flags(
+        &mut self,
+        changed: &mut Vec<Record>,
+        before_depths: (usize, usize),
+    ) {
+        let was_empty = changed.is_empty();
+        let (undo_depth, redo_depth) = self.journal_depths();
+        let mut added = false;
+        for (property, was, now) in [
+            (0x0006u16, before_depths.0 > 0, undo_depth > 0),
+            (0x0007u16, before_depths.1 > 0, redo_depth > 0),
+        ] {
+            if was == now {
+                continue;
+            }
+            let key = serialize::block5_key(property);
+            let value = f32_value(if now { 1.0 } else { 0.0 });
+            if let Some(previous) = self.last_state.as_mut() {
+                previous.insert(key, value);
+            }
+            if changed.iter().any(|(existing, _)| *existing == key) {
+                continue;
+            }
+            changed.push((key, value));
+            added = true;
+        }
+        // A flag-only delta (an undo/redo whose restored values equal the
+        // served state) still advances the sequence so clients order it.
+        if added && was_empty {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+    }
+
+    /// Close a self-journaling action and return its delta: push the staged
+    /// entry when the served state changed, then append the availability
+    /// flags the journal mutation moved. `before_depths` is the depth pair
+    /// captured before the action ran.
+    fn finish_journal_delta(
+        &mut self,
+        changed: Vec<Record>,
+        entry: Option<Vec<u8>>,
+        before_depths: (usize, usize),
+    ) -> Vec<Record> {
+        let mut changed = changed;
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        self.append_journal_flags(&mut changed, before_depths);
+        changed
+    }
+
     fn journal_undo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let depths_before = self.journal_depths();
         let Some(entry) = self.undo_stack.pop_back() else {
             return Err("nothing to undo".into());
         };
@@ -8036,10 +8143,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.redo_stack.push(current);
         self.journal_evict();
-        self.journal_replay_load(&entry, "undo")
+        let mut changed = self.journal_replay_load(&entry, "undo")?;
+        self.append_journal_flags(&mut changed, depths_before);
+        Ok(changed)
     }
 
     fn journal_redo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let depths_before = self.journal_depths();
         let Some(entry) = self.redo_stack.pop() else {
             return Err("nothing to redo".into());
         };
@@ -8050,7 +8160,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
         self.journal_evict();
-        self.journal_replay_load(&entry, "redo")
+        let mut changed = self.journal_replay_load(&entry, "redo")?;
+        self.append_journal_flags(&mut changed, depths_before);
+        Ok(changed)
     }
 
     /// Load one journal entry and return the one coherent delta for it.
@@ -8073,9 +8185,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
+        // The pre-load served state is the device read-back baseline. A
+        // replay record equal to it needs no device write; the load skips
+        // it (MIXER-STATE-SPEC §5.7). The full-mixer convergence pass below
+        // still replays every primary cell: it heals a device that diverged
+        // from the model, which the served differential cannot detect.
+        self.replay_baseline = Some(before.clone());
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(entry, None);
         self.journal_suppressed = false;
+        self.replay_baseline = None;
         result?;
         let outcome = self.write_full_mixer();
         if !matches!(
@@ -8200,6 +8319,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.journal_redo_inner()
     }
 
+    fn journal_depths(&self) -> (usize, usize) {
+        (self.undo_stack.len(), self.redo_stack.len())
+    }
+
     fn reverb_fifteen_name(&self) -> bool {
         let (product, version) = self.device.as_device().reverb_generation_key();
         totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
@@ -8270,12 +8393,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !self.set_group_members_at_dest(kind, slot as usize, set, dest) {
             return Err("group membership law refused".into());
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
         self.absorb_diff_baseline(&changed);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_global_fader_group(
@@ -8342,12 +8463,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         for &channel in &affected {
             self.refresh_channel_and_partner(channel, true);
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
         self.absorb_diff_baseline(&changed);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn layout_store_with_hide(
@@ -8400,11 +8519,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !self.store_layout((slot as f32) + 1.0) {
             return Err("layout store refused".into());
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_trim_value(
@@ -8456,11 +8573,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.device
             .submit_now(WriteOp::Trim { channel, db })
             .map_err(|e| e.to_string())?;
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_recall_amount(&mut self, db: f32) -> Result<Vec<Record>, String> {
@@ -8474,11 +8589,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             Some(self.persist_live_state())
         };
         self.device.settings_mut().recall_db = db;
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_reset_balance_pan(&mut self, on: bool) {
@@ -8743,16 +8856,59 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // Block-5 subcommand 5 is the host flag: the Remote client shows
         // "(disconnected)" from it.  A served state always holds a unit.
         records.push((serialize::block5_key(0x0005), f32_value(1.0)));
+        // Block-5 properties 0x0006 and 0x0007 are the host's undo/redo
+        // availability flags.  The Remote client enables its Undo button
+        // from 0x0006 and its Redo button from 0x0007: non-zero means the
+        // step is available.  They are derived from the journal depths, so
+        // every served state and every delta carries the current truth.
+        let (undo_depth, redo_depth) = self.journal_depths();
+        records.push((
+            serialize::block5_key(0x0006),
+            f32_value(if undo_depth > 0 { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            serialize::block5_key(0x0007),
+            f32_value(if redo_depth > 0 { 1.0 } else { 0.0 }),
+        ));
+        // The remaining block-5 host status scalars, served at their TMFX
+        // fetch idle values. They are Remote-client display state, not mixer
+        // state (REMOTE-SPEC §4.12.3):
+        //   0x0001  the global refresh word (a client window-refresh trigger)
+        //   0x0003  a global float scalar fed to a type-4 control
+        //   0x0008  the control-room monitor-assignment mode word
+        //   0x000a..0x0012  per-family channel-highlight ranges, packed
+        //           start*1000 + end; -1 clears that family's ranges.
+        // TCS serves the idle values; the live-selection mapping is open.
+        // Like the availability flags they are session-derived and dropped
+        // from the persisted blob. 0x000e is dual-use: client->host it is the
+        // layout-store command, host->client it is a highlight range, so the
+        // fetch serves -1.0 and the persist strip drops it (a stored one would
+        // replay as a layout-store on a legacy load).
+        records.push((serialize::block5_key(0x0001), f32_value(0.0)));
+        records.push((serialize::block5_key(0x0003), f32_value(0.0)));
+        records.push((serialize::block5_key(0x0008), f32_value(0.0)));
+        for property in [
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012,
+        ] {
+            records.push((serialize::block5_key(property), f32_value(-1.0)));
+        }
         // Block-5 property 0x0002 carries the DSP-software version
-        // word in its low 16 bits.  TM Remote clients select their
-        // reverb algorithm generation (and sibling descriptor
-        // patches) from it; serving 0 would pin a current unit to
-        // the legacy 7-name list.  The value rides in the low bits
-        // of the record word, not as a float.
+        // word.  TM Remote clients select their reverb algorithm
+        // generation (and sibling descriptor patches) from the
+        // product id and this word.  The client truncates the served
+        // float to an integer and keeps the low 16 bits as the
+        // version word, so the word rides as an ordinary float value,
+        // not as a raw bit pattern.  Serving it as a bit pattern
+        // truncates to 0 and pins a current unit to the legacy 7-name
+        // list.  The product id rides at property 0x0009 per the wire
+        // law (REMOTE-SPEC §4.4); the client seeds it from the device
+        // name at connect and corrects it from that record only for
+        // the two ambiguous HDSP names.  The server currently serves
+        // its state-change counter at that key (REMOTE-SPEC §6.8).
         let (_, version_word) = self.device.as_device().reverb_generation_key();
         records.push((
             serialize::block5_key(0x0002),
-            f32_value(f32::from_bits(version_word as u32)),
+            f32_value(version_word as f32),
         ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
         // The state-session id belongs to the HTTP fetch, not the model.  The
@@ -8864,6 +9020,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn persist(&self) -> Vec<u8> {
         let mut records = decode_records(&self.blob());
+        // The session-derived block-5 status records are not persisted mixer
+        // state. A legacy load dispatches block-5 action scalars, so a stored
+        // one would replay as a command (the redo flag shares the
+        // snapshot-store key). Drop them from the record blob; the served
+        // state still carries them for clients.
+        let status_keys = serialize::block5_session_status_keys();
+        records.retain(|(key, _)| !status_keys.contains(key));
         for (&(family, slot), values) in &self.presets {
             let Some(entry) = Self::preset_family(family) else {
                 continue;
@@ -9086,24 +9249,33 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.surround_51 = host.runtime.surround_51;
         self.surround_71 = host.runtime.surround_71;
         self.groups = crate::groups::Groups::from_documents(&host.groups);
-        let global_members = host
-            .global_fader_members
-            .iter()
-            .filter_map(|member| {
-                let family = match member.family {
-                    0 => Family::Input,
-                    1 => Family::Playback,
-                    2 => Family::Output,
-                    _ => return None,
-                };
-                Some(crate::mixer_model::ChannelId::new(
-                    family, member.port, member.lane,
-                ))
-            })
-            .collect();
+        let decode_members = |docs: &[crate::live_state::GroupMemberDocument]| {
+            docs.iter()
+                .filter_map(|member| {
+                    let family = match member.family {
+                        0 => Family::Input,
+                        1 => Family::Playback,
+                        2 => Family::Output,
+                        _ => return None,
+                    };
+                    Some(crate::mixer_model::ChannelId::new(
+                        family, member.port, member.lane,
+                    ))
+                })
+                .collect()
+        };
+        let global_members = decode_members(&host.global_fader_members);
         self.groups.set_global_members(global_members);
         self.groups
             .set_global_enabled(host.global_fader_enabled || host.free_fader);
+        self.groups.set_mute_global(
+            host.global_mute_enabled,
+            decode_members(&host.global_mute_members),
+        );
+        self.groups.set_solo_global(
+            host.global_solo_enabled,
+            decode_members(&host.global_solo_members),
+        );
         self.layouts = Default::default();
         for layout in &host.layouts {
             let slot = layout.slot as usize;
@@ -9481,6 +9653,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.journal_pending.take()
         };
         let replays_before = self.journal_replays;
+        let depths_before = self.journal_depths();
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let log_sets = std::env::var_os("TOTALCONTROL_LOG_SETS").is_some();
@@ -9636,6 +9809,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // opens its entry from it.
             self.journal_pending = Some(entry);
         }
+        // The journal push (or an undo/redo replay inside this batch) moved
+        // the availability flags after the diff above was computed. Emit
+        // the flag transition here so the delta carries it.
+        self.append_journal_flags(&mut changed, depths_before);
         changed.extend(echoes);
         changed
     }
@@ -9936,6 +10113,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             };
             if let Some(field_id) = bool_field {
                 let on = value_f32(value) >= 0.5;
+                if field_id == FieldId::Mute {
+                    self.maintain_mute_global_membership(Family::Input, index, on);
+                }
                 let outcome = self.set_input_bool(index, field_id, on);
                 self.last_action_outcome = outcome;
                 if outcome != WriteOutcome::Acked {
@@ -10011,8 +10191,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if block == 2 && kind == 0 && property == 0x0002 {
             let display = ((element >> 4) & 0xff) as usize;
             let index = display_to_internal(self.device.as_device(), display);
-            let outcome =
-                self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            let on = value_f32(value) >= 0.5;
+            self.maintain_mute_global_membership(Family::Output, index, on);
+            let outcome = self.set_output_bool(index, FieldId::Mute, on);
             if outcome != WriteOutcome::Acked {
                 log::warn!(
                     "output mute {display} write not acknowledged: {outcome:?}"
@@ -10146,8 +10327,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 1 && kind == 0 && property == 0x0002 {
             let index = ((element >> 4) & 0xff) as usize;
-            let outcome =
-                self.set_playback_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            let on = value_f32(value) >= 0.5;
+            self.maintain_mute_global_membership(Family::Playback, index, on);
+            let outcome = self.set_playback_bool(index, FieldId::Mute, on);
             if outcome != WriteOutcome::Acked {
                 log::warn!(
                     "playback mute {index} write not acknowledged: {outcome:?}"
@@ -10344,9 +10526,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ordered.sort_by_key(|(key, _)| load_rank(key));
         self.last_load_failure = None;
         self.typed_fallback_keys.clear();
+        // A scene apply diffs against the live served state. An undo/redo
+        // replay diffs against the pre-load read-back baseline captured by
+        // journal_replay_load. Both skip a record the device already holds
+        // (MIXER-STATE-SPEC §5.7); a cold start has no baseline and writes
+        // every field.
+        let diff_load = self.scene_apply || self.replay_baseline.is_some();
         let current: std::collections::BTreeMap<Key, crate::record::Value> = if self.scene_apply
         {
             decode_records(&self.blob()).into_iter().collect()
+        } else if let Some(base) = &self.replay_baseline {
+            base.clone()
         } else {
             std::collections::BTreeMap::new()
         };
@@ -10383,8 +10573,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // it from the primary cells after the write pass.
                 continue;
             }
-            if self.scene_apply && current.get(key) == Some(value) {
-                // A scene value equal to the live value is not a change.
+            if diff_load && current.get(key) == Some(value) {
+                // A value equal to the device read-back baseline is not a
+                // change; the device already holds it, so no write is due.
                 continue;
             }
             if self.scene_apply && !self.record_present(key) {
@@ -14640,6 +14831,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
             return self.set_group_flag(kind, group, on);
         }
+        // The two global masters: block-3 0x0001 Mute Global, 0x0002 Solo
+        // Global.  A press suspends or re-applies the automatic member set.
+        if property == 0x0001 {
+            return self.set_global_master_inner(true, on);
+        }
+        if property == 0x0002 {
+            return self.set_global_master_inner(false, on);
+        }
         if property == 0x000f {
             return self.set_global_fader_enabled(on);
         }
@@ -15271,6 +15470,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         group: usize,
         on: bool,
     ) -> bool {
+        // An empty group never engages.  A press or a remote enable on a
+        // place with no members is consumed without lighting it.  Every
+        // origin runs this one transition (TC GUI, Remote, OSC, MIDI), so
+        // the rule holds for all of them; the GUI only mirrors the served
+        // flag.  Membership is read from the leaves, which are its truth
+        // (the host store is their projection).  Turning an enabled group
+        // off is always allowed.
+        if on && !self.group_has_leaf_member(kind, group) {
+            return true;
+        }
         if self.groups.flag(kind, group) == on {
             // An enable write still re-applies member levels (the
             // reference walks the member cells on every enable
@@ -15517,6 +15726,192 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.finish_law_transition(TransitionKind::Group, &before);
         result
+    }
+
+    /// Suspend or re-apply one global master (Mute Global `0x0001`, Solo
+    /// Global `0x0002`).  Membership is automatic: while a master is engaged
+    /// its set is exactly the channels the device holds muted (or soloed).
+    /// A press to suspend captures that set, holds it, and clears the state
+    /// on every member; a press to engage re-applies the held set.  The fan
+    /// out runs through the same semantic setters and cell-flag laws a
+    /// client write uses, so each member write validates its own law row.
+    fn set_global_master_inner(&mut self, mute: bool, on: bool) -> bool {
+        let members = if on {
+            if mute {
+                self.groups.mute_global_members().clone()
+            } else {
+                self.groups.solo_global_members().clone()
+            }
+        } else {
+            self.global_master_members(mute)
+        };
+        self.fan_out_global_master(mute, &members, on);
+        if mute {
+            self.groups.set_mute_global(on, members);
+        } else {
+            self.groups.set_solo_global(on, members);
+        }
+        true
+    }
+
+    /// The engaged global master's effective member set: every channel the
+    /// device currently holds muted (or soloed), across all three rows.
+    fn global_master_members(
+        &self,
+        mute: bool,
+    ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let mut set = std::collections::BTreeSet::new();
+        for index in 0..self.device.inputs().len() {
+            let channel = &self.device.inputs()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) = mixer_projection::family_id(profile, Family::Input, index) {
+                    set.insert(id);
+                }
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            let channel = &self.device.playbacks()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) = mixer_projection::family_id(profile, Family::Playback, index) {
+                    set.insert(id);
+                }
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            let channel = &self.device.outputs()[index];
+            let on = if mute { channel.mute } else { channel.solo };
+            if on {
+                if let Some(id) =
+                    mixer_projection::output_id(self.device.as_device(), profile, index)
+                {
+                    set.insert(id);
+                }
+            }
+        }
+        set
+    }
+
+    /// Apply one master's state to every member.  A linked pair is one
+    /// control: the even base member carries the write and the mirror law
+    /// (mute) or the flags mirror (solo) reaches the partner, so the odd
+    /// half of a linked pair is skipped here.
+    fn fan_out_global_master(
+        &mut self,
+        mute: bool,
+        members: &std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+        on: bool,
+    ) {
+        for &channel in members {
+            let Some((family, index)) = self.channel_device_index(channel) else {
+                continue;
+            };
+            if family != Family::Output
+                && index % 2 == 1
+                && self.source_pair_linked(family, index)
+            {
+                continue;
+            }
+            if mute {
+                match family {
+                    Family::Input => {
+                        self.set_input_bool(index, FieldId::Mute, on);
+                    }
+                    Family::Playback => {
+                        self.set_playback_bool(index, FieldId::Mute, on);
+                    }
+                    Family::Output => {
+                        self.set_output_bool(index, FieldId::Mute, on);
+                    }
+                }
+            } else {
+                self.set_global_master_solo(channel, family, index, on);
+            }
+        }
+    }
+
+    /// Solo or unsolo one member over the current submix.  Inputs and
+    /// playbacks ride the destination cell flags (bit `0x40`) on both sides
+    /// of the submix pair, through the Cell row; outputs ride the device
+    /// solo registry, which the projection serves.
+    fn set_global_master_solo(
+        &mut self,
+        _channel: crate::mixer_model::ChannelId,
+        family: Family,
+        index: usize,
+        on: bool,
+    ) {
+        if family == Family::Output {
+            // Output solo rides the device solo registry, which the
+            // projection serves; submit through the gate like the reset
+            // solo clear.
+            let _ = self.device.submit_now(WriteOp::SoloAt {
+                channel: ChannelId::Output(index),
+                pair: index / 2,
+                on,
+            });
+            return;
+        }
+        let block = if family == Family::Input {
+            serialize::BLOCK_SOURCE_INPUT
+        } else {
+            serialize::BLOCK_SOURCE_PLAYBACK
+        };
+        let dest = self.current_submix_dest();
+        for side in [dest, dest + 1] {
+            let flags = self.cell(block, index, side).flags as i64 as u32;
+            let new = if on { flags | 0x40 } else { flags & !0x40 };
+            if new != flags {
+                self.run_cell_laws(block, index, side, 2, new as f32);
+            }
+        }
+    }
+
+    /// Keep the held Mute Global set in step with individual mute writes
+    /// while the master is suspended.  The law matches the strip click: a
+    /// write on a held member ejects it (the member toggle), a mute on a
+    /// non-member joins it, an unmute of a non-member changes nothing.  A
+    /// linked pair joins and leaves together.  The master fan-out calls the
+    /// semantic setters directly, so it never re-enters this path.  While
+    /// the master is engaged the set is the device mute state itself, so no
+    /// held-set bookkeeping is needed.
+    fn maintain_mute_global_membership(&mut self, family: Family, index: usize, on: bool) {
+        if self.loading || self.scene_apply || self.groups.mute_global_enabled() {
+            return;
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let resolve = |index: usize| match family {
+            Family::Input => mixer_projection::family_id(profile, Family::Input, index),
+            Family::Playback => mixer_projection::family_id(profile, Family::Playback, index),
+            Family::Output => {
+                mixer_projection::output_id(self.device.as_device(), profile, index)
+            }
+        };
+        let Some(id) = resolve(index) else {
+            return;
+        };
+        let mut targets = vec![id];
+        let linked = match family {
+            Family::Output => self.device.output_linked(index / 2),
+            _ => self.source_pair_linked(family, index),
+        };
+        if linked {
+            if let Some(partner) = resolve(index ^ 1) {
+                targets.push(partner);
+            }
+        }
+        let mut set = self.groups.mute_global_members().clone();
+        let member = targets.iter().any(|target| set.contains(target));
+        if member {
+            set.retain(|channel| !targets.contains(channel));
+        } else if on {
+            for target in targets {
+                set.insert(target);
+            }
+        }
+        self.groups.set_mute_global(false, set);
     }
 
     /// `GroupGlobal`: add or remove one shift-click member. The
@@ -16406,6 +16801,208 @@ mod tests {
             Some(&start),
             "the reverted cell rides the undo delta at its final value"
         );
+    }
+
+    #[test]
+    fn an_eq_band_write_is_undoable() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Input 0, EQ band 1 gain (property 0x001b).
+        let key = channel_key(0, 0, 0x001b, 0);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let start = before.get(&key).copied();
+        backend.journal_begin(1, Some(7));
+        let changed = backend.apply(&[(key, f32_value(6.0))]);
+        assert!(
+            changed.iter().any(|(k, _)| *k == key),
+            "the EQ write must change the served blob"
+        );
+        assert_eq!(backend.undo_stack.len(), 1, "the EQ write opens an entry");
+        backend.journal_close_gesture();
+        let delta = backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            after.get(&key).copied(),
+            start,
+            "undo restores the EQ band gain"
+        );
+        assert!(
+            delta.iter().any(|(k, _)| *k == key),
+            "the reverted EQ leaf rides the undo delta"
+        );
+    }
+
+    #[test]
+    fn the_remote_undo_redo_flags_follow_the_journal() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let undo_flag = crate::serialize::block5_key(0x0006);
+        let redo_flag = crate::serialize::block5_key(0x0007);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let fetch: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // A fresh journal serves both availability flags idle.
+        assert_eq!(fetch.get(&undo_flag), Some(&f32_value(0.0)));
+        assert_eq!(fetch.get(&redo_flag), Some(&f32_value(0.0)));
+
+        // The first journaled write enables Undo: the flag rides the delta.
+        let key = channel_key(0, 0, 0x001b, 0);
+        backend.journal_begin(1, Some(7));
+        let changed = backend.apply(&[(key, f32_value(6.0))]);
+        assert!(
+            changed.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)),
+            "the first entry enables the Undo button"
+        );
+        assert!(
+            !changed.iter().any(|(k, _)| *k == redo_flag),
+            "Redo stays unavailable while the redo stack is empty"
+        );
+        backend.journal_close_gesture();
+
+        // Undo empties the undo stack and fills the redo stack: the Undo
+        // flag drops and the Redo flag rises in the one undo delta.
+        let delta = backend.undo_journal().expect("undo applies");
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(0.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(1.0)));
+
+        // Redo reverses both flags.
+        let delta = backend.redo_journal().expect("redo applies");
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(0.0)));
+
+        // A write that leaves both depths non-zero carries no flag record.
+        backend.journal_begin(1, Some(8));
+        let changed = backend.apply(&[(key, f32_value(3.0))]);
+        assert!(
+            !changed.iter().any(|(k, _)| *k == undo_flag || *k == redo_flag),
+            "an unchanged availability emits no flag delta"
+        );
+        backend.journal_close_gesture();
+    }
+
+    #[test]
+    fn a_remote_undo_command_emits_the_availability_flags() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let undo_flag = crate::serialize::block5_key(0x0006);
+        let redo_flag = crate::serialize::block5_key(0x0007);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x001b, 0);
+        backend.journal_begin(1, Some(7));
+        backend.apply(&[(key, f32_value(6.0))]);
+        backend.journal_close_gesture();
+
+        // The Remote client sends undo as the block-5 0x0000 command. The
+        // flag delta must ride the apply diff even though the replay's own
+        // returned records are consumed by the dispatch.
+        let delta = backend.apply(&[(crate::serialize::block5_key(0x0000), f32_value(0.0))]);
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(0.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(1.0)));
+        let delta = backend.apply(&[(crate::serialize::block5_key(0x0001), f32_value(0.0))]);
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(0.0)));
+    }
+
+    #[test]
+    fn the_fetch_serves_the_tmfx_idle_status_scalars() {
+        use crate::record::f32_value;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let fetch: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // The scalar status words idle at 0, as the TMFX fetch serves them.
+        for property in [0x0001u16, 0x0003, 0x0008] {
+            assert_eq!(
+                fetch.get(&crate::serialize::block5_key(property)),
+                Some(&f32_value(0.0)),
+                "prop {property:#06x} idles at 0"
+            );
+        }
+        // The per-family channel-highlight ranges idle cleared (-1).
+        for property in [
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012,
+        ] {
+            assert_eq!(
+                fetch.get(&crate::serialize::block5_key(property)),
+                Some(&f32_value(-1.0)),
+                "prop {property:#06x} idles cleared"
+            );
+        }
+        // None of the session-derived status records is persisted: several
+        // share a client command key and would replay as a command on a
+        // legacy load.
+        let persisted: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.persist()).into_iter().collect();
+        for key in crate::serialize::block5_session_status_keys() {
+            assert!(
+                !persisted.contains_key(&key),
+                "session status {key:02x?} is not persisted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replay_load_skips_records_equal_to_the_read_back_baseline() {
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let baseline: std::collections::BTreeMap<Key, crate::record::Value> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let equal: Vec<Record> = baseline.iter().map(|(k, v)| (*k, *v)).collect();
+
+        // An undo/redo replay holds the pre-load read-back baseline. A
+        // document equal to it writes nothing: the device already holds
+        // every value (MIXER-STATE-SPEC §5.7).
+        backend.replay_baseline = Some(baseline.clone());
+        let changed = backend.load_state_ordered(&equal, false);
+        assert!(
+            changed.is_empty(),
+            "a replay equal to the device read-back writes no record"
+        );
+
+        // A document that changes one cell writes that cell, not the whole
+        // state. The reference writes only the cells that differ.
+        let key = cell_key(0, 4, 0, 0);
+        let mut one = baseline.clone();
+        let new = f32_value(value_f32(&baseline[&key]) + 1.0);
+        one.insert(key, new);
+        let doc: Vec<Record> = one.iter().map(|(k, v)| (*k, *v)).collect();
+        let changed = backend.load_state_ordered(&doc, false);
+        backend.replay_baseline = None;
+        assert!(
+            changed.iter().any(|(k, _)| *k == key),
+            "the changed cell is written"
+        );
+        assert!(
+            changed.len() < baseline.len() / 4,
+            "a one-cell replay writes a small delta, not the full state"
+        );
+
+        // Without a baseline (a cold start) the same document is written:
+        // the model cache alone is not a write precondition.
+        let changed = backend.load_state_ordered(&equal, false);
+        assert!(
+            !changed.is_empty(),
+            "a cold start with no read-back baseline writes the document"
+        );
+    }
+
+    #[test]
+    fn journal_depths_follow_the_undo_and_redo_stacks() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert_eq!(backend.journal_depths(), (0, 0), "a fresh journal is empty");
+        let key = cell_key(0, 4, 0, 0);
+        backend.journal_begin(1, Some(3));
+        backend.apply(&[(key, f32_value(-6.0))]);
+        backend.journal_close_gesture();
+        assert_eq!(backend.journal_depths(), (1, 0), "one write, one undo");
+        backend.undo_journal().expect("undo applies");
+        assert_eq!(backend.journal_depths(), (0, 1), "undo moves the entry to redo");
+        backend.redo_journal().expect("redo applies");
+        assert_eq!(backend.journal_depths(), (1, 0), "redo moves it back");
     }
 
     #[test]
@@ -19984,7 +20581,6 @@ mod tests {
         backend.set_output_number(0, FieldId::OutputFaderLevel, -10.0);
         backend.set_output_bool(0, FieldId::Mute, true);
         backend.set_output_cue(0, true);
-        backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
         backend.set_group_members(
             crate::groups::GroupKind::Mute,
             0,
@@ -19996,6 +20592,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
+        backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
         backend.apply(&[(
             serialize::block3_key(0x001a),
             crate::record::f32_value(1.0),
@@ -22010,6 +22607,173 @@ mod tests {
         for index in [0, 2, 4] {
             assert!(!backend.device().inputs()[index].mute, "input {index}");
         }
+    }
+
+    #[test]
+    fn an_empty_group_never_engages_from_any_origin() {
+        use crate::groups::GroupKind;
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // A remote block-3 enable of an empty place is consumed without
+        // lighting it, for every group kind.  The direct transition obeys
+        // the same rule, so no origin can light an undefined group.
+        for (kind, property) in [
+            (GroupKind::Mute, 0x0003u16),
+            (GroupKind::Solo, 0x0007),
+            (GroupKind::Fader, 0x000b),
+        ] {
+            backend.apply(&[(crate::serialize::block3_key(property), f32_value(1.0))]);
+            assert!(!backend.groups.flag(kind, 0), "{kind:?} lit while empty");
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            assert_eq!(
+                value_f32(&records[&crate::serialize::block3_key(property)]),
+                0.0,
+                "{kind:?} served flag stays 0 while empty"
+            );
+            assert!(backend.set_group_flag(kind, 0, true));
+            assert!(!backend.groups.flag(kind, 0));
+        }
+        // A populated place engages, and turning it off is always allowed.
+        let members = group_members(&backend, Family::Input, &[0]);
+        assert!(backend.set_group_members(GroupKind::Mute, 0, members));
+        backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(1.0))]);
+        assert!(backend.groups.flag(GroupKind::Mute, 0));
+        backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(0.0))]);
+        assert!(!backend.groups.flag(GroupKind::Mute, 0));
+    }
+
+    #[test]
+    fn the_global_mute_master_suspends_and_reapplies_its_set() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0usize, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split the source pair");
+        }
+        let served_flag = |backend: &CoreBackend<MockDevice>| {
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            value_f32(&records[&crate::serialize::block3_key(0x0001)])
+        };
+        // Engaged from the first frame.
+        assert_eq!(served_flag(&backend), 1.0);
+        for index in [0u8, 2] {
+            backend.apply(&[(channel_key(0, index, 0x0002, 0), f32_value(1.0))]);
+        }
+        assert!(backend.device().inputs()[0].mute);
+        assert!(backend.device().inputs()[2].mute);
+        // Suspend: every member unmutes, the flag serves 0, the set is held.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].mute);
+        assert!(!backend.device().inputs()[2].mute);
+        assert_eq!(served_flag(&backend), 0.0);
+        assert_eq!(backend.groups.mute_global_members().len(), 2);
+        // Engage: the held set mutes again.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].mute);
+        assert!(backend.device().inputs()[2].mute);
+        assert_eq!(served_flag(&backend), 1.0);
+    }
+
+    #[test]
+    fn the_global_solo_master_suspends_and_reapplies_its_set() {
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let served_flag = |backend: &CoreBackend<MockDevice>| {
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            value_f32(&records[&crate::serialize::block3_key(0x0002)])
+        };
+        assert_eq!(served_flag(&backend), 1.0);
+        // Solo input 0 over the current submix (both sides of the pair).
+        let dest = backend.current_submix_dest();
+        for side in [dest, dest + 1] {
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, side, 2, 0x40 as f32);
+        }
+        assert!(backend.device().inputs()[0].solo, "solo engaged");
+        // Suspend: the member unsolos, the flag serves 0.
+        backend.apply(&[(crate::serialize::block3_key(0x0002), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].solo);
+        assert_eq!(served_flag(&backend), 0.0);
+        // Engage: the held set solos again.
+        backend.apply(&[(crate::serialize::block3_key(0x0002), f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].solo);
+        assert_eq!(served_flag(&backend), 1.0);
+    }
+
+    #[test]
+    fn a_suspended_mute_set_tracks_individual_mute_writes() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0usize, 1, 2] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split the source pair");
+        }
+        let id0 = group_members(&backend, Family::Input, &[0])
+            .into_iter()
+            .next()
+            .expect("model id");
+        let id4 = group_members(&backend, Family::Input, &[4])
+            .into_iter()
+            .next()
+            .expect("model id");
+        // Mute 0 and 2, then suspend: the held set is {0, 2}.
+        for index in [0u8, 2] {
+            backend.apply(&[(channel_key(0, index, 0x0002, 0), f32_value(1.0))]);
+        }
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.device().inputs()[0].mute);
+        // While suspended a mute on non-member 4 joins the held set.
+        backend.apply(&[(channel_key(0, 4, 0x0002, 0), f32_value(1.0))]);
+        assert!(backend.groups.mute_global_members().contains(&id4));
+        // A mute on held member 0 ejects it (the member toggle) and mutes it.
+        backend.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        assert!(!backend.groups.mute_global_members().contains(&id0));
+        assert!(backend.device().inputs()[0].mute);
+        // Engage: the held set {2, 4} mutes; 0 stays individually muted.
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(backend.device().inputs()[2].mute);
+        assert!(backend.device().inputs()[4].mute);
+        assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn the_global_masters_persist_across_a_reload() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split the source pair");
+        backend.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
+        assert!(!backend.groups.mute_global_enabled());
+        let document = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&document).expect("load");
+        assert!(!restored.groups.mute_global_enabled());
+        assert_eq!(restored.groups.mute_global_members().len(), 1);
+        assert!(restored.groups.solo_global_enabled());
+        // Engage re-applies the held mute after the reload.
+        restored.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
+        assert!(restored.device().inputs()[0].mute);
     }
 
     #[test]
@@ -26556,9 +27320,16 @@ mod tests {
     }
 
     fn served_records(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
+        // The sequence, the fetch session id and the session-derived block-5
+        // status records are not persisted mixer state: a fresh load does not
+        // reproduce the live journal depths or display status. A mixer-state
+        // round-trip compares the state, not those derived records.
+        let status_keys = crate::serialize::block5_session_status_keys();
         decode_records(blob)
             .into_iter()
-            .filter(|(key, _)| *key != SEQUENCE_KEY && *key != SESSION_ID_KEY)
+            .filter(|(key, _)| {
+                *key != SEQUENCE_KEY && *key != SESSION_ID_KEY && !status_keys.contains(key)
+            })
             .collect()
     }
 
@@ -27340,12 +28111,19 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        // Block-5 property 0x0002: version word in the low 16 bits
-        // of the record word.  The mock device has no dump word, so
-        // the served word is the host constructor default (1000).
-        let value = blob[&block5_key(0x0002)];
-        assert_eq!(u16::from_le_bytes([value[0], value[1]]), 1000);
-        assert_eq!(&value[2..], &[0, 0]);
+        // Block-5 property 0x0002 carries the version word as a float
+        // whose truncated integer the client keeps (low 16 bits).  The
+        // mock device has no dump word, so the served word is the host
+        // constructor default (1000).  A raw bit pattern would truncate
+        // to 0 and pin the client to the legacy reverb list.
+        assert_eq!(blob[&block5_key(0x0002)], f32_value(1000.0));
+        // Property 0x0009 is the state sequence, not the product id: the
+        // client takes the product from the device name at connect.  The
+        // sequence record must keep the counter, not a product value.
+        assert_eq!(
+            blob[&block5_key(0x0009)],
+            f32_value(backend.sequence as f32)
+        );
     }
 
     #[test]

@@ -1142,6 +1142,16 @@ Every write path that changes a leaf refreshes the projection and the
 served typed state in the same transaction, so the stores cannot
 diverge.
 
+A group enables only while it has members. An enable write to an empty
+group is consumed without setting the flag, so the served flag stays 0.
+Membership is read from the leaf bits. Every origin runs the one
+group-flag transition, so the rule holds for the TotalControl GUI, a
+Remote client, OSC and MIDI alike. Turning an enabled group off is always
+allowed. A client's group highlight is the served enable flag, so an empty
+group is never highlighted. Each client owns its group-edit session and
+pushes the resulting membership and enable to the server; the server keeps
+no edit state.
+
 A mute group is a host override. The channel's stored and served Mute field is
 the individual value. The device holds the OR of the individual value and
 every enabled mute group that contains the channel. Turning a group on or off

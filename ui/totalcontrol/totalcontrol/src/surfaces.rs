@@ -624,16 +624,10 @@ fn translate_global(
             serde_json::json!({ "kind": "fader", "slot": group - 1, "on": on }),
         )),
         GlobalCommand::GlobalMute(on) => {
-            let v = if *on { 1.0 } else { 0.0 };
-            for c in &scene.inputs {
-                rec.records.push(channel_record(0, c.id as u8, 0x0002, v));
-            }
-            for c in &scene.playbacks {
-                rec.records.push(channel_record(1, c.id as u8, 0x0002, v));
-            }
-            for c in &scene.outputs {
-                rec.records.push(channel_record(2, c.id as u8, 0x0002, v));
-            }
+            // The Mute Global master is block-3 flag 0x0001.  The backend
+            // suspends or re-applies the automatic mute set; a per-channel
+            // fan-out here would bypass the master and never sync its flag.
+            rec.records.push(block3_record(0x0001, if *on { 1.0 } else { 0.0 }))
         }
         GlobalCommand::GlobalSolo(on) => {
             rec.records.push(block3_record(0x0002, if *on { 1.0 } else { 0.0 }))

@@ -79,6 +79,9 @@ struct Shared {
     groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     /// Free (shift-click) fader group members and gate.
     free_group: (Vec<ChannelId>, bool),
+    /// Mute/Solo Global master enable flags (block-3 0x0001/0x0002).
+    /// Engaged from the first frame.
+    global_masters: (bool, bool),
     /// Channels whose served hide state (0x0030) is hidden.
     hidden_channels: Vec<ChannelId>,
     /// Layout slots with any served mask bit (0x0033) set.
@@ -112,6 +115,7 @@ pub struct TcClientUpdate {
     pub groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
     pub groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     pub free_group: (Vec<ChannelId>, bool),
+    pub global_masters: (bool, bool),
     pub hidden_channels: Vec<ChannelId>,
     pub layout_occupied: [bool; 6],
 }
@@ -196,6 +200,7 @@ impl TcClientHandle {
             groups_mute: shared.groups_mute.clone(),
             groups_solo: shared.groups_solo.clone(),
             free_group: shared.free_group.clone(),
+            global_masters: shared.global_masters,
             hidden_channels: shared.hidden_channels.clone(),
             layout_occupied: shared.layout_occupied,
         })
@@ -419,6 +424,7 @@ pub fn client(target: &str) -> TcClientInit {
         groups_mute: Default::default(),
         groups_solo: Default::default(),
         free_group: (Vec::new(), false),
+        global_masters: (true, true),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
     }));
@@ -521,6 +527,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
+    let mut global_masters = (true, true);
     let mut hidden_channels: Vec<ChannelId> = Vec::new();
     let mut layout_occupied = [false; 6];
     fn push_member(
@@ -541,6 +548,8 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         if block == 3 {
             let prop = u16::from_le_bytes([key[0], key[1]]);
             match prop {
+                0x0001 => global_masters.0 = v != 0.0,
+                0x0002 => global_masters.1 = v != 0.0,
                 0x0003..=0x0006 => {
                     groups_mute.1[(prop - 0x0003) as usize] = v != 0.0;
                 }
@@ -627,6 +636,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.groups_mute = groups_mute;
     shared.groups_solo = groups_solo;
     shared.free_group = free_group;
+    shared.global_masters = global_masters;
     shared.hidden_channels = hidden_channels;
     shared.layout_occupied = layout_occupied;
     shared.snapshot_names = names;
@@ -1072,6 +1082,36 @@ fn reconnect(target: &str, shared: &Arc<Mutex<Shared>>) -> Session {
     }
 }
 
+/// The control a continuous write targets. Writes to the same key inside
+/// the coalesce window share one gesture id, so the server journals the
+/// whole drag as a single undo entry. `Fader` is a cell/volume write keyed
+/// by (source block, source, destination); `Channel` is a channel-record
+/// edit (EQ band, dynamics, gain, width, …) keyed by (block, channel).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GestureKey {
+    Fader(u8, usize, usize),
+    Channel(u8, usize),
+}
+
+/// Derive the gesture key of a record batch from its first record, so a
+/// continuous `Run` edit coalesces like a fader drag. A cell record keys
+/// on its (source block, source, destination); a channel record keys on
+/// its (block, channel), which keeps every tick of an EQ-band or dynamics
+/// drag on one gesture. Returns `None` for an empty batch.
+fn gesture_key_for_records(records: &[totalcontrol_link::record::Record]) -> Option<GestureKey> {
+    let (key, _) = records.first()?;
+    let element = u16::from_le_bytes([key[2], key[3]]);
+    let block = ((element >> 12) & 0x7) as u8;
+    if key[3] & 0x40 != 0 {
+        // Cell record: kind nibble carries the source block, key[2] the
+        // source, key[1] the destination.
+        Some(GestureKey::Fader(key[3] & 0x0f, key[2] as usize, key[1] as usize))
+    } else {
+        let channel = ((element >> 4) & 0xff) as usize;
+        Some(GestureKey::Channel(block, channel))
+    }
+}
+
 /// Fader/mute write translation and gesture bookkeeping (slice 2).
 /// Other Mirror commands (Run closures, scene apply) have no typed
 /// link form yet; they are dropped here and arrive in slice 3.
@@ -1080,7 +1120,7 @@ struct WriteState {
     next_request: u64,
     gesture_id: u64,
     last_write: Option<Instant>,
-    last_key: Option<(u8, usize, usize)>,
+    last_key: Option<GestureKey>,
     noticed_drop: bool,
     /// Provisional writes awaiting their Ack:
     /// request id -> (key, provisional value, confirmed value before it).
@@ -1250,16 +1290,22 @@ fn drain_writes(
     let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
     let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
     let mut pending_actions: Vec<RecorderAction> = Vec::new();
-    let mut gesture_key: Option<(u8, usize, usize)> = None;
+    let mut gesture_key: Option<GestureKey> = None;
     for command in commands {
         match command {
             Command::SetVolume(channel, output, value) => {
                 use totalcontrol_core::ChannelId;
-                gesture_key = Some(match channel {
-                    ChannelId::Input(i) => (0, i, output),
-                    ChannelId::Playback(i) => (1, i, output),
-                    ChannelId::Output(i) => (2, i, output),
-                });
+                gesture_key = Some(GestureKey::Fader(
+                    match channel {
+                        ChannelId::Input(_) => 0,
+                        ChannelId::Playback(_) => 1,
+                        ChannelId::Output(_) => 2,
+                    },
+                    match channel {
+                        ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
+                    },
+                    output,
+                ));
                 records.push(volume_record(channel, output, value, &order));
             }
             Command::SetMute(channel, mute) => {
@@ -1279,6 +1325,13 @@ fn drain_writes(
                 let mut handle = DeviceHandle::Recorder(rec);
                 f(&mut handle);
                 if let DeviceHandle::Recorder(rec) = handle {
+                    // A continuous Run edit (EQ-band drag, dynamics knob,
+                    // gain, width) targets one control; give it a gesture
+                    // key so its ticks coalesce into one undo entry instead
+                    // of one entry per tick.
+                    if gesture_key.is_none() {
+                        gesture_key = gesture_key_for_records(&rec.records);
+                    }
                     records.extend(rec.records);
                     for action in rec.actions {
                         pending_actions.push(action);
@@ -1585,6 +1638,51 @@ mod tests {
         assert!(shared.groups_mute.1[0], "M1 flag parsed");
         assert!(shared.groups_solo.1[0], "S1 flag parsed");
         assert!(shared.groups_fader.1[0], "F1 flag parsed");
+    }
+
+    #[test]
+    fn gesture_key_of_an_eq_curve_drag_is_the_channel() {
+        // One EqBandPoint tick writes freq+gain through the Recorder.
+        // Every tick of the drag must derive the same key so the server
+        // journals the whole drag as one undo entry.
+        let mut tick = Recorder::new("Fireface UCX");
+        tick.set_eq_band_freq(0, 1, 500).unwrap();
+        tick.set_eq_band_gain(0, 1, -6.0).unwrap();
+        assert_eq!(
+            gesture_key_for_records(&tick.records),
+            Some(GestureKey::Channel(0, 0))
+        );
+        let mut next = Recorder::new("Fireface UCX");
+        next.set_eq_band_freq(0, 1, 620).unwrap();
+        next.set_eq_band_gain(0, 1, -4.5).unwrap();
+        assert_eq!(
+            gesture_key_for_records(&next.records),
+            gesture_key_for_records(&tick.records),
+            "the next tick of the same drag keeps the gesture"
+        );
+        let mut other = Recorder::new("Fireface UCX");
+        other.set_eq_band_gain(1, 1, -4.5).unwrap();
+        assert_ne!(
+            gesture_key_for_records(&other.records),
+            gesture_key_for_records(&tick.records),
+            "another channel is another gesture"
+        );
+        // Channel records key on their block and channel, group bit aside.
+        let out = totalcontrol_link::payload::channel_record(2, 6, 0x001b, -3.0);
+        assert_eq!(gesture_key_for_records(&[out]), Some(GestureKey::Channel(2, 6)));
+        assert_eq!(gesture_key_for_records(&[]), None);
+    }
+
+    #[test]
+    fn gesture_key_of_a_cell_write_is_its_cell() {
+        // Cell records key on (source block, source, destination byte),
+        // matching the SetVolume gesture key for the same control.
+        let phones = totalcontrol_link::payload::cell_level_record(6, 0, false, -6.0);
+        assert_eq!(gesture_key_for_records(&[phones]), Some(GestureKey::Fader(0, 0, 8)));
+        let playback = totalcontrol_link::payload::cell_level_record(6, 2, true, -6.0);
+        assert_eq!(gesture_key_for_records(&[playback]), Some(GestureKey::Fader(1, 2, 8)));
+        let main = totalcontrol_link::payload::main_level_record(1, false, 0.0);
+        assert_eq!(gesture_key_for_records(&[main]), Some(GestureKey::Fader(0, 1, 0)));
     }
 
     #[test]
