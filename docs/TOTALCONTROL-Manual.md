@@ -2065,7 +2065,10 @@ continuous drag of one control counts as a single step. A drag in
 TotalMix Remote groups into undo steps the same way while it moves
 quickly. Redo reapplies what
 you undid. The Undo and Redo buttons dim when there is nothing to undo or
-redo. TotalMix Remote's Undo and Redo buttons follow the same server journal:
+redo. They keep a button face at all times, like the snapshot buttons: a
+lighter face when a step is available, a darker recessed face when not, so
+they always read as buttons without drawing the eye. TotalMix Remote's Undo
+and Redo buttons follow the same server journal:
 they enable when a step is available and dim when it is not. Device settings
 and window layout are not part of undo.
 

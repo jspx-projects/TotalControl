@@ -52,6 +52,11 @@ In TotalControl-client mode the Undo/Redo buttons dim on the server journal's
 undo and redo depths: a button is enabled only while its depth is non-zero.
 The server journal is the authority.
 In direct mode a button is enabled only while its local stack is non-empty.
+Both buttons keep a persistent slot-like face, like the snapshot buttons, so
+the pair always reads as buttons. An enabled button carries the snapshot
+resting face with a primary-colour label; a disabled button a step darker,
+recessed toward the app background, with the shared disabled label. Hover
+lifts an enabled button to the hover surface; press darkens it.
 
 The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the

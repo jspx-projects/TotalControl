@@ -1351,15 +1351,15 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
 /// A flat, textual button: no box at rest, brightening to `SURFACE_HI`
 /// under the cursor.
 ///
-/// For secondary actions and utilities (undo/redo, a panel's "store", its
-/// "−"/"+") that were previously the same bordered box as a real control.
+/// For secondary actions and utilities (a panel's "store", its "−"/"+")
+/// that were previously the same bordered box as a real control.
 /// In a 210px column that added up to nothing but boxes, and a row of
 /// equally-sized boxes carries no information about which of them matters.
 ///
-/// `Disabled` (a button with no `on_press`, e.g. undo with an empty stack)
-/// drops to a quarter-opacity label: the flat look has no border to gray
-/// out, so that is what keeps "nothing to undo" from reading as "click
-/// me".
+/// `Disabled` (a button with no `on_press`, e.g. "store" with no slot
+/// selected) drops to a quarter-opacity label: the flat look has no border
+/// to gray out, so that is what keeps an inert action from reading as
+/// "click me".
 pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
         button::Status::Pressed => (
@@ -1382,6 +1382,53 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
         },
         shadow: Shadow::default(),
         snap: false,
+    }
+}
+
+/// The Undo/Redo pair: a persistent slot-like face, like the mixer's
+/// snapshot buttons, so the pair always reads as buttons rather than bare
+/// text. Available carries the snapshot resting face (`button_face()`);
+/// unavailable a step darker, recessed toward the app background. Both sit
+/// below the sidebar card, so neither competes with the strips. The label
+/// carries the "lit" signal: primary text when available, the shared
+/// disabled gray when not. Hover lifts to `SURFACE_HI` and press darkens,
+/// as the ghost face did.
+pub fn undo_redo_button(available: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        let pressed = matches!(status, button::Status::Pressed);
+        let background = if available {
+            if hovered {
+                SURFACE_HI
+            } else {
+                button_face()
+            }
+        } else {
+            blend(button_face(), bg_deep(), 0.5)
+        };
+        button::Style {
+            background: Some(Background::Color(if pressed {
+                blend(background, Color::BLACK, PRESS_DARKEN)
+            } else {
+                background
+            })),
+            text_color: if available {
+                text_primary()
+            } else {
+                disabled_text()
+            },
+            border: Border {
+                color: if available {
+                    border()
+                } else {
+                    blend(border(), bg_deep(), 0.5)
+                },
+                width: 1.0,
+                radius: RADIUS_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
     }
 }
 

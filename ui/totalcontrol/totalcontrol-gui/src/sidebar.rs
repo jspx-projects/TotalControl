@@ -570,7 +570,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             button(centered_label_wide("\u{2039} undo", theme::TEXT_MD * scale))
                 .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::undo_redo_button(can_undo))
                 .on_press_maybe(can_undo.then_some(Message::Undo)),
             "Undo (Ctrl+Z)",
             scale,
@@ -579,7 +579,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             button(centered_label_wide("redo \u{203a}", theme::TEXT_MD * scale))
                 .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
-                .style(theme::ghost_button)
+                .style(theme::undo_redo_button(can_redo))
                 .on_press_maybe(can_redo.then_some(Message::Redo)),
             "Redo (Ctrl+Shift+Z)",
             scale,
