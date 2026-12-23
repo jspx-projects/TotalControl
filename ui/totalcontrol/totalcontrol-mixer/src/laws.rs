@@ -1144,14 +1144,14 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 ),
             LawDescriptor::new(LawId::MonitorLink, LawKind::Event, &[], &[])
                 .with_patterns(
-                    &[AddressPattern::AllChannels],
-                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels, AddressPattern::AllMain],
+                    &[AddressPattern::AllChannels, AddressPattern::AllMain],
                     &[
                         LawId::MonitorCueTarget,
                         LawId::MonitorProtection,
                         LawId::MonitorLinkRefusal,
                     ],
-                    "a Monitor output pair is linked",
+                    "a Monitor output pair is linked and the Main bus is re-sent",
                 ),
             LawDescriptor::new(LawId::MonitorCueTarget, LawKind::Event, &[], &[])
                 .with_patterns(

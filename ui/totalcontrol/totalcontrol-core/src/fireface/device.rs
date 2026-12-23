@@ -5055,48 +5055,68 @@ impl Fireface {
         )
     }
 
+    /// Toggle M/S processing on one input.  M/S is stored per channel with
+    /// no pair-state gate: a split pair member accepts its own write.  A
+    /// linked pair mirrors the value to the partner and recomputes the pair
+    /// send matrix; a split member rewrites its own sends through the
+    /// per-channel send law.
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if idx >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}")));
         }
         let base = idx & !1;
         let other = base ^ 1;
-        if other >= self.inputs.len() || !self.input_pair_linked(base / 2) {
-            return Err(Error::InvalidChannel(
-                "MS Proc needs a linked stereo pair".into(),
-            ));
+        let linked = other < self.inputs.len() && self.input_pair_linked(base / 2);
+        self.inputs[idx].ms_proc = on;
+        if linked {
+            self.inputs[other].ms_proc = on;
         }
-        for i in [base, other] {
-            if let Some(input) = self.inputs.get_mut(i) {
-                input.ms_proc = on;
-            }
-            if !self.is_uc() {
+        if !self.is_uc() {
+            self.write_word(
+                ucx::channel_reg(ucx::input_channel(idx), ucx::offset::MS_PROC),
+                on as u16,
+            )?;
+            if linked {
                 self.write_word(
-                    ucx::channel_reg(ucx::input_channel(i), ucx::offset::MS_PROC),
+                    ucx::channel_reg(ucx::input_channel(other), ucx::offset::MS_PROC),
                     on as u16,
                 )?;
             }
         }
-        for pair in 0..PAIRS {
-            self.write_input_pair(base, pair)?;
+        if linked {
+            for pair in 0..PAIRS {
+                self.write_input_pair(base, pair)?;
+            }
+        } else if other < self.inputs.len() {
+            for pair in 0..PAIRS {
+                self.write_input_send(idx, pair)?;
+            }
         }
         Ok(())
     }
 
-    /// Toggle M/S processing on a linked software-playback pair.  There is
-    /// no device register: every routing with a live send is rewritten.
+    /// Toggle M/S processing on one software-playback channel.  Stored per
+    /// channel with no pair-state gate; a linked pair mirrors to the partner.
+    /// There is no device register: the affected routings are rewritten.
     pub fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.playbacks.len() {
+            return Err(Error::InvalidChannel(format!("playback {idx}")));
+        }
         let base = idx & !1;
         let other = base ^ 1;
-        if other >= self.playbacks.len() || !self.playback_linked(base / 2) {
-            return Err(Error::InvalidChannel(
-                "MS Proc needs a linked stereo pair".into(),
-            ));
+        let linked = other < self.playbacks.len() && self.playback_linked(base / 2);
+        self.playbacks[idx].ms_proc = on;
+        if linked {
+            self.playbacks[other].ms_proc = on;
         }
-        self.playbacks[base].ms_proc = on;
-        self.playbacks[other].ms_proc = on;
-        for pair in 0..PAIRS {
-            self.write_playback_pair(base, pair)?;
+        if linked {
+            for pair in 0..PAIRS {
+                self.write_playback_pair(base, pair)?;
+            }
+        } else if other < self.playbacks.len() {
+            for pair in 0..PAIRS {
+                self.write_playback_send(idx, pair)?;
+            }
         }
         Ok(())
     }
@@ -9497,35 +9517,45 @@ impl RmeDevice for Fireface {
         let width = width.clamp(-1.0, 1.0);
         match channel {
             ChannelId::Input(idx) => {
+                if idx >= self.inputs.len() {
+                    return Err(Error::InvalidChannel(format!("input {idx}")));
+                }
                 let base = idx & !1;
                 let other = base ^ 1;
-                if other >= self.inputs.len() || !self.input_pair_linked(base / 2) {
-                    return Err(Error::InvalidChannel(
-                        "width needs a linked stereo pair".into(),
-                    ));
+                let linked = other < self.inputs.len() && self.input_pair_linked(base / 2);
+                self.inputs[idx].width = width;
+                if linked {
+                    self.inputs[other].width = width;
                 }
-                self.inputs[base].width = width;
-                self.inputs[other].width = width;
                 for pair in 0..PAIRS {
-                    self.clear_pair_overrides(ChannelId::Input(base), pair);
-                    self.clear_pair_overrides(ChannelId::Input(other), pair);
-                    self.write_input_pair(base, pair)?;
+                    self.clear_pair_overrides(ChannelId::Input(idx), pair);
+                    if linked {
+                        self.clear_pair_overrides(ChannelId::Input(other), pair);
+                        self.write_input_pair(base, pair)?;
+                    } else if other < self.inputs.len() {
+                        self.write_input_send(idx, pair)?;
+                    }
                 }
             }
             ChannelId::Playback(idx) => {
+                if idx >= self.playbacks.len() {
+                    return Err(Error::InvalidChannel(format!("playback {idx}")));
+                }
                 let base = idx & !1;
                 let other = base ^ 1;
-                if other >= self.playbacks.len() || !self.playback_linked(base / 2) {
-                    return Err(Error::InvalidChannel(
-                        "width needs a linked stereo pair".into(),
-                    ));
+                let linked = other < self.playbacks.len() && self.playback_linked(base / 2);
+                self.playbacks[idx].width = width;
+                if linked {
+                    self.playbacks[other].width = width;
                 }
-                self.playbacks[base].width = width;
-                self.playbacks[other].width = width;
                 for pair in 0..PAIRS {
-                    self.clear_pair_overrides(ChannelId::Playback(base), pair);
-                    self.clear_pair_overrides(ChannelId::Playback(other), pair);
-                    self.write_playback_pair(base, pair)?;
+                    self.clear_pair_overrides(ChannelId::Playback(idx), pair);
+                    if linked {
+                        self.clear_pair_overrides(ChannelId::Playback(other), pair);
+                        self.write_playback_pair(base, pair)?;
+                    } else if other < self.playbacks.len() {
+                        self.write_playback_send(idx, pair)?;
+                    }
                 }
             }
             ChannelId::Output(_) => {
@@ -15729,6 +15759,53 @@ mod tests {
         assert!(w.contains(&Write::Words(vec![(0x41E1, neg)])));
         // No +0x180 "copy": 0x4320 is ADAT 3/4's own cell.
         assert!(!w.contains(&Write::Words(vec![(0x4320, ms)])));
+    }
+
+    #[test]
+    fn ucx_input_ms_proc_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.inputs[0].volumes[0] = 0.5;
+        dev.inputs[1].volumes[0] = 0.5;
+        writes.lock().unwrap().clear();
+        // A split member accepts its own M/S write; the partner is untouched.
+        dev.set_input_ms_proc(0, true).unwrap();
+        assert!(dev.inputs()[0].ms_proc);
+        assert!(!dev.inputs()[1].ms_proc);
+        let w = written_words(&writes);
+        assert!(w.contains(&(0x0005, 1)), "addressed NN05 is written");
+        assert!(!w.contains(&(0x0105, 1)), "partner NN05 is not written");
+        // The odd member stores its own value too.
+        dev.set_input_ms_proc(1, true).unwrap();
+        assert!(dev.inputs()[1].ms_proc);
+    }
+
+    #[test]
+    fn ucx_playback_ms_proc_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_playback_linked(0, false).unwrap();
+        dev.set_playback_ms_proc(0, true).unwrap();
+        assert!(dev.playbacks()[0].ms_proc);
+        assert!(!dev.playbacks()[1].ms_proc);
+        dev.set_playback_ms_proc(1, true).unwrap();
+        assert!(dev.playbacks()[1].ms_proc);
+    }
+
+    #[test]
+    fn ucx_channel_width_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.set_channel_width(ChannelId::Input(0), 0.5).unwrap();
+        assert_eq!(dev.inputs()[0].width, 0.5);
+        assert_eq!(dev.inputs()[1].width, 1.0, "partner width is untouched");
+        dev.set_channel_width(ChannelId::Input(1), -0.5).unwrap();
+        assert_eq!(dev.inputs()[1].width, -0.5);
+        assert_eq!(dev.inputs()[0].width, 0.5, "addressed width is kept");
+
+        dev.set_playback_linked(0, false).unwrap();
+        dev.set_channel_width(ChannelId::Playback(0), 0.25).unwrap();
+        assert_eq!(dev.playbacks()[0].width, 0.25);
+        assert_eq!(dev.playbacks()[1].width, 1.0, "partner width is untouched");
     }
 
     #[test]

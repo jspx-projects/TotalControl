@@ -279,6 +279,7 @@ impl MockDevice {
             };
             ch.has_pad = preamp.pad;
             ch.has_instrument = preamp.instrument;
+            ch.has_autoset = preamp.autoset;
             ch.autoset = preamp.autoset;
             ch.phantom = preamp.phantom;
             if preamp.gain_max > preamp.gain_min {
@@ -608,9 +609,16 @@ impl MockDevice {
     }
 
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        // The reference stores M/S coding per channel, split pair or not.
+        // M/S is stored per channel with no pair-state gate, split pair or
+        // not.  A linked pair mirrors the value to the partner, as the
+        // device setter does.
         if let Some(input) = self.inputs.get_mut(idx) {
             input.ms_proc = on;
+        }
+        if self.input_pair_linked(idx / 2) {
+            if let Some(partner) = self.inputs.get_mut(idx ^ 1) {
+                partner.ms_proc = on;
+            }
         }
         Ok(())
     }
@@ -618,6 +626,11 @@ impl MockDevice {
     pub fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if let Some(playback) = self.playbacks.get_mut(idx) {
             playback.ms_proc = on;
+        }
+        if self.playback_linked(idx / 2) {
+            if let Some(partner) = self.playbacks.get_mut(idx ^ 1) {
+                partner.ms_proc = on;
+            }
         }
         Ok(())
     }
@@ -1831,6 +1844,11 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+        if !inp.has_autoset {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no AutoSet"
+            )));
+        }
         inp.autoset = on;
         Ok(())
     }
@@ -1943,16 +1961,20 @@ impl RmeDevice for MockDevice {
                 if base + 1 >= self.inputs.len() {
                     return Err(Error::InvalidChannel(format!("Input {idx}")));
                 }
-                self.inputs[base].width = width;
-                self.inputs[base + 1].width = width;
+                self.inputs[idx].width = width;
+                if self.input_pair_linked(base / 2) {
+                    self.inputs[idx ^ 1].width = width;
+                }
             }
             ChannelId::Playback(idx) => {
                 let base = idx & !1;
                 if base + 1 >= self.playbacks.len() {
                     return Err(Error::InvalidChannel(format!("Playback {idx}")));
                 }
-                self.playbacks[base].width = width;
-                self.playbacks[base + 1].width = width;
+                self.playbacks[idx].width = width;
+                if self.playback_linked(base / 2) {
+                    self.playbacks[idx ^ 1].width = width;
+                }
             }
             ChannelId::Output(_) => {
                 return Err(Error::InvalidChannel("Output has no width".into()))

@@ -696,16 +696,20 @@ the affected sends:
   `0.500`/`0.500`, and width `-1.0` wrote `0`/`1` (swapped). This is a
   linear crossfade, not an equal-power law. The requested dump does not
   expose the live matrix, so a live width send is verified from the device
-  writes, not from the dump.
+  writes, not from the dump. Width is stored per channel with no pair-state
+  gate: a split pair member accepts its own width write, and a linked pair
+  carries one value on both members.
 - **MS Proc on software playback** — the playback's send words
-  (`0x4020…`, `0x4120…`, `0x41A0…` families).  On hardware inputs MS Proc
-  writes `NN05` on both channels and the same send recompute.  The
+  (`0x4020…`, `0x4120…`, `0x41A0…` families).  On hardware inputs a linked
+  pair writes `NN05` on both channels and the same send recompute.  The
   mid/side encoder is applied before the width crossfade.  With source
   gains `gl`/`gr` and width `w`, the coefficients are
   `(L→L) = gl/2`, `(R→L) = gr*w/2`, `(L→R) = gl/2` and
   `(R→R) = -gr*w/2`.  The equal-gain case was measured from the TMFX USB
   writes: width `1.0` gave `0.5`/`0.5`/`0.5`/`-0.5`, and width `0.5` gave
-  `0.5`/`0.25`/`0.5`/`-0.25`.  Mono inputs reject MS Proc.
+  `0.5`/`0.25`/`0.5`/`-0.25`.  MS Proc is stored per channel with no
+  pair-state gate: a split pair member accepts its own MS Proc write, and a
+  linked pair carries one value on both members.
 - **Fader balance and pan** — a linked source pair into a linked destination
   uses the balance law: centre keeps both side gains, and balance `b` writes
   `left = G*(1 - max(b, 0))` and `right = G*(1 + min(b, 0))` with no cross
