@@ -1387,22 +1387,19 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
 
 /// The Undo/Redo pair: a persistent slot-like face, like the mixer's
 /// snapshot buttons, so the pair always reads as buttons rather than bare
-/// text. Available carries the snapshot resting face (`button_face()`);
-/// unavailable a step darker, recessed toward the app background. Both sit
-/// below the sidebar card, so neither competes with the strips. The label
-/// carries the "lit" signal: primary text when available, the shared
-/// disabled gray when not. Hover lifts to `SURFACE_HI` and press darkens,
-/// as the ghost face did.
+/// text. Available carries the snapshot's selected surface (`SURFACE_HI`),
+/// a little lighter than the resting button so an available control reads
+/// as engaged; unavailable a step darker, recessed toward the app
+/// background. The label carries the "lit" signal: primary text when
+/// available, the shared disabled gray when not. Press darkens.
 pub fn undo_redo_button(available: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let hovered = matches!(status, button::Status::Hovered);
         let pressed = matches!(status, button::Status::Pressed);
         let background = if available {
-            if hovered {
-                SURFACE_HI
-            } else {
-                button_face()
-            }
+            // The lit face is the snapshot slot's selected surface: a
+            // little lighter than the resting button so an available
+            // Undo/Redo reads as an engaged control (GUI-SPEC §1).
+            SURFACE_HI
         } else {
             blend(button_face(), bg_deep(), 0.5)
         };

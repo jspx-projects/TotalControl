@@ -45,18 +45,23 @@ scrolls with its strips.
 
 The right sidebar contains the device card, Undo/Redo, global mute/solo, the
 FX knob, group and snapshot controls, and layout. It stays in the layout as
-the window narrows. Its default width is 140 px; it accepts resizing and has
-its own collapse toggle at the bottom-right corner, below the panels. The
-column carries no title.
+the window narrows. Its logical width is fixed at 162 px; Ctrl+wheel over the
+sidebar zooms it independently of the mixer. It has its own collapse toggle
+at the bottom-right corner, below the panels. The column carries no title.
+The column's left and right borders are equal (`SPACE_MD`); panel content
+shares them, with no extra left indent. The Options caption column is a
+fixed 40 px, sized to the longest caption (`routing`); the segmented controls
+fill the rest of the row.
 In TotalControl-client mode the Undo/Redo buttons dim on the server journal's
 undo and redo depths: a button is enabled only while its depth is non-zero.
 The server journal is the authority.
 In direct mode a button is enabled only while its local stack is non-empty.
 Both buttons keep a persistent slot-like face, like the snapshot buttons, so
-the pair always reads as buttons. An enabled button carries the snapshot
-resting face with a primary-colour label; a disabled button a step darker,
-recessed toward the app background, with the shared disabled label. Hover
-lifts an enabled button to the hover surface; press darkens it.
+the pair always reads as buttons, and sit a little taller than a bare label.
+An enabled button carries the snapshot's selected surface — a little lighter
+than the resting button — with a primary-colour label; a disabled button a
+step darker, recessed toward the app background, with the shared disabled
+label. Press darkens an enabled button.
 
 The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the
