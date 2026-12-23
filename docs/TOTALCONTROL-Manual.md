@@ -614,6 +614,17 @@ stays visible as the window narrows and can be collapsed. In Matrix view
 it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
+The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
+`names` (`user`/`orig.`) and `routing` (`submix`/`free`), and below them two
+mode toggles: `excl. solo` and `live`. `live` switches on Live Mode, where PFL
+replaces Solo on the input and playback strips; `excl. solo` switches on
+Exclusive Solo/PFL, keeping one Solo or PFL active at a time. Both are the same
+settings as the Control Room's Solo/PFL Mode section (see
+[section 10](#10-control-room)) and are shared with every client: a press here
+changes the mode for all connected GUIs and remotes, and a change made anywhere
+else lights the toggle here. Each toggle is lit in the solo colour while its
+mode is on.
+
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
@@ -1056,26 +1067,37 @@ solo joins the global solo group. All you need to remember is the button.
 dimmed in its blue; while at least one channel is muted its outline and
 label are bright in its blue, with no fill. Press
 it and the whole mute group switches off for the moment: the master and
-every held channel show the pause mark before the `M`, and the channels
-become audible again. Press `M` again and the same channels are muted
-together. The mute group works on every routing, not only the submix you
-are looking at.
+every selected channel show the pause mark before the `M`, and the channels
+become audible again. The selections stay in place. Press `M` again and the
+same channels are muted together. The mute group works on every routing,
+not only the submix you are looking at.
 
-The pause mark means the group is being remembered, not cleared. Clicking a
-channel that is already in the group toggles it and takes it out of the
-group; a linked stereo pair goes with it, and the rest of the group is
-unaffected. Muting a channel that is not in the group mutes it as usual and
-adds it, even while the group is off.
+The pause mark means the selections are kept, not cleared. Clicking a
+channel that is already in the group takes it out of the group; a linked
+stereo pair goes with it, and the rest of the group is unaffected. While
+the group is off, a mute click selects a channel without audibly muting
+it; it joins the group and mutes when you press `M` again. A master that
+is off with no selection shows the plain dimmed face, without the pause
+mark.
+
+A named mute group that is switched on keeps its members muted even while
+the `M` master is paused. Those members show the circled `M`, lit, not the
+pause mark: the group holds them, not the master. The `M` master pauses
+only the channels you muted individually. A channel you muted individually
+and that also belongs to a switched-on mute group stays muted while the
+master is paused, and shows the circled `M` lit.
 
 `S` works the same way for solos over the current submix, with the same
-bright and dimmed faces. In PFL mode the same button becomes the PFL
+bright and dimmed faces. A switched-on solo group likewise keeps its
+members soloed while the `S` master is paused; those members show the
+circled `S` lit. In PFL mode the same button becomes the PFL
 master: it shows `F` while an input or playback strip is listening, and
 pressing it cancels the active PFL rather than restoring it.
 
 The mute and solo masters are shared between TotalControl and any connected
 TM Remote or OSC controller. Pressing a master in one client shows the same
-state in every other client. The server keeps the remembered group, so it
-survives a restart.
+state in every other client. The server keeps the selections on the
+channels and the master enables, so both survive a restart.
 
 `F` is different: it gangs faders, but has no pause face and stores
 nothing. Shift+click a strip to add it to the global fader group; the first
@@ -1092,8 +1114,10 @@ software playback faders with software playback faders, and hardware output
 faders with hardware output faders. One group can span all three rows, and each
 row moves on its own. An empty group leaves `F` off. `F` never mutes or solos
 anything, and it does not affect the stored fader groups `1`–`4` in the
-`groups` card. The pause mark is two short, thick bars, half the label height:
-before the `M`, and after the `S`.
+`groups` card. The pause mark is two short, thick bars at seven tenths of
+the label height, centred on the letter's middle: before the `M`, and
+after the `S`. The masters and the channel M/S buttons draw the same mark
+at the same proportion of their letter.
 
 Every strip has the same height. A collapse button in the readout row under
 the fader folds a strip so only its channel name and meter remain. The
@@ -1803,7 +1827,9 @@ The panel has four sections:
 - **Listenback**: source and Dim.
 - **Main Out**: Recall, Dim, External Input and Gain.
 - **Solo / PFL Mode**: `Live Mode, PFL replaces Solo` and
-  `Exclusive Solo/PFL Mode`.
+  `Exclusive Solo/PFL Mode`. The same two modes are also available as the
+  `live` and `excl. solo` toggles in the sidebar's Options card, for switching
+  them without opening this panel.
 
 The source lists start with `None` and then use the hardware input names. The
 five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. Scrolling
@@ -2159,12 +2185,14 @@ Group editing works the same way in TotalControl and TotalMix FX:
   invalid click. In TotalControl the emptied place is off at `end edit`.
 - A mute group never mixes domains. Clicking an output while building an
   input mute group throws the inputs out and keeps only the output.
-- The strip face shows the global state first. A member whose global
-  master is on shows a plain lit button with the circle hidden
-  underneath. A suspended global member shows the pause mark instead.
-  The circle appears when a named group is the active source: bright
-  while any containing group is on, dimmed while none is. You cannot
-  always see who belongs to a group.
+- The strip face shows the effective state. A channel you muted
+  individually with the master on shows a plain lit button, the circle
+  hidden. A selected channel held off by a suspended master, with no
+  switched-on group keeping it on, shows the pause mark. A member of a
+  switched-on named group shows the circled letter lit — even while the
+  global master is paused, because the group holds it. A member of a
+  switched-off group shows the circled letter dimmed. You cannot always
+  see who belongs to a group.
 
 Groups are saved in TCS-state. Loading a scene replaces the current groups
 with the stored ones.

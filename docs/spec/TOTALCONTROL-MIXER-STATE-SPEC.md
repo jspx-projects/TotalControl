@@ -1153,12 +1153,32 @@ pushes the resulting membership and enable to the server; the server keeps
 no edit state.
 
 A mute group is a host override. The channel's stored and served Mute field is
-the individual value. The device holds the OR of the individual value and
-every enabled mute group that contains the channel. Turning a group on or off
+the individual value. The device holds the OR of the individual value gated
+by the Mute Global enable and every enabled mute group that contains the
+channel. The group term is gated only by its own group enable, never by the
+Mute Global enable, so an enabled mute group keeps its members muted while
+the Mute Global master is suspended. Turning a group on or off
 rewrites the device mute of the members; the served individual records stay
 unchanged. An individual mute write while the group is enabled stores the
-individual value and writes the OR. A device read-back that contradicts the OR
+individual value and writes the gated OR. A device read-back that contradicts
+the effective value
 is `Divergent`; the individual value is retained.
+
+The mute and solo global masters are the block-3 enable leaves `0x0001`
+and `0x0002`. The selection lives on the channel leaves: the individual
+Mute field for mute, the cell Solo bit at the selected submix for input
+and playback solo, the output solo leaf for output solo. The device holds
+the effective value: the individual selection gated by the master enable,
+OR an enabled group override. The master enable gates only the individual
+term; an engaged group keeps its members effective across the suspend,
+gated only by its own group enable. A press to
+suspend clears the individual effective state on every selected channel
+and keeps the selections. A press to engage re-applies every selection through the
+same semantic setters and cell-flag laws a client write uses. An
+individual write while the master is suspended stores the selection and
+writes the gated effective value. The master's member set derives from
+the selections. The enables persist with the host document; the
+selections persist as channel state.
 
 A fader group moves relatively. The addressed cell's own leaf mask
 selects the group, read before linked-pair normalization substitutes the
@@ -2303,7 +2323,7 @@ same identities.
 | `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | cue tests |
 | `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
 | `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; §7.5 |
-| `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
+| `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute gated by the Mute Global enable and the group override gated only by its own enable | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |
 | `GroupFader` | Event | member fader leaves | every member moves by the same dB delta; a direct write also copies verbatim to its destination group | group tests; Cell row; §7.5 |

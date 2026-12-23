@@ -126,30 +126,35 @@ Room never disappears however far the window shrinks.
 
 The global row is `M`, `S`/`F`, `F`.
 
-The left button is the **Mute master**. Membership is automatic: every channel
-mute joins the set, and while the master is engaged the channel mutes. The
-master is engaged from the first frame. Its face is dimmed in its hue while
-the set is empty and bright while at least one channel is muted. A press
-suspends the set: every member unmutes and the master and each held channel
-show the pause mark;
-pressing it again mutes the set. A member click toggles that channel and
-removes it from the set, a linked pair leaving together; muting any other
-channel mutes it and adds it, whatever the master's state. The master can also be switched off while the set
-is empty. The set is global: it silences the channel on every routing.
+The left button is the **Mute master**. It is a binary enable over the
+automatic mute set. The selection lives on the channel mute leaves: every
+channel mute selection joins the set. The master is engaged from the first
+frame. The device holds the effective mute: the selection gated by the
+enable. A press suspends the master: every effective mute clears and the
+selections stay. A press while suspended engages the master and re-applies
+every selection. A member click toggles that channel's selection and
+removes it from the set, a linked pair leaving together. While the master
+is suspended, a mute click selects the channel without audibly muting it.
+The master can also be switched off while the set is empty. The set is
+global: it silences the channel on every routing.
 
-The middle button is the **Solo master**, the same machine with the pause mark
-after the letter, over the current submix; it is also engaged from the first
-frame, with the same faces over the solo set, and its membership is
-automatic. While it is suspended, an `S` click toggles
-membership only and never solos the channel. In PFL mode it shows `F` while an input or
+The middle button is the **Solo master**, the same machine over the solo
+selections of the current submix. It is engaged from the first frame. The
+selections survive a suspend; the effective solo is gated by the enable.
+While it is suspended, an `S` click toggles the selection only and never
+solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
-In TC client mode the server owns both masters. A press sends the toggle
-intent and the served enable flag adopts the result, so a press from any
-client — TM Remote, OSC, another TC GUI — shows the same state here. The
-server holds the member set across suspend and engage and fans the state
-out to every member.
+In TC client mode the server owns both enables. A press flips the local
+flag and sends the flipped target, the same transition the group-link
+toggle uses. The served enable flag reconciles on adoption, so a press
+from any client — TM Remote, OSC, another TC GUI — shows the same state
+here. The server keeps the selections on the channel leaves across
+suspend and engage. The master enable gates only the individual selection
+term of the effective value it writes to the device; an engaged mute or
+solo group keeps its members effective across the suspend, gated only by
+its own group enable.
 
 The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
@@ -164,17 +169,22 @@ group leaves `F` off.
 
 The three masters are switches in the colour of the channel control they
 stand for — mute blue, solo yellow, fader-group colour. They are outline
-switches like the Stereo switch, with no fill. While the set acts the
-outline and label take that colour lightened a little toward white. While
-engaged with
-an empty set (`M`, `S`) or while no group exists (`F`) the outline is
-dimmed in that hue. While suspended (`M`, `S`) the face is the dim tint
-with the pause mark, dimmer than the bright outline. They use the normal
-sidebar button
-box and centre their label in both axes. Mute and solo are engaged from the
-first frame; switching one off always shows the pause mark. The pause mark
-is two short, thick bars, half the label height: before the `M`, after
-the `S`.
+switches like the Stereo switch, with no fill. They use the normal
+sidebar button box and centre their label in both axes; the three share
+the options-strip width. The `M` and `S` faces derive from the enable and
+the selections. While engaged with a selection present, the outline and
+label take that colour lightened a little toward white. While engaged
+with an empty set, the outline is dimmed in that hue. While suspended
+with selections present, the face is the dim tint with the pause mark,
+dimmer than the bright outline. A suspended master with no selection
+shows the empty face. `F` is dimmed while no group exists. Mute and solo
+are engaged from the first frame.
+
+The pause mark is two short, thick bars at seven tenths of the label
+height, vertically centred on the label's centre: before the `M`, after
+the `S`. The master buttons and the per-channel M/S buttons draw the
+same mark at the same proportion of their letter, from one shared
+reference.
 
 The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
@@ -196,9 +206,16 @@ Clicking a channel of the other domain during mute-group editing replaces
 the membership with that channel.  A solo group holds hardware inputs and
 software playbacks only.  Clicking a hardware output during solo-group
 editing empties the group.  A fader group spans all three rows.  Member
-mute and solo buttons carry the host's circled letter: bright while any
-containing group is engaged, dimmed while none is.  A plain lit face
-(global or individual mute on) and the pause face hide the circle.  During
+mute and solo buttons carry the host's circled letter for membership:
+bright while the channel is audibly effective (an engaged containing
+group, or the individual selection with the master engaged), dimmed while
+a member is not effective.  The circle hides only when the channel is
+plainly lit by its own individual selection with the master engaged.  A
+selected channel that is not audibly effective — its individual selection
+held off by a suspended master, with no engaged group keeping it on —
+shows the pause mark instead of the circle.  An engaged group under a
+paused master keeps its member audibly on, so that member shows the
+circled letter lit, not the pause mark.  During
 an edit session a pending member shows the place number instead, and its
 button is lit: the pressed edit button is active, so it lights like any
 other pressed button.
@@ -2954,6 +2971,14 @@ policy also covers it. The startup settings set both groups' policies.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
+  Below `routing` the card carries two mode toggles, `excl. solo` and
+  `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
+  `Exclusive Solo/PFL`, both as in the Control Room settings. They are
+  TCS-state, not view state: a press sends the control-room change and the
+  served flag adopts the result, so every client shows the same mode. Each
+  is an on/off toggle lit in the solo colour while its mode is on.
+- The Options segmented rows and the two mode toggles share the slot-button
+  height (`SLOT_BTN_H`), so every button in the card stands at one height.
 - Sidebar labels use `TEXT_SM`, the Options caption size.
   Status dots, panel chevrons and the dirty dot keep their smaller
   glyph sizes.
