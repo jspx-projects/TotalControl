@@ -6005,9 +6005,7 @@ impl Fireface {
             db_to_linear(linear_db(peer_old) + delta).clamp(0.0, 2.0)
         };
         if self.outputs[peer].mute {
-            self.outputs[peer].volume = peer_new;
-            self.output_mute_saved.insert(peer, peer_new);
-            return Ok(());
+            return self.store_muted_output_fader(peer, peer_new);
         }
         if self.is_uc() {
             self.uc_write_output_volume(peer, peer_new)?;
@@ -7158,6 +7156,23 @@ impl Fireface {
         }
     }
 
+    /// Store a muted output's fader level. On the UC the output fader word
+    /// is the mute mechanism (mute writes zero), so the level is held for
+    /// unmute and no device word moves. On every other model the output
+    /// mute is a separate bit (`NN02`) and the fader word (`NN00`) is
+    /// independent: it carries the stored level even while muted, so a
+    /// scene restore or a fader move leaves the unit's fader at the stored
+    /// value and the startup comparison agrees. The held value always
+    /// tracks the model, so unmute restores the latest level.
+    fn store_muted_output_fader(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        self.outputs[idx].volume = v;
+        self.output_mute_saved.insert(idx, v);
+        if !self.is_uc() {
+            self.ucx_write_output_volume(idx, v)?;
+        }
+        Ok(())
+    }
+
 }
 
 /// Whether a captured UCX state dump is complete enough to compare
@@ -7453,8 +7468,7 @@ impl RmeDevice for Fireface {
                 }
                 let old = self.outputs[idx].volume;
                 if self.outputs[idx].mute {
-                    self.outputs[idx].volume = v;
-                    self.output_mute_saved.insert(idx, v);
+                    self.store_muted_output_fader(idx, v)?;
                     self.couple_speaker_b(idx, old, v)?;
                     return Ok(());
                 }
@@ -12354,6 +12368,67 @@ mod tests {
         dev.apply_scene(&scene).unwrap();
         assert!((dev.outputs()[2].volume - 0.4).abs() < 1e-5);
         assert!((dev.outputs()[4].volume - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ucx_muted_output_fader_write_reaches_the_device() {
+        // A muted UCX output keeps its fader word (NN00) independent of the
+        // mute bit (NN02). A fader write while muted must still move the
+        // device fader, or a scene restore leaves it stale and the startup
+        // comparison flags a mismatch.
+        let (mut dev, writes) = open(Model::Ucx);
+        let idx = 8;
+        dev.set_output_linked(idx / 2, false).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_output_volume(idx / 2, idx % 2, 0.5).unwrap();
+        let reg = Fireface::ucx_output_reg(idx, 0x00).expect("output fader register");
+        let tenths = ucx::linear_to_tenths(0.5);
+        assert!(
+            written_words(&writes).contains(&(reg, tenths)),
+            "the muted output's fader word is written"
+        );
+        assert!((dev.outputs()[idx].volume - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ucx_muted_output_fader_move_survives_unmute() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let idx = 8;
+        dev.set_output_linked(idx / 2, false).unwrap();
+        dev.set_output_volume(idx / 2, idx % 2, 0.3).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        dev.set_volume(ChannelId::Output(idx), 0, 0.8).unwrap();
+        dev.set_mute(ChannelId::Output(idx), false).unwrap();
+        // Unmute restores the latest level, not the pre-mute one, and the
+        // device fader already carries it.
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
+        let reg = Fireface::ucx_output_reg(idx, 0x00).expect("output fader register");
+        let tenths = ucx::linear_to_tenths(0.8);
+        assert!(
+            written_words(&writes).contains(&(reg, tenths)),
+            "the moved level reached the device fader while muted"
+        );
+    }
+
+    #[test]
+    fn uc_muted_output_fader_is_deferred_to_unmute() {
+        // The UC output fader word is the mute mechanism (mute writes zero),
+        // so a fader move while muted writes nothing; the level is held and
+        // restored on unmute.
+        let (mut dev, writes) = open(Model::Uc);
+        let idx = 0;
+        dev.set_output_volume(idx / 2, idx % 2, 0.3).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Output(idx), 0, 0.8).unwrap();
+        assert!(
+            writes.lock().unwrap().is_empty(),
+            "a muted UC output fader write is deferred"
+        );
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
+        dev.set_mute(ChannelId::Output(idx), false).unwrap();
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
     }
 
     #[test]

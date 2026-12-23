@@ -859,6 +859,12 @@ selection is independent of the Control Room Main and Phones assignments;
 Balance writes the same value to both channels of a linked pair. It is
 independent of the pair volume.
 
+Volume and mute are independent. A volume write stores the `NN00` fader word
+even while the output is muted (`NN02 = 1`). Mute does not zero or defer the
+fader. A scene restore or a fader move on a muted output leaves the unit's
+fader at the stored level, so the startup comparison reads it back in
+agreement.
+
 Balance addresses:
 
 ```text
