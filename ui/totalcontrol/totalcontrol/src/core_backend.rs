@@ -1766,6 +1766,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if Self::INPUT_DYNAMICS_FIELDS.contains(&field_id) && !self.input_has_dynamics(index) {
             return WriteOutcome::Rejected;
         }
+        // A preamp switch only exists on the inputs the profile gives it.
+        // Refuse before storing so an unsupported channel never holds a
+        // Pending leaf the device must reject.
+        if !self.input_has_preamp_switch(index, field_id) {
+            return WriteOutcome::Rejected;
+        }
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Input, field_id)
             .copied()
@@ -1778,9 +1784,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // M/S coding is stored per channel: the reference accepts it on a
-        // split pair member as an ordinary per-channel write (verified on
-        // the UC for both members of a split input pair).
+        // M/S coding is stored per channel with no pair-state gate: a split
+        // pair member accepts its own write.  The reference stores the
+        // addressed channel unconditionally and mirrors to the partner only
+        // while the pair is linked (TMFX CDevSettings::SetParameter), so no
+        // pre-store pair gate belongs here.
         let Some(device_channel) = self.channel(0, index) else {
             return WriteOutcome::Rejected;
         };
@@ -2455,8 +2463,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Set one playback boolean from the typed action.
     ///
     /// Playback phase has no device register: the value lives in the device
-    /// model that the projection reads.  M/S is a send-matrix rewrite on a
-    /// linked pair.
+    /// model that the projection reads.  M/S is stored per channel and
+    /// rewrites the affected sends; a linked pair mirrors to the partner.
     fn set_playback_bool_inner(
         &mut self,
         index: usize,
@@ -2710,8 +2718,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // Width is stored per channel: the reference accepts it on a
-        // split pair member (verified on the UC).
+        // Width is stored per channel with no pair-state gate; a split pair
+        // member accepts its own write.  The reference mirrors to the partner
+        // only while the pair is linked.
         let requested = match field_id {
             FieldId::Width => requested.clamp(-1.0, 1.0),
             FieldId::FxSend => {
@@ -3534,6 +3543,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .any(|preamp| preamp.input == index && preamp.level)
     }
 
+    /// Whether one input carries a preamp switch field.  The profile preamp
+    /// table is the per-channel capability truth: an input with no preamp, or
+    /// a preamp without the switch, refuses the write before it is stored.
+    /// Non-preamp fields are not gated here.
+    fn input_has_preamp_switch(&self, index: usize, field: FieldId) -> bool {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let preamp = profile.preamps.iter().find(|preamp| preamp.input == index);
+        match field {
+            FieldId::Phantom => preamp.map_or(false, |preamp| preamp.phantom),
+            FieldId::Instrument => preamp.map_or(false, |preamp| preamp.instrument),
+            FieldId::Pad => preamp.map_or(false, |preamp| preamp.pad),
+            FieldId::AutoSet => preamp.map_or(false, |preamp| preamp.autoset),
+            _ => true,
+        }
+    }
+
     /// Whether one input has an EQ state object.
     fn input_has_eq(&self, index: usize) -> bool {
         self.device
@@ -3694,8 +3719,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // Width is stored per channel; a split pair member accepts it
-        // (verified on the UC, as for M/S coding).
+        // Width is stored per channel with no pair-state gate; a split pair
+        // member accepts its own write, as for M/S coding.  The reference
+        // mirrors to the partner only while the pair is linked.
         // The reference level is one group above input 2 on the UCX.  The
         // group transition writes the code to every member and the shared
         // device register; the addressed channel is not a separate
@@ -20642,6 +20668,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_main_out_move_keeps_the_monitor_transition_inside_its_row() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0, -12.0);
+        backend.law_violations = 0;
+        backend.law_violation_details.clear();
+        // Move Main Out to another pair and back.  The link law re-sends the
+        // Main bus inside the Monitor transition; the whole change set must
+        // stay inside the row.
+        assert!(backend.write_monitor(0x0011, 2.0));
+        assert!(backend.write_monitor(0x0011, 0.0));
+        assert_eq!(
+            backend.law_violations, 0,
+            "the Monitor transition escaped its row: {:?}",
+            backend.law_violation_details
+        );
+    }
+
 
     #[test]
     fn the_pair_mirror_copies_linked_source_cells_to_the_odd_member() {
@@ -25556,6 +25600,57 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_preamp_switch_is_refused_before_it_is_stored() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        // The UCX carries no such switch on these inputs: a preamp-less
+        // channel, or a preamp without the switch.  The write must be
+        // refused before a Pending leaf is stored, so the device never
+        // rejects it into a Divergent field.
+        for (property, field, index) in [
+            (0x000d, FieldId::Phantom, 4usize),
+            (0x000d, FieldId::Phantom, 2usize),
+            (0x000e, FieldId::Instrument, 0usize),
+            (0x0010, FieldId::AutoSet, 2usize),
+            (0x0014, FieldId::Pad, 0usize),
+        ] {
+            let key = channel_key(0, index as u8, property, 0);
+            let before = input_bool_of(&backend, index, field);
+            let changed = backend.apply(&[(key, f32_value(1.0))]);
+            // Rejected: the delta carries the served value back, not the
+            // request.
+            let served: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            assert_eq!(
+                changed,
+                vec![(key, served[&key])],
+                "{field:?} on input {index} was not refused"
+            );
+            assert_eq!(
+                input_bool_of(&backend, index, field),
+                before,
+                "{field:?} on input {index} moved the device leaf"
+            );
+            let profile = mixer_profile::for_device(backend.device());
+            let id =
+                mixer_projection::family_id(profile, Family::Input, index).expect("input id");
+            let divergent = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&field))
+                .map(|field| field.meta.sync == Sync::Divergent)
+                .unwrap_or(false);
+            assert!(
+                !divergent,
+                "{field:?} on input {index} left a Divergent leaf"
+            );
+        }
+    }
+
+    #[test]
     fn a_device_originated_input_phantom_updates_the_model() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -25695,6 +25790,18 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(0.5))]);
         assert!(changed.contains(&(key, f32_value(0.5))));
         assert_eq!(backend.device().inputs()[0].width, 0.5);
+        assert_eq!(backend.device().inputs()[1].width, 1.0, "partner is untouched");
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Width))
+            .expect("model width");
+        assert_eq!(model.value, Value::Number(0.5));
+        assert_eq!(model.meta.sync, Sync::InSync);
     }
 
     #[test]
@@ -26662,8 +26769,9 @@ mod tests {
     fn an_ms_coding_record_on_a_split_pair_is_stored_per_channel() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
-        // The reference stores M/S coding per channel with no pair-state
-        // gate (verified on the UC for both members of a split pair).
+        // M/S is stored per channel with no pair-state gate: the reference
+        // stores the addressed channel and mirrors only a linked pair.  A
+        // split member's write confirms InSync instead of diverging.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend
             .device_mut()
@@ -26674,6 +26782,18 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert!(!changed.is_empty());
         assert!(backend.device().inputs()[0].ms_proc);
+        assert!(!backend.device().inputs()[1].ms_proc, "partner is untouched");
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::MsCoding))
+            .expect("model M/S");
+        assert_eq!(model.value, Value::Bool(true));
+        assert_eq!(model.meta.sync, Sync::InSync);
     }
 
     #[test]

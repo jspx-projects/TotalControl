@@ -53,6 +53,8 @@ pub struct InputChannel {
     pub has_pad: bool,
     #[serde(skip)]
     pub has_instrument: bool,
+    #[serde(skip)]
+    pub has_autoset: bool,
     pub sensitivity: Option<Sensitivity>,
     /// UCX input reference level (manual: `-10 dBV`, `+4 dBu`, `LoGain`).
     /// `None` on channels without a software Level control.
@@ -694,6 +696,7 @@ impl InputChannel {
             instrument: false,
             has_pad: false,
             has_instrument: false,
+            has_autoset: false,
             sensitivity: None,
             level: None,
             autoset: false,
