@@ -679,6 +679,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     journal_window_start: Option<std::time::Instant>,
     /// True while an undo/redo load runs: its load pushes no entry.
     journal_suppressed: bool,
+    /// The pre-load served state, held while an undo/redo replay loads.
+    /// It is the device read-back baseline: a replay record whose value
+    /// equals it needs no device write (MIXER-STATE-SPEC §5.7). `None`
+    /// outside a replay, so a cold start or scene load writes every field.
+    replay_baseline: Option<std::collections::BTreeMap<Key, crate::record::Value>>,
 }
 
 /// How far a scene apply reached.
@@ -1177,6 +1182,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             journal_pending: None,
             journal_window_start: None,
             journal_suppressed: false,
+            replay_baseline: None,
         };
         let profile = mixer_profile::for_device(backend.device.as_device());
         backend.present_signature =
@@ -8073,9 +8079,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
+        // The pre-load served state is the device read-back baseline. A
+        // replay record equal to it needs no device write; the load skips
+        // it (MIXER-STATE-SPEC §5.7). The full-mixer convergence pass below
+        // still replays every primary cell: it heals a device that diverged
+        // from the model, which the served differential cannot detect.
+        self.replay_baseline = Some(before.clone());
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(entry, None);
         self.journal_suppressed = false;
+        self.replay_baseline = None;
         result?;
         let outcome = self.write_full_mixer();
         if !matches!(
@@ -10348,9 +10361,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ordered.sort_by_key(|(key, _)| load_rank(key));
         self.last_load_failure = None;
         self.typed_fallback_keys.clear();
+        // A scene apply diffs against the live served state. An undo/redo
+        // replay diffs against the pre-load read-back baseline captured by
+        // journal_replay_load. Both skip a record the device already holds
+        // (MIXER-STATE-SPEC §5.7); a cold start has no baseline and writes
+        // every field.
+        let diff_load = self.scene_apply || self.replay_baseline.is_some();
         let current: std::collections::BTreeMap<Key, crate::record::Value> = if self.scene_apply
         {
             decode_records(&self.blob()).into_iter().collect()
+        } else if let Some(base) = &self.replay_baseline {
+            base.clone()
         } else {
             std::collections::BTreeMap::new()
         };
@@ -10387,8 +10408,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // it from the primary cells after the write pass.
                 continue;
             }
-            if self.scene_apply && current.get(key) == Some(value) {
-                // A scene value equal to the live value is not a change.
+            if diff_load && current.get(key) == Some(value) {
+                // A value equal to the device read-back baseline is not a
+                // change; the device already holds it, so no write is due.
                 continue;
             }
             if self.scene_apply && !self.record_present(key) {
@@ -16441,6 +16463,51 @@ mod tests {
         assert!(
             delta.iter().any(|(k, _)| *k == key),
             "the reverted EQ leaf rides the undo delta"
+        );
+    }
+
+    #[test]
+    fn a_replay_load_skips_records_equal_to_the_read_back_baseline() {
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let baseline: std::collections::BTreeMap<Key, crate::record::Value> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let equal: Vec<Record> = baseline.iter().map(|(k, v)| (*k, *v)).collect();
+
+        // An undo/redo replay holds the pre-load read-back baseline. A
+        // document equal to it writes nothing: the device already holds
+        // every value (MIXER-STATE-SPEC §5.7).
+        backend.replay_baseline = Some(baseline.clone());
+        let changed = backend.load_state_ordered(&equal, false);
+        assert!(
+            changed.is_empty(),
+            "a replay equal to the device read-back writes no record"
+        );
+
+        // A document that changes one cell writes that cell, not the whole
+        // state. The reference writes only the cells that differ.
+        let key = cell_key(0, 4, 0, 0);
+        let mut one = baseline.clone();
+        let new = f32_value(value_f32(&baseline[&key]) + 1.0);
+        one.insert(key, new);
+        let doc: Vec<Record> = one.iter().map(|(k, v)| (*k, *v)).collect();
+        let changed = backend.load_state_ordered(&doc, false);
+        backend.replay_baseline = None;
+        assert!(
+            changed.iter().any(|(k, _)| *k == key),
+            "the changed cell is written"
+        );
+        assert!(
+            changed.len() < baseline.len() / 4,
+            "a one-cell replay writes a small delta, not the full state"
+        );
+
+        // Without a baseline (a cold start) the same document is written:
+        // the model cache alone is not a write precondition.
+        let changed = backend.load_state_ordered(&equal, false);
+        assert!(
+            !changed.is_empty(),
+            "a cold start with no read-back baseline writes the document"
         );
     }
 

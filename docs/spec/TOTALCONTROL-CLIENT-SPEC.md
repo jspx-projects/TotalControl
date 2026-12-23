@@ -321,6 +321,11 @@ The snapshot staged at group begin stays staged until the group's first change o
 Undo and redo end any open group.
 Undo restores the newest entry and pushes the current state to the redo stack.
 Redo restores the newest redo entry.
+An undo or redo restore loads the entry against the pre-load device read-back:
+the load skips a record the device already holds (MIXER-STATE-SPEC §5.7). The
+full-mixer convergence pass then replays every primary cell, so a device that
+diverged from the model converges to the restored state. The returned delta is
+the before/after diff of the served state.
 A new accepted change clears the redo stack.
 The journal is bounded. The bound is an implementation value.
 
