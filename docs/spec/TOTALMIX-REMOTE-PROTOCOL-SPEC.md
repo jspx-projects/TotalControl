@@ -1188,12 +1188,12 @@ ordinary set records in a `05` frame and are not stored as state.
 | Property | Action | Wire set key | Value |
 |---|---|---|---|
 | `0x0000` | Undo step (client) | `00 00 00 d0` | 0.0 |
-| `0x0001` | Redo step | `01 00 00 50` | 0.0 |
+| `0x0001` | Redo step (dual-use: host global refresh word) | `01 00 00 50` | 0.0 |
 | `0x0010` | Sync Channel Layouts request | `10 00 00 50` | 12345.0; the host marks every channel hide leaf dirty and the layout records re-emit |
 | `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
 | `0x0006` | Reset channel names / total-reset flag (dual-use: host undo availability flag) | `06 00 00 d0` | 0.0 |
 | `0x0007` | Snapshot store (dual-use: host redo availability flag) | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
-| `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x0008` | Snapshot recall (dual-use: host monitor-assignment mode word) | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x000e` | Layout store | `0e 00 00 50` | Zero-based layout index `0`..`5` |
 | `0x000f` | Layout recall | `0f 00 00 d0` | Zero-based layout index `0`..`5` |
 | `0x000a` | Preset recall | `0a 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
@@ -1202,6 +1202,10 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x0004` | Command property, also a status record | `04 00 00 50` | Client set decodes to `(value/100000, (value%100000)/10000, value%1000)` at auth role 2 and copies the channel-strip settings from the source channel to the destination channel |
 | `0x0009` | Device-settings send by key | `09 00 00 d0` | Packed key: high field `value/100000`, low field the low 16 bits of `value%100000` |
 | `0x000d` | Workspace settings load by slot | `0d 00 00 50` | Zero-based workspace slot; forced load of `preset<slot+1>.tmws` |
+
+The preset, factory and layout command properties `0x000a`..`0x0010` are also
+dual-use: in the host-to-client direction they carry the channel-highlight
+ranges described below.
 
 The sample rate is the block-5 status record `04 00 00 50`.  Its value is an
 index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
@@ -1277,19 +1281,44 @@ stays at its previous value. The store action captures the current state into
 the slot and also sets block 3 property `0x0000` to the one-based slot.
 A snapshot recall leaves strip name records unchanged.
 
-Property `0x0003` and properties `0x0011`..`0x0014` are not yet classified.
-They are not the DUREC transport. The recorder UI descriptor table at
-`0x14017ddc0` is a UI label table; its indices are not wire block 5 properties.
-DUREC transport framing remains open and is not exercised by the UC or UCX.
+Property `0x0013` has no decoded host-to-client status role; the client
+record-apply treats it as a no-op. It is not the DUREC transport. The recorder
+UI descriptor table at `0x14017ddc0` is a UI label table; its indices are not
+wire block 5 properties. DUREC transport framing remains open and is not
+exercised by the UC or UCX.
 
 The host-to-client direction of the action scalars carries status indicators.
-The client record-apply stores property `0x0008` in a snapshot indicator field
-and marks the window dirty flags. Properties `0x000a`..`0x0012` dispatch to a
-three-group by three-slot indicator array. The client splits each value into
-`value/1000` and `value%1000`. A negative value clears the indicator. The TMFX
-fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 and `0x000a`..`0x0012`
-at -1.0 while no selection is active. The live selection each indicator
-reports, and the TotalControl serving of these indicators, remain open.
+Property `0x0001` is a global refresh word. The client stores it and, when it
+changes, refreshes every window. Property `0x0003` is a global float scalar
+the client feeds to a type-4 control. Property `0x0008` is the control-room
+monitor-assignment mode word. The client name builder reads its low nibble and
+bit 0 to select the monitor-assignment channel-name modes. Properties
+`0x000a`..`0x0012` are the channel-highlight ranges: three ranges for each of
+three channel families. The client splits each value into `value/1000` (range
+start) and `value%1000` (range end). A channel is highlighted when its index
+falls inside a range. A negative value clears that family's ranges. The
+property-to-range mapping is:
+
+| Property | Family group | Range index |
+|---|---|---|
+| `0x000a` | 0 | 0 |
+| `0x000b` | 0 | 1 |
+| `0x000c` | 0 | 2 |
+| `0x000d` | 1 | 0 |
+| `0x000e` | 1 | 1 |
+| `0x000f` | 1 | 2 |
+| `0x0010` | 2 | 0 |
+| `0x0011` | 2 | 1 |
+| `0x0012` | 2 | 2 |
+
+The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 and
+`0x000a`..`0x0012` at -1.0 while no selection is active. The TotalControl
+server serves the same idle values. They are session-derived display status,
+not mixer state, and are dropped from the persisted state; several share a
+client command key, so a stored one would replay as a command on a legacy
+load. The live selection each indicator reports remains open. Verified against
+the TotalMix Remote 2.0 client record-apply, the monitor-assignment name builder
+and the channel-list builder that consumes the range array.
 
 The client descriptor table names `Position`, stop, play, pause, record,
 previous, next, Play Mode and Record Mode, but no captured set record maps
@@ -1521,7 +1550,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send, `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. Property `0x0003` and `0x0011`..`0x0014` remain unclassified. The host-to-client status indicators `0x0008` and `0x000a`..`0x0012` await their live-selection decode and TotalControl serving | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send, `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (a global float scalar), `0x0008` (monitor-assignment mode) and the channel-highlight ranges `0x000a`..`0x0012` are decoded and served at their idle values. The live-selection value of each status indicator, the exact role of the `0x0003` scalar, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table

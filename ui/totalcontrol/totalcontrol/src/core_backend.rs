@@ -8832,6 +8832,25 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             serialize::block5_key(0x0007),
             f32_value(if redo_depth > 0 { 1.0 } else { 0.0 }),
         ));
+        // The remaining block-5 host status scalars, served at their TMFX
+        // fetch idle values. They are Remote-client display state, not mixer
+        // state (REMOTE-SPEC §4.12.3):
+        //   0x0001  the global refresh word (a client window-refresh trigger)
+        //   0x0003  a global float scalar fed to a type-4 control
+        //   0x0008  the control-room monitor-assignment mode word
+        //   0x000a..0x0012  per-family channel-highlight ranges, packed
+        //           start*1000 + end; -1 clears that family's ranges.
+        // TCS serves the idle values; the live-selection mapping is open.
+        // Like the availability flags they are session-derived and dropped
+        // from the persisted blob.
+        records.push((serialize::block5_key(0x0001), f32_value(0.0)));
+        records.push((serialize::block5_key(0x0003), f32_value(0.0)));
+        records.push((serialize::block5_key(0x0008), f32_value(0.0)));
+        for property in [
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012,
+        ] {
+            records.push((serialize::block5_key(property), f32_value(-1.0)));
+        }
         // Block-5 property 0x0002 carries the DSP-software version
         // word in its low 16 bits.  TM Remote clients select their
         // reverb algorithm generation (and sibling descriptor
@@ -8953,14 +8972,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn persist(&self) -> Vec<u8> {
         let mut records = decode_records(&self.blob());
-        // The undo/redo availability flags are derived from the live journal
-        // depths, not persisted state. A legacy load dispatches block-5
-        // action scalars, so a stored flag would replay as a command (the
-        // redo flag shares the snapshot-store key). Drop them from the
-        // record blob; the served state still carries them for clients.
-        let undo_flag = serialize::block5_key(0x0006);
-        let redo_flag = serialize::block5_key(0x0007);
-        records.retain(|(key, _)| *key != undo_flag && *key != redo_flag);
+        // The session-derived block-5 status records are not persisted mixer
+        // state. A legacy load dispatches block-5 action scalars, so a stored
+        // one would replay as a command (the redo flag shares the
+        // snapshot-store key). Drop them from the record blob; the served
+        // state still carries them for clients.
+        let status_keys = serialize::block5_session_status_keys();
+        records.retain(|(key, _)| !status_keys.contains(key));
         for (&(family, slot), values) in &self.presets {
             let Some(entry) = Self::preset_family(family) else {
                 continue;
@@ -16620,6 +16638,43 @@ mod tests {
         let delta = backend.apply(&[(crate::serialize::block5_key(0x0001), f32_value(0.0))]);
         assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)));
         assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(0.0)));
+    }
+
+    #[test]
+    fn the_fetch_serves_the_tmfx_idle_status_scalars() {
+        use crate::record::f32_value;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let fetch: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // The scalar status words idle at 0, as the TMFX fetch serves them.
+        for property in [0x0001u16, 0x0003, 0x0008] {
+            assert_eq!(
+                fetch.get(&crate::serialize::block5_key(property)),
+                Some(&f32_value(0.0)),
+                "prop {property:#06x} idles at 0"
+            );
+        }
+        // The per-family channel-highlight ranges idle cleared (-1).
+        for property in [
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012,
+        ] {
+            assert_eq!(
+                fetch.get(&crate::serialize::block5_key(property)),
+                Some(&f32_value(-1.0)),
+                "prop {property:#06x} idles cleared"
+            );
+        }
+        // None of the session-derived status records is persisted: several
+        // share a client command key and would replay as a command on a
+        // legacy load.
+        let persisted: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.persist()).into_iter().collect();
+        for key in crate::serialize::block5_session_status_keys() {
+            assert!(
+                !persisted.contains_key(&key),
+                "session status {key:02x?} is not persisted"
+            );
+        }
     }
 
     #[test]
@@ -26832,19 +26887,15 @@ mod tests {
     }
 
     fn served_records(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
-        // The sequence, the fetch session id and the undo/redo availability
-        // flags are session-derived, not persisted mixer state: a fresh load
-        // does not reproduce the live journal depths. A mixer-state
+        // The sequence, the fetch session id and the session-derived block-5
+        // status records are not persisted mixer state: a fresh load does not
+        // reproduce the live journal depths or display status. A mixer-state
         // round-trip compares the state, not those derived records.
-        let undo_flag = crate::serialize::block5_key(0x0006);
-        let redo_flag = crate::serialize::block5_key(0x0007);
+        let status_keys = crate::serialize::block5_session_status_keys();
         decode_records(blob)
             .into_iter()
             .filter(|(key, _)| {
-                *key != SEQUENCE_KEY
-                    && *key != SESSION_ID_KEY
-                    && *key != undo_flag
-                    && *key != redo_flag
+                *key != SEQUENCE_KEY && *key != SESSION_ID_KEY && !status_keys.contains(key)
             })
             .collect()
     }

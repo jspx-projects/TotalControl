@@ -755,6 +755,23 @@ pub fn block5_key(property: u16) -> [u8; 4] {
     [prop_lo, prop_hi, elem_lo, elem_hi]
 }
 
+/// The block-5 properties the host serves as session-derived status rather
+/// than persisted mixer state: the undo/redo availability flags, the global
+/// refresh and scalar words, the monitor-assignment mode word, and the
+/// per-family channel-highlight ranges. Several share a client command key
+/// (dual-use, REMOTE-SPEC §4.12.3), so a stored one would replay as a command
+/// on a legacy load. The served blob carries them; the persisted blob and the
+/// mixer-state round-trip drop them.
+pub fn block5_session_status_keys() -> Vec<[u8; 4]> {
+    [
+        0x0001u16, 0x0003, 0x0006, 0x0007, 0x0008, 0x000a, 0x000b, 0x000c, 0x000d, 0x000f,
+        0x0010, 0x0011, 0x0012,
+    ]
+    .iter()
+    .map(|&property| block5_key(property))
+    .collect()
+}
+
 /// The key of a block 3 table record.  The record group follows the table
 /// index: `group = 1 ^ parity(property)`.
 pub fn block3_key(property: u16) -> [u8; 4] {
