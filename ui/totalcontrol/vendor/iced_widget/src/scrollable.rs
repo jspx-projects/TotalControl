@@ -1928,6 +1928,13 @@ impl State {
     }
 }
 
+/// A content extent that overflows the viewport by less than this many
+/// logical pixels counts as fitting. Layout rounding can leave a
+/// sub-pixel overflow; without the tolerance it lights a full-height
+/// thumb that cannot move. The scroll range itself stays exact, so a
+/// real overflow still scrolls to its end.
+pub const SCROLL_FIT_EPSILON: f32 = 1.0;
+
 #[derive(Debug)]
 /// State of both [`Scrollbar`]s.
 struct Scrollbars {
@@ -1945,13 +1952,13 @@ impl Scrollbars {
     ) -> Self {
         let translation = state.translation(direction, bounds, content_bounds);
 
-        let show_scrollbar_x = direction
-            .horizontal()
-            .filter(|_scrollbar| content_bounds.width > bounds.width);
+        let show_scrollbar_x = direction.horizontal().filter(|_scrollbar| {
+            content_bounds.width > bounds.width + SCROLL_FIT_EPSILON
+        });
 
-        let show_scrollbar_y = direction
-            .vertical()
-            .filter(|_scrollbar| content_bounds.height > bounds.height);
+        let show_scrollbar_y = direction.vertical().filter(|_scrollbar| {
+            content_bounds.height > bounds.height + SCROLL_FIT_EPSILON
+        });
 
         let y_scrollbar = if let Some(vertical) = show_scrollbar_y {
             let Scrollbar {

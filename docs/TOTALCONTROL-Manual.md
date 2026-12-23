@@ -971,7 +971,9 @@ At very small window heights the lowest rows scroll instead of
 shrinking further. A vertical channel stands at the right edge of the left
 window, and each mixer row has its own horizontal scrollbar beneath it. A
 channel is always visible as a dark strip; a lighter thumb appears only while
-that direction overflows, and brightens while you hover or drag it. The wheel
+that direction overflows, and brightens while you hover or drag it. Content
+that fits to within a pixel of layout rounding counts as fitting, so the
+thumb stays hidden. The wheel
 scrolls the page vertically; Shift+wheel scrolls the row under the pointer
 sideways.
 

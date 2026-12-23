@@ -55,7 +55,9 @@ const HIT_W: f32 = 16.0;
 
 /// Thumb geometry `(thumb_offset, thumb_size)` along one axis
 /// inside a track of `track_len`, or `None` when the content fits
-/// the viewport. Shared by both overlay bars.
+/// the viewport. Shared by both overlay bars. A sub-pixel overflow
+/// counts as fitting, the same law as the built-in scrollable's
+/// `SCROLL_FIT_EPSILON`.
 pub(crate) fn thumb_geometry(
     scroll: f32,
     viewport: f32,
@@ -68,7 +70,7 @@ pub(crate) fn thumb_geometry(
     if ![scroll, viewport, content, track_len, scale]
         .iter()
         .all(|value| value.is_finite())
-        || content <= viewport
+        || content <= viewport + iced::widget::scrollable::SCROLL_FIT_EPSILON
         || viewport <= 0.0
         || track_len <= 0.0
     {
@@ -596,6 +598,17 @@ mod tests {
             thumb_geometry(0.0, 100.0, f32::INFINITY, 100.0, 1.0),
             None
         );
+    }
+
+    #[test]
+    fn a_sub_pixel_overflow_counts_as_fitting() {
+        // Layout rounding can leave the content a fraction of a pixel
+        // taller than the viewport; that must not light an immovable
+        // full-height thumb (the sidebar fit case).
+        assert_eq!(thumb_geometry(0.0, 995.4, 995.4004, 995.4, 1.0), None);
+        assert_eq!(thumb_geometry(0.0, 100.0, 100.9, 100.0, 1.0), None);
+        // A real overflow still draws the thumb.
+        assert!(thumb_geometry(0.0, 100.0, 102.0, 100.0, 1.0).is_some());
     }
 
     #[test]

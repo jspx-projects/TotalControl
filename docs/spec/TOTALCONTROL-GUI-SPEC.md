@@ -92,6 +92,11 @@ scrolls that row only. The scrollbar width is fixed at 6 px at every UI
 scale, for the vertical channel and every row band alike; only the content
 scales.
 
+Content that overflows its viewport by one logical pixel or less counts as
+fitting: no thumb appears. Layout rounding must not light a full-height
+thumb that cannot move. The rule holds for every thumb, in both regions.
+The scroll range itself stays exact, so a real overflow scrolls to its end.
+
 Each row's viewport ends where the fixed block beside it begins. The source
 rows' viewports end at the control strip edge: they reserve the FX column's
 showing width. The outputs row's viewport ends at the Control Room's left edge
@@ -1005,7 +1010,7 @@ A zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
 Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
-The sidebar width is fixed at 170 logical pixels times its scale.
+The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
 The workspace, Options and Assign popup menus draw at the fit
 scale without the zoom floor.
