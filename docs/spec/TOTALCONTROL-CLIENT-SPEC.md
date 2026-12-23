@@ -345,7 +345,7 @@ Origin rules:
 
 The Remote undo record is a journal undo command.
 It is the block-5 record `00 00 00 d0` with value `0.0`, sent as an ordinary set.
-TCS treats that set as undo, never as a sequence write.
+TCS treats that set as undo, never as a session-id write.
 The Remote redo record is `01 00 00 50` with value `0.0`.
 TCS treats that set as redo, never as a state write.
 

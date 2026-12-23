@@ -8874,25 +8874,35 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         //           start*1000 + end; -1 clears that family's ranges.
         // TCS serves the idle values; the live-selection mapping is open.
         // Like the availability flags they are session-derived and dropped
-        // from the persisted blob.
+        // from the persisted blob. 0x000e is dual-use: client->host it is the
+        // layout-store command, host->client it is a highlight range, so the
+        // fetch serves -1.0 and the persist strip drops it (a stored one would
+        // replay as a layout-store on a legacy load).
         records.push((serialize::block5_key(0x0001), f32_value(0.0)));
         records.push((serialize::block5_key(0x0003), f32_value(0.0)));
         records.push((serialize::block5_key(0x0008), f32_value(0.0)));
         for property in [
-            0x000au16, 0x000b, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012,
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012,
         ] {
             records.push((serialize::block5_key(property), f32_value(-1.0)));
         }
         // Block-5 property 0x0002 carries the DSP-software version
-        // word in its low 16 bits.  TM Remote clients select their
-        // reverb algorithm generation (and sibling descriptor
-        // patches) from it; serving 0 would pin a current unit to
-        // the legacy 7-name list.  The value rides in the low bits
-        // of the record word, not as a float.
+        // word.  TM Remote clients select their reverb algorithm
+        // generation (and sibling descriptor patches) from the
+        // product id and this word.  The client truncates the served
+        // float to an integer and keeps the low 16 bits as the
+        // version word, so the word rides as an ordinary float value,
+        // not as a raw bit pattern.  Serving it as a bit pattern
+        // truncates to 0 and pins a current unit to the legacy 7-name
+        // list.  The product id rides at property 0x0009 per the wire
+        // law (REMOTE-SPEC §4.4); the client seeds it from the device
+        // name at connect and corrects it from that record only for
+        // the two ambiguous HDSP names.  The server currently serves
+        // its state-change counter at that key (REMOTE-SPEC §6.8).
         let (_, version_word) = self.device.as_device().reverb_generation_key();
         records.push((
             serialize::block5_key(0x0002),
-            f32_value(f32::from_bits(version_word as u32)),
+            f32_value(version_word as f32),
         ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
         // The state-session id belongs to the HTTP fetch, not the model.  The
@@ -16698,7 +16708,7 @@ mod tests {
         }
         // The per-family channel-highlight ranges idle cleared (-1).
         for property in [
-            0x000au16, 0x000b, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012,
+            0x000au16, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012,
         ] {
             assert_eq!(
                 fetch.get(&crate::serialize::block5_key(property)),
@@ -27755,12 +27765,19 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        // Block-5 property 0x0002: version word in the low 16 bits
-        // of the record word.  The mock device has no dump word, so
-        // the served word is the host constructor default (1000).
-        let value = blob[&block5_key(0x0002)];
-        assert_eq!(u16::from_le_bytes([value[0], value[1]]), 1000);
-        assert_eq!(&value[2..], &[0, 0]);
+        // Block-5 property 0x0002 carries the version word as a float
+        // whose truncated integer the client keeps (low 16 bits).  The
+        // mock device has no dump word, so the served word is the host
+        // constructor default (1000).  A raw bit pattern would truncate
+        // to 0 and pin the client to the legacy reverb list.
+        assert_eq!(blob[&block5_key(0x0002)], f32_value(1000.0));
+        // Property 0x0009 is the state sequence, not the product id: the
+        // client takes the product from the device name at connect.  The
+        // sequence record must keep the counter, not a product value.
+        assert_eq!(
+            blob[&block5_key(0x0009)],
+            f32_value(backend.sequence as f32)
+        );
     }
 
     #[test]
