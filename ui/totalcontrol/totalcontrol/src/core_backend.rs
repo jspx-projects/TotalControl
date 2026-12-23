@@ -8200,6 +8200,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.journal_redo_inner()
     }
 
+    fn journal_depths(&self) -> (usize, usize) {
+        (self.undo_stack.len(), self.redo_stack.len())
+    }
+
     fn reverb_fifteen_name(&self) -> bool {
         let (product, version) = self.device.as_device().reverb_generation_key();
         totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
@@ -16438,6 +16442,23 @@ mod tests {
             delta.iter().any(|(k, _)| *k == key),
             "the reverted EQ leaf rides the undo delta"
         );
+    }
+
+    #[test]
+    fn journal_depths_follow_the_undo_and_redo_stacks() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert_eq!(backend.journal_depths(), (0, 0), "a fresh journal is empty");
+        let key = cell_key(0, 4, 0, 0);
+        backend.journal_begin(1, Some(3));
+        backend.apply(&[(key, f32_value(-6.0))]);
+        backend.journal_close_gesture();
+        assert_eq!(backend.journal_depths(), (1, 0), "one write, one undo");
+        backend.undo_journal().expect("undo applies");
+        assert_eq!(backend.journal_depths(), (0, 1), "undo moves the entry to redo");
+        backend.redo_journal().expect("redo applies");
+        assert_eq!(backend.journal_depths(), (1, 0), "redo moves it back");
     }
 
     #[test]

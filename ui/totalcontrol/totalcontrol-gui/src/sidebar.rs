@@ -551,21 +551,24 @@ pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
     }
 }
 
-/// Real: pops/pushes `undo_stack`/`redo_stack` (see `Message::Undo`'s
-/// own doc comment for the capture granularity). Disabled (no
-/// `on_press`) when the relevant stack is empty, via `on_press_maybe`.
-/// Flat, and the only two rows here with nothing else to say: an empty
-/// stack now reads as "nothing to do" instead of as two disabled boxes.
+/// Undo/Redo. In direct mode they pop/push the local `undo_stack`/
+/// `redo_stack` (see `Message::Undo`'s own doc comment for the capture
+/// granularity). In TC-client mode the server journal is the authority and
+/// the buttons dim on the served undo/redo depths. A button carries no
+/// `on_press` while its stack or depth is empty, via `on_press_maybe`.
 fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
-    // In TC-client mode the server journal is the authority and the
-    // GUI-local stacks stay empty; gate on the local stacks only in
-    // direct mode, or the buttons read dead after a startup adoption.
-    let can_undo = state.tc_client.is_some() || !state.undo_stack.is_empty();
-    let can_redo = state.tc_client.is_some() || !state.redo_stack.is_empty();
+    // In TC-client mode the server journal is the authority: the buttons
+    // dim on the served undo/redo depths. In direct mode they gate on the
+    // local stacks.
+    let (can_undo, can_redo) = if state.tc_client.is_some() {
+        (state.tc_undo_depth > 0, state.tc_redo_depth > 0)
+    } else {
+        (!state.undo_stack.is_empty(), !state.redo_stack.is_empty())
+    };
     row![
         hint(
-            button(centered_label_wide("\u{2039} undo", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(centered_label_wide("\u{2039} undo", theme::TEXT_MD * scale))
+                .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
                 .on_press_maybe(can_undo.then_some(Message::Undo)),
@@ -573,8 +576,8 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             scale,
         ),
         hint(
-            button(centered_label_wide("redo \u{203a}", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(centered_label_wide("redo \u{203a}", theme::TEXT_MD * scale))
+                .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
                 .on_press_maybe(can_redo.then_some(Message::Redo)),

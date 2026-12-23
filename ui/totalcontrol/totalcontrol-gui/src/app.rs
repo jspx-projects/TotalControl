@@ -3600,6 +3600,11 @@ pub struct TotalControl {
     /// Server-computed latency readouts as a TC client: (summary, breakdown).
     pub tc_latency_out: Option<(String, String)>,
     pub tc_latency_in: Option<(String, String)>,
+    /// Server journal depths as a TC client: entries available to undo and
+    /// to redo. The Undo/Redo buttons dim on these; the server journal is
+    /// the authority.
+    pub tc_undo_depth: usize,
+    pub tc_redo_depth: usize,
     /// Settings-page revisions already applied from the link cache.
     pub tc_applied_revs: std::collections::HashMap<String, u64>,
     /// The TC client session.  Its thread publishes scene
@@ -4292,6 +4297,8 @@ fn new_with_device_handle(
         tc_dialog: None,
         tc_latency_out: None,
         tc_latency_in: None,
+        tc_undo_depth: 0,
+        tc_redo_depth: 0,
         tc_applied_revs: std::collections::HashMap::new(),
         meter_bus: None,
         // The mock stands for the stock driver.
@@ -11188,6 +11195,8 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
     };
     state.tc_latency_out = lat("latency_out");
     state.tc_latency_in = lat("latency_in");
+    state.tc_undo_depth = status.get("undo_depth").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    state.tc_redo_depth = status.get("redo_depth").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 }
 
 /// Pull one link session publication into the application state:

@@ -2064,7 +2064,8 @@ Undo restores the mix as it was before your last mix-changing step; every
 continuous drag of one control counts as a single step. A drag in
 TotalMix Remote groups into undo steps the same way while it moves
 quickly. Redo reapplies what
-you undid. Device settings and window layout are not part of undo.
+you undid. The Undo and Redo buttons dim when there is nothing to undo or
+redo. Device settings and window layout are not part of undo.
 
 ### Groups
 

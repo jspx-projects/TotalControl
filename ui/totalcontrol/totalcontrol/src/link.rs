@@ -3321,11 +3321,12 @@ fn engine_status_json(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> serde_json::Value {
     let snap = engine.snapshot();
-    let audio_snapshot = backend
-        .lock()
-        .unwrap()
-        .audio_snapshot()
-        .unwrap_or(serde_json::json!({}));
+    let (audio_snapshot, undo_depth, redo_depth) = {
+        let guard = backend.lock().unwrap();
+        let (undo_depth, redo_depth) = guard.journal_depths();
+        (guard.audio_snapshot(), undo_depth, redo_depth)
+    };
+    let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
     let (latency_out, latency_in) = engine_latency(&snap, &audio_snapshot);
     let path = totalcontrol_core::audio_path::classify(snap.owner, None);
     let path_name = match path {
@@ -3370,6 +3371,10 @@ fn engine_status_json(
         "diagnostics": audio_snapshot.get("diagnostics").cloned().unwrap_or(serde_json::Value::Null),
         "latency_out": latency_out.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
         "latency_in": latency_in.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
+        // Journal depths for the client's Undo/Redo dimming. They ride the
+        // session-status plane so every client follows the server journal.
+        "undo_depth": undo_depth,
+        "redo_depth": redo_depth,
     })
 }
 

@@ -236,6 +236,13 @@ pub trait Backend: Send {
         Err("redo is not supported by this backend".into())
     }
 
+    /// The number of entries available to undo and to redo. A client
+    /// dims its Undo/Redo controls on these depths. A backend without a
+    /// journal reports zero in both directions.
+    fn journal_depths(&self) -> (usize, usize) {
+        (0, 0)
+    }
+
     /// Replace one group's membership.  Members are (family, mono index)
     /// with family 0 input, 1 playback, 2 output.  `dest` is the wire
     /// destination row added source members' bits are written to

@@ -48,7 +48,8 @@ FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its default width is 140 px; it accepts resizing and has
 its own collapse toggle at the bottom-right corner, below the panels. The
 column carries no title.
-In TotalControl-client mode the Undo/Redo buttons are always enabled.
+In TotalControl-client mode the Undo/Redo buttons dim on the server journal's
+undo and redo depths: a button is enabled only while its depth is non-zero.
 The server journal is the authority.
 In direct mode a button is enabled only while its local stack is non-empty.
 

@@ -383,13 +383,17 @@ Engine status carries:
 - Latency in and Latency out, computed in TCS;
 - the transport diagnostics counters in their reset classes;
 - the digital input lock states;
-- the host sink volume.
+- the host sink volume;
+- the server journal's undo and redo depths.
 
 Rates are integer hertz.
 Quantum and period are integer frames.
 Latency values are float milliseconds.
 Transport counters are integer counts in their reset classes.
 Host sink volume is float percent and float decibels.
+Journal depths are integer entry counts.
+The client dims its Undo/Redo controls on the depths
+([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1).
 
 Engine status also carries, per picker, whether the value is editable,
 a report, or controlled by an named owner.
