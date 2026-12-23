@@ -1311,14 +1311,28 @@ property-to-range mapping is:
 | `0x0011` | 2 | 1 |
 | `0x0012` | 2 | 2 |
 
-The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 and
-`0x000a`..`0x0012` at -1.0 while no selection is active. The TotalControl
-server serves the same idle values. They are session-derived display status,
-not mixer state, and are dropped from the persisted state; several share a
-client command key, so a stored one would replay as a command on a legacy
-load. The live selection each indicator reports remains open. Verified against
-the TotalMix Remote 2.0 client record-apply, the monitor-assignment name builder
-and the channel-list builder that consumes the range array.
+The host computes the ranges per channel family through a range getter on the
+device object (the `CCardIO` vtable slot at `+0x60`). The getter returns a count
+of 0..3 ranges; the host packs each present range as `start*1000 + end` and
+emits -1 for a family with no ranges. On the base `CCardIO` class and on every
+Fireface USB device class (`CCardIOUC`, `CCardIOUX`, `CCardIOUCX`) the range
+getter is the shared `return 0` stub. These devices therefore serve
+`0x000a`..`0x0012` at -1.0 in every state, not only at idle. The ranges feed the
+TotalMix Remote Channel Layout dialog, where they highlight channels for the
+MIDI/OSC controller-visibility columns; with a zero count no range highlight is
+produced. The TotalControl server serves the same constant -1.0, which is
+complete for these devices. Verified against the TMFX state-delta builder, the
+`CCardIOUC`/`CCardIOUX`/`CCardIOUCX`/`CCardIO` vtables and the `return 0` stub,
+and the TotalMix Remote 2.0 client record-apply and channel-list builder.
+
+The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0. The
+TotalControl server serves the same idle values. These three and the ranges are
+session-derived display status, not mixer state, and are dropped from the
+persisted state; several share a client command key, so a stored one would
+replay as a command on a legacy load. The live trigger of `0x0001`, the exact
+role of the `0x0003` scalar and the live value of `0x0008` remain open. Verified
+against the TotalMix Remote 2.0 client record-apply and the monitor-assignment
+name builder.
 
 The client descriptor table names `Position`, stop, play, pause, record,
 previous, next, Play Mode and Record Mode, but no captured set record maps
@@ -1550,7 +1564,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send, `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (a global float scalar), `0x0008` (monitor-assignment mode) and the channel-highlight ranges `0x000a`..`0x0012` are decoded and served at their idle values. The live-selection value of each status indicator, the exact role of the `0x0003` scalar, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send, `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (a global float scalar) and `0x0008` (monitor-assignment mode) are decoded and served at their idle values. The channel-highlight ranges `0x000a`..`0x0012` are served at a constant -1.0: the device range getter is a `return 0` stub on the base and Fireface USB classes, so these devices never emit a range. The live trigger of `0x0001`, the exact role of the `0x0003` scalar, the live value of `0x0008`, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
