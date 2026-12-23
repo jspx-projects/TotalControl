@@ -1191,8 +1191,8 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x0001` | Redo step | `01 00 00 50` | 0.0 |
 | `0x0010` | Sync Channel Layouts request | `10 00 00 50` | 12345.0; the host marks every channel hide leaf dirty and the layout records re-emit |
 | `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
-| `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
-| `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x0006` | Reset channel names / total-reset flag (dual-use: host undo availability flag) | `06 00 00 d0` | 0.0 |
+| `0x0007` | Snapshot store (dual-use: host redo availability flag) | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x000e` | Layout store | `0e 00 00 50` | Zero-based layout index `0`..`5` |
 | `0x000f` | Layout recall | `0f 00 00 d0` | Zero-based layout index `0`..`5` |
@@ -1244,6 +1244,23 @@ disconnected indicator: 1.0 in the served state while a unit is held,
 0.0 when no unit is held. The host reads it from the model device-link
 word.
 
+Block-5 properties `0x0006` and `0x0007` are dual-use. The table above gives
+their client-to-host command direction. In the host-to-client direction they
+are the undo and redo availability flags. Property `0x0006` is the undo
+availability flag. A non-zero value means an undo step is available. Property
+`0x0007` is the redo availability flag. A non-zero value means a redo step is
+available. The host serves both flags in the fetch state. The host emits a
+delta record for a flag when that flag changes. A flag that does not change
+rides no delta record. The client enables its Undo button from `0x0006` and
+its Redo button from `0x0007`. The client record-apply stores `0x0006` in the
+model field that gates the Undo button and `0x0007` in the field that gates
+the Redo button. Every window's toolbar enable reads those two fields. The
+TotalControl server derives both flags from its journal depths: the undo flag
+is non-zero while the undo stack holds an entry, and the redo flag is non-zero
+while the redo stack holds an entry. Verified against the TotalMix Remote 2.0
+client record-apply and the four toolbar enable functions, and a VM capture
+where the host sends `07 00 00 50` = 1.0 after an undo and 0.0 after a redo.
+
 The reset channel names action writes an empty name prefix into every channel
 strip name. It leaves each old suffix after the terminator unchanged. It does
 not write the block-5 named slots.
@@ -1260,11 +1277,19 @@ stays at its previous value. The store action captures the current state into
 the slot and also sets block 3 property `0x0000` to the one-based slot.
 A snapshot recall leaves strip name records unchanged.
 
-Properties `0x0002`, `0x0003`, `0x0011`..`0x0014`
-and the remaining scalars are not yet classified. They are not the DUREC
-transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
-table; its indices are not wire block 5 properties.
+Property `0x0003` and properties `0x0011`..`0x0014` are not yet classified.
+They are not the DUREC transport. The recorder UI descriptor table at
+`0x14017ddc0` is a UI label table; its indices are not wire block 5 properties.
 DUREC transport framing remains open and is not exercised by the UC or UCX.
+
+The host-to-client direction of the action scalars carries status indicators.
+The client record-apply stores property `0x0008` in a snapshot indicator field
+and marks the window dirty flags. Properties `0x000a`..`0x0012` dispatch to a
+three-group by three-slot indicator array. The client splits each value into
+`value/1000` and `value%1000`. A negative value clears the indicator. The TMFX
+fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 and `0x000a`..`0x0012`
+at -1.0 while no selection is active. The live selection each indicator
+reports, and the TotalControl serving of these indicators, remain open.
 
 The client descriptor table names `Position`, stop, play, pause, record,
 previous, next, Play Mode and Record Mode, but no captured set record maps
@@ -1496,7 +1521,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are known, property `0x0004` is the sample-rate code, and property `0x0032` is the current submix destination. Properties `0x0001`..`0x0003`, `0x0009`, `0x000d` and `0x0010`..`0x0014` remain unclassified | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send, `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. Property `0x0003` and `0x0011`..`0x0014` remain unclassified. The host-to-client status indicators `0x0008` and `0x000a`..`0x0012` await their live-selection decode and TotalControl serving | Their classification and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table

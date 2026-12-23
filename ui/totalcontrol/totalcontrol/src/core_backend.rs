@@ -8028,7 +8028,70 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Append the undo/redo availability flags (block-5 `0x0006`/`0x0007`)
+    /// that moved since `before_depths`, the journal depth pair captured
+    /// before the action ran.
+    ///
+    /// The flags are a pure function of the journal depths, but the served
+    /// diff is computed before the journal push in `apply` and the
+    /// self-journaling actions, and after the stack move in an undo/redo
+    /// replay. A pure blob diff therefore misses a flag-only transition.
+    /// This is the one place that emits the flag delta, so every path that
+    /// moves the stacks reports the same law. A key the diff already
+    /// carries is not repeated.
+    fn append_journal_flags(
+        &mut self,
+        changed: &mut Vec<Record>,
+        before_depths: (usize, usize),
+    ) {
+        let was_empty = changed.is_empty();
+        let (undo_depth, redo_depth) = self.journal_depths();
+        let mut added = false;
+        for (property, was, now) in [
+            (0x0006u16, before_depths.0 > 0, undo_depth > 0),
+            (0x0007u16, before_depths.1 > 0, redo_depth > 0),
+        ] {
+            if was == now {
+                continue;
+            }
+            let key = serialize::block5_key(property);
+            let value = f32_value(if now { 1.0 } else { 0.0 });
+            if let Some(previous) = self.last_state.as_mut() {
+                previous.insert(key, value);
+            }
+            if changed.iter().any(|(existing, _)| *existing == key) {
+                continue;
+            }
+            changed.push((key, value));
+            added = true;
+        }
+        // A flag-only delta (an undo/redo whose restored values equal the
+        // served state) still advances the sequence so clients order it.
+        if added && was_empty {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+    }
+
+    /// Close a self-journaling action and return its delta: push the staged
+    /// entry when the served state changed, then append the availability
+    /// flags the journal mutation moved. `before_depths` is the depth pair
+    /// captured before the action ran.
+    fn finish_journal_delta(
+        &mut self,
+        changed: Vec<Record>,
+        entry: Option<Vec<u8>>,
+        before_depths: (usize, usize),
+    ) -> Vec<Record> {
+        let mut changed = changed;
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        self.append_journal_flags(&mut changed, before_depths);
+        changed
+    }
+
     fn journal_undo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let depths_before = self.journal_depths();
         let Some(entry) = self.undo_stack.pop_back() else {
             return Err("nothing to undo".into());
         };
@@ -8042,10 +8105,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.redo_stack.push(current);
         self.journal_evict();
-        self.journal_replay_load(&entry, "undo")
+        let mut changed = self.journal_replay_load(&entry, "undo")?;
+        self.append_journal_flags(&mut changed, depths_before);
+        Ok(changed)
     }
 
     fn journal_redo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let depths_before = self.journal_depths();
         let Some(entry) = self.redo_stack.pop() else {
             return Err("nothing to redo".into());
         };
@@ -8056,7 +8122,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let current = self.persist_live_state();
         self.undo_stack.push_back(current);
         self.journal_evict();
-        self.journal_replay_load(&entry, "redo")
+        let mut changed = self.journal_replay_load(&entry, "redo")?;
+        self.append_journal_flags(&mut changed, depths_before);
+        Ok(changed)
     }
 
     /// Load one journal entry and return the one coherent delta for it.
@@ -8287,12 +8355,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !self.set_group_members_at_dest(kind, slot as usize, set, dest) {
             return Err("group membership law refused".into());
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
         self.absorb_diff_baseline(&changed);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_global_fader_group(
@@ -8359,12 +8425,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         for &channel in &affected {
             self.refresh_channel_and_partner(channel, true);
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
         self.absorb_diff_baseline(&changed);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn layout_store_with_hide(
@@ -8417,11 +8481,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !self.store_layout((slot as f32) + 1.0) {
             return Err("layout store refused".into());
         }
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_trim_value(
@@ -8473,11 +8535,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.device
             .submit_now(WriteOp::Trim { channel, db })
             .map_err(|e| e.to_string())?;
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_recall_amount(&mut self, db: f32) -> Result<Vec<Record>, String> {
@@ -8491,11 +8551,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             Some(self.persist_live_state())
         };
         self.device.settings_mut().recall_db = db;
+        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        if !changed.is_empty() {
-            self.journal_finish_entry(entry);
-        }
-        Ok(changed)
+        Ok(self.finish_journal_delta(changed, entry, depths_before))
     }
 
     fn set_reset_balance_pan(&mut self, on: bool) {
@@ -8760,6 +8818,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // Block-5 subcommand 5 is the host flag: the Remote client shows
         // "(disconnected)" from it.  A served state always holds a unit.
         records.push((serialize::block5_key(0x0005), f32_value(1.0)));
+        // Block-5 properties 0x0006 and 0x0007 are the host's undo/redo
+        // availability flags.  The Remote client enables its Undo button
+        // from 0x0006 and its Redo button from 0x0007: non-zero means the
+        // step is available.  They are derived from the journal depths, so
+        // every served state and every delta carries the current truth.
+        let (undo_depth, redo_depth) = self.journal_depths();
+        records.push((
+            serialize::block5_key(0x0006),
+            f32_value(if undo_depth > 0 { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            serialize::block5_key(0x0007),
+            f32_value(if redo_depth > 0 { 1.0 } else { 0.0 }),
+        ));
         // Block-5 property 0x0002 carries the DSP-software version
         // word in its low 16 bits.  TM Remote clients select their
         // reverb algorithm generation (and sibling descriptor
@@ -8881,6 +8953,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn persist(&self) -> Vec<u8> {
         let mut records = decode_records(&self.blob());
+        // The undo/redo availability flags are derived from the live journal
+        // depths, not persisted state. A legacy load dispatches block-5
+        // action scalars, so a stored flag would replay as a command (the
+        // redo flag shares the snapshot-store key). Drop them from the
+        // record blob; the served state still carries them for clients.
+        let undo_flag = serialize::block5_key(0x0006);
+        let redo_flag = serialize::block5_key(0x0007);
+        records.retain(|(key, _)| *key != undo_flag && *key != redo_flag);
         for (&(family, slot), values) in &self.presets {
             let Some(entry) = Self::preset_family(family) else {
                 continue;
@@ -9498,6 +9578,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.journal_pending.take()
         };
         let replays_before = self.journal_replays;
+        let depths_before = self.journal_depths();
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let log_sets = std::env::var_os("TOTALCONTROL_LOG_SETS").is_some();
@@ -9653,6 +9734,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // opens its entry from it.
             self.journal_pending = Some(entry);
         }
+        // The journal push (or an undo/redo replay inside this batch) moved
+        // the availability flags after the diff above was computed. Emit
+        // the flag transition here so the delta carries it.
+        self.append_journal_flags(&mut changed, depths_before);
         changed.extend(echoes);
         changed
     }
@@ -16464,6 +16549,77 @@ mod tests {
             delta.iter().any(|(k, _)| *k == key),
             "the reverted EQ leaf rides the undo delta"
         );
+    }
+
+    #[test]
+    fn the_remote_undo_redo_flags_follow_the_journal() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let undo_flag = crate::serialize::block5_key(0x0006);
+        let redo_flag = crate::serialize::block5_key(0x0007);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let fetch: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // A fresh journal serves both availability flags idle.
+        assert_eq!(fetch.get(&undo_flag), Some(&f32_value(0.0)));
+        assert_eq!(fetch.get(&redo_flag), Some(&f32_value(0.0)));
+
+        // The first journaled write enables Undo: the flag rides the delta.
+        let key = channel_key(0, 0, 0x001b, 0);
+        backend.journal_begin(1, Some(7));
+        let changed = backend.apply(&[(key, f32_value(6.0))]);
+        assert!(
+            changed.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)),
+            "the first entry enables the Undo button"
+        );
+        assert!(
+            !changed.iter().any(|(k, _)| *k == redo_flag),
+            "Redo stays unavailable while the redo stack is empty"
+        );
+        backend.journal_close_gesture();
+
+        // Undo empties the undo stack and fills the redo stack: the Undo
+        // flag drops and the Redo flag rises in the one undo delta.
+        let delta = backend.undo_journal().expect("undo applies");
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(0.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(1.0)));
+
+        // Redo reverses both flags.
+        let delta = backend.redo_journal().expect("redo applies");
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(0.0)));
+
+        // A write that leaves both depths non-zero carries no flag record.
+        backend.journal_begin(1, Some(8));
+        let changed = backend.apply(&[(key, f32_value(3.0))]);
+        assert!(
+            !changed.iter().any(|(k, _)| *k == undo_flag || *k == redo_flag),
+            "an unchanged availability emits no flag delta"
+        );
+        backend.journal_close_gesture();
+    }
+
+    #[test]
+    fn a_remote_undo_command_emits_the_availability_flags() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let undo_flag = crate::serialize::block5_key(0x0006);
+        let redo_flag = crate::serialize::block5_key(0x0007);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x001b, 0);
+        backend.journal_begin(1, Some(7));
+        backend.apply(&[(key, f32_value(6.0))]);
+        backend.journal_close_gesture();
+
+        // The Remote client sends undo as the block-5 0x0000 command. The
+        // flag delta must ride the apply diff even though the replay's own
+        // returned records are consumed by the dispatch.
+        let delta = backend.apply(&[(crate::serialize::block5_key(0x0000), f32_value(0.0))]);
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(0.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(1.0)));
+        let delta = backend.apply(&[(crate::serialize::block5_key(0x0001), f32_value(0.0))]);
+        assert!(delta.iter().any(|(k, v)| *k == undo_flag && *v == f32_value(1.0)));
+        assert!(delta.iter().any(|(k, v)| *k == redo_flag && *v == f32_value(0.0)));
     }
 
     #[test]
@@ -26676,9 +26832,20 @@ mod tests {
     }
 
     fn served_records(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
+        // The sequence, the fetch session id and the undo/redo availability
+        // flags are session-derived, not persisted mixer state: a fresh load
+        // does not reproduce the live journal depths. A mixer-state
+        // round-trip compares the state, not those derived records.
+        let undo_flag = crate::serialize::block5_key(0x0006);
+        let redo_flag = crate::serialize::block5_key(0x0007);
         decode_records(blob)
             .into_iter()
-            .filter(|(key, _)| *key != SEQUENCE_KEY && *key != SESSION_ID_KEY)
+            .filter(|(key, _)| {
+                *key != SEQUENCE_KEY
+                    && *key != SESSION_ID_KEY
+                    && *key != undo_flag
+                    && *key != redo_flag
+            })
             .collect()
     }
 
