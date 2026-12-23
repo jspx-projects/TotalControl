@@ -7887,7 +7887,7 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
     // memberships are additive instead (a channel can belong to M1 and
     // M2 at once), and the free fader group coexists with a stored
     // membership.  Like every invalid edit click, this one ejects
-    // every pending member; the group stays engaged.
+    // every pending member; an emptied place is off at end edit.
     if joining && matches!(link, sidebar::GroupLink::Fader) {
         let blocked = state.groups.iter().enumerate().any(|(slot, g)| {
             slot != group
@@ -7987,9 +7987,11 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
 /// Store one group's membership and link state, locally and (when
 /// connected) at TCS.  While an edit session is open the edited place
 /// is suspended (`linked=false`): its effect is off until `end edit`
-/// re-engages it.  Member records are never rewritten here: TCS
-/// applies or lifts its override from the synced membership and
-/// flag, in every mode.
+/// re-engages it.  A link engages only with members: committing an
+/// empty place leaves it off, the same rule a press on an empty place
+/// follows.  Member records are never rewritten here: TCS applies or
+/// lifts its override from the synced membership and flag, in every
+/// mode.
 /// The wire destination row a group assignment writes to: the
 /// strip's active submix destination (the reference producer
 /// writes the one cell at the strip's followed dest; Main is
@@ -8019,6 +8021,9 @@ fn apply_group_edit(
     linked: bool,
     dest: Option<i32>,
 ) {
+    // A link engages only with members: an empty commit leaves the
+    // place off, so an undefined group never lights.
+    let linked = linked && !members.is_empty();
     let kind = match link {
         sidebar::GroupLink::Mute => "mute",
         sidebar::GroupLink::Solo => "solo",
@@ -15784,6 +15789,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .unwrap_or_default();
                 apply_group_edit(state, idx, link, current, false, None);
             } else if let Some(g) = state.groups.get_mut(idx) {
+                // An empty group has nothing to toggle: a press on an
+                // undefined place neither engages the link nor lights
+                // the cell — the same rule the `F` master follows.
+                if g.members(link).is_empty() {
+                    return Task::none();
+                }
                 let on = match link {
                     sidebar::GroupLink::Mute => {
                         g.mute_linked = !g.mute_linked;
@@ -29847,7 +29858,7 @@ mod tests {
         );
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.groups[0].solo_members.is_empty());
-        assert!(state.groups[0].solo_linked, "the group stays engaged");
+        assert!(!state.groups[0].solo_linked, "an emptied group is off");
     }
 
     #[test]
@@ -30004,7 +30015,7 @@ mod tests {
         let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.groups[0].solo_members.is_empty(), "output click empties S1");
-        assert!(state.groups[0].solo_linked, "the group stays engaged");
+        assert!(!state.groups[0].solo_linked, "an emptied group is off");
     }
 
     #[test]
@@ -30101,9 +30112,49 @@ mod tests {
         assert!(edit.pending.is_empty());
         assert!(!state.groups[1].fader_linked, "the link engages on commit");
 
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::StripClicked(a));
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.group_edit.is_none());
         assert!(state.groups[1].fader_linked);
+    }
+
+    #[test]
+    fn an_empty_group_never_engages() {
+        let mut state = new(true, None, None);
+        // A plain press on an undefined place does nothing: no link,
+        // no light.
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked);
+        // Opening a place and ending the edit without members leaves
+        // it off as well.
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_members.is_empty());
+        assert!(!state.groups[0].mute_linked);
+        // With a member the same flow engages, and a plain press then
+        // toggles the link.
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::StripClicked(a));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_linked);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked);
     }
 
     #[test]

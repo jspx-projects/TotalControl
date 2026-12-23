@@ -4682,6 +4682,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Whether any leaf carries the group's membership bit.  The leaves
+    /// are the membership truth, so a group is populated exactly when some
+    /// input, playback or output channel belongs to it.  Every source
+    /// index is scanned, including a split pair's odd half and a linked
+    /// pair's hidden odd cell, so a membership held on either half counts.
+    fn group_has_leaf_member(&self, kind: crate::groups::GroupKind, group: usize) -> bool {
+        let bit = crate::groups::group_bit(kind, group);
+        for (block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+            (serialize::BLOCK_SOURCE_PLAYBACK, self.device.playbacks().len()),
+        ] {
+            for index in 0..count {
+                if let Some(id) = self.model_channel_id(block, index) {
+                    if self.leaf_group_bits(id) & bit != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        for index in 0..self.device.outputs().len() {
+            if let Some(id) =
+                mixer_projection::output_id(self.device.as_device(), profile, index)
+            {
+                if self.leaf_group_bits(id) & bit != 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Refresh the host membership projection of one channel from
     /// its leaves. Every leaf-changing write path calls this for
     /// the written channel (and its linked partner), so the
@@ -15400,6 +15432,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         group: usize,
         on: bool,
     ) -> bool {
+        // An empty group never engages.  A press or a remote enable on a
+        // place with no members is consumed without lighting it.  Every
+        // origin runs this one transition (TC GUI, Remote, OSC, MIDI), so
+        // the rule holds for all of them; the GUI only mirrors the served
+        // flag.  Membership is read from the leaves, which are its truth
+        // (the host store is their projection).  Turning an enabled group
+        // off is always allowed.
+        if on && !self.group_has_leaf_member(kind, group) {
+            return true;
+        }
         if self.groups.flag(kind, group) == on {
             // An enable write still re-applies member levels (the
             // reference walks the member cells on every enable
@@ -20315,7 +20357,6 @@ mod tests {
         backend.set_output_number(0, FieldId::OutputFaderLevel, -10.0);
         backend.set_output_bool(0, FieldId::Mute, true);
         backend.set_output_cue(0, true);
-        backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
         backend.set_group_members(
             crate::groups::GroupKind::Mute,
             0,
@@ -20327,6 +20368,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
+        backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
         backend.apply(&[(
             serialize::block3_key(0x001a),
             crate::record::f32_value(1.0),
@@ -22341,6 +22383,41 @@ mod tests {
         for index in [0, 2, 4] {
             assert!(!backend.device().inputs()[index].mute, "input {index}");
         }
+    }
+
+    #[test]
+    fn an_empty_group_never_engages_from_any_origin() {
+        use crate::groups::GroupKind;
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // A remote block-3 enable of an empty place is consumed without
+        // lighting it, for every group kind.  The direct transition obeys
+        // the same rule, so no origin can light an undefined group.
+        for (kind, property) in [
+            (GroupKind::Mute, 0x0003u16),
+            (GroupKind::Solo, 0x0007),
+            (GroupKind::Fader, 0x000b),
+        ] {
+            backend.apply(&[(crate::serialize::block3_key(property), f32_value(1.0))]);
+            assert!(!backend.groups.flag(kind, 0), "{kind:?} lit while empty");
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            assert_eq!(
+                value_f32(&records[&crate::serialize::block3_key(property)]),
+                0.0,
+                "{kind:?} served flag stays 0 while empty"
+            );
+            assert!(backend.set_group_flag(kind, 0, true));
+            assert!(!backend.groups.flag(kind, 0));
+        }
+        // A populated place engages, and turning it off is always allowed.
+        let members = group_members(&backend, Family::Input, &[0]);
+        assert!(backend.set_group_members(GroupKind::Mute, 0, members));
+        backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(1.0))]);
+        assert!(backend.groups.flag(GroupKind::Mute, 0));
+        backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(0.0))]);
+        assert!(!backend.groups.flag(GroupKind::Mute, 0));
     }
 
     #[test]

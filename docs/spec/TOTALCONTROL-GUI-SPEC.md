@@ -162,12 +162,18 @@ the `S`.
 
 The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
-and `clear` below.  `edit` opens a group-assignment session and every storage
+and `clear` below.  A plain press on a place with no members of that link
+kind does nothing: an undefined group never lights, whichever client presses
+it.  The server enables a group only while it has members, and the GUI lights
+a place only on the served enable flag, so a Remote, OSC or MIDI toggle of an
+empty place stays dark too.  `edit` opens a
+group-assignment session and every storage
 place flashes.  Choosing a place keeps only it flashing, seeds it with the
 group's current members, suspends that group until the session commits,
 and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
-engages the chosen link, choosing another place stores the current one and
+engages the chosen link when it has members; an empty commit leaves the
+place off.  Choosing another place stores the current one and
 starts the next, and Esc cancels the session.  A mute group holds hardware
 inputs and software playbacks, or hardware outputs.  It never holds both.
 Clicking a channel of the other domain during mute-group editing replaces
@@ -188,7 +194,7 @@ It does not change the channel's mute or solo state.  Joining is additive:
 a channel can belong to two named groups of the mute or solo kind.  A fader
 cap already in a stored fader group cannot join another stored fader
 group; free-group membership coexists with a stored one.  An invalid click
-empties the pending membership and the group stays engaged.  A channel
+empties the pending membership; an emptied place is off at end edit.  A channel
 that was already in the global mute or solo master set stays in that set as
 well as joining the group.  A created place — one with members, engaged
 or not — carries a small line at the very bottom of its cell in the group

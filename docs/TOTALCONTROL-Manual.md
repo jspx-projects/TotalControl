@@ -2087,11 +2087,17 @@ To build one:
 3. Click strips to add or remove them. The session is modal, so a plain click
    is enough; Shift+click also works anywhere on a strip, including its fader.
 4. Press `end edit` to store. The place stops flashing and keeps its colour,
-   and the fader caps of the members take the same colour.
+   and the fader caps of the members take the same colour. A place left
+   empty stays off: an empty group never lights.
 
 Clicking another storage place stores the current one and starts the next, so
 `1`, `M1` and `S1` can be filled in one session. Esc leaves the session
-without storing what was just built. Member mute and solo buttons carry a
+without storing what was just built. Outside a session, pressing a place
+that has no members of its kind does nothing — define it with `edit` first.
+The rule holds whichever client presses it: the server enables a group only
+while it has members, so an empty place stays dark from TotalMix Remote, OSC
+or MIDI as well.
+Member mute and solo buttons carry a
 circled letter: bright while any containing group is on, dimmed while none
 is. A channel can belong to two mute groups or two solo groups at once.
 The circle does not show which groups they are.
@@ -2126,7 +2132,7 @@ Group editing works the same way in TotalControl and TotalMix FX:
 
 - Opening an edit session suspends the group being edited. The other
   groups keep working. `end edit` stores the membership and switches the
-  edited group back on.
+  edited group back on when it has members; an empty commit leaves it off.
 - During the session a member's button shows the place number, such as
   `M2`, instead of the circled letter, and it lights up like any pressed
   button.
@@ -2136,10 +2142,10 @@ Group editing works the same way in TotalControl and TotalMix FX:
   a stored fader group cannot join another stored fader group. Click the
   cap itself; clicks on the strip body only select it.
 - A click that does not fit the place throws every member out of the
-  pending group. The group stays switched on, now empty. This includes
+  pending group. This includes
   clicking a hardware output while building a solo group. Outputs have
   a Cue button in the Solo position, and clicking it counts as the same
-  invalid click.
+  invalid click. In TotalControl the emptied place is off at `end edit`.
 - A mute group never mixes domains. Clicking an output while building an
   input mute group throws the inputs out and keeps only the output.
 - The strip face shows the global state first. A member whose global
