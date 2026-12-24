@@ -649,6 +649,8 @@ No section heading repeats the dialog title.
 
 The port binds at the next TCS start.
 A running listener keeps its port.
+The Endpoint and Clients readouts are information-only fields.
+They stand dimmed in the secondary text colour.
 
 With user management off, every Remote fetch carries full rights.
 The user list has no effect then.
@@ -3473,9 +3475,10 @@ A change to a template value changes every settings dialog.
 - Level 3, section: the section title stands in the secondary text colour.
   A section title carries no rule line.
   Space above the section offsets it from the section before it.
-  A heading after the first heading in a column carries extra space above it.
+  A heading after the first heading in a column carries a little extra space above it.
   Sections stand apart by a clear vertical space.
   The first heading in a column carries no extra space above it.
+  The space after the dialog title already offsets the first heading.
   A page with one section carries no section heading when that heading
   would repeat the dialog title.
   An empty section title renders no heading and no offset.
@@ -3483,6 +3486,9 @@ A change to a template value changes every settings dialog.
   renders no heading.
   The setting label alone says it.
 - Level 4, setting: one row of stack cells.
+  A user-editable or user-selectable field stands in the primary text colour.
+  An information-only field stands in the secondary text colour.
+  A read-only readout is dimmed.
   The cells centre vertically in the row.
   The row takes the height of its tallest cell.
   A stack label aligns with the text inside a listbox in the second stack.
