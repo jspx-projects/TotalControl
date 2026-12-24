@@ -4962,6 +4962,16 @@ fn apply_vu_release(state: &TotalControl) {
     }
 }
 
+/// Sort key for the channel/value pairs stored in a workspace file:
+/// inputs, then playbacks, then outputs, each in channel order.
+fn channel_pair_key(cid: ChannelId) -> (u8, usize) {
+    match cid {
+        ChannelId::Input(i) => (0, i),
+        ChannelId::Playback(i) => (1, i),
+        ChannelId::Output(i) => (2, i),
+    }
+}
+
 /// Capture the complete host-side configuration for a workspace file.
 fn capture_workspace(state: &TotalControl) -> Workspace {
     let mut scene = state
@@ -5046,8 +5056,24 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
             collapsed: state.collapsed.clone(),
-            channel_colours: state.channel_colours.clone(),
-            channel_visibility: state.channel_visibility.clone(),
+            channel_colours: {
+                let mut pairs: Vec<(ChannelId, u8)> = state
+                    .channel_colours
+                    .iter()
+                    .map(|(cid, index)| (*cid, *index))
+                    .collect();
+                pairs.sort_by_key(|(cid, _)| channel_pair_key(*cid));
+                pairs
+            },
+            channel_visibility: {
+                let mut pairs: Vec<(ChannelId, u16)> = state
+                    .channel_visibility
+                    .iter()
+                    .map(|(cid, mask)| (*cid, *mask))
+                    .collect();
+                pairs.sort_by_key(|(cid, _)| channel_pair_key(*cid));
+                pairs
+            },
             flyouts: state
                 .flyout_open
                 .iter()
@@ -28581,6 +28607,53 @@ mod tests {
         assert!(!state.collapsed.contains(&cid));
         assert!(state.channel_colours.is_empty());
         assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_edits_are_saved_with_the_gui_state_at_quit() {
+        // Colours, masks and the collapsed set are GUI appearance state.
+        // A dialog edit marks the workspace dirty; the quit write (and
+        // the once-a-minute autosave) then carries them into the GUI
+        // state file, and a restart restores them from it.
+        let dir = workspace_test_dir("channel-layout-quit-save");
+        let path = dir.join("current-test.tcws");
+        let mut state = new(true, None, None);
+        state.current_workspace_path = Some(path.clone());
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 5));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 1, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutHideMain(cid, true));
+        assert!(state.workspace_dirty);
+        let _ = update(&mut state, Message::SaveNow);
+        let saved = crate::workspaces::load(&path).unwrap();
+        let colour = saved
+            .view
+            .channel_colours
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, v)| *v);
+        assert_eq!(colour, Some(5));
+        let mask = saved
+            .view
+            .channel_visibility
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, v)| *v);
+        assert_eq!(mask, Some(0x03fd));
+        assert!(saved.view.collapsed.contains(&cid));
+
+        let mut restored = new(true, None, None);
+        super::apply_workspace_gui(&mut restored, &saved);
+        assert_eq!(
+            super::assigned_colour_of(&restored, cid),
+            crate::theme::assigned_colour(5)
+        );
+        assert!(!super::channel_visible_to_slot(&restored, cid, 1));
+        assert!(restored.collapsed.contains(&cid));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

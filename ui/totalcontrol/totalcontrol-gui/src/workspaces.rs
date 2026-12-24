@@ -66,17 +66,17 @@ pub struct WorkspaceView {
     pub active_layout: Option<usize>,
     pub collapsed: HashSet<ChannelId>,
     /// Assigned strip colours (Channel Layout dialog, index into
-    /// `theme::ASSIGNED_COLOUR_NAMES`), by channel. GUI-local
+    /// `theme::ASSIGNED_COLOUR_NAMES`), as channel/value pairs. GUI-local
     /// presentation state, absent for the default appearance.
     #[serde(default)]
-    pub channel_colours: std::collections::HashMap<ChannelId, u8>,
-    /// Per-channel controller visibility masks (Channel Layout dialog):
-    /// bit n set means the channel is visible to controller slot n;
-    /// bits 0..3 are MIDI Controller 1..4, bits 4..7 OSC Controller
-    /// 1..4, bits 8..9 carry no column and stay set. Absent means the
-    /// default all-visible mask.
+    pub channel_colours: Vec<(ChannelId, u8)>,
+    /// Per-channel controller visibility masks (Channel Layout dialog),
+    /// as channel/value pairs: bit n set means the channel is visible
+    /// to controller slot n; bits 0..3 are MIDI Controller 1..4, bits
+    /// 4..7 OSC Controller 1..4, bits 8..9 carry no column and stay
+    /// set. Absent means the default all-visible mask.
     #[serde(default)]
-    pub channel_visibility: std::collections::HashMap<ChannelId, u16>,
+    pub channel_visibility: Vec<(ChannelId, u16)>,
     /// Open channel panels and flyouts.
     pub flyouts: Vec<(ChannelId, FlyoutKind)>,
     /// Focused strip and the anchor of the current multi-selection.
@@ -125,8 +125,8 @@ impl Default for WorkspaceView {
             active_snapshot: None,
             active_layout: None,
             collapsed: HashSet::new(),
-            channel_colours: std::collections::HashMap::new(),
-            channel_visibility: std::collections::HashMap::new(),
+            channel_colours: Vec::new(),
+            channel_visibility: Vec::new(),
             flyouts: Vec::new(),
             focus_channel: None,
             select_anchor: None,

@@ -1261,7 +1261,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             } else if p.hovered {
                 theme::text_primary()
             } else {
-                theme::text_sec()
+                theme::strip_name()
             },
         ),
         iced::widget::Space::new().height(Length::Fixed(geo.spacer_h)),
@@ -1404,7 +1404,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         } else if p.hovered {
             theme::text_primary()
         } else {
-            theme::text_sec()
+            theme::strip_name()
         },
         p.type_tag,
         p.renameable,

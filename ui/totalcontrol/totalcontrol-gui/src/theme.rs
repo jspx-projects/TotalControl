@@ -124,6 +124,13 @@ pub fn text_sec() -> Color {
     palette().text_sec
 }
 
+/// The channel name at the top of a strip at rest: halfway between the
+/// secondary and primary text tones, so the name reads brighter than the
+/// values around it without taking the full primary tone that hover uses.
+pub fn strip_name() -> Color {
+    blend(text_sec(), text_primary(), 0.5)
+}
+
 pub fn knob_face() -> Color {
     palette().knob_face
 }

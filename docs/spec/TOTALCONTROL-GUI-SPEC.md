@@ -2681,9 +2681,10 @@ it never joins or clears the global fader group.
 
 Hovering a strip draws its 1 px silver outline and soft glow, so the click
 target is clear before the click. The channel name takes the primary text
-colour while its strip is hovered. At rest the channel name takes the
-secondary text colour. The outline follows the pointer and is not a
-persistent selection. The meaningful multi-channel selection is the global
+colour while its strip is hovered. At rest the channel name takes a tone
+halfway between the secondary and primary text colours. The outline
+follows the pointer and is not a persistent selection. The meaningful
+multi-channel selection is the global
 fader group, shown by its members' cap colour.
 
 Every click on a hardware output counts, not only the strip's empty surface:
