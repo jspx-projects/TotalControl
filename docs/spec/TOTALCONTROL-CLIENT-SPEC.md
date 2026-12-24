@@ -849,7 +849,11 @@ An empty user list accepts no Remote fetch.
 Disabling the server drops the live Remote sessions.
 Enabling user management drops the live Remote sessions.
 The `remote_clients` page serves each user by name, rights and pairs, plus whether a password is set.
-It never serves a token.
+A full session also receives the stored plaintext token when TCS stores one.
+A hash-only legacy entry serves an empty token.
+No hash is ever served.
+The served submixes follow TC display order.
+Each served pair stays the stored internal pair index.
 
 ## 11. Dialog plane
 

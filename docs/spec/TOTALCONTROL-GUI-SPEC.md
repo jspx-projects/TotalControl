@@ -553,43 +553,6 @@ stored in that GUI's GUI config
 The ARC key and encoder assignments are not in this dialog.
 They are edited in the ARC & Function Keys dialog (§1.4.1).
 
-The Remote part sits below the OSC part.
-One Remote configuration in TCS serves the TC GUI link clients and TM Remote clients.
-
-| Control | Form |
-|---|---|
-| Enable Remote Server | checkbox, default on |
-| Enable User Management | checkbox, default on |
-| Endpoint | read-only line: the listening endpoint |
-| Port | text field: the stored Remote port |
-| Clients | read-only line: the connected Remote client addresses |
-| Users table | Name, Password, Rights and Submix columns |
-| User edit | Name and Password fields, All/View/Submix radios, one Submix picker, New, Save and Remove actions |
-
-The port binds at the next TCS start.
-A running listener keeps its port.
-
-With user management off, every Remote fetch carries full rights.
-The user list has no effect then.
-
-With user management on, a Remote fetch needs a listed user with a valid token.
-An unlisted user gets no connection.
-An empty user list accepts no Remote at all.
-
-The Password column shows masked bullets only.
-A blank Password field in the edit row keeps the existing password.
-TCS never serves a token to the GUI.
-
-Each user carries at most one submix.
-The Submix column shows that one factory pair name.
-The Submix picker offers the imported submixes by factory pair name.
-Submix rights require exactly one selected submix.
-
-While the Remote server is disabled, every control below `Enable Remote Server` is grayed out.
-While user management is off, the users table and the user edit controls are grayed out.
-The Remote part edits TCS settings over the settings plane.
-The settings-app Remote tab is report-only (§16.10).
-
 #### 1.4.1 ARC & Function Keys dialog
 
 `Options > ARC & Function Keys` opens the ARC assignment dialog, with the
@@ -659,6 +622,51 @@ every mode. A toggle changes only this GUI's mask and is sent
 nowhere. Cancel restores the masks captured at open.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
+
+#### 1.4.3 Remote settings page
+
+`Options > Remote` opens the Remote settings page.
+The menu item stands below `MIDI and OSC`.
+The Remote settings are not part of the MIDI and OSC dialog.
+One Remote configuration in TCS serves the TC GUI link clients and TM Remote clients.
+
+| Control | Form |
+|---|---|
+| Enable Remote Server | checkbox, default on |
+| Enable User Management | checkbox, default on |
+| Endpoint | read-only line: the listening endpoint |
+| Port | text field: the stored Remote port |
+| Clients | read-only line: the connected Remote client addresses |
+| Users table | Name, Password, Rights and Submix columns |
+| User edit | Name and Password fields, All/View/Submix radios, one Submix picker, Save and Remove actions |
+
+The port binds at the next TCS start.
+A running listener keeps its port.
+
+With user management off, every Remote fetch carries full rights.
+The user list has no effect then.
+
+With user management on, a Remote fetch needs a listed user with a valid token.
+An unlisted user gets no connection.
+An empty user list accepts no Remote at all.
+
+The Password column shows masked bullets only.
+Selecting a user fills the Name and Password edit fields.
+The Password field shows the stored password when TCS stores one.
+A hash-only legacy entry fills an empty Password field.
+A blank Password field on Save keeps the existing password.
+Typing a new name and saving creates that user.
+
+Each user carries at most one submix.
+The Submix column shows that one factory pair name.
+The Submix picker offers the imported submixes by factory pair name.
+The picker order is TC display order.
+Submix rights require exactly one selected submix.
+
+While the Remote server is disabled, every control below `Enable Remote Server` is grayed out.
+While user management is off, the users table and the user edit controls are grayed out.
+The Remote settings page edits TCS settings over the settings plane.
+The settings-app Remote tab is report-only (§16.10).
 
 ### 1.5 Quick view
 
@@ -3392,7 +3400,7 @@ the ADAT/S/PDIF choice; GLOBAL has no separate S/PDIF opt-out control.
 The Remote tab is report-only.
 It shows the endpoint, the port, the connected client count and the user names with their rights.
 It writes nothing.
-The GUI Remote section (§1.4) is the editor for the port and the user list.
+The GUI Remote settings page (§1.4.3) is the editor for the port and the user list.
 
 The Startup tab carries the TCS-owned startup sync and audio performance rows.
 They write TCS settings immediately. Audio performance has the
