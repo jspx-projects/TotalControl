@@ -9128,12 +9128,19 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let Some(id) = self.device.profile_id() else {
             return Vec::new();
         };
-        totalcontrol_core::profiles::profile(id)
-            .channels
-            .outputs
+        let profile = totalcontrol_core::profiles::profile(id);
+        // TC display order, never device block order.  The pair value
+        // stays the stored internal pair index.
+        self.device
+            .output_display_order()
             .iter()
-            .enumerate()
-            .map(|(pair, spec)| (pair as u32, submix_pair_label(spec.left, spec.right)))
+            .filter_map(|internal| {
+                profile
+                    .channels
+                    .outputs
+                    .get(*internal)
+                    .map(|spec| (*internal as u32, submix_pair_label(spec.left, spec.right)))
+            })
             .collect()
     }
 

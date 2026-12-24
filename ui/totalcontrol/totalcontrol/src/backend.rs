@@ -447,7 +447,7 @@ pub trait Backend: Send {
     }
 
     /// The available submixes for user-rights assignment: stored pair
-    /// index and factory pair name, in device block order.  Empty when
+    /// index and factory pair name, in TC display order.  Empty when
     /// the backend carries no served unit.
     fn submix_names(&self) -> Vec<(u32, String)> {
         Vec::new()
