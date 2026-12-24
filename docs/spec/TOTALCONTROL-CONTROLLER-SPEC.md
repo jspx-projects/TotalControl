@@ -588,17 +588,24 @@ set. It is never served on the Remote wire. A TotalMix Remote keeps its
 own local copy for its local controllers and ignores incoming records for
 it.
 
-Storage in TotalControl today:
+In TotalControl the mask is GUI-local presentation state, one value
+per channel in the editing GUI's workspace view, in every mode. TCS
+stores no field for it and never serves it as a Remote record. An
+inbound Remote set of leaf `0x31` is consumed and dropped: the mask
+has no TCS representation. A TC GUI dialog edit changes only that
+GUI's mask and is sent nowhere.
+
+Storage in TotalControl:
 
 | Mask part | Store |
 |---|---|
 | Main hide state | the editing GUI's workspace view (collapsed presentation); bridged into TCS-state at layout store |
-| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view |
+| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view, in every mode |
 
-The slot bits are GUI-local presentation state and are not part of a
-layout preset: a recall in another GUI does not change this GUI's
-controller visibility. Storing device-domain slot bits in TCS-state is
-an open item (§13).
+A layout slot holds, per channel, one hide value. A store copies
+the current hide values. A recall copies them back in the GUI that
+asked. A snapshot does not carry the mask: a recall leaves every
+GUI's masks unchanged.
 
 The engine applies the main hide state when it builds a controller's
 channel list: a main-hidden channel is in no controller's list, and
@@ -704,7 +711,7 @@ action, a new state or a new behaviour.
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | Implementation defect at the shared key law: the GUI writes `device:<i>` with its rawmidi index while the TCS resolver indexes `device:<i>` into the combined USB and unit list, so a second USB MIDI card can bind the wrong unit port. Fix at the resolver and the writer, per the counting law in §10 |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
-| open | Binding controller instances to the abstract slots (§9.1): the dialog stores the slot bits GUI-locally and no instance reads them until a slot assignment exists. Device-domain slot bits in TCS-state follow the binding |
+| open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
 
 ## 14. Code map
 

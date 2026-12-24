@@ -339,7 +339,8 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x0010 => c.autoset = on(v),
                 0x0011 => c.talkback_select = v,
                 0x0014 => c.pad = on(v),
-                0x0031 => c.trim = v,
+                // 0x0031 is the remote-controls mask, never served;
+                // trim travels on the TC publication, not records.
                 0x0024 | 0x0025 | 0x0026 | 0x0027 | 0x0028 | 0x0029 | 0x002a | 0x002b
                 | 0x002c | 0x002d | 0x002e | 0x002f => {
                     apply_dynamics(&mut c.dynamics, property, v);
@@ -365,7 +366,6 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x000b => c.fx_send_db = v.max(-65.0),
                 0x000f => c.record = on(v),
                 0x0011 => c.talkback_select = v.round() as i8,
-                0x0031 => c.trim = v,
                 _ => {}
             }
         }

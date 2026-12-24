@@ -1554,7 +1554,27 @@ pub(crate) fn dispatch_action(
             None => (AckOutcome::Refused, Some("snapshot_store needs slot".into()), None, None, None),
         },
         "snapshot_recall" => match num("slot") {
-            Some(slot) => apply_set(vec![(block5_key(0x08, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
+            Some(slot) => {
+                // Per-recall load flags: GUI-local preferences sent
+                // as parameters of this recall only. Absent params
+                // (a Remote recall) default both off. TCS stores
+                // nothing; the recall consumes the flags.
+                let load_rec_play = request
+                    .params
+                    .get("load_rec_play_with_snapshot")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let load_groups = request
+                    .params
+                    .get("load_groups_with_snapshot")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                backend
+                    .lock()
+                    .unwrap()
+                    .set_snapshot_recall_flags(load_rec_play, load_groups);
+                apply_set(vec![(block5_key(0x08, 0x50), totalcontrol_link::record::f32_value(slot as f32))])
+            }
             None => (AckOutcome::Refused, Some("snapshot_recall needs slot".into()), None, None, None),
         },
         "layout_recall" => match num("slot") {
@@ -3360,7 +3380,13 @@ fn engine_status_json(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> serde_json::Value {
     let snap = engine.snapshot();
-    let (audio_snapshot, undo_depth, redo_depth, layout_occupied) = {
+    let (
+        audio_snapshot,
+        undo_depth,
+        redo_depth,
+        layout_occupied,
+        channel_trims,
+    ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
         (
@@ -3368,6 +3394,7 @@ fn engine_status_json(
             undo_depth,
             redo_depth,
             guard.layout_occupied(),
+            guard.channel_trims(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3423,6 +3450,12 @@ fn engine_status_json(
         // that hides no channel sets no served mask bit, so slot
         // presence cannot be derived from the records alone.
         "layout_occupied": layout_occupied,
+        // Host-only channel trim with no Remote wire property: the
+        // non-zero trims, each [block, internal index, dB]. Absence
+        // means trim 0. Trim writes the device, so it is TCS state;
+        // the leaf-0x31 visibility masks and the snapshot load
+        // preferences are GUI-local and never ride this plane.
+        "channel_trims": channel_trims,
     })
 }
 

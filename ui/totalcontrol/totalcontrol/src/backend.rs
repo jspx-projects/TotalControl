@@ -299,6 +299,24 @@ pub trait Backend: Send {
         Err("trim is not supported by this backend".into())
     }
 
+    /// The host-only channel trims that differ from zero, as
+    /// (block, internal channel index, dB). Trim has no wire property;
+    /// it travels to TC GUIs on the status plane.
+    fn channel_trims(&self) -> Vec<(u8, usize, f32)> {
+        Vec::new()
+    }
+
+    /// Set the snapshot load flags for the next recall only:
+    /// (Load Record/Play with Snapshot, Load Groups with Snapshot).
+    /// These are per-recall parameters from the calling GUI, never
+    /// persisted state. Both default off, as in the RME host.
+    fn set_snapshot_recall_flags(
+        &mut self,
+        _load_rec_play_with_snapshot: bool,
+        _load_groups_with_snapshot: bool,
+    ) {
+    }
+
     /// Virtual surround sink requests (51, 71).
     fn surround_flags(&self) -> (bool, bool) {
         (false, false)

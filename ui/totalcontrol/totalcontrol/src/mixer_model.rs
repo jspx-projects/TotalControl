@@ -227,7 +227,6 @@ mod tests {
             (0x002e, Input | Output) => FieldId::ExpThreshold,
             (0x002f, Input | Output) => FieldId::ExpRatio,
             (0x0030, _) => FieldId::HideState,
-            (0x0031, Input | Playback) => FieldId::ChannelTrim,
             (0x0032, Input) => FieldId::LayoutOpenClose,
             (0x0033, _) => FieldId::Reserved1,
             _ => return None,

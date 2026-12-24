@@ -255,6 +255,19 @@ A scene load sends the scene to TotalControl. TotalControl validates it, applies
 same semantic actions as a client write, and saves the resulting TCS-state.
 A snapshot copies the current TCS-state into a slot; it does not read a file.
 
+A snapshot payload carries mixer values only. It excludes the layout
+fields (`0x0030`, `0x0031`, `0x0032` and the computed `0x0033`) and the
+host-only channel trim. A recall preserves the current values of those
+fields. A recall also preserves the current groups and the current
+Record/Play values on input and output channels. The two snapshot
+load preferences turn each preservation off: Load Record/Play with
+Snapshot applies the stored Record/Play values. Load Groups with
+Snapshot applies the stored groups and per-cell group bits. Both
+preferences default to off. Both are GUI-local settings sent as
+parameters of the recall that uses them. They are never snapshot
+content and never TCS-state. A recall with no parameters (a Remote
+recall) uses the defaults.
+
 A scene Save writes the chosen scene to a `.tcscene` file. TotalControl owns the scene
 format and the write.
 
@@ -297,6 +310,14 @@ carried as `global_fader_members` and `global_fader_enabled`. The block-3
 group flags are served records. Membership is served in the cell and
 fader masks (§7.5 of the mixer-state specification).
 
+One channel field is host-only TCS state with no served record: the
+channel trim. TCS-state persists it as a typed channel field, and TC
+GUIs receive the non-zero trims on the link status plane
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §8).
+The remote-controls mask (leaf `0x0031`) is GUI config (§6): TCS has
+no field for it, never serves it, and drops an inbound set of the
+leaf. A layout slot member stores the channel's hide value only.
+
 ## 6. GUI config
 
 The GUI config restores the durable presentation state:
@@ -316,7 +337,8 @@ The GUI config restores the durable presentation state:
 - the meter VU fallback release rate and the numeric readout source (peak or RMS);
 - host-domain controller configuration: the USB MIDI ports of this GUI's
   machine and the OSC listeners of this GUI;
-- the host-domain bits of the per-channel controller-visibility masks;
+- the per-channel controller-visibility masks (GUI-local in every
+  mode, including tc-client mode);
 - the assigned name-field colour of every channel;
 - the last file-dialog folder.
 

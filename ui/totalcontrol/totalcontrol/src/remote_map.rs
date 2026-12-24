@@ -109,7 +109,10 @@ static CHANNEL_FIELDS: &[ChannelField] = &[
     ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::OutputStripLevel, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::OutputStripBalance, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
-    ChannelField { field: FieldId::ChannelTrim, kind: RemoteKind::Channel { property: 0x0031 }, writable: true, families: INPUT_PLAYBACK },
+    // Leaf 0x31 is the remote-controls visibility mask (GUI-local
+    // presentation state). Trim is a TC host gain with no wire
+    // property. Neither has a served row: 0x31 is served on no
+    // family, and trim never travels as a Remote record.
 ];
 
 /// One channel Remote row.
@@ -165,7 +168,8 @@ fn family_index(family: Family) -> usize {
 /// - base fields `0x0000..0x0014` and `0x0030`;
 /// - DSP fields `0x0015..0x002f` when the model has the DSP;
 /// - Room EQ fields `0x0034..0x0054` when the model has Room EQ;
-/// - `0x0032` on input only and `0x0033` on every family.
+/// - `0x0032` on input only and `0x0033` on every family;
+/// - `0x0031` (remote-controls mask) on no family: host state, never served.
 ///
 /// Name and link records are pushed separately by the serializer, so they
 /// are absent from this list. The map carries the DSP fields for input and
@@ -288,6 +292,12 @@ mod tests {
                 continue;
             }
             for &family in spec.families {
+                if spec.id == FieldId::ChannelTrim {
+                    // Host-only gain with no wire property: trim travels
+                    // on the TC link, never as a Remote record.
+                    assert!(channel(family, spec.id).is_none(), "{:?} / {:?}", spec.id, family);
+                    continue;
+                }
                 if matches!(
                     spec.id,
                     FieldId::OutputFaderLevel
@@ -381,9 +391,9 @@ mod tests {
     #[test]
     fn served_properties_match_the_decoded_order_table() {
         let mut input = range(0x0002, 0x0030);
-        input.extend([0x0031, 0x0032, 0x0033]);
+        input.extend([0x0032, 0x0033]);
         let mut playback = range(0x0002, 0x0014);
-        playback.extend([0x0030, 0x0031, 0x0033]);
+        playback.extend([0x0030, 0x0033]);
         let mut output = range(0x0002, 0x0030);
         output.push(0x0033);
 

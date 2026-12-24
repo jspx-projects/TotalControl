@@ -119,6 +119,12 @@ struct Shared {
     snapshot_current: Option<u8>,
     /// The six layout slot names from the served block-5 buffers.
     layout_names: [String; 6],
+    /// Host-only channel trims (status plane): the non-zero trims as
+    /// (channel, dB). Absence means trim 0.
+    channel_trims: Vec<(ChannelId, f32)>,
+    // Remote-controls visibility masks and the snapshot load
+    // preferences are GUI-local presentation state. They never
+    // ride the status plane: TCS stores neither.
 }
 
 pub enum Outbound {
@@ -157,6 +163,8 @@ pub struct TcClientUpdate {
     pub snapshot_current: Option<u8>,
     /// The six layout slot names from the served block-5 buffers.
     pub layout_names: [String; 6],
+    /// Host-only channel trims (status plane): non-zero (channel, dB).
+    pub channel_trims: Vec<(ChannelId, f32)>,
 }
 
 pub struct TcClientHandle {
@@ -251,6 +259,7 @@ impl TcClientHandle {
             layout_occupied: shared.layout_occupied,
             snapshot_current: shared.snapshot_current,
             layout_names: shared.layout_names.clone(),
+            channel_trims: shared.channel_trims.clone(),
         })
     }
 }
@@ -478,6 +487,7 @@ pub fn client(target: &str) -> TcClientInit {
         global_masters: (true, true),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
+        channel_trims: Vec::new(),
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1118,9 +1128,37 @@ fn session_loop(
                             arr.get(i).and_then(|v| v.as_bool()).unwrap_or(false)
                         })
                     });
+                // Host-only trims ride the status plane: they have
+                // no served record. Entries are [block, internal
+                // channel index, dB]; absence means trim 0. The
+                // leaf-0x31 masks and snapshot load preferences are
+                // GUI-local and never ride this plane.
+                fn status_channel(block: u64, index: usize) -> Option<ChannelId> {
+                    match block {
+                        0 => Some(ChannelId::Input(index)),
+                        1 => Some(ChannelId::Playback(index)),
+                        2 => Some(ChannelId::Output(index)),
+                        _ => None,
+                    }
+                }
+                let trims = status.get("channel_trims").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|entry| {
+                            let entry = entry.as_array()?;
+                            let cid = status_channel(
+                                entry.first()?.as_u64()?,
+                                entry.get(1)?.as_u64()? as usize,
+                            )?;
+                            Some((cid, entry.get(2)?.as_f64()? as f32))
+                        })
+                        .collect::<Vec<_>>()
+                });
                 let mut shared = shared.lock().unwrap();
                 if let Some(occupied) = occupied {
                     shared.layout_occupied = occupied;
+                }
+                if let Some(trims) = trims {
+                    shared.channel_trims = trims;
                 }
                 shared.engine = Some(status);
                 shared.generation += 1;

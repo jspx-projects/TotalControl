@@ -1263,6 +1263,27 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::SnapshotStore,
         scale,
     ));
+    // The two snapshot load preferences. Both default off; in
+    // tc-client mode they are server state, standalone they are
+    // GUI-local and inert.
+    body = body.push(hint(
+        checkbox(state.load_rec_play_with_snapshot)
+            .label("Load Rec/Play")
+            .text_size(theme::TEXT_SM * scale)
+            .style(theme::checkbox)
+            .on_toggle(|on| Message::SetLoadRecPlayWithSnapshot(on)),
+        "Restore Record and Play with snapshots.",
+        scale,
+    ));
+    body = body.push(hint(
+        checkbox(state.load_groups_with_snapshot)
+            .label("Load Groups")
+            .text_size(theme::TEXT_SM * scale)
+            .style(theme::checkbox)
+            .on_toggle(|on| Message::SetLoadGroupsWithSnapshot(on)),
+        "Restore group memberships with snapshots.",
+        scale,
+    ));
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
