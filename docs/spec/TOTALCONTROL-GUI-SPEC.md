@@ -3488,7 +3488,9 @@ A change to a template value changes every settings dialog.
 - Level 4, setting: one row of stack cells.
   A user-editable or user-selectable field stands in the primary text colour.
   An information-only field stands in the secondary text colour.
-  A read-only readout is dimmed.
+  The secondary colour dims the field slightly.
+  The field stays readable.
+  The dimming marks the field as information-only.
   The cells centre vertically in the row.
   The row takes the height of its tallest cell.
   A stack label aligns with the text inside a listbox in the second stack.
