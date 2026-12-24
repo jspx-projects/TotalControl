@@ -27,6 +27,10 @@ pub struct Config {
     /// applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Whether closing the GUI window keeps the tray process running.
+    /// `None` while the default (keep) applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_in_tray: Option<bool>,
 }
 
 impl Default for Config {
@@ -35,6 +39,7 @@ impl Default for Config {
             model: None,
             serial: None,
             port: None,
+            keep_in_tray: None,
         }
     }
 }
@@ -177,6 +182,17 @@ mod tests {
         assert_eq!(config.port, Some(7011));
         let empty: Config = serde_json::from_str("{}").expect("parse empty");
         assert_eq!(empty.port, None);
+    }
+
+    #[test]
+    fn the_document_carries_an_optional_keep_in_tray() {
+        let config: Config =
+            serde_json::from_str(r#"{"model":"Fireface UCX","keep_in_tray":false}"#).expect("parse");
+        assert_eq!(config.keep_in_tray, Some(false));
+        let empty: Config = serde_json::from_str("{}").expect("parse empty");
+        assert_eq!(empty.keep_in_tray, None);
+        let text = serde_json::to_string(&empty).unwrap();
+        assert!(!text.contains("keep_in_tray"), "{text}");
     }
 
     #[test]
