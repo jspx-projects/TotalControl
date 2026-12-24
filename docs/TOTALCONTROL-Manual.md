@@ -623,8 +623,9 @@ Exclusive Solo/PFL, keeping one Solo or PFL active at a time. Both are the same
 settings as the Control Room's Solo/PFL Mode section (see
 [section 10](#10-control-room)) and are shared with every client: a press here
 changes the mode for all connected GUIs and remotes, and a change made anywhere
-else lights the toggle here. Each toggle carries the same selected surface as
-the sidebar's other switch buttons while its mode is on. The `meters` row
+else lights the toggle here. Each toggle lights its own cell in the shared
+segment track while its mode is on, like the card's other option rows.
+The `meters` row
 carries two independent toggles. `rms` chooses what the numeric level
 readout under each fader shows: off (the standard) the peak level, on the
 RMS level as the meter bar draws it. The meter bars always follow RMS.

@@ -1172,36 +1172,29 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // TCS-state (block-3 0x0023 / 0x0041), so a press sends the same
     // control-room message the dialog uses and the served state adopts the
     // result for every client.
-    body = body.push(
-        row![
-            hint(
-                button(centered_label_fixed("excl. solo", theme::TEXT_SM * scale))
-                    .width(Length::Fill)
-                    .height(SLOT_BTN_H * scale)
-                    .padding(0)
-                    .style(theme::segment_button(state.control_room.exclusive_solo_pfl))
-                    .on_press(Message::ControlRoomExclusiveSoloPfl(
-                        !state.control_room.exclusive_solo_pfl,
-                    )),
-                "Exclusive Solo/PFL: keep one Solo or PFL active",
-                scale,
+    // The same track convention as the meters row and the other
+    // option rows: each toggle lights its own cell in the shared
+    // segment track, with no illuminated per-button outline.  The
+    // two toggles are independent.
+    body = body.push(segmented(
+        &[
+            (
+                "excl. solo",
+                state.control_room.exclusive_solo_pfl,
+                Some(Message::ControlRoomExclusiveSoloPfl(
+                    !state.control_room.exclusive_solo_pfl,
+                )),
             ),
-            hint(
-                button(centered_label_fixed("live", theme::TEXT_SM * scale))
-                    .width(Length::Fill)
-                    .height(SLOT_BTN_H * scale)
-                    .padding(0)
-                    .style(theme::segment_button(state.control_room.pfl_replaces_solo))
-                    .on_press(Message::ControlRoomPflReplacesSolo(
-                        !state.control_room.pfl_replaces_solo,
-                    )),
-                "Live Mode: PFL replaces Solo on the source strips",
-                scale,
+            (
+                "live",
+                state.control_room.pfl_replaces_solo,
+                Some(Message::ControlRoomPflReplacesSolo(
+                    !state.control_room.pfl_replaces_solo,
+                )),
             ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill),
-    );
+        ],
+        scale,
+    ));
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)

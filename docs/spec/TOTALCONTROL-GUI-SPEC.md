@@ -3041,8 +3041,9 @@ policy also covers it. The startup settings set both groups' policies.
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are
   TCS-state, not view state: a press sends the control-room change and the
   served flag adopts the result, so every client shows the same mode. Each
-  is an on/off toggle and carries the same selected surface as the other
-  sidebar switch buttons while its mode is on.
+  toggle lights its own cell in the shared segment track while its mode is
+  on, like the card's other option rows. No button in the card carries an
+  illuminated outline. The two toggles are independent.
 - The Options segmented rows and the two mode toggles share the slot-button
   height (`SLOT_BTN_H`), so every button in the card stands at one height.
 - Sidebar labels use `TEXT_SM`, the Options caption size.
