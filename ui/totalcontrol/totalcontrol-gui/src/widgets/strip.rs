@@ -802,7 +802,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
     };
     let field = container(
         text(label)
-            .size(theme::TEXT_XS * scale)
+            .size(theme::TEXT_SM * scale)
             .color(theme::text_sec())
             .wrapping(advanced_text::Wrapping::None),
     )
@@ -904,7 +904,7 @@ fn minimize_button(
     h: f32,
 ) -> Element<'static, Message> {
     let _ = glyph_w;
-    let face = container(centered_label_fixed("−", theme::TEXT_SM * scale))
+    let face = container(centered_label_fixed("−", theme::TEXT_STRIP_BUTTON * scale))
         .width(Length::Fill)
         .height(Length::Fill);
     hint(
@@ -931,14 +931,14 @@ fn submix_button<'a>(
 ) -> Element<'a, Message> {
     let label = container(
         text(label)
-            .size(theme::TEXT_XS * scale)
+            .size(theme::TEXT_SM * scale)
             .wrapping(advanced_text::Wrapping::None),
     )
     .width(Length::Fill)
     .height(Length::Fill)
     .center_x(Length::Fill)
     .center_y(Length::Fill);
-    let arrow = container(text("▸").size(theme::TEXT_XS * scale))
+    let arrow = container(text("▸").size(theme::TEXT_SM * scale))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(iced::Alignment::End)
@@ -1064,7 +1064,7 @@ fn header_row<'a>(
             .on_input(Message::RenameChanged)
             .on_submit(Message::RenameCommit)
             .style(theme::text_input)
-            .size(theme::TEXT_MD * scale)
+            .size(theme::TEXT_STRIP_NAME * scale)
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .width(Length::Fill)
             .into();
@@ -1082,7 +1082,7 @@ fn header_row<'a>(
     // `full_strip` below for the same reason.
     let mut header = row![text(shown_name.to_string())
         .color(name_color)
-        .size(theme::TEXT_MD * scale)
+        .size(theme::TEXT_STRIP_NAME * scale)
         .wrapping(advanced_text::Wrapping::None)]
     .spacing(theme::SPACE_HAIRLINE);
     if let Some((tag, color)) = type_tag {
@@ -1139,7 +1139,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             if p.mute_draft.is_some() || mute_paused {
                 theme::TEXT_XS * scale
             } else {
-                theme::TEXT_SM * scale
+                theme::TEXT_STRIP_BUTTON * scale
             },
             theme::mute_color(),
             mute_paused,
@@ -1169,7 +1169,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
             } else {
-                theme::TEXT_SM * scale
+                theme::TEXT_STRIP_BUTTON * scale
             },
             theme::solo_color(),
             solo_paused,
@@ -1200,7 +1200,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // would put "expand" somewhere a collapsed card, with no fader, has
     // nothing to anchor to).
     let expand_btn = hint(
-        button(centered_label_fixed("+", theme::TEXT_SM * scale))
+        button(centered_label_fixed("+", theme::TEXT_STRIP_BUTTON * scale))
             .padding(0)
             .width(Length::Fill)
             .height(expand_h)
@@ -1213,7 +1213,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // Inputs and software playbacks keep S; outputs keep CUE. Both occupy
     // the same second slot, so the collapsed cards stay aligned.
     let cue_btn = hint(
-        button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
+        button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
             .width(Length::Fill)
             .height(second_h)
             .padding(0)
@@ -1225,7 +1225,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let second_slot: Element<'a, Message> = if matches!(cid, ChannelId::Output(_)) {
         match p.speaker_b_link {
             Some(linked) => hint(
-                button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
+                button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
                     .width(Length::Fill)
                     .height(second_h)
                     .padding(0)
@@ -1252,7 +1252,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             } else {
                 short_label(&p.name).to_string()
             },
-            theme::TEXT_SM * scale,
+            theme::TEXT_STRIP_BUTTON * scale,
             scale,
             if p.mackie_remote {
                 theme::MACKIE_NAME
@@ -1420,7 +1420,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             if p.mute_draft.is_some() || mute_paused {
                 theme::TEXT_XS * scale
             } else {
-                theme::TEXT_SM * scale
+                theme::TEXT_STRIP_BUTTON * scale
             },
             theme::mute_color(),
             mute_paused,
@@ -1450,7 +1450,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
             } else {
-                theme::TEXT_SM * scale
+                theme::TEXT_STRIP_BUTTON * scale
             },
             theme::solo_color(),
             solo_paused,
@@ -1475,7 +1475,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
     let cue_btn = hint(
-        button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
+        button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
             .width(Length::Fill)
             .height(btn_h)
             .padding(0)
@@ -1490,7 +1490,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     let second_button = if matches!(cid, ChannelId::Output(_)) {
         match p.speaker_b_link {
             Some(linked) => hint(
-                button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
+                button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
                     .width(Length::Fill)
                     .height(btn_h)
                     .padding(0)
@@ -1821,7 +1821,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                     theme::text_primary(),
                     0.35,
                 ))
-                .size(theme::TEXT_XS * scale)
+                .size(theme::TEXT_SM * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )
         .on_double_click(Message::EditStart(cid, initial))
@@ -2078,9 +2078,9 @@ mod tests {
     #[test]
     fn preview_visual_tokens_match_the_gui() {
         let visual = totalcontrol_layout::VISUAL;
-        assert_eq!(theme::TEXT_MD, visual.name_size);
-        assert_eq!(theme::TEXT_SM, visual.button_text_size);
-        assert_eq!(theme::TEXT_XS, visual.readout_size);
+        assert_eq!(theme::TEXT_STRIP_NAME, visual.name_size);
+        assert_eq!(theme::TEXT_STRIP_BUTTON, visual.button_text_size);
+        assert_eq!(theme::TEXT_SM, visual.readout_size);
         assert_eq!(theme::TEXT_MICRO, visual.micro_size);
         assert_eq!(SETTINGS_GLYPH, visual.gear_glyph_size);
         let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} vs {b}");

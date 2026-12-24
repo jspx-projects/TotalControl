@@ -594,7 +594,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 ///   button toggles, which had no on-screen control at all. RME-protocol
 ///   only, so it is absent in Class Compliant mode.
 /// One master cell: a normal strip button, a little taller than the
-/// strip buttons (24 px at scale 1 against their 18 px), filling the
+/// strip buttons (25 px at scale 1 against their 19 px), filling the
 /// column width. The label fills it, so the letter centres in both axes.
 fn master_cell<'a>(
     content: Element<'a, Message>,
@@ -602,7 +602,7 @@ fn master_cell<'a>(
 ) -> iced::widget::Button<'a, Message> {
     button(content)
         .padding(0)
-        .height(24.0 * scale)
+        .height(25.0 * scale)
         .width(Length::Fill)
 }
 
@@ -628,7 +628,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // The normal strip-button presentation, pause marks included.
     let mute_content = centered_master_label(
         "M",
-        theme::TEXT_SM * scale,
+        theme::TEXT_STRIP_BUTTON * scale,
         theme::mute_color(),
         mute_pause,
         true,
@@ -636,7 +636,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let solo_label = if pfl && any_pfl { "F" } else { "S" };
     let solo_content = centered_master_label(
         solo_label,
-        theme::TEXT_SM * scale,
+        theme::TEXT_STRIP_BUTTON * scale,
         theme::solo_color(),
         solo_pause,
         false,
@@ -678,7 +678,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         hint(
             master_cell(
-                centered_label_fixed("F", theme::TEXT_SM * scale),
+                centered_label_fixed("F", theme::TEXT_STRIP_BUTTON * scale),
                 scale,
             )
             .style(theme::master_toggle(
@@ -1192,10 +1192,15 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// The shared height of the slot buttons (Mix/Layout cells, group
-/// cells, store/edit/clear actions): the Mix1 cell's natural height,
+/// The shared height of the slot buttons (Mix/Layout cells and
+/// their store/edit/clear actions): the Mix1 cell's natural height,
 /// padding plus text line at scale 1.
 const SLOT_BTN_H: f32 = 25.0;
+
+/// The groups card's buttons take the strip's `M` button proportions:
+/// the strip button height and the strip button font, so a group cell
+/// reads as the same control as the `M`/`S` pair on the strip.
+const GROUP_BTN_H: f32 = totalcontrol_layout::BUTTON_H;
 
 /// The Options segmented cell height: the shared button height minus the
 /// track's top and bottom padding, so a whole segmented row stands at
@@ -1348,12 +1353,12 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 ..iced::Padding::ZERO
             });
             button(iced::widget::stack![
-                centered_label_wide(label, theme::TEXT_SM * scale),
+                centered_label_wide(label, theme::TEXT_STRIP_BUTTON * scale),
                 underline,
             ])
             .padding(0)
             .width(Length::Fill)
-            .height(SLOT_BTN_H * scale)
+            .height(GROUP_BTN_H * scale)
             .style(theme::toggle_button(lit, colour))
             .on_press(Message::GroupLinkToggle(i, link))
             .into()
@@ -1394,16 +1399,16 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     };
     body = body.push(
         row![
-            button(centered_label_wide(edit_label, theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            button(centered_label_wide(edit_label, theme::TEXT_STRIP_BUTTON * scale))
+                .padding(0)
                 .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
+                .height(GROUP_BTN_H * scale)
                 .style(theme::segment_button(state.group_edit.is_some()))
                 .on_press(Message::GroupEditToggle),
-            button(centered_label_wide("clear", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            button(centered_label_wide("clear", theme::TEXT_STRIP_BUTTON * scale))
+                .padding(0)
                 .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
+                .height(GROUP_BTN_H * scale)
                 .style(theme::segment_button(state.group_clearing))
                 .on_press(Message::GroupClear),
         ]

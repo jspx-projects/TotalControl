@@ -82,19 +82,19 @@ pub const CONTENT_Y: f32 = 4.0;
 /// Gap between stacked rows at zoom 1.0.
 pub const ROW_GAP: f32 = 1.0;
 
-pub const NAME_H: f32 = 13.0;
+pub const NAME_H: f32 = 14.0;
 pub const PAN_X: f32 = 12.0;
 pub const PAN_W: f32 = 54.0;
 pub const PAN_H: f32 = 54.0;
 pub const BUTTON_W: f32 = 38.0;
 pub const BUTTON_GAP: f32 = 2.0;
-pub const BUTTON_H: f32 = 18.0;
-pub const READOUT_H: f32 = 18.0;
-pub const MIDDLE_H: f32 = 205.0;
+pub const BUTTON_H: f32 = 19.0;
+pub const READOUT_H: f32 = 19.0;
+pub const MIDDLE_H: f32 = 200.0;
 pub const DB_X: f32 = 20.0;
 pub const DB_W: f32 = 38.0;
-pub const DB_READOUT_H: f32 = 14.0;
-pub const SUBMIX_H: f32 = 18.0;
+pub const DB_READOUT_H: f32 = 15.0;
+pub const SUBMIX_H: f32 = 19.0;
 
 pub const VU_X: f32 = 0.0;
 pub const VU_W: f32 = 13.0;
@@ -1264,9 +1264,9 @@ pub struct VisualTokens {
 }
 
 pub const VISUAL: VisualTokens = VisualTokens {
-    name_size: 13.0,
-    button_text_size: 11.0,
-    readout_size: 10.0,
+    name_size: 14.0,
+    button_text_size: 12.0,
+    readout_size: 11.0,
     micro_size: 8.0,
     tab_glyph_size: 13.0,
     gear_glyph_size: 17.0,
@@ -1468,14 +1468,14 @@ mod tests {
         let l = layout(ChannelKind::Input);
         approx(l.card.height, STRIP_H);
         approx(rect(&l, ElementPlacement::Name).y, CONTENT_Y);
-        approx(rect(&l, ElementPlacement::Pan).y, 18.0);
-        approx(rect(&l, ElementPlacement::ButtonLeft).y, 73.0);
-        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 92.0);
-        approx(rect(&l, ElementPlacement::Meter).y, 111.0);
-        approx(rect(&l, ElementPlacement::Fader).y, 111.0);
-        approx(rect(&l, ElementPlacement::Level).y, 317.0);
+        approx(rect(&l, ElementPlacement::Pan).y, 19.0);
+        approx(rect(&l, ElementPlacement::ButtonLeft).y, 74.0);
+        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 94.0);
+        approx(rect(&l, ElementPlacement::Meter).y, 114.0);
+        approx(rect(&l, ElementPlacement::Fader).y, 114.0);
+        approx(rect(&l, ElementPlacement::Level).y, 315.0);
         let submix = rect(&l, ElementPlacement::Submix);
-        approx(submix.y, 332.0);
+        approx(submix.y, 331.0);
         approx(submix.bottom(), STRIP_H);
     }
 

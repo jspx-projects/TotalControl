@@ -793,7 +793,7 @@ There are two sizing families, one per surface:
 
 | Surface | Standard control height at scale 1 |
 |---|---|
-| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 18 px |
+| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 19 px |
 | Settings slideout (buttons and dropdowns) | 24 px |
 
 Standard controls use one width per stack or panel: a single button spans it;
@@ -2997,7 +2997,9 @@ policy also covers it. The startup settings set both groups' policies.
   elements — the device card, panel headers, the brand lockup and the assign
   selector — keep their designed arrangement instead of being treated as one
   label. The three masters use the normal strip-button style at a taller
-  height; the group storage cells use the normal sidebar button height.
+  height. The group storage cells and the groups card's edit and clear
+  buttons use the strip `M` button height and font, and still fill the
+  card width.
 - The sidebar face is the unfocused output strip card colour.
 - The sidebar FX control is a checkmark with the text `Show FX`.
   No DSP-load percentage is shown.

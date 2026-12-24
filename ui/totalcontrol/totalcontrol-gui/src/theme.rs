@@ -304,17 +304,26 @@ pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
 /// size, only used where the fader canvas has no room for anything
 /// bigger.
 pub const TEXT_MICRO: f32 = 8.0;
-/// Tertiary annotations: type tags, dB readouts, the pan L/R/C label,
+/// Tertiary annotations: type tags, the pan L/R/C label,
 /// matrix-view row/column labels.
 pub const TEXT_XS: f32 = 10.0;
-/// Buttons and compact controls: M/S, 48V/PAD, the collapse toggle,
-/// the dB edit input.
+/// Buttons and compact controls: 48V/PAD, the dB edit input, and the
+/// strip's numeric readouts (the M1 strength cells, the dB readout
+/// under the fader and the submix selector label).
 pub const TEXT_SM: f32 = 11.0;
-/// Default body text: channel names, section headers, top-bar labels,
+/// The strip's master-button labels: `M`/`S`/`CUE`/`LINK` on the
+/// strips, the collapse and expand glyphs, the global `M`/`S`/`F`
+/// masters and the groups-card buttons. One definition for every
+/// master button, so they all grow and shrink together.
+pub const TEXT_STRIP_BUTTON: f32 = 12.0;
+/// Default body text: section headers, top-bar labels,
 /// pick lists, and the sidebar's device-chip model name (originally
 /// sized a tier up for emphasis, but that read as too big for the
 /// sidebar's dense 210px column — dropped back down to this tier).
 pub const TEXT_MD: f32 = 13.0;
+/// The channel name at the top of a strip, one point above the body
+/// tier.
+pub const TEXT_STRIP_NAME: f32 = 14.0;
 /// One size for menu items and dialog text, matching the Control Room
 /// Settings dialog.
 pub const TEXT_DIALOG: f32 = 16.0;
