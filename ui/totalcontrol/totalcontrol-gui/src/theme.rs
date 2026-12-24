@@ -1146,6 +1146,20 @@ pub const MENU_DIALOG_OUTLINE: f32 = 2.0;
 /// menu dialog footer adds this guard itself.
 pub const DIALOG_EDGE_PAD: f32 = SPACE_XL;
 
+/// The vertical space above a section heading after the first heading
+/// in a settings dialog column (GUI-SPEC §16.11, level 3). The first
+/// heading carries no extra space.
+pub const DIALOG_SECTION_GAP: f32 = SPACE_XL;
+
+/// The vertical space above a subsection heading inside a section,
+/// such as a definition group heading. Smaller than
+/// `DIALOG_SECTION_GAP`.
+pub const DIALOG_SUBSECTION_GAP: f32 = SPACE_LG;
+
+/// The vertical space between rows inside one section of a settings
+/// dialog.
+pub const DIALOG_ROW_GAP: f32 = SPACE_MD;
+
 /// The card of a menu dialog: the deep background with a thin
 /// gray outline around the whole tabbed area. The gray surface
 /// stands only in the header band on top (`menu_header`); the

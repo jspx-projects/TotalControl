@@ -51,6 +51,23 @@ pub fn section_title(label: &'static str, scale: f32) -> Element<'static, Messag
         .into()
 }
 
+/// A plain section title with a short tooltip. The tooltip carries
+/// the few words the title alone does not say (GUI-SPEC §1.3).
+pub fn section_title_tip(
+    label: &'static str,
+    tip: String,
+    scale: f32,
+) -> Element<'static, Message> {
+    strip::hint_at(
+        text(label)
+            .color(theme::text_sec())
+            .size(theme::TEXT_DIALOG * scale),
+        tip,
+        scale,
+        theme::TEXT_DIALOG * scale,
+    )
+}
+
 /// A muted help line. Settings dialogs carry short labels only; the
 /// explanations live in the manual.
 pub fn help(label: &'static str, scale: f32) -> Element<'static, Message> {
