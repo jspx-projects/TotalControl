@@ -3886,13 +3886,14 @@ const PEAK_RELEASE_END: f32 = 0.06;
 const PEAK_RELEASE_MS: f32 = 260.0;
 
 /// The numeric strength readout layout from meter levels.  The
-/// caller passes raw levels in the readout's selected source:
-/// peak levels by default (TotalMix's numeric level follows the
-/// peak field, while its bar follows RMS, so the readout must not
-/// ride the RMS ballistics chain), or RMS levels when the Options
-/// meters row selects RMS.  A linked pair carries its right-hand
-/// value in the left channel's `[1]` slot; split channels leave
-/// it empty.
+/// caller passes display levels in the readout's selected source:
+/// the raw peak word by default (TotalMix's numeric level follows
+/// the peak field, while its bar follows RMS, so the readout must
+/// not ride the RMS ballistics chain), or the sine-normalised RMS
+/// display level (`rms_display_level`, the bar's own law) when the
+/// Options meters row selects RMS.  A linked pair carries its
+/// right-hand value in the left channel's `[1]` slot; split
+/// channels leave it empty.
 fn strength_from_levels(
     levels: &[f32],
     linked: impl Fn(usize) -> bool,
@@ -12927,11 +12928,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Numeric readouts print the raw peak levels, sampled
             // on this tick at the metered rate: TotalMix's number
             // follows the peak field while its bar follows RMS.
-            // A hold stage of our own made the numbers lag the
-            // peaks behind it; the device peak word already
-            // carries its short decay.  The Options meters row
-            // switches the number to the RMS levels instead; the
-            // bars always follow RMS either way.
+            // The Options meters row switches the number to the
+            // RMS display level instead — the same sine-normalised
+            // level the bar draws, from the one law in
+            // `rms_display_level`; the bars always follow RMS
+            // either way.
             let in_peaks = trim_meter_levels(
                 &state
                     .device
@@ -12964,11 +12965,32 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.strength_outputs.first()
                     );
                 }
-                let (in_read, pb_read, out_read) = if state.meter_readout_rms {
-                    (&in_levels, &pb_levels, &out_levels)
-                } else {
-                    (&in_peaks, &pb_peaks, &out_peaks)
-                };
+                // One display law for bar and readout alike: in RMS
+                // mode the number is the same sine-normalised RMS the
+                // bar draws (`rms_display_level`), never a second
+                // normalisation coded here; in peak mode it is the raw
+                // peak word. The playback RMS source is the RMS feed,
+                // not the tick's peak-preferring bar level.
+                let (in_read, pb_read, out_read): (Vec<f32>, Vec<f32>, Vec<f32>) =
+                    if state.meter_readout_rms {
+                        let pb_rms = trim_meter_levels(
+                            &state
+                                .device
+                                .device_playback_meters()
+                                .unwrap_or_else(|| pb_levels.clone()),
+                            &playback_trims,
+                        );
+                        let norm = |levels: &[f32]| {
+                            levels
+                                .iter()
+                                .map(|&level| crate::widgets::fader::rms_display_level(level))
+                                .collect()
+                        };
+                        (norm(&in_levels), norm(&pb_rms), norm(&out_levels))
+                    } else {
+                        (in_peaks.clone(), pb_peaks.clone(), out_peaks.clone())
+                    };
+                let (in_read, pb_read, out_read) = (&in_read, &pb_read, &out_read);
                 state.strength_inputs = strength_from_levels(in_read, |pair| {
                     state.device.input_pair_linked(pair)
                 });

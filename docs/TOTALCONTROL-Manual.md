@@ -626,8 +626,8 @@ changes the mode for all connected GUIs and remotes, and a change made anywhere
 else lights the toggle here. Each toggle carries the same selected surface as
 the sidebar's other switch buttons while its mode is on. The `meters` row
 chooses what the numeric level readout under each fader shows: the peak level
-or the RMS level. The meter bars always follow RMS. The choice is this GUI's
-own and does not change other clients.
+or the RMS level as the meter bar draws it. The meter bars always follow
+RMS. The choice is this GUI's own and does not change other clients.
 
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.

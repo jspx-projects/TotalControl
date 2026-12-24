@@ -902,6 +902,14 @@ scale enters the red section above 0 dB. The peak line follows the true
 peak word and reaches 0 dB at full scale. There is no separate red guide
 across the meter bar.
 
+The numeric strength readout derives from the same display levels as
+the bar and the peak line, through the one conversion in
+`rms_display_level`: in `rms` mode it prints the sine-normalised RMS
+level the bar draws; in `peak` mode it prints the raw peak word. The
+snapshot carries true RMS and the raw peak word; no producer applies
+its own normalisation or hold. The peak line's hold and fall are the
+canvas's law (`advance_bus`), applied to the raw peak word.
+
 The ballistics follow the host application's meters for the device,
 measured on its own screen:
 
@@ -3011,8 +3019,9 @@ policy also covers it. The startup settings set both groups' policies.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
   The `meters` row selects the source of the strips' numeric strength
-  readout: the peak word or the RMS word. The meter bars always follow
-  RMS. The choice is GUI-local presentation state.
+  readout: the peak word or the RMS display level (the sine-normalised
+  RMS word, the same level the bar draws; §2.7.1). The meter bars always
+  follow RMS. The choice is GUI-local presentation state.
   Below `routing` the card carries two mode toggles, `excl. solo` and
   `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are

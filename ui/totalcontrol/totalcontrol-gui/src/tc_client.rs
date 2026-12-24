@@ -784,7 +784,6 @@ fn write_meters(
     bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>,
     frame: &totalcontrol_link::payload::MeterFrame,
     order: &totalcontrol_link::addressing::DisplayOrder,
-    peak_at: &mut [[(Instant, f32); 18]; 3],
     ballistics_base: crate::widgets::fader::MeterBallistics,
 ) {
     use totalcontrol_link::payload::meter_over;
@@ -828,17 +827,18 @@ fn write_meters(
         snap.fx_overload[1] = over(55);
     }
     // One ballistics law for both producers: the served model's
-    // measured rates with the user's VU-release choice applied, and
-    // the same peak hold the device service runs (hold, then fall).
+    // measured rates with the user's VU-release choice applied. The
+    // snapshot carries the raw peak word; the canvas holds and falls
+    // it (`advance_bus`), the one place the peak line's law lives.
     let ballistics = crate::device_service::effective_ballistics(
         ballistics_base,
         snap.vu_release_db_s,
     );
     snap.ballistics = ballistics;
     let now = Instant::now();
-    crate::device_service::hold_peaks(&mut snap.input_peaks, &fresh_peaks[0], &mut peak_at[0], ballistics, now);
-    crate::device_service::hold_peaks(&mut snap.playback_peaks, &fresh_peaks[1], &mut peak_at[1], ballistics, now);
-    crate::device_service::hold_peaks(&mut snap.output_peaks, &fresh_peaks[2], &mut peak_at[2], ballistics, now);
+    snap.input_peaks = fresh_peaks[0];
+    snap.playback_peaks = fresh_peaks[1];
+    snap.output_peaks = fresh_peaks[2];
     snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
     snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
     snap.output_ovr = Some(std::array::from_fn(|internal| over(36 + order.display_channel(internal))));
@@ -893,7 +893,6 @@ fn session_loop(
     let mut last_rx = Instant::now();
     let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
     let meter_ballistics = ballistics_for_model(&model);
-    let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
     let mut publish_dirty = false;
     let mut last_publish = Instant::now() - Duration::from_millis(16);
     loop {
@@ -906,7 +905,6 @@ fn session_loop(
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
             session = reconnect(&path, &shared);
-            peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
             adopt_hello(&shared, &session.hello_ack.clone(), &model);
             last_rx = Instant::now();
             last_ping = Instant::now();
@@ -977,7 +975,7 @@ fn session_loop(
                 handle_ack(&mut records, &shared, &model, &mut writes, &ack);
             }
             Ok(ClientEvent::Meters(frame)) => {
-                write_meters(&meters, &frame, &meter_order, &mut peak_at, meter_ballistics)
+                write_meters(&meters, &frame, &meter_order, meter_ballistics)
             }
             Ok(ClientEvent::SettingsResult(result)) => {
                 if result.ok {
@@ -1545,12 +1543,10 @@ mod tests {
         channels[55].over = true;
         let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
         write_meters(
             &bus,
             &frame,
             &order,
-            &mut peak_at,
             crate::widgets::fader::MeterBallistics::TOTALMIX_UCX,
         );
         let snap = bus.lock().unwrap();
@@ -1573,10 +1569,10 @@ mod tests {
     }
 
     #[test]
-    fn client_peaks_hold_instead_of_falling_with_the_level() {
-        // The device service holds peaks for two seconds; client mode
-        // goes through the same hold, so a peak followed immediately
-        // by silence still draws the peak line.
+    fn client_publishes_the_raw_peak_word() {
+        // The snapshot carries the frame's raw peak: a peak followed by
+        // silence publishes the silence. The canvas owns the peak
+        // line's hold and fall from there (`advance_bus`).
         let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
         let silent = |peak_db: f32| {
             let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
@@ -1590,13 +1586,16 @@ mod tests {
             totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels }
         };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
         let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
-        write_meters(&bus, &silent(0.0), &order, &mut peak_at, ballistics);
-        write_meters(&bus, &silent(-200.0), &order, &mut peak_at, ballistics);
+        write_meters(&bus, &silent(0.0), &order, ballistics);
+        {
+            let snap = bus.lock().unwrap();
+            assert_eq!(snap.input_peaks[0], 1.0, "the peak word at full scale");
+            assert!(snap.active, "a live level holds the bus active");
+        }
+        write_meters(&bus, &silent(-200.0), &order, ballistics);
         let snap = bus.lock().unwrap();
-        assert_eq!(snap.input_peaks[0], 1.0, "peak holds through the silence");
-        assert!(snap.active, "a held peak keeps the bus live");
+        assert!(snap.input_peaks[0] < 0.001, "silence publishes silence, got {}", snap.input_peaks[0]);
     }
 
     #[test]

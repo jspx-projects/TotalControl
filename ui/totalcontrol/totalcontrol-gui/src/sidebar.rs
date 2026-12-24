@@ -1133,7 +1133,8 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     ));
 
     // TotalMix's "Meters" choice: the strips' numeric strength
-    // readout follows the peak word or the RMS word.  The meter bars
+    // readout follows the peak word or the RMS display level (the
+    // sine-normalised RMS word, the bar's own law).  The meter bars
     // always follow RMS, as in TotalMix.  GUI-local presentation
     // state, like rows/names/routing.
     body = body.push(options_row(
