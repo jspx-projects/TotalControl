@@ -415,7 +415,7 @@ quantum or period and the source-rate lock are in
 | MIDI controllers (TCS-owned) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports and the TCS host's USB MIDI |
 | OSC | Enabled, dialect, receive port, send port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
 | Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
-| Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. |
+| Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. The store range covers every value a device can report. The GUI selection offers 1–9. |
 
 The OSC receive port defaults to 7001 and the send port to 9001.
 OSC configuration is a TCS setting (the `osc` settings page), not GUI
@@ -551,7 +551,7 @@ pitch are not scene state.
 | Split `host-settings.json`: TCS-owned values import once into TCS settings; `keep_in_tray` lives in tray config; the GUI config (`.tcgui`) part is not implemented | implemented for TCS settings and tray config; GUI config pending |
 | Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
 | TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
-| OVR full-scale samples in TCS settings (1–15); the GUI holds a live copy fed by the `startup` page and offers 1–9 | in progress (range mismatch remains) |
+| OVR full-scale samples in TCS settings (store 1–15, the device-reportable range); the GUI holds a live copy fed by the `startup` page and selects 1–9 | implemented |
 | TODO: store snapshots, layouts and groups in TCS-state | in progress |
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
