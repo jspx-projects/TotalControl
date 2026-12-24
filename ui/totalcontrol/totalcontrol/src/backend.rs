@@ -314,6 +314,14 @@ pub trait Backend: Send {
         0
     }
 
+    /// Which layout slots hold a stored layout.  Slot presence on the
+    /// server, not the served membership mask: a stored layout that
+    /// hides no channel sets no mask bit, so the mask alone cannot
+    /// tell a stored slot from an empty one.
+    fn layout_occupied(&self) -> [bool; 6] {
+        [false; 6]
+    }
+
     /// Apply records and return the ones that actually changed, plus
     /// the served value of any written key whose served value differs
     /// from what was requested — a law that substituted the value or

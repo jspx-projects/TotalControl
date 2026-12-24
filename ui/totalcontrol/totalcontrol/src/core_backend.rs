@@ -8249,6 +8249,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
+        // Channel Layout state is not part of the mixer undo stack
+        // (Remote spec §4.12.4): undo restores the mixer, not the
+        // channel layout.  Carry the live hide state, layout masks and
+        // layout slots across the replay load, exactly as a snapshot
+        // recall carries them, so an entry staged before a layout
+        // store cannot revert it.
+        const LAYOUT_FIELDS: [FieldId; 2] = [FieldId::HideState, FieldId::Reserved1];
+        let layout_now = carried_channel_fields(&self.state, &LAYOUT_FIELDS);
+        let layouts_now = self.layouts.clone();
         // The pre-load served state is the device read-back baseline. A
         // replay record equal to it needs no device write; the load skips
         // it (MIXER-STATE-SPEC §5.7). The full-mixer convergence pass below
@@ -8260,6 +8269,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_suppressed = false;
         self.replay_baseline = None;
         result?;
+        for channel in self.state.channels.values_mut() {
+            for field in &LAYOUT_FIELDS {
+                channel.fields.remove(field);
+            }
+        }
+        restore_carried_channel_fields(&mut self.state, layout_now);
+        self.layouts = layouts_now;
         let outcome = self.write_full_mixer();
         if !matches!(
             outcome,
@@ -8419,6 +8435,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.snapshot_current as u8
     }
 
+    fn layout_occupied(&self) -> [bool; 6] {
+        std::array::from_fn(|slot| self.layouts[slot].is_some())
+    }
+
     fn group_set_members(
         &mut self,
         kind: &str,
@@ -8540,13 +8560,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
-        let entry = if self.journal_suppressed {
-            None
-        } else if let Some(pending) = self.journal_pending.take() {
-            Some(pending)
-        } else {
-            Some(self.persist_live_state())
-        };
+        // A layout store never opens a journal entry and never
+        // consumes a staged one: Channel Layout state is not part of
+        // the mixer undo stack (Remote spec §4.12.4).  A staged
+        // snapshot stays staged for the next mixer change.
         let profile = mixer_profile::for_device(self.device.as_device());
         let hidden_set: std::collections::BTreeSet<(u8, u16)> =
             hidden.iter().copied().collect();
@@ -8583,9 +8600,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !self.store_layout((slot as f32) + 1.0) {
             return Err("layout store refused".into());
         }
-        let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
-        Ok(self.finish_journal_delta(changed, entry, depths_before))
+        self.absorb_diff_baseline(&changed);
+        Ok(changed)
     }
 
     fn set_trim_value(
@@ -9894,12 +9911,24 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // An undo/redo replay inside this batch manages the journal
         // stacks itself; finishing a batch entry would push a stale
         // pre-batch snapshot and clear the redo stack it just filled.
-        if !changed.is_empty() && self.journal_replays == replays_before {
+        // A layout-only batch (block-5 0x000e store / 0x000f recall)
+        // never opens a journal entry: Channel Layout state is not
+        // part of the mixer undo stack (Remote spec §4.12.4), so a
+        // layout change consumes no undo step.  The staged snapshot
+        // stays staged for the next mixer change, whose entry it
+        // correctly describes (a layout action changes no mixer value).
+        let layout_only = !records.is_empty()
+            && records.iter().all(|(key, _)| {
+                let element = u16::from_le_bytes([key[2], key[3]]);
+                let property = u16::from_le_bytes([key[0], key[1]]);
+                ((element >> 12) & 0x7) == 5 && matches!(property, 0x000e | 0x000f)
+            });
+        if !changed.is_empty() && !layout_only && self.journal_replays == replays_before {
             self.journal_finish_entry(journal_entry);
         } else if let Some(entry) = journal_entry {
-            // Nothing changed: the staged snapshot still describes
-            // the group start, so the group's first real change
-            // opens its entry from it.
+            // Nothing changed (or only layout state changed): the
+            // staged snapshot still describes the group start, so the
+            // group's first real change opens its entry from it.
             self.journal_pending = Some(entry);
         }
         // The journal push (or an undo/redo replay inside this batch) moved
@@ -24635,6 +24664,101 @@ mod tests {
             Value::Number(number) => assert_eq!(number, 1.0),
             _ => panic!("hide state did not persist"),
         }
+    }
+
+    #[test]
+    fn a_stored_layout_with_nothing_hidden_still_reports_occupied() {
+        // Slot presence, not mask bits: a layout that hides no channel
+        // sets no 0x0033 bit, yet the slot is stored and recallable.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(!backend.layout_occupied()[0]);
+        backend
+            .layout_store_with_hide(0, &[])
+            .expect("layout store applies");
+        assert!(
+            backend.layout_occupied()[0],
+            "the stored slot reports occupied though its mask bit is clear"
+        );
+        assert!(backend.layouts[0].is_some());
+    }
+
+    #[test]
+    fn undo_after_a_layout_store_leaves_the_layout_unchanged() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+
+        // Channel Layout state is not part of the mixer undo stack
+        // (Remote spec §4.12.4): a layout store opens no entry, and
+        // undoing a mixer change never reverts the layout slot, the
+        // hide state or the layout mask.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let a = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let eq_key = channel_key(0, 0, 0x001b, 0);
+        let eq_before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let eq_start = eq_before[&eq_key];
+
+        backend.journal_begin(1, Some(7));
+        backend.apply(&[(eq_key, f32_value(6.0))]);
+        backend.journal_close_gesture();
+        assert_eq!(backend.undo_stack.len(), 1, "the mixer change opens one entry");
+
+        // The TC-GUI store path: hide state from the storing GUI, then
+        // store.  It must not consume or push a journal entry.
+        backend
+            .layout_store_with_hide(0, &[(0, 0), (0, 2)])
+            .expect("layout store applies");
+        assert_eq!(
+            backend.undo_stack.len(),
+            1,
+            "a layout store opens no undo entry"
+        );
+        let layouts_after_store = backend.layouts.clone();
+        assert!(
+            layouts_after_store[0].is_some(),
+            "the layout store fills slot 1"
+        );
+
+        // The block-5 path under a staged windowed snapshot: a
+        // layout recall likewise opens no entry.
+        backend.journal_begin_windowed();
+        backend.apply(&[(block5_key(0x000f), f32_value(0.0))]);
+        assert_eq!(
+            backend.undo_stack.len(),
+            1,
+            "a layout recall opens no undo entry"
+        );
+
+        backend.undo_journal().expect("undo applies");
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            after.get(&eq_key).copied(),
+            Some(eq_start),
+            "undo restores the mixer change"
+        );
+        assert_eq!(
+            backend.layouts, layouts_after_store,
+            "undo leaves the stored layout slot unchanged"
+        );
+        match backend.state.channels[&a].fields[&FieldId::HideState].value {
+            Value::Number(number) => assert_eq!(number, 1.0, "undo leaves the hide state"),
+            _ => panic!("hide state is not a number"),
+        }
+        match backend.state.channels[&a].fields[&FieldId::Reserved1].value {
+            Value::Number(number) => {
+                assert_ne!(number as u32 & 1, 0, "undo leaves the layout mask")
+            }
+            _ => panic!("layout mask is not a number"),
+        }
+
+        backend.redo_journal().expect("redo applies");
+        assert_eq!(
+            backend.layouts, layouts_after_store,
+            "redo leaves the stored layout slot unchanged"
+        );
     }
 
     #[test]
