@@ -1147,32 +1147,24 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // always follow RMS either way.  The toggles are independent:
     // neither excludes the other.  Both are GUI-local presentation
     // state, like rows/names/routing.
-    let mut meters = row![]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill);
+    // The cells follow the options card's own convention: lit cells
+    // in the shared segment track (`segmented`), with no illuminated
+    // per-button outline.  Each cell's lit state is its own toggle's,
+    // so both cells can be lit at once.
+    let mut meters: Vec<(&str, bool, Option<Message>)> = Vec::new();
     if state.device.post_fx_available() {
-        meters = meters.push(hint(
-            button(centered_label_fixed("post fx", theme::TEXT_SM * scale))
-                .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
-                .padding(0)
-                .style(theme::segment_button(state.meter_post_fx))
-                .on_press(Message::SetMeterPostFx(!state.meter_post_fx)),
-            "Meters after the effects instead of before them",
-            scale,
+        meters.push((
+            "post fx",
+            state.meter_post_fx,
+            Some(Message::SetMeterPostFx(!state.meter_post_fx)),
         ));
     }
-    meters = meters.push(hint(
-        button(centered_label_fixed("rms", theme::TEXT_SM * scale))
-            .width(Length::Fill)
-            .height(SLOT_BTN_H * scale)
-            .padding(0)
-            .style(theme::segment_button(state.meter_readout_rms))
-            .on_press(Message::SetMeterReadoutRms(!state.meter_readout_rms)),
-        "Numeric readouts show RMS instead of peak",
-        scale,
+    meters.push((
+        "rms",
+        state.meter_readout_rms,
+        Some(Message::SetMeterReadoutRms(!state.meter_readout_rms)),
     ));
-    body = body.push(options_row(Some("meters"), meters.into(), scale));
+    body = body.push(options_row(Some("meters"), segmented(&meters, scale), scale));
 
     // Solo/PFL mode toggles (TMFX Settings > Mixer). `live` is Live Mode:
     // PFL replaces Solo on the input and playback strips. `excl. solo` is
