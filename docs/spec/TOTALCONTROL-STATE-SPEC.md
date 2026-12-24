@@ -409,8 +409,8 @@ quantum or period and the source-rate lock are in
 
 | Setting | Contents |
 |---|---|
-| Selected unit | The unit key TotalControl serves, or a request to select the only present unit |
-| Remote | Listener host and port |
+| Selected unit | The model and serial of the unit TotalControl serves. A successful unit switch records it. Selection priority is: the unit served in this process, the command-line identity, the stored selected unit, the tray last-requested hint, then the only present unit |
+| Remote | The stored Remote listener port. It binds at the next TCS start. An explicit `--http` or `--udp` address wins over the stored port |
 | Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. |
 | MIDI controllers (TCS-owned) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports and the TCS host's USB MIDI |
 | OSC | Enabled, dialect, receive port, send port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
@@ -517,6 +517,14 @@ TCS-state from TotalControl; it has no separate auto scene.
 A `.tcws` workspace is split into a `.tcscene` scene and a GUI config. There is
 no combined workspace file after migration.
 
+The TCS settings import from `host-settings.json` fills absent TCS keys only.
+It runs once, behind a marker in the TCS settings document.
+Imported values are the OSC fields, the MIDI controller object, the ARC
+enable and device key, the audio-performance fields, `engine_force_rate` as
+`desired_rate`, `ovr_full_scale_samples` as `ovr_samples`, a `totalcontrol`
+startup answer per unit, and the active unit as the selected unit.
+GUI-only fields are not imported.
+
 ## 10. File summary
 
 | File | Role | Required |
@@ -540,10 +548,10 @@ pitch are not scene state.
 | Product vocabulary and visible names use TotalControl and TotalControl GUI; compatibility identifiers keep their historical names | implemented |
 | TCS-state uses `state/state-<unit-key>.tcstate`; the legacy `remote/<name>.bin` file is a migration input | implemented |
 | Default TCS-state on first run and invalid-state recovery | implemented |
-| TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
+| Split `host-settings.json`: TCS-owned values import once into TCS settings; `keep_in_tray` lives in tray config; the GUI config (`.tcgui`) part is not implemented | implemented for TCS settings and tray config; GUI config pending |
 | Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
 | TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
-| TODO: move OVR full-scale samples from the GUI preference to TCS settings | not implemented |
+| OVR full-scale samples in TCS settings (1–15); the GUI holds a live copy fed by the `startup` page and offers 1–9 | in progress (range mismatch remains) |
 | TODO: store snapshots, layouts and groups in TCS-state | in progress |
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
