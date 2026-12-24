@@ -115,6 +115,11 @@ Authentication follows the transport:
 The Remote listener keeps its own port and format.
 The link never shares the Remote port.
 
+A client derives co-hosting from its transport. A Unix or loopback session
+is same-host. A non-loopback TCP session is remote. Controller ownership
+follows this distinction
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+
 ## 3. Handshake
 
 The client opens with `Hello`.
@@ -438,8 +443,9 @@ TCS settings have these pages:
 |---|---|
 | Audio device | Clock source, references, pitch, optical and S/PDIF options, word clock options |
 | Audio engine | Desired rate, desired quantum, source-rate lock, audio performance |
-| MIDI | Device-domain controllers only: enabled, debug log, per-device input/output/protocol, option values, key assignments |
+| MIDI | TCS-owned controllers (the unit's own ports and the TCS host's USB MIDI): enabled, debug log, per-device input/output/protocol, option values, key assignments |
 | ARC | Enabled, device key, ARC key and encoder assignments (§9.1.5). The ARC USB surface is configured separately from generic MIDI controllers. |
+| OSC | Enabled, dialect, input port, output port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
 | Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
 
@@ -458,10 +464,11 @@ A client that misses a broadcast revision re-reads the page.
 
 Virtual surround outputs are TCS-state, not a settings page.
 The VU release rate is GUI config, not a settings page.
-Host-domain controllers are GUI config, not a settings page.
-That covers the USB MIDI ports of the GUI's own machine and every OSC
-listener ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
-The `midi` page carries the device domain only: the unit's own ports.
+TCS-owned controllers are settings pages: the unit's own ports and the TCS
+host's USB MIDI (the `midi` page), and the OSC listeners (the `osc` page)
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+A remote or standalone GUI's own-host controllers are that GUI's GUI
+config, edited locally. They are not a settings page.
 
 A scoped session sends no settings traffic.
 TCS refuses settings reads and writes from a scoped session.
@@ -676,8 +683,8 @@ The tab titles are the reference host's tab titles, verbatim.
 The client presents the definition from `Options > ARC & Function Keys`
 ([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1.4.1).
 Emission of the definition is not gated by the `midi` page's enabled value.
-The `midi` page's enabled value gates the device-domain generic controller instances only.
-Host-domain instances are gated by the running GUI's own GUI config.
+The `midi` page's enabled value gates the TCS-owned generic controller instances only.
+GUI-owned instances (a remote or standalone GUI's own-host controllers) are gated by the owning GUI's GUI config.
 Emission is not gated on a unit being served.
 Without a served unit, TCS emits the ungated superset.
 Every superset choice is available offline.
@@ -691,10 +698,14 @@ Stored assignments are restored on every later serve of that unit.
 | Tab id | Title | Bank |
 |---|---|---|
 | `arc_device` | ARC and Function Keys | Device bank: keys arriving through the served unit. |
-| `arc_usb` | ARC USB Settings | PC bank: an ARC USB forwarded by the unit, and an ARC USB on the host USB port. |
+| `arc_usb` | ARC USB Settings | PC bank: an ARC USB forwarded by the unit, and an ARC USB on the TCS host's USB port. |
 
 Both tabs share one command vocabulary.
 Both tabs differ only in which bank's assignments they edit.
+The `arc` page carries the TCS-owned banks. A remote or standalone GUI's
+own-host ARC USB uses the same command vocabulary but stores its
+assignments and usage setting in that GUI's GUI config
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
 
 Both tabs carry one column.
 Each section holds one column of the same stacks
@@ -711,12 +722,22 @@ Sections and settings of both tabs:
 | `arc_usb` | Keys | 1 to 15 | `assignment_row` | One row per key. Labels are the key numbers. |
 | `arc_usb` | Foot Switch | fs | `assignment_row` | The footswitch row. |
 | `arc_usb` | (none) | Default Encoder Function | `listbox`, `label_above`, `span_label_stack` | `choices` derived below. Two `action_buttons` side controls: All Off sets every PC-bank row to the no-function command. Default sets every PC-bank row to its default. The section carries no title. The setting label above the listbox says it. |
-| `arc_usb` | Usage of PC connected ARC USB | (none) | `listbox`, `span_label_stack` | No caption in front of the listbox. Choices: Shared, Ignore PC connected ARC USB, Disable when device is offline. One `action_checkbox` side control beside it: SysEx only. |
+| `arc_usb` | Usage of PC connected ARC USB | (none) | `listbox`, `span_label_stack` | No caption in front of the listbox. Choices: Always, Ignore PC connected ARC USB, Disable when device is offline. One `action_checkbox` side control beside it: SysEx only. |
 
 `SysEx only` is greyed.
 SysEx mode is not implemented.
 TCS refuses writes of `sys_ex_only`.
 The stored value stays false.
+
+The usage setting gates the PC-connected ARC USB of the owning process.
+`Always` processes it unconditionally. `Ignore PC connected ARC USB` never
+processes it. `Disable when device is offline` processes it only while the
+served unit is online. For a GUI-owned ARC USB, it processes only while the
+link is up.
+TCS serves one unit. The usage setting applies to one ARC USB session.
+The usage value stores with the owning process's controller configuration:
+TCS settings for a TCS-owned ARC USB, the GUI's GUI config for a GUI-owned
+one.
 
 The encoder function choices are, in order:
 

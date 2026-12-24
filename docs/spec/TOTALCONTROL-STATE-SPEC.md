@@ -268,6 +268,11 @@ parameters of the recall that uses them. They are never snapshot
 content and never TCS-state. A recall with no parameters (a Remote
 recall) uses the defaults.
 
+The current snapshot slot is shared TCS-state. A store or a recall from
+any client sets it, and TCS serves it to every GUI. Every GUI reads the
+same current slot. Only the load preferences and the transient store
+target are GUI-local.
+
 A scene Save writes the chosen scene to a `.tcscene` file. TotalControl owns the scene
 format and the write.
 
@@ -331,12 +336,13 @@ The GUI config restores the durable presentation state:
   event; the scale is derived from window height and row mode after
   that event (GUI spec §2.8.2);
 - selected output and split side, quick channel and matrix mono mode;
-- active snapshot and active layout references;
+- active layout reference;
 - whether original channel names are shown;
 - Control Room panel open state;
 - the meter VU fallback release rate and the numeric readout source (peak or RMS);
-- host-domain controller configuration: the USB MIDI ports of this GUI's
-  machine and the OSC listeners of this GUI;
+- GUI-owned controller configuration: the USB MIDI ports and ARC USB of
+  this GUI's own host, only when this GUI's TCS is remote or absent
+  ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1);
 - the per-channel controller-visibility masks (GUI-local in every
   mode, including tc-client mode);
 - the assigned name-field colour of every channel;
@@ -406,12 +412,14 @@ quantum or period and the source-rate lock are in
 | Selected unit | The unit key TotalControl serves, or a request to select the only present unit |
 | Remote | Listener host and port |
 | Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. |
-| MIDI controllers (device domain) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports only |
+| MIDI controllers (TCS-owned) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports and the TCS host's USB MIDI |
+| OSC | Enabled, dialect, receive port, send port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
 | Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
 | Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. |
 
 The OSC receive port defaults to 7001 and the send port to 9001.
-OSC configuration is GUI config (§6), not a TCS setting.
+OSC configuration is a TCS setting (the `osc` settings page), not GUI
+config.
 A MIDI controller instance is one enabled input port with its protocol; its
 navigation state (row, window, submix, trim) is runtime state, not persisted.
 The device key is `device:<i>` for the open unit's ports and `<card_id>:<i>`
@@ -541,3 +549,4 @@ pitch are not scene state.
 | Startup mismatch: channel/FX group and pending tray question | implemented |
 | Startup mismatch: hardware-input mixer-send group | implemented |
 | Defaults-version migration and seeded startup baseline | implemented |
+| Controller ownership: TCS-host USB MIDI, co-hosted GUI deferral, shared engine library (CONTROLLER-SPEC §2.1) | specified, implementation pending |

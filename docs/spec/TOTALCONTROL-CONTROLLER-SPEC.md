@@ -16,6 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
+| Hosting domains (§2.1) | specified; the shared engine library, TCS host-USB discovery and the co-hosted deferral are pending implementation |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -41,9 +42,11 @@ in their options, not in their machinery.
 |---|---|---|
 | device | ALSA rawmidi port | A USB MIDI port the user selects: a card and one rawmidi device on it. |
 | controller | device | A human interface that sends messages to TotalControl and receives feedback. |
-| hosting domain | executor + store | The process that runs a controller instance and the store that keeps its configuration. Two domains exist (§2.1). |
+| hosting domain | executor + store | The process that runs a controller instance and the store that keeps its configuration. Ownership follows the attachment host (§2.1). |
 | device domain | TCS | The unit's own MIDI ports and the device-hosted ARC key channel. TCS runs these instances. |
-| host domain | one GUI | The USB MIDI ports of the machine a GUI runs on, and that GUI's OSC listeners. The GUI runs these instances. |
+| host domain | TCS or one GUI | The USB MIDI ports of a host machine, including an ARC USB on it. TCS runs them on the TCS host; a GUI runs them on its own host only when its TCS is remote or absent (§2.1). |
+| network domain | TCS | The OSC listeners. TCS binds the sockets and runs them with or without a GUI (§2.1). |
+| transport domain | TCS | The MIDI bridge between the unit's DIN ports and host CC. TCS runs it (§2.1). |
 | controller slot | one of eight slots | One dialog column: MIDI Controller 1..4 or OSC Controller 1..4 (§9.1). A slot is bound to one instance of its domain. |
 | visibility mask | 10-bit mask per channel | Bit n set: the channel is visible to controller slot n. Bit clear: hidden from that controller. The RME leaf is `0x31` (§9.1). |
 | protocol | definition file | The file that describes the messages of one controller model. |
@@ -75,47 +78,86 @@ path for every file.
 
 ### 2.1 Hosting domains
 
-Where a controller is connected decides who runs it. There are two
-connection kinds, matching the two machines a TotalControl system can have.
+Where a controller is attached decides who runs it and who stores its
+configuration. Interpretation runs beside the source. The store follows
+the executor. Editing always happens in a GUI.
 
-| Connection | Example | Domain | Executor | Configuration store |
-|---|---|---|---|---|
-| The unit's own MIDI ports | Mackie on the unit's DIN ports; a controller on the unit's MIDI ports | device | TCS | TCS settings (the `midi` settings page) |
-| The unit itself, no MIDI | ARC on the unit's remote-control socket (UCX mini-DIN) or ARC USB on a unit USB host port | device | the unit firmware, executed through the device key channel | TCS settings (the `arc` settings page); assignments per unit |
-| A USB MIDI port of the GUI's machine | ARC USB or Mackie on the machine the GUI runs on | host | the GUI on that machine | that GUI's GUI config |
-| The network (OSC) | an OSC app on a phone or tablet | host | the GUI that holds the listener | that GUI's GUI config |
+| Connection | Domain | Executor | Configuration store |
+|---|---|---|---|
+| The unit's own MIDI ports | device | TCS | TCS settings (the `midi` settings page) |
+| The unit itself, no MIDI: ARC on the unit's remote-control socket (UCX mini-DIN) or ARC USB on a unit USB host port | device | TCS, through the device key channel (the unit forwards the key/encoder words) | TCS settings (the `arc` settings page); assignments per unit |
+| A USB MIDI port or ARC USB on the TCS host | host | TCS | TCS settings |
+| A USB MIDI port or ARC USB on a GUI's own host, when that GUI's TCS is remote or absent | host | that GUI | that GUI's GUI config |
+| The network (OSC) | network | TCS | TCS settings (the `osc` settings page) |
+| The MIDI bridge (unit DIN ↔ host CC) | transport | TCS | TCS settings |
 
-The device domain runs in TCS with or without a GUI. A controller on the
-unit's ports keeps working while no GUI runs.
-The host domain runs only while its GUI runs. A host controller is silent
-while no GUI is connected on its machine.
-This is the reference split: TotalMix FX runs the device domain and its own
-host controllers, and TotalMix Remote runs its own host controllers locally
-and executes no OSC.
+The device domain, the TCS-host controllers, OSC and the bridge run in TCS
+with or without a GUI. A controller on the unit's ports keeps working
+while no GUI runs. A GUI-owned controller runs only while that GUI runs.
+It is silent while no GUI is connected on its machine.
+This is the reference split. TotalMix FX runs the device domain and its
+own host controllers. TotalMix Remote runs its own host controllers
+locally and executes no OSC.
 
-OSC is host domain in TotalControl. The listener lives in the GUI, so every
-external surface (host USB MIDI and OSC alike) enters through the one
-GUI-side engine path, and the GUI's own view state (submix selection, bank
-and page) is the state an OSC surface drives.
-OSC therefore needs a running GUI, on the machine the OSC sender addresses.
-This deviates from the earlier server-hosted OSC design (H42): the server
-keeps the device domain only.
+One owning process per port. Ownership is decided before any port is
+opened, so two processes never open the same port.
 
-One unified controller menu lists both domains and states the domain of
+#### Co-hosting detection
+
+A GUI derives whether its TCS is on the same host from the link transport
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §2):
+
+| Link transport | Meaning | Host USB MIDI ownership |
+|---|---|---|
+| Unix stream socket, or loopback TCP | same host (co-hosted) | the GUI defers to TCS; TCS owns and stores that host's controllers |
+| Non-loopback TCP | remote | the GUI owns and stores its own host's controllers |
+| No TCS (standalone) | absent | the GUI owns its own host's controllers |
+
+A co-hosted GUI opens no host USB MIDI port. TCS already owns it. A remote
+or standalone GUI owns its own host's ports. TCS cannot reach those ports.
+
+One GUI runs per host. Several GUIs may connect to one TCS, each on a
+different host. Their controllers attach to different hosts, so ownership
+never overlaps and no GUI-versus-GUI port arbitration is needed.
+
+#### The port menu
+
+The GUI always presents the full port menu and every controller option.
+The GUI is the surface the user sees. Ownership and hosting are invisible
+to the user. Two discovery sources feed the one menu: TCS-derived ports
+(the unit MIDI ports plus the TCS host's USB MIDI) and GUI-local ports
+(the GUI's own host USB MIDI, only when remote or standalone). When
+co-hosted, the GUI-local source is empty because TCS already discovers
+that host's ports. The menu still lists the TCS-derived unit and host-USB
+ports.
+
+One unified controller menu lists every port and states the domain of
 every entry. A device-domain entry is marked as a unit port. A host-domain
 entry is marked as a local port.
-The reference shows one unmarked list on both machines; each machine's list
-holds only its own ports, without saying so.
+The reference shows one unmarked list on both machines. Each machine's
+list holds only its own ports, without saying so.
+
+#### Storage and editing
 
 A controller slot (§9.1) belongs to one domain. Its configuration follows
-the domain: device-domain slots are stored in TCS, host-domain slots in the
-GUI that runs them.
+the owner: TCS-owned controllers are stored in TCS settings, GUI-owned
+controllers in that GUI's GUI config.
 
-The settings dialog (§9) presents both domains. Edits to a device-domain
-entry go to TCS over the settings plane and every GUI sees the change.
-Edits to a host-domain entry stay in the editing GUI.
-The engine that runs an instance is the same code in both processes (§8);
-the processes differ only in which ports they open.
+The settings dialog (§9) presents every port. Edits to a TCS-owned entry
+go to TCS over the settings plane and every GUI sees the change. Edits to
+a GUI-owned entry stay in the editing GUI.
+
+The engine that runs an instance is one shared implementation linked into
+both TCS and the GUI (§8). The processes differ only in which ports they
+open.
+
+#### Controller writes are normal actions
+
+A controller instance dispatches the same mixer actions as a GUI gesture.
+The link carries no controller-origin marker. A remote GUI interprets its
+own controller locally and sends the resulting actions over the link. TCS
+applies each to the addressed channel exactly as any other write. TCS
+cannot tell the action came from a controller.
 
 ## 3. Controller anatomy
 
@@ -166,8 +208,9 @@ above the engine's is rejected with a clear message.
 | `direction` | string | `duplex` or `input`. |
 
 The port block declares where the controller lives. It selects the hosting
-domain (§2.1): `device` sources run in TCS, `card` sources run in the GUI
-on whose machine the card sits. Which ports are enabled is instance
+domain (§2.1). `device` sources run in TCS. `card` sources run in the
+owning process of the machine the card sits on — TCS on the TCS host, the
+GUI on a remote or standalone GUI host. Which ports are enabled is instance
 state, stored per §10, not in the file.
 
 ### 4.3 Control entry
@@ -220,8 +263,10 @@ The dialog offers one action picker per assignable control.
 | `controls` | string array | The control ids the user can assign, in row order. |
 | `choices` | string array | The action names offered, from §4.9. |
 
-An assignment is stored in TCS settings under the protocol id and the
-control id (§10). The definition file keeps the shipped default assignment.
+An assignment is stored with the owning process under the protocol id and
+the control id (§10): TCS settings for a TCS-owned controller, the GUI's
+GUI config for a GUI-owned one. The definition file keeps the shipped
+default assignment.
 
 ### 4.6 Option presentation
 
@@ -407,6 +452,10 @@ or `ARC — MIDI 1`. The display strings are generated at open time. The stored
 selection is matched against the card id and the rawmidi index, so enumeration
 order never changes the choice.
 
+TCS discovers the unit's own MIDI ports and the USB MIDI ports of its own
+host. A remote or standalone GUI discovers the USB MIDI ports of its own
+host. The GUI presents the combined, domain-marked list (§2.1).
+
 ### 5.2 Feedback output
 
 A controller input arrives on one USB MIDI port. Its feedback leaves on the
@@ -520,6 +569,9 @@ state, the navigation (surface shape), the encoder target, the last sent
 feedback, the pressed set and the debug log ring. Several instances run at
 once, one per enabled input port, each with its own protocol. Option values
 are shared by every instance of one protocol.
+
+The engine is one implementation, linked into both TCS and the GUI. Each
+process instantiates it only for the ports it owns (§2.1).
 
 ## 9. Settings dialog
 
@@ -646,8 +698,9 @@ the slot bits and the assigned colours to their state at open time.
 | Data | Where | Why |
 |---|---|---|
 | Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
-| Host-domain ports (USB cards of the GUI's machine): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the host domain runs in the GUI (§2.1) |
-| OSC listeners: enable, dialect, ports, feedback destination | that GUI's GUI config | OSC is host domain (§2.1) |
+| TCS-host USB MIDI and ARC USB: enable, per-device in/out and protocol, option values, assignments | TCS settings | TCS owns its own host's controllers (§2.1) |
+| GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
+| OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
 | Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
@@ -712,6 +765,8 @@ action, a new state or a new behaviour.
 | open | Implementation defect at the shared key law: the GUI writes `device:<i>` with its rawmidi index while the TCS resolver indexes `device:<i>` into the combined USB and unit list, so a second USB MIDI card can bind the wrong unit port. Fix at the resolver and the writer, per the counting law in §10 |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
+| open | MIDI bridge semantics (§2.1): which port pairs, thru vs merge, feedback direction, and a hardware CC device vs a virtual application port. Deciding evidence: a capture of the reference DIN↔host-CC forwarding |
+| open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
 
 ## 14. Code map
 

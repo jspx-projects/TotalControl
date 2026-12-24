@@ -2110,7 +2110,8 @@ immediately, and the reverse. Submenus open on the first click.
 how the mixer sounded at one moment: faders, mutes, solos, EQ, dynamics,
 routing, FX and the Control Room. Storing captures the current mix.
 Recalling brings that mix back at once, in every window and in a
-TotalMix Remote. The last slot stored or recalled stays lit everywhere.
+TotalMix Remote. The last slot stored or recalled stays lit everywhere:
+the active slot is one shared value, and windows cannot disagree about it.
 
 A snapshot remembers the sound only. It does not remember which strips
 are hidden, which controllers may see a channel, group memberships, or
@@ -2537,7 +2538,8 @@ expected and are not counted against the new stream.
   keep-in-tray and the last requested unit.
 - GUI config per unit: `gui/current-<unit-key>.tcgui` in the data directory;
   owned by the TotalControl GUI, saved automatically and restored on the next
-  start. It holds only presentation state.
+  start. It holds presentation state and, on a remote or standalone GUI,
+  that GUI's own-host controller settings.
 - Explicit scenes: `.tcscene` files in the folder you choose when saving.
   There is no combined workspace file.
 - Channel strip layout: `gui-layout.json` in the same directory. It holds the
@@ -2606,7 +2608,9 @@ collapse positions instead, keeping every relationship above.
 
 With a system tray, closing the window keeps TotalControl running: the
 front-panel DIM button and the restore of your mix after a replug are TCS's
-job while it runs. The tray icon toggles the window; its menu
+job while it runs. Controllers on the unit's own MIDI ports, controllers
+plugged into the TotalControl computer, and OSC also keep working while no
+window is open. The tray icon toggles the window; its menu
 has dim, recall mix 1–8, settings and quit. `totalcontrol --minimized` starts
 hidden. Settings can start TotalControl with your session, hidden in the tray;
 a normal launch opens the window. Without a tray, closing the window quits;
@@ -2904,10 +2908,13 @@ definition, so any Mackie Control compatible surface works (Mackie Control,
 Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
 
 1. Connect the controller. A DIN surface goes into the unit's MIDI breakout
-   ports; a USB surface connects to the computer directly. A surface on the
+   ports. A USB surface connects to a computer directly. A surface on the
    unit's own ports runs in TotalControl itself and keeps working while no
-   window is open. A USB surface and OSC run in the window on their own
-   computer, so that computer needs TotalControl GUI running.
+   window is open. A USB surface on the same computer as TotalControl also
+   runs in TotalControl and keeps working with no window open. A USB surface
+   on a different computer — one running the GUI against a remote
+   TotalControl — runs in that GUI, so that computer needs TotalControl GUI
+   running. OSC runs in TotalControl and needs no window.
 2. In the MIDI part, turn on `Enable`. Pick the controller in the
    `Controller` list — every USB MIDI port and the unit's own ports are
    listed — then check `MIDI In` (and `MIDI Out` for feedback). Each checked
@@ -2917,6 +2924,14 @@ Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
    shows which file is in use. The options below belong to that definition.
 4. Move a fader: the matching channel strip moves, and its name turns
    brown while it is in the surface's 8-channel window.
+
+Every entry in the `Controller` list names where it lives: a unit port or
+a local USB port. You always see and edit the full list in the GUI. Where
+a controller runs depends on where it is plugged in. On the TotalControl
+computer it runs in TotalControl, and its settings are stored there and
+shared by every window. On a remote GUI's own computer it runs in that
+GUI, and its settings are stored with that window. You do not need to
+think about this — the GUI is always your control surface.
 
 With the Mackie definition, the surface controls the mix of the selected
 submix. Bank and channel buttons move the window, the arrow buttons change
@@ -2961,6 +2976,15 @@ Import/Export section save all assignments to a JSON file and load them
 back. Changes apply as they are made. Assignments are stored per
 served unit. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
+
+The `Usage of PC connected ARC USB` listbox decides when the PC-connected
+ARC USB is read: `Always` (read it all the time), `Ignore PC connected ARC
+USB` (never read it), or `Disable when device is offline` (read it only
+while the unit is online). TotalControl serves one unit, so there is no
+multi-device sharing to choose — `Always` simply means the ARC is active.
+The setting is stored with the controller: in TotalControl for an ARC on
+the TotalControl computer, with the window for an ARC on a remote GUI's
+own computer.
 
 The mode picks what a key press does. `Toggle` switches the command on
 each press. `Enable` switches it on, and `Disable` switches it off.
@@ -3015,18 +3039,20 @@ see the device protocol specifications.
 
 ### OSC
 
-OSC is opt-in. In the OSC part, turn on `Enable` and choose `OSC 1.96` or
-`Global`. The input port (default 7001), output port (default 9001) and the
-`Remote controller IP` apply as soon as their content is valid and are saved
-with the other settings. The line above the ports shows this host's IP
+OSC is opt-in and runs in TotalControl itself, so it works with no window
+open and every window shares one OSC configuration. In the OSC part, turn
+on `Enable` and choose `OSC 1.96` or `Global`. The input port (default
+7001), output port (default 9001) and the `Remote controller IP` apply as
+soon as their content is valid and are saved with the other TotalControl
+settings. The line above the ports shows the TotalControl computer's IP
 address and host name — the address to point the controller at. Disabling
 the switch stops the surface immediately.
 
 While the remote controller IP is 127.0.0.1 the socket stays on loopback.
 Set it to the controller's address (for example an iPad on the LAN) and
-the socket binds on all interfaces so the controller can reach us; allow
-the ports through the firewall. Do not run two controllers on the same
-feedback port.
+the socket binds on all interfaces so the controller can reach the
+TotalControl computer. Allow the ports through the firewall. Do not run
+two controllers on the same feedback port.
 
 `Show OSC debug log` below the enable switch opens the traffic panel; it
 is greyed out until OSC is enabled and closes when OSC is switched off.

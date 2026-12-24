@@ -13,7 +13,7 @@ surface defined by RME's Global OSC table for version 2.1 and later.
 | RME Global | RME Global OSC table (2.1+) | separate dialect |
 
 Global OSC is specified in [§13](#13-global-osc) and implemented by
-`totalcontrol-gui/src/osc_global.rs`.  RME 2.10 and 2.11 compatibility
+`totalcontrol/src/osc_global.rs`.  RME 2.10 and 2.11 compatibility
 is not a support target; they are only useful as compatibility evidence for
 the 1.96 table.
 
@@ -27,13 +27,16 @@ device and personality TotalControl supports, with the same per-device
 capability clamps as the GUI (gain ranges, controllable inputs, cue
 destinations).
 
-The OSC listener lives in the GUI.
-OSC is a host-domain surface
+The OSC listener lives in TCS.
+OSC is a TCS network service
 ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
-The GUI that holds the listener executes the messages against its own
-mixer view.
-OSC configuration is that GUI's GUI config.
-TCS runs no OSC listener.
+TCS binds the socket and executes the messages against the shared mixer
+model, with or without a GUI.
+OSC configuration is TCS settings (the `osc` settings page). Any GUI edits
+it over the settings plane. Every GUI sees the same configuration.
+The OSC session's navigation state (submix, bank and page) is TCS-side
+session state. It is not any GUI's view. An OSC submix change does not
+change a GUI's selected submix.
 
 ## Contents
 
