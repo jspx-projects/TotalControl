@@ -2580,7 +2580,13 @@ fn apply_settings_page(
                 state.replace_users(arr)?;
             }
             if let Some(port) = obj.get("remote_port") {
-                state.extra.insert("remote_port".into(), port.clone());
+                let port = port
+                    .as_u64()
+                    .ok_or("remote_port must be a number")?;
+                if !(1..=65535).contains(&port) {
+                    return Err("remote_port must be 1..65535".into());
+                }
+                state.set_remote_port(Some(port as u16));
             }
             // The port binds at the next TCS start; a running listener
             // keeps its port.  Reported in the refreshed page.

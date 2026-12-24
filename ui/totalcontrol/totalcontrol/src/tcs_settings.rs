@@ -5,8 +5,12 @@
 //! lives at `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json`; writes are
 //! atomic through a sibling temporary file.
 //!
-//! Only the per-unit startup policy is implemented here.  The remaining TCS
-//! settings move from `host-settings.json` in the store-split work.
+//! The per-unit startup policy, the selected unit, the Remote listener
+//! port and the engine preference are typed here.  The OSC, MIDI, ARC and
+//! audio-performance values live in the document's `extra` bag, served by
+//! the settings pages in `link.rs`.  [`Settings::import_host_settings_once`]
+//! performs the one-time fill-absent import from the retired
+//! `host-settings.json` migration input.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -82,6 +86,19 @@ pub struct UnitSettings {
     pub extra: Map<String, Value>,
 }
 
+/// The unit TCS serves when no stronger selection is present.
+///
+/// `model` is the canonical model name (`Model::name`).  `serial` is the
+/// unit serial when known; an empty or absent serial matches any serial
+/// of that model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedUnit {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+}
+
 /// The TCS settings document.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -89,6 +106,14 @@ pub struct Settings {
     pub schema: u32,
     #[serde(default)]
     pub units: BTreeMap<String, UnitSettings>,
+    /// The unit selected for serving.  TCS owns this value; the tray
+    /// document's last-requested unit is only a hint (STATE-SPEC §7.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_unit: Option<SelectedUnit>,
+    /// The Remote (HTTP/UDP) listener port.  Binds at the next TCS start;
+    /// an explicit `--http`/`--udp` command-line address wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_port: Option<u16>,
     /// Host engine preferences shared by every unit.
     #[serde(default)]
     pub engine: EngineSettings,
@@ -103,6 +128,11 @@ pub struct Settings {
     /// `None` saves to the standard path ([`path`]).
     #[serde(skip)]
     pub save_path: Option<PathBuf>,
+    /// Whether the loaded document carried `ovr_samples`.  The field has
+    /// a serde default, so presence must be recorded at load for the
+    /// fill-absent host-settings import to tell "absent" from "3".
+    #[serde(skip)]
+    pub ovr_was_present: bool,
 }
 
 fn default_ovr_samples() -> u32 {
@@ -118,10 +148,13 @@ impl Default for Settings {
         Self {
             schema: SCHEMA,
             units: BTreeMap::new(),
+            selected_unit: None,
+            remote_port: None,
             engine: EngineSettings::default(),
             ovr_samples: default_ovr_samples(),
             extra: Map::new(),
             save_path: None,
+            ovr_was_present: false,
         }
     }
 }
@@ -143,10 +176,15 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let mut settings: Self = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+        let text = std::fs::read_to_string(path).ok();
+        let mut settings: Self = text
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
+        settings.ovr_was_present = text
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .is_some_and(|value| value.get("ovr_samples").is_some());
         settings.save_path = Some(path.to_path_buf());
         // Retired per-group field from older files: one policy covers
         // both groups now, so drop it instead of carrying it forever.
@@ -154,6 +192,16 @@ impl Settings {
             unit.extra.remove("startup_sync_mixer");
             unit.startup_sync = unit.startup_sync.effective();
         }
+        // The Remote port was stored untyped in `extra` and never read.
+        // Move a valid stored value into the typed field.
+        if settings.remote_port.is_none() {
+            if let Some(port) = settings.extra.get("remote_port").and_then(|v| v.as_u64()) {
+                if (1..=65535).contains(&port) {
+                    settings.remote_port = Some(port as u16);
+                }
+            }
+        }
+        settings.extra.remove("remote_port");
         settings
     }
 
@@ -205,6 +253,145 @@ impl Settings {
 
     pub fn set_ovr_samples(&mut self, samples: u32) {
         self.ovr_samples = samples.clamp(1, 15);
+    }
+
+    /// The unit selected for serving, when one is stored.
+    pub fn selected_unit(&self) -> Option<&SelectedUnit> {
+        self.selected_unit.as_ref().filter(|unit| !unit.model.is_empty())
+    }
+
+    /// Record the unit now being served as the selected unit.
+    pub fn set_selected_unit(&mut self, model: &str, serial: Option<&str>) {
+        if model.is_empty() {
+            return;
+        }
+        self.selected_unit = Some(SelectedUnit {
+            model: model.to_string(),
+            serial: serial.filter(|serial| !serial.is_empty()).map(str::to_string),
+        });
+    }
+
+    /// The stored Remote listener port, when one is stored.
+    pub fn remote_port(&self) -> Option<u16> {
+        self.remote_port.filter(|port| *port != 0)
+    }
+
+    /// Store the Remote listener port.  `None` clears it.
+    pub fn set_remote_port(&mut self, port: Option<u16>) {
+        self.remote_port = port.filter(|port| *port != 0);
+    }
+
+    /// One-time fill-absent import from the retired `host-settings.json`.
+    ///
+    /// Runs only while the `host_settings_imported` marker is absent from
+    /// the document.  Every value fills an absent TCS key only; a value
+    /// TCS already holds is never overwritten.  Returns `true` when the
+    /// document changed (including the marker), so the caller saves it.
+    ///
+    /// Mapping: `osc_*` → `extra`, `controllers` → `extra["midi"]`,
+    /// `arc_enabled`/`arc_device_key` → `extra["arc"]`,
+    /// `audio_performance`/`audio_perf_max_sleep_us` → `extra`,
+    /// `engine_force_rate` → `engine.desired_rate`,
+    /// `ovr_full_scale_samples` → `ovr_samples` (clamped 1–15), a legacy
+    /// `totalcontrol` startup answer (`always_init_device` or
+    /// `sync_direction: GuiToDevice`) → `units[key].startup_sync`, and
+    /// `active_unit` → `selected_unit`. GUI-only fields
+    /// (`keep_in_tray`, `workspace_last_dir`, `current_workspace`) are not
+    /// imported.
+    pub fn import_host_settings_once(&mut self, legacy: &Value) -> bool {
+        const MARKER: &str = "host_settings_imported";
+        if self.extra.contains_key(MARKER) {
+            return false;
+        }
+        let Some(legacy) = legacy.as_object() else {
+            return false;
+        };
+        fn fill(settings: &mut Settings, key: &str, value: Value) -> bool {
+            if settings.extra.contains_key(key) {
+                return false;
+            }
+            settings.extra.insert(key.to_string(), value);
+            true
+        }
+        let mut changed = false;
+        for (key, stored) in [
+            ("osc_enabled", "osc_enabled"),
+            ("osc_mode", "osc_mode"),
+            ("osc_recv_port", "osc_recv_port"),
+            ("osc_send_port", "osc_send_port"),
+            ("osc_send_host", "osc_send_host"),
+        ] {
+            if let Some(value) = legacy.get(key) {
+                changed |= fill(self, stored, value.clone());
+            }
+        }
+        if let Some(controllers) = legacy.get("controllers") {
+            changed |= fill(self, "midi", controllers.clone());
+        }
+        if !self.extra.contains_key("arc") {
+            let mut arc = Map::new();
+            if let Some(value) = legacy.get("arc_enabled") {
+                arc.insert("enabled".into(), value.clone());
+            }
+            if let Some(value) = legacy.get("arc_device_key") {
+                arc.insert("device_key".into(), value.clone());
+            }
+            if !arc.is_empty() {
+                self.extra.insert("arc".into(), Value::Object(arc));
+                changed = true;
+            }
+        }
+        for key in ["audio_performance", "audio_perf_max_sleep_us"] {
+            if let Some(value) = legacy.get(key) {
+                changed |= fill(self, key, value.clone());
+            }
+        }
+        if self.engine.desired_rate.is_none() {
+            if let Some(rate) = legacy.get("engine_force_rate").and_then(|v| v.as_u64()) {
+                if rate > 0 {
+                    self.engine.desired_rate = Some(rate as u32);
+                    changed = true;
+                }
+            }
+        }
+        if !self.ovr_was_present {
+            if let Some(ovr) = legacy.get("ovr_full_scale_samples").and_then(|v| v.as_u64()) {
+                let ovr = (ovr as u32).clamp(1, 15);
+                if self.ovr_samples != ovr {
+                    self.ovr_samples = ovr;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(units) = legacy.get("units").and_then(|v| v.as_object()) {
+            for (key, unit) in units {
+                let wants_totalcontrol = unit.get("always_init_device").and_then(|v| v.as_bool()) == Some(true)
+                    || unit.get("sync_direction").and_then(|v| v.as_str()) == Some("GuiToDevice");
+                if wants_totalcontrol && !self.units.contains_key(key) {
+                    self.units.entry(key.clone()).or_default().startup_sync =
+                        StartupSync::TotalControl;
+                    changed = true;
+                }
+            }
+            if self.selected_unit().is_none() {
+                if let Some(active) = legacy.get("active_unit").and_then(|v| v.as_str()) {
+                    if let Some(unit) = units.get(active) {
+                        if let Some(model) = unit.get("model").and_then(|v| v.as_str()) {
+                            // The legacy map key is the unit key; the stored
+                            // model name is the canonical selection field.
+                            self.set_selected_unit(
+                                model,
+                                unit.get("serial").and_then(|v| v.as_str()),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.extra.insert(MARKER.into(), Value::Bool(true));
+        changed = true;
+        changed
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -360,6 +547,87 @@ mod tests {
         let text = std::fs::read_to_string(temp.path()).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
         assert!(value["units"]["u"].get("startup_sync_mixer").is_none());
+    }
+
+    #[test]
+    fn host_settings_import_fills_absent_keys_once() {
+        let mut settings = Settings::default();
+        settings.extra.insert("osc_enabled".into(), serde_json::json!(true));
+        settings.engine.desired_rate = Some(48_000);
+        let legacy = serde_json::json!({
+            "osc_enabled": false,
+            "osc_mode": "global",
+            "osc_recv_port": 7002,
+            "controllers": {"enabled": true},
+            "arc_enabled": true,
+            "arc_device_key": "device:0",
+            "audio_performance": true,
+            "audio_perf_max_sleep_us": 0,
+            "engine_force_rate": 96000,
+            "ovr_full_scale_samples": 5,
+            "keep_in_tray": false,
+            "active_unit": "Fireface-UCX-1",
+            "units": {
+                "Fireface-UCX-1": {"model": "Fireface UCX", "serial": "1", "sync_direction": "GuiToDevice"},
+                "Fireface-UC-2": {"model": "Fireface UC", "serial": "2", "always_init_device": true},
+                "Fireface-UC-3": {"model": "Fireface UC", "serial": "3", "sync_direction": "DeviceToGui"}
+            }
+        });
+        assert!(settings.import_host_settings_once(&legacy));
+        assert_eq!(settings.extra["osc_enabled"], serde_json::json!(true));
+        assert_eq!(settings.extra["osc_mode"], serde_json::json!("global"));
+        assert_eq!(settings.extra["osc_recv_port"], serde_json::json!(7002));
+        assert_eq!(settings.extra["midi"]["enabled"], serde_json::json!(true));
+        assert_eq!(settings.extra["arc"]["enabled"], serde_json::json!(true));
+        assert_eq!(settings.extra["arc"]["device_key"], serde_json::json!("device:0"));
+        assert_eq!(settings.extra["audio_performance"], serde_json::json!(true));
+        assert_eq!(settings.desired_rate(), Some(48_000));
+        assert_eq!(settings.ovr_samples(), 5);
+        assert!(!settings.extra.contains_key("keep_in_tray"));
+        assert_eq!(settings.policy("Fireface-UCX-1"), StartupSync::TotalControl);
+        assert_eq!(settings.policy("Fireface-UC-2"), StartupSync::TotalControl);
+        assert!(!settings.units.contains_key("Fireface-UC-3"));
+        let selected = settings.selected_unit().expect("selected");
+        assert_eq!(selected.model, "Fireface UCX");
+        assert_eq!(selected.serial.as_deref(), Some("1"));
+        settings.set_ovr_samples(9);
+        assert!(!settings.import_host_settings_once(&legacy));
+        assert_eq!(settings.ovr_samples(), 9);
+    }
+
+    #[test]
+    fn a_present_ovr_blocks_the_import() {
+        let temp = TempEnv::new("ovr-present");
+        std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
+        std::fs::write(temp.path(), r#"{"schema":1,"ovr_samples":7}"#).unwrap();
+        let mut settings = Settings::load_from(&temp.path());
+        let legacy = serde_json::json!({"ovr_full_scale_samples": 5});
+        assert!(settings.import_host_settings_once(&legacy));
+        assert_eq!(settings.ovr_samples(), 7);
+    }
+
+    #[test]
+    fn selected_unit_and_remote_port_round_trip() {
+        let temp = TempEnv::new("selection");
+        let mut settings = Settings::default();
+        settings.set_selected_unit("Fireface UCX", Some(""));
+        assert_eq!(settings.selected_unit().unwrap().serial, None);
+        settings.set_selected_unit("Fireface UCX", Some("42"));
+        settings.set_remote_port(Some(7011));
+        settings.save_to(&temp.path()).expect("save");
+        let loaded = Settings::load_from(&temp.path());
+        assert_eq!(loaded.selected_unit(), settings.selected_unit());
+        assert_eq!(loaded.remote_port(), Some(7011));
+    }
+
+    #[test]
+    fn an_extra_remote_port_migrates_to_the_typed_field() {
+        let temp = TempEnv::new("remote-port");
+        std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
+        std::fs::write(temp.path(), r#"{"schema":1,"remote_port":7020}"#).unwrap();
+        let settings = Settings::load_from(&temp.path());
+        assert_eq!(settings.remote_port(), Some(7020));
+        assert!(!settings.extra.contains_key("remote_port"));
     }
 }
 
