@@ -588,26 +588,24 @@ set. It is never served on the Remote wire. A TotalMix Remote keeps its
 own local copy for its local controllers and ignores incoming records for
 it.
 
-In TotalControl the mask is a typed host field in TCS-state, one value
-per channel. It is never served as a Remote record. An inbound Remote
-set of leaf `0x31` lands on the field, clamped to 0..1023. A TC GUI
-publishes its dialog edits as a link action. TCS publishes the
-non-default masks to every TC GUI on the status plane
-([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §8).
+In TotalControl the mask is GUI-local presentation state, one value
+per channel in the editing GUI's workspace view, in every mode. TCS
+stores no field for it and never serves it as a Remote record. An
+inbound Remote set of leaf `0x31` is consumed and dropped: the mask
+has no TCS representation. A TC GUI dialog edit changes only that
+GUI's mask and is sent nowhere.
 
 Storage in TotalControl:
 
 | Mask part | Store |
 |---|---|
 | Main hide state | the editing GUI's workspace view (collapsed presentation); bridged into TCS-state at layout store |
-| Controller slot bits (MIDI 1..4, OSC 1..4) | TCS-state in tc-client mode: the dialog sends each change at once, and Cancel sends the restored mask for every changed channel. The GUI workspace view in standalone mode |
+| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view, in every mode |
 
-A layout slot holds, per channel, one hide value and one
-remote-controls mask. A store copies both current values. A recall
-copies both back where the slot holds a mask. A snapshot does not
-carry the mask: a recall leaves every mask unchanged. Every TC GUI
-adopts the published masks, except while its Channel Layout dialog
-is open.
+A layout slot holds, per channel, one hide value. A store copies
+the current hide values. A recall copies them back in the GUI that
+asked. A snapshot does not carry the mask: a recall leaves every
+GUI's masks unchanged.
 
 The engine applies the main hide state when it builds a controller's
 channel list: a main-hidden channel is in no controller's list, and
@@ -650,7 +648,7 @@ the slot bits and the assigned colours to their state at open time.
 | Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
 | Host-domain ports (USB cards of the GUI's machine): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the host domain runs in the GUI (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | that GUI's GUI config | OSC is host domain (§2.1) |
-| Visibility mask, controller slot bits | TCS-state in tc-client mode; that GUI's workspace view standalone | server host state (§9.1) |
+| Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
 

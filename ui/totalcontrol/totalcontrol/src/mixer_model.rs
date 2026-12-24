@@ -227,7 +227,6 @@ mod tests {
             (0x002e, Input | Output) => FieldId::ExpThreshold,
             (0x002f, Input | Output) => FieldId::ExpRatio,
             (0x0030, _) => FieldId::HideState,
-            (0x0031, _) => FieldId::RemoteControls,
             (0x0032, Input) => FieldId::LayoutOpenClose,
             (0x0033, _) => FieldId::Reserved1,
             _ => return None,
@@ -270,15 +269,15 @@ mod tests {
         let host_only: &[(Family, &[u16])] = &[
             (
                 Family::Input,
-                &[0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0031, 0x0032],
+                &[0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0032],
             ),
             (
                 Family::Playback,
-                &[0x0006, 0x000c, 0x000d, 0x0012, 0x0013, 0x0014, 0x0030, 0x0031],
+                &[0x0006, 0x000c, 0x000d, 0x0012, 0x0013, 0x0014, 0x0030],
             ),
             (
                 Family::Output,
-                &[0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0030, 0x0031],
+                &[0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0030],
             ),
         ];
         for (family, properties) in host_only {

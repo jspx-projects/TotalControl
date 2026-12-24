@@ -122,12 +122,9 @@ struct Shared {
     /// Host-only channel trims (status plane): the non-zero trims as
     /// (channel, dB). Absence means trim 0.
     channel_trims: Vec<(ChannelId, f32)>,
-    /// Host-only remote-controls masks (status plane): the
-    /// non-default masks as (channel, mask). Absence means 1023.
-    remote_controls: Vec<(ChannelId, u16)>,
-    /// Snapshot load preferences (status plane): (Load
-    /// Record/Play with Snapshot, Load Groups with Snapshot).
-    snapshot_preferences: (bool, bool),
+    // Remote-controls visibility masks and the snapshot load
+    // preferences are GUI-local presentation state. They never
+    // ride the status plane: TCS stores neither.
 }
 
 pub enum Outbound {
@@ -168,11 +165,6 @@ pub struct TcClientUpdate {
     pub layout_names: [String; 6],
     /// Host-only channel trims (status plane): non-zero (channel, dB).
     pub channel_trims: Vec<(ChannelId, f32)>,
-    /// Host-only remote-controls masks (status plane): non-default
-    /// (channel, mask).
-    pub remote_controls: Vec<(ChannelId, u16)>,
-    /// Snapshot load preferences (status plane).
-    pub snapshot_preferences: (bool, bool),
 }
 
 pub struct TcClientHandle {
@@ -268,8 +260,6 @@ impl TcClientHandle {
             snapshot_current: shared.snapshot_current,
             layout_names: shared.layout_names.clone(),
             channel_trims: shared.channel_trims.clone(),
-            remote_controls: shared.remote_controls.clone(),
-            snapshot_preferences: shared.snapshot_preferences,
         })
     }
 }
@@ -498,8 +488,6 @@ pub fn client(target: &str) -> TcClientInit {
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
         channel_trims: Vec::new(),
-        remote_controls: Vec::new(),
-        snapshot_preferences: (false, false),
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1140,11 +1128,11 @@ fn session_loop(
                             arr.get(i).and_then(|v| v.as_bool()).unwrap_or(false)
                         })
                     });
-                // Host-only trims, remote-controls masks and the
-                // snapshot load preferences ride the status plane:
-                // they have no served record. Entries are
-                // [block, internal channel index, value]; absence of
-                // an entry means the default (trim 0, mask 1023).
+                // Host-only trims ride the status plane: they have
+                // no served record. Entries are [block, internal
+                // channel index, dB]; absence means trim 0. The
+                // leaf-0x31 masks and snapshot load preferences are
+                // GUI-local and never ride this plane.
                 fn status_channel(block: u64, index: usize) -> Option<ChannelId> {
                     match block {
                         0 => Some(ChannelId::Input(index)),
@@ -1165,37 +1153,12 @@ fn session_loop(
                         })
                         .collect::<Vec<_>>()
                 });
-                let masks = status.get("remote_controls").and_then(|v| v.as_array()).map(|arr| {
-                    arr.iter()
-                        .filter_map(|entry| {
-                            let entry = entry.as_array()?;
-                            let cid = status_channel(
-                                entry.first()?.as_u64()?,
-                                entry.get(1)?.as_u64()? as usize,
-                            )?;
-                            let mask = entry.get(2)?.as_f64()?.round().clamp(0.0, 1023.0) as u16;
-                            Some((cid, mask))
-                        })
-                        .collect::<Vec<_>>()
-                });
-                let load_rec_play = status
-                    .get("load_rec_play_with_snapshot")
-                    .and_then(|v| v.as_bool());
-                let load_groups = status
-                    .get("load_groups_with_snapshot")
-                    .and_then(|v| v.as_bool());
                 let mut shared = shared.lock().unwrap();
                 if let Some(occupied) = occupied {
                     shared.layout_occupied = occupied;
                 }
                 if let Some(trims) = trims {
                     shared.channel_trims = trims;
-                }
-                if let Some(masks) = masks {
-                    shared.remote_controls = masks;
-                }
-                if let (Some(rec), Some(groups)) = (load_rec_play, load_groups) {
-                    shared.snapshot_preferences = (rec, groups);
                 }
                 shared.engine = Some(status);
                 shared.generation += 1;

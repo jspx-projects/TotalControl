@@ -607,11 +607,9 @@ Cancel closes the dialog and restores the state at open time.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
-The colour lives in this GUI's workspace view. The slot bits are
-server state in tc-client mode: a toggle sends the channel's new mask
-to TCS at once. Cancel re-sends the restored mask for every channel
-whose mask changed. In standalone mode the slot bits live in this
-GUI's workspace view instead.
+The colour and the slot bits live in this GUI's workspace view in
+every mode. A toggle changes only this GUI's mask and is sent
+nowhere. Cancel restores the masks captured at open.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
@@ -3080,20 +3078,21 @@ policy also covers it. The startup settings set both groups' policies.
 - A stored layout slot reads as stored in every TC GUI, including a
   layout that hides no channel. Slot occupancy is server slot
   presence, not a served mask bit.
-- A layout store captures each channel's hide state and its
-  remote-controls mask. A layout recall restores both.
+- A layout store captures each channel's hide state. A layout
+  recall restores it in the GUI that asked.
 - A snapshot recall changes mixer values only. It leaves hidden
   strips, controller visibility and channel trims unchanged.
 - The Snapshots panel carries two toggles, `Load Rec/Play` and
   `Load Groups`. Both are off by default. Off, a recall leaves
   Record/Play and group memberships unchanged. On, a recall applies
-  the stored values. In tc-client mode both toggles are server
-  state and every TC GUI shows the same setting. Standalone, they
-  are GUI-local and inert.
-- Channel trims and remote-controls masks are server state in
-  tc-client mode. Every TC GUI shows the server's trims and masks.
-  A publication does not overwrite masks while the Channel Layout
-  dialog is open. Standalone, masks live in the GUI workspace.
+  the stored values. Both toggles are GUI-local in every mode.
+  Changing one affects only this window. A recall from this window
+  sends its toggles to TCS as parameters of that recall. TCS stores
+  neither toggle.
+- Channel trims are server state in tc-client mode. Every TC GUI
+  shows the server's trims. The remote-controls masks are GUI-local
+  in every mode: a publication never overwrites them, and a dialog
+  edit or Cancel changes only this GUI.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

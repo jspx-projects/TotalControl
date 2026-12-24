@@ -306,38 +306,15 @@ pub trait Backend: Send {
         Vec::new()
     }
 
-    /// The remote-controls masks (leaf `0x31`) that differ from the
-    /// all-visible default 1023, as (block, internal channel index,
-    /// mask). The mask is host state and is never served as a Remote
-    /// record; it travels to TC GUIs on the status plane.
-    fn remote_controls(&self) -> Vec<(u8, usize, u16)> {
-        Vec::new()
-    }
-
-    /// Set one channel's remote-controls mask (clamped 0..1023).
-    /// Changes no served record, so the diff is always empty.
-    fn set_remote_controls(
-        &mut self,
-        _block: u8,
-        _index: usize,
-        _mask: u16,
-    ) -> Result<Vec<Record>, String> {
-        Err("remote-controls masks are not supported by this backend".into())
-    }
-
-    /// The snapshot load preferences: (Load Record/Play with
-    /// Snapshot, Load Groups with Snapshot). Both default off.
-    fn snapshot_preferences(&self) -> (bool, bool) {
-        (false, false)
-    }
-
-    /// Set both snapshot load preferences. Changes no served record.
-    fn set_snapshot_preferences(
+    /// Set the snapshot load flags for the next recall only:
+    /// (Load Record/Play with Snapshot, Load Groups with Snapshot).
+    /// These are per-recall parameters from the calling GUI, never
+    /// persisted state. Both default off, as in the RME host.
+    fn set_snapshot_recall_flags(
         &mut self,
         _load_rec_play_with_snapshot: bool,
         _load_groups_with_snapshot: bool,
-    ) -> Result<Vec<Record>, String> {
-        Err("snapshot preferences are not supported by this backend".into())
+    ) {
     }
 
     /// Virtual surround sink requests (51, 71).

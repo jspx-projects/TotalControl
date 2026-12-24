@@ -8278,22 +8278,6 @@ fn tc_action(state: &TotalControl, name: &str, params: serde_json::Value) {
     }
 }
 
-/// Send one channel's remote-controls mask to TCS (host state; no
-/// served record changes). No-op without a session: standalone mode
-/// keeps the mask in the GUI workspace only.
-fn tc_send_remote_controls(state: &TotalControl, cid: ChannelId, mask: u16) {
-    let (block, index) = match cid {
-        ChannelId::Input(i) => (0, i),
-        ChannelId::Playback(i) => (1, i),
-        ChannelId::Output(i) => (2, i),
-    };
-    tc_action(
-        state,
-        "set_remote_controls",
-        serde_json::json!({ "block": block, "index": index, "mask": mask }),
-    );
-}
-
 /// Reset Mix as a TC client: the server runs the reset transition.
 fn tc_reset_mix(state: &mut TotalControl, kind: ResetMix) {
     match kind {
@@ -10716,29 +10700,9 @@ fn channel_layout_cancel(state: &mut TotalControl) {
             set_collapsed(state, cid, true);
         }
         state.channel_colours = colours;
-        // Masks toggled during the dialog were already sent to the
-        // server: re-send the restored mask for every channel whose
-        // mask changed, so Cancel reverts the server state too.
-        let changed: Vec<(ChannelId, u16)> = state
-            .channel_visibility
-            .keys()
-            .chain(visibility.keys())
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .filter_map(|cid| {
-                let restored = visibility.get(cid).copied().unwrap_or(CHANNEL_VISIBILITY_DEFAULT);
-                let current = state
-                    .channel_visibility
-                    .get(cid)
-                    .copied()
-                    .unwrap_or(CHANNEL_VISIBILITY_DEFAULT);
-                (restored != current).then_some((*cid, restored))
-            })
-            .collect();
+        // Masks are GUI-local: restoring the workspace copy is the
+        // whole revert. Nothing was sent to TCS.
         state.channel_visibility = visibility;
-        for (cid, mask) in changed {
-            tc_send_remote_controls(state, cid, mask);
-        }
     }
     state.show_channel_layout = false;
 }
@@ -12008,23 +11972,10 @@ fn apply_tc_client_update(
         state.mute_master.suspended = !update.global_masters.0;
         state.solo_master.suspended = !update.global_masters.1;
         state.layout_occupied = update.layout_occupied;
-        // Snapshot load preferences are server state (status plane).
-        state.load_rec_play_with_snapshot = update.snapshot_preferences.0;
-        state.load_groups_with_snapshot = update.snapshot_preferences.1;
-        // Remote-controls masks are server host state (status plane):
-        // adopt them as the visibility map, except while the Channel
-        // Layout dialog is open — its toggles are already sent, and
-        // adopting a lagging publication would revert them mid-edit,
-        // the same reason the hidden set adopts only on recall.
-        if !state.show_channel_layout {
-            let masks: HashMap<ChannelId, u16> = update
-                .remote_controls
-                .iter()
-                .map(|(cid, mask)| (normalize_channel(state, *cid), *mask))
-                .filter(|(_, mask)| *mask != CHANNEL_VISIBILITY_DEFAULT)
-                .collect();
-            state.channel_visibility = masks;
-        }
+        // The snapshot load preferences and the remote-controls
+        // visibility masks are GUI-local presentation state. They
+        // are never adopted from TCS: TCS stores neither, and the
+        // preferences travel as parameters on each snapshot recall.
         if state.pending_layout_recall {
             state.pending_layout_recall = false;
             state.collapsed = update.hidden_channels.iter().copied().collect();
@@ -15531,9 +15482,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.channel_visibility.insert(cid, mask);
             }
-            // In tc-client mode the mask is server host state: send
-            // it now. Standalone keeps the workspace-local copy only.
-            tc_send_remote_controls(state, cid, mask);
+            // The mask is GUI-local presentation state: it stays in
+            // this GUI's workspace and is never sent to TCS.
         }
         Message::ChannelLayoutColour(cid, index) => {
             let cid = normalize_channel(state, cid);
@@ -16797,7 +16747,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if state.tc_client.is_some() {
                 state.active_snapshot = Some(n as usize);
                 state.snapshot_dirty = false;
-                tc_action(state, "snapshot_recall", serde_json::json!({ "slot": n as usize - 1 }));
+                // The load preferences are this GUI's local settings,
+                // sent as parameters of this recall only. TCS stores
+                // nothing and applies them for this recall alone.
+                tc_action(
+                    state,
+                    "snapshot_recall",
+                    serde_json::json!({
+                        "slot": n as usize - 1,
+                        "load_rec_play_with_snapshot": state.load_rec_play_with_snapshot,
+                        "load_groups_with_snapshot": state.load_groups_with_snapshot,
+                    }),
+                );
                 return Task::none();
             }
             state.active_snapshot = Some(n as usize);
@@ -16838,27 +16799,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 notify_osc_bool(state, format!("/snapshot/{n}/stored"), true);
             }
         }
+        // The snapshot load preferences are GUI-local: toggling one
+        // changes only this GUI. It is sent as recall parameters on
+        // the next snapshot recall from this window.
         Message::SetLoadRecPlayWithSnapshot(on) => {
             state.load_rec_play_with_snapshot = on;
-            tc_action(
-                state,
-                "set_snapshot_preferences",
-                serde_json::json!({
-                    "load_rec_play_with_snapshot": state.load_rec_play_with_snapshot,
-                    "load_groups_with_snapshot": state.load_groups_with_snapshot,
-                }),
-            );
         }
         Message::SetLoadGroupsWithSnapshot(on) => {
             state.load_groups_with_snapshot = on;
-            tc_action(
-                state,
-                "set_snapshot_preferences",
-                serde_json::json!({
-                    "load_rec_play_with_snapshot": state.load_rec_play_with_snapshot,
-                    "load_groups_with_snapshot": state.load_groups_with_snapshot,
-                }),
-            );
         }
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
@@ -30063,8 +30011,6 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
-            remote_controls: Vec::new(),
-            snapshot_preferences: (false, false),
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30112,8 +30058,6 @@ mod tests {
                 global_masters: (true, true),
                 hidden_channels: Vec::new(),
                 channel_trims: Vec::new(),
-                remote_controls: Vec::new(),
-                snapshot_preferences: (false, false),
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
@@ -30128,71 +30072,51 @@ mod tests {
     }
 
     #[test]
-    fn a_tc_publication_adopts_masks_and_snapshot_preferences() {
+    fn a_tc_publication_never_overrides_local_masks_and_preferences() {
+        // The remote-controls masks and the snapshot load
+        // preferences are GUI-local presentation state. TCS stores
+        // neither, so a publication carries no fields for them and
+        // applying one must leave this GUI's values untouched.
         let mut state = new(true, None, None);
-        let publication = |masks: Vec<(ChannelId, u16)>, prefs: (bool, bool)| {
-            crate::tc_client::TcClientUpdate {
-                scene: totalcontrol_core::Scene::new("Fireface UCX"),
-                connected: true,
-                notice: None,
-                settings: std::collections::HashMap::new(),
-                engine: None,
-                logs: Vec::new(),
-                dialog: None,
-                snapshot_names: Default::default(),
-                units: Vec::new(),
-                served: None,
-                info: None,
-                endpoint: None,
-                current_submix: None,
-                groups_fader: Default::default(),
-                groups_mute: Default::default(),
-                groups_solo: Default::default(),
-                free_group: (Vec::new(), false),
-                group_masks: Default::default(),
-                global_masters: (true, true),
-                hidden_channels: Vec::new(),
-                channel_trims: Vec::new(),
-                remote_controls: masks,
-                snapshot_preferences: prefs,
-                layout_occupied: [false; 6],
-                snapshot_current: None,
-                layout_names: Default::default(),
-            }
+        state
+            .channel_visibility
+            .insert(ChannelId::Input(0), 0x03fc);
+        state.load_rec_play_with_snapshot = true;
+        state.load_groups_with_snapshot = true;
+        let update = crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            group_masks: Default::default(),
+            global_masters: (true, true),
+            hidden_channels: Vec::new(),
+            channel_trims: Vec::new(),
+            layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
-        apply_tc_client_update(
-            &mut state,
-            publication(vec![(ChannelId::Input(0), 0x03fe)], (true, true)),
-        );
-        assert_eq!(
-            super::channel_visibility_mask(&state, ChannelId::Input(0)),
-            0x03fe,
-            "the served mask adopts"
-        );
-        assert!(state.load_rec_play_with_snapshot);
-        assert!(state.load_groups_with_snapshot);
-        // While the Channel Layout dialog is open, a lagging
-        // publication must not revert local mask edits.
-        state.show_channel_layout = true;
-        state.channel_visibility.insert(ChannelId::Input(0), 0x03fc);
-        apply_tc_client_update(
-            &mut state,
-            publication(vec![(ChannelId::Input(0), 0x03fe)], (false, false)),
-        );
+        let _ = apply_tc_client_update(&mut state, update);
         assert_eq!(
             super::channel_visibility_mask(&state, ChannelId::Input(0)),
             0x03fc,
-            "the open dialog keeps its local mask"
+            "the local mask survives a publication"
         );
-        state.show_channel_layout = false;
-        apply_tc_client_update(&mut state, publication(Vec::new(), (false, false)));
-        assert_eq!(
-            super::channel_visibility_mask(&state, ChannelId::Input(0)),
-            super::CHANNEL_VISIBILITY_DEFAULT,
-            "an absent mask entry means the default again"
-        );
-        assert!(!state.load_rec_play_with_snapshot);
-        assert!(!state.load_groups_with_snapshot);
+        assert!(state.load_rec_play_with_snapshot);
+        assert!(state.load_groups_with_snapshot);
     }
 
     #[test]
@@ -30284,8 +30208,6 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
-            remote_controls: Vec::new(),
-            snapshot_preferences: (false, false),
             layout_occupied: [false; 6],
             snapshot_current,
             layout_names: Default::default(),
@@ -30332,8 +30254,6 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
-            remote_controls: Vec::new(),
-            snapshot_preferences: (false, false),
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30529,8 +30449,6 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
-            remote_controls: Vec::new(),
-            snapshot_preferences: (false, false),
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -32668,8 +32586,6 @@ mod tests {
             global_masters: masters,
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
-            remote_controls: Vec::new(),
-            snapshot_preferences: (false, false),
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),

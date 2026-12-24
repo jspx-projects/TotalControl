@@ -2115,7 +2115,8 @@ TotalMix Remote. The last slot stored or recalled stays lit everywhere.
 A snapshot remembers the sound only. It does not remember which strips
 are hidden, which controllers may see a channel, group memberships, or
 trim gains. Recalling a snapshot therefore never changes your strip
-layout, your controller visibility, your groups or your trims.
+layout, your controller visibility, your groups or your trims. The two
+switches below travel with each recall from the window that makes it.
 
 Two switches sit under the slots. They decide two exceptions:
 
@@ -2125,8 +2126,8 @@ Two switches sit under the slots. They decide two exceptions:
 - `Load Groups` off (the usual setting): recalling leaves group
   memberships as they are now. On: the snapshot's groups apply.
 
-Both switches are shared settings. Changing one in a window changes it
-in every window. Press a slot twice in quick succession to rename it in
+Both switches belong to the window they are set in. Changing one in a
+window changes only that window. Press a slot twice in quick succession to rename it in
 place: the slot becomes a text field, Enter keeps the name and Escape
 drops it. An empty name restores the default `Mix n` label. TCS saves
 everything automatically while it changes and again when it closes, the
@@ -2134,21 +2135,20 @@ unit is lost or units are switched. Nothing here is saved by hand.
 
 ### Layouts
 
-**Layouts** are six slots that remember how the mixer screen is
-arranged. Each layout remembers two things for every channel: whether
-the strip is hidden, and which controllers — MIDI or OSC 1 to 4 — may
-see the channel. Storing captures both at once. Recalling brings both
-back. A layout never changes how anything sounds: no fader moves.
+**Layouts** are six slots that remember which strips are hidden.
+Storing captures the hidden set. Recalling brings it back in the window
+that asked. A layout never changes how anything sounds: no fader moves.
 
-The Channel Layout dialog (Options → Channel Layout) edits the same two
-things channel by channel: the `Hide` column for the main screen, and
-the controller columns for MIDI/OSC visibility. OK keeps the edits.
-Cancel puts everything back as it was when the dialog opened.
+The Channel Layout dialog (Options → Channel Layout) edits channel by
+channel: the `Hide` column for the main screen, and the controller
+columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
+4 — may see the channel). OK keeps the edits. Cancel puts everything
+back as it was when the dialog opened.
 
-Controller visibility is a shared setting: when connected to TCS, every
-window shows the same visibility and a change in one window appears in
-all of them. Without a connection, visibility belongs to that window
-alone and is saved with its workspace settings.
+Controller visibility belongs to the window that sets it. It is saved
+with that window's own settings on its own computer, whether or not it
+is connected to TCS. A change in one window does not appear in any
+other window.
 
 Recalling a layout shows or hides strips in the window that asked for
 it. Other windows keep their own strips as they are. Press a layout

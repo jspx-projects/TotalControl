@@ -1554,7 +1554,27 @@ pub(crate) fn dispatch_action(
             None => (AckOutcome::Refused, Some("snapshot_store needs slot".into()), None, None, None),
         },
         "snapshot_recall" => match num("slot") {
-            Some(slot) => apply_set(vec![(block5_key(0x08, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
+            Some(slot) => {
+                // Per-recall load flags: GUI-local preferences sent
+                // as parameters of this recall only. Absent params
+                // (a Remote recall) default both off. TCS stores
+                // nothing; the recall consumes the flags.
+                let load_rec_play = request
+                    .params
+                    .get("load_rec_play_with_snapshot")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let load_groups = request
+                    .params
+                    .get("load_groups_with_snapshot")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                backend
+                    .lock()
+                    .unwrap()
+                    .set_snapshot_recall_flags(load_rec_play, load_groups);
+                apply_set(vec![(block5_key(0x08, 0x50), totalcontrol_link::record::f32_value(slot as f32))])
+            }
             None => (AckOutcome::Refused, Some("snapshot_recall needs slot".into()), None, None, None),
         },
         "layout_recall" => match num("slot") {
@@ -1728,52 +1748,6 @@ pub(crate) fn dispatch_action(
             let db = request.params.get("db").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             let result = {
                 backend.lock().unwrap().set_trim_value(block, index, db)
-            };
-            match result {
-                Ok(changed) => {
-                    applied_records(changed, Vec::new());
-                    (AckOutcome::Applied, None, None, None, None)
-                }
-                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
-            }
-        }
-        "set_remote_controls" => {
-            let block = num("block").unwrap_or(0) as u8;
-            let index = num("index").unwrap_or(0) as usize;
-            let mask = request
-                .params
-                .get("mask")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1023.0)
-                .round()
-                .clamp(0.0, 1023.0) as u16;
-            let result = {
-                backend.lock().unwrap().set_remote_controls(block, index, mask)
-            };
-            match result {
-                Ok(changed) => {
-                    applied_records(changed, Vec::new());
-                    (AckOutcome::Applied, None, None, None, None)
-                }
-                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
-            }
-        }
-        "set_snapshot_preferences" => {
-            let load_rec_play = request
-                .params
-                .get("load_rec_play_with_snapshot")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let load_groups = request
-                .params
-                .get("load_groups_with_snapshot")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let result = {
-                backend
-                    .lock()
-                    .unwrap()
-                    .set_snapshot_preferences(load_rec_play, load_groups)
             };
             match result {
                 Ok(changed) => {
@@ -3412,8 +3386,6 @@ fn engine_status_json(
         redo_depth,
         layout_occupied,
         channel_trims,
-        remote_controls,
-        snapshot_preferences,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3423,8 +3395,6 @@ fn engine_status_json(
             redo_depth,
             guard.layout_occupied(),
             guard.channel_trims(),
-            guard.remote_controls(),
-            guard.snapshot_preferences(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3480,15 +3450,12 @@ fn engine_status_json(
         // that hides no channel sets no served mask bit, so slot
         // presence cannot be derived from the records alone.
         "layout_occupied": layout_occupied,
-        // Host-only channel state with no Remote wire property: the
-        // non-zero trims and the non-default remote-controls masks
-        // (leaf 0x31, host state), each [block, internal index, value].
-        // Absence means the default (trim 0, mask 1023).
+        // Host-only channel trim with no Remote wire property: the
+        // non-zero trims, each [block, internal index, dB]. Absence
+        // means trim 0. Trim writes the device, so it is TCS state;
+        // the leaf-0x31 visibility masks and the snapshot load
+        // preferences are GUI-local and never ride this plane.
         "channel_trims": channel_trims,
-        "remote_controls": remote_controls,
-        // The snapshot load preferences (both default off).
-        "load_rec_play_with_snapshot": snapshot_preferences.0,
-        "load_groups_with_snapshot": snapshot_preferences.1,
     })
 }
 

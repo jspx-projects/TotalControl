@@ -109,11 +109,10 @@ static CHANNEL_FIELDS: &[ChannelField] = &[
     ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::OutputStripLevel, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::OutputStripBalance, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
-    // Leaf 0x31 is the remote-controls visibility mask. It is host
-    // state and is never served (decode: served = "no" on every
-    // family); the row exists so a client set lands on the host
-    // field. Channel trim is a TC host gain with no wire property.
-    ChannelField { field: FieldId::RemoteControls, kind: RemoteKind::Channel { property: 0x0031 }, writable: true, families: ALL_FAMILIES },
+    // Leaf 0x31 is the remote-controls visibility mask (GUI-local
+    // presentation state). Trim is a TC host gain with no wire
+    // property. Neither has a served row: 0x31 is served on no
+    // family, and trim never travels as a Remote record.
 ];
 
 /// One channel Remote row.
@@ -183,7 +182,7 @@ static SERVED_PROPERTIES: LazyLock<[Vec<u16>; 3]> = LazyLock::new(|| {
         let RemoteKind::Channel { property } = row.kind else {
             continue;
         };
-        if row.field == FieldId::Link || row.field == FieldId::RemoteControls {
+        if row.field == FieldId::Link {
             continue;
         }
         served[family_index(row.family)].push(property);
@@ -364,7 +363,7 @@ mod tests {
 
     #[test]
     fn the_layout_rows_are_host_writable() {
-        for field in [FieldId::HideState, FieldId::Reserved1, FieldId::RemoteControls] {
+        for field in [FieldId::HideState, FieldId::Reserved1] {
             let row = CHANNEL_ROWS
                 .iter()
                 .find(|row| row.field == field)

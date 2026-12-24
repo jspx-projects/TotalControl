@@ -67,22 +67,19 @@ fn compiled_law_order(
 /// the device (`refresh_state`), writes a snapshot document
 /// (`live_state_snapshot`) or restores one (`load_live_state_seeded`)
 /// carries exactly this list across the projection.
-const HOST_CARRIED_CHANNEL_FIELDS: [FieldId; 4] = [
+const HOST_CARRIED_CHANNEL_FIELDS: [FieldId; 3] = [
     FieldId::HideState,
     FieldId::Reserved1,
     FieldId::OutputFaderProperty,
-    FieldId::RemoteControls,
 ];
 
 /// Channel fields that are layout state, not mixer state: the hide
-/// leaves, the computed layout mask, the remote-controls mask and
-/// layout open/close. A snapshot recall and an undo replay both
-/// carry the live values across their load, so neither changes the
-/// channel layout.
-const LAYOUT_CHANNEL_FIELDS: [FieldId; 4] = [
+/// leaves, the computed layout mask and layout open/close. A
+/// snapshot recall and an undo replay both carry the live values
+/// across their load, so neither changes the channel layout.
+const LAYOUT_CHANNEL_FIELDS: [FieldId; 3] = [
     FieldId::HideState,
     FieldId::Reserved1,
-    FieldId::RemoteControls,
     FieldId::LayoutOpenClose,
 ];
 
@@ -576,10 +573,7 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// The six layout slots.  Each slot stores the hide state of every
     /// channel at the time of the store.  Layout state is host state and is
     /// not part of the mixer undo history.
-    /// The six layout slots. Each member carries the channel's hide
-    /// state (leaf `0x30`) and remote-controls mask (leaf `0x31`):
-    /// store copies both mains into the slot, recall copies both back.
-    layouts: [Option<std::collections::BTreeMap<crate::mixer_model::ChannelId, (f32, f32)>>; 6],
+    layouts: [Option<std::collections::BTreeMap<crate::mixer_model::ChannelId, f32>>; 6],
     /// Records the serializer does not produce yet, taken from a profile of
     /// the same unit.  They are static per device.
     extra: Vec<Record>,
@@ -671,13 +665,16 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     snapshots: Vec<Option<Vec<u8>>>,
     /// The one-based slot last recalled; served as block-3 `0x0000`.
     snapshot_current: u32,
-    /// Load Record/Play with Snapshot (`HostDocument`): when set, a
-    /// snapshot recall restores RecordEnable/PlayChannel on input and
-    /// output channels instead of preserving the current values.
+    /// Load Record/Play with Snapshot for the next snapshot recall
+    /// only: a per-recall parameter from the calling GUI, never
+    /// persisted state. When set, the recall restores
+    /// RecordEnable/PlayChannel on input and output channels instead
+    /// of preserving the current values.
     load_rec_play_with_snapshot: bool,
-    /// Load Groups with Snapshot (`HostDocument`): when set, a recall
-    /// applies the stored groups and per-cell group bits instead of
-    /// preserving the current ones.
+    /// Load Groups with Snapshot for the next snapshot recall only:
+    /// a per-recall parameter from the calling GUI. When set, the
+    /// recall applies the stored groups and per-cell group bits
+    /// instead of preserving the current ones.
     load_groups_with_snapshot: bool,
     /// Device operations and read-back confirmations collected for one
     /// semantic write.
@@ -1029,8 +1026,8 @@ fn recall_layout_slot(value: f32) -> Option<usize> {
 }
 
 /// Remove the out-of-scope fields from a snapshot payload (a JSON
-/// document): the layout leaves `0x30`/`0x31`/`0x32`, the computed
-/// layout mask `0x33`, and the host-only channel trim, which has no
+/// document): the layout leaves `0x30`/`0x32`, the computed layout
+/// mask `0x33`, and the host-only channel trim, which has no
 /// snapshot leaf.  Snapshots carry mixer values only (Remote spec
 /// §4.12.4).
 fn strip_snapshot_scope(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -1039,7 +1036,6 @@ fn strip_snapshot_scope(bytes: &[u8]) -> Option<Vec<u8>> {
             serde_json::Value::Object(map) => {
                 map.remove("HideState");
                 map.remove("Reserved1");
-                map.remove("RemoteControls");
                 map.remove("LayoutOpenClose");
                 map.remove("ChannelTrim");
                 for child in map.values_mut() {
@@ -1597,7 +1593,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             slot: slot as u8,
                             members: members
                                 .iter()
-                                .map(|(id, (hide, remote_controls))| {
+                                .map(|(id, hide)| {
                                     crate::live_state::LayoutMemberDocument {
                                         family: match id.family {
                                             Family::Input => 0,
@@ -1607,7 +1603,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                         port: id.port.0,
                                         lane: id.lane,
                                         hide: *hide,
-                                        remote_controls: *remote_controls,
                                     }
                                 })
                                 .collect(),
@@ -1634,8 +1629,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .map(|slot| slot.clone().unwrap_or_default())
                 .collect(),
             snapshot_current: self.snapshot_current,
-            load_rec_play_with_snapshot: self.load_rec_play_with_snapshot,
-            load_groups_with_snapshot: self.load_groups_with_snapshot,
         }
     }
 
@@ -5233,6 +5226,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// always consumed; a recall sets block-3 `0x0000` to the one-based
     /// slot.
     fn recall_snapshot(&mut self, value: f32) -> bool {
+        // Per-recall load flags: supplied by the calling GUI for this
+        // recall only and consumed here. A Remote recall supplies
+        // none and gets the reference defaults (both off).
+        let load_rec_play_with_snapshot =
+            std::mem::replace(&mut self.load_rec_play_with_snapshot, false);
+        let load_groups_with_snapshot =
+            std::mem::replace(&mut self.load_groups_with_snapshot, false);
         let slot = value as i64;
         if !(0..8).contains(&slot) {
             return true;
@@ -5265,11 +5265,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // current groups.  With the preference set, the stored
         // payload's groups apply.  The load preferences themselves are
         // host settings, never snapshot content.
-        if !self.load_groups_with_snapshot {
+        if !load_groups_with_snapshot {
             host.groups = current.groups;
         }
-        host.load_rec_play_with_snapshot = current.load_rec_play_with_snapshot;
-        host.load_groups_with_snapshot = current.load_groups_with_snapshot;
         host.global_fader_members = current.global_fader_members;
         host.global_fader_enabled = current.global_fader_enabled;
         host.free_fader = current.free_fader;
@@ -5301,7 +5299,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let group_bits_now: std::collections::BTreeMap<
             (crate::mixer_model::Source, crate::mixer_model::Destination),
             u32,
-        > = if self.load_groups_with_snapshot {
+        > = if load_groups_with_snapshot {
             std::collections::BTreeMap::new()
         } else {
             self.state
@@ -5318,7 +5316,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // and output channels (playback applies unconditionally).
         // With the preference set, the stored values apply.
         let rec_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
-            if self.load_rec_play_with_snapshot {
+            if load_rec_play_with_snapshot {
                 Vec::new()
             } else {
                 self.state
@@ -5334,7 +5332,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .collect()
             };
         let play_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
-            if self.load_rec_play_with_snapshot {
+            if load_rec_play_with_snapshot {
                 Vec::new()
             } else {
                 self.state
@@ -5384,7 +5382,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     !matches!(property, 0x0030..=0x0033)
                 });
                 self.host_fields.extend(host_fields_now);
-                if !self.load_groups_with_snapshot {
+                if !load_groups_with_snapshot {
                     for (key, cell) in self.state.cells.iter_mut() {
                         if let Value::Flags(flags) = &mut cell.flags.value {
                             let kept = group_bits_now.get(key).copied().unwrap_or(0);
@@ -5405,7 +5403,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         .fields
                         .insert(FieldId::Label, value);
                 }
-                if !self.load_rec_play_with_snapshot {
+                if !load_rec_play_with_snapshot {
                     for (id, channel) in self.state.channels.iter_mut() {
                         if id.family != crate::mixer_model::Family::Playback {
                             channel.fields.remove(&FieldId::Record);
@@ -5484,31 +5482,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let mut members: std::collections::BTreeMap<
             crate::mixer_model::ChannelId,
-            (f32, f32),
+            f32,
         > = self
             .state
             .channels
             .iter()
             .map(|(id, channel)| {
-                let hide = channel
-                    .fields
-                    .get(&FieldId::HideState)
-                    .map(value_number)
-                    .unwrap_or(0.0);
-                let remote_controls = channel
-                    .fields
-                    .get(&FieldId::RemoteControls)
-                    .map(value_number)
-                    .unwrap_or(1023.0);
-                (*id, (hide, remote_controls))
+                (*id, channel.fields.get(&FieldId::HideState).map(value_number).unwrap_or(0.0))
             })
             .collect();
         // A linked pair hides together.  Mark both lanes when either lane is
         // hidden so the served mask matches the host.
-        for (id, (hide, remote_controls)) in members.clone() {
+        for (id, hide) in members.clone() {
             if hide == 1.0 {
                 if let Some(partner) = layout_pair_partner(id) {
-                    members.insert(partner, (1.0, remote_controls));
+                    members.insert(partner, 1.0);
                 }
             }
         }
@@ -5521,7 +5509,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .unwrap_or(0.0)
                 .round() as i64 as u32;
             mask &= !(1 << slot);
-            if members.get(id).map(|member| member.0).unwrap_or(0.0) == 1.0 {
+            if members.get(id).copied().unwrap_or(0.0) == 1.0 {
                 mask |= 1 << slot;
             }
             channel.fields.insert(
@@ -5539,7 +5527,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         // The hidden side of a linked pair still serves the layout mask even
         // when its full strip is not materialised.
-        for (id, (hide, _)) in &members {
+        for (id, hide) in &members {
             if *hide != 1.0 {
                 continue;
             }
@@ -5582,8 +5570,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         };
         for (id, channel) in self.state.channels.iter_mut() {
-            let member = members.get(id).copied();
-            let hide = member.map(|member| member.0).unwrap_or(-1.0);
+            let hide = members.get(id).copied().unwrap_or(-1.0);
             channel.fields.insert(
                 FieldId::HideState,
                 FieldValue {
@@ -5596,23 +5583,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
-            // The mask copies back only where the slot holds one: a
-            // channel that was absent at store time keeps its mask.
-            if let Some((_, remote_controls)) = member {
-                let remote_controls = remote_controls.round().clamp(0.0, 1023.0);
-                channel.fields.insert(
-                    FieldId::RemoteControls,
-                    FieldValue {
-                        value: Value::Number(remote_controls),
-                        meta: ValueMeta::new(
-                            Authority::Host,
-                            Sync::InSync,
-                            Storage::Primary,
-                            Persistence::Never,
-                        ),
-                    },
-                );
-            }
         }
         true
     }
@@ -8837,94 +8807,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         trims
     }
 
-    fn remote_controls(&self) -> Vec<(u8, usize, u16)> {
-        let profile = mixer_profile::for_device(self.device.as_device());
-        let mut masks = Vec::new();
-        let mut collect = |block: u8, index: usize, id: Option<crate::mixer_model::ChannelId>| {
-            let Some(id) = id else { return };
-            let mask = self
-                .state
-                .channels
-                .get(&id)
-                .and_then(|channel| channel.fields.get(&FieldId::RemoteControls))
-                .and_then(|field| match field.value {
-                    Value::Number(number) => Some(number.round().clamp(0.0, 1023.0) as u16),
-                    _ => None,
-                })
-                .unwrap_or(1023);
-            if mask != 1023 {
-                masks.push((block, index, mask));
-            }
-        };
-        for index in 0..self.device.inputs().len() {
-            collect(0, index, mixer_projection::family_id(profile, Family::Input, index));
-        }
-        for index in 0..self.device.playbacks().len() {
-            collect(
-                1,
-                index,
-                mixer_projection::family_id(profile, Family::Playback, index),
-            );
-        }
-        for index in 0..self.device.outputs().len() {
-            collect(
-                2,
-                index,
-                mixer_projection::output_id(self.device.as_device(), profile, index),
-            );
-        }
-        masks
-    }
-
-    fn set_remote_controls(
-        &mut self,
-        block: u8,
-        index: usize,
-        mask: u16,
-    ) -> Result<Vec<Record>, String> {
-        let profile = mixer_profile::for_device(self.device.as_device());
-        let id = match block {
-            0 => mixer_projection::family_id(profile, Family::Input, index),
-            1 => mixer_projection::family_id(profile, Family::Playback, index),
-            2 => mixer_projection::output_id(self.device.as_device(), profile, index),
-            _ => return Err(format!("remote-controls block {block} out of range")),
-        };
-        let Some(id) = id else {
-            return Err("remote-controls channel is not present".into());
-        };
-        // Host state only: no device write, no served record, no
-        // journal entry (a replay preserves the layout fields anyway).
-        // The new mask reaches TC GUIs on the next status publication.
-        self.state
-            .channels
-            .entry(id)
-            .or_default()
-            .fields
-            .insert(
-                FieldId::RemoteControls,
-                FieldValue {
-                    value: Value::Number(mask.min(1023) as f32),
-                    meta: Default::default(),
-                },
-            );
-        Ok(Vec::new())
-    }
-
-    fn snapshot_preferences(&self) -> (bool, bool) {
-        (
-            self.load_rec_play_with_snapshot,
-            self.load_groups_with_snapshot,
-        )
-    }
-
-    fn set_snapshot_preferences(
+    fn set_snapshot_recall_flags(
         &mut self,
         load_rec_play_with_snapshot: bool,
         load_groups_with_snapshot: bool,
-    ) -> Result<Vec<Record>, String> {
+    ) {
         self.load_rec_play_with_snapshot = load_rec_play_with_snapshot;
         self.load_groups_with_snapshot = load_groups_with_snapshot;
-        Ok(Vec::new())
     }
 
     fn group_set_members(
@@ -9897,7 +9786,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                             member.port,
                             member.lane,
                         ),
-                        (member.hide, member.remote_controls),
+                        member.hide,
                     ))
                 })
                 .collect();
@@ -9941,8 +9830,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
-        self.load_rec_play_with_snapshot = host.load_rec_play_with_snapshot;
-        self.load_groups_with_snapshot = host.load_groups_with_snapshot;
 
         // Apply the saved link state first.  The link law's precondition is
         // the device's current link, which the model cache may not hold after
@@ -10121,8 +10008,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
-        self.load_rec_play_with_snapshot = host.load_rec_play_with_snapshot;
-        self.load_groups_with_snapshot = host.load_groups_with_snapshot;
         self.presets.clear();
         for entry in &host.presets {
             self.presets
@@ -13377,18 +13262,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 return written;
             }
-            if matches!(property, 0x0030 | 0x0031 | 0x0033) {
+            // Leaf 0x31 is the remote-controls visibility mask: GUI-local
+            // presentation state with no TCS field. A client set of 0x31
+            // is consumed and dropped (never stored, never served).
+            if property == 0x0031 {
+                return true;
+            }
+            if matches!(property, 0x0030 | 0x0033) {
                 let field = if property == 0x0030 {
                     FieldId::HideState
-                } else if property == 0x0031 {
-                    FieldId::RemoteControls
                 } else {
                     FieldId::Reserved1
-                };
-                let number = if field == FieldId::RemoteControls {
-                    number.round().clamp(0.0, 1023.0)
-                } else {
-                    number
                 };
                 if let Some(model_id) = self.model_channel_id(block, channel) {
                     self.set_channel_host_number(model_id, field, number);
@@ -25746,67 +25630,6 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_store_and_recall_copy_the_remote_controls_mask() {
-        use crate::record::f32_value;
-        use crate::serialize::block5_key;
-        use crate::state_map::channel_key;
-
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device_mut()
-            .set_input_pair_linked(0, false)
-            .expect("split input pair");
-        let profile = mixer_profile::for_device(backend.device());
-        let a = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
-        let hide_a = channel_key(0, 0, 0x0030, 0);
-        let mask_a = channel_key(0, 0, 0x0031, 0);
-        let remote_mask = |backend: &CoreBackend<MockDevice>| {
-            backend.state.channels[&a]
-                .fields
-                .get(&FieldId::RemoteControls)
-                .and_then(|field| match field.value {
-                    Value::Number(number) => Some(number),
-                    _ => None,
-                })
-        };
-        backend.apply(&[
-            (hide_a, f32_value(1.0)),
-            (mask_a, f32_value(677.0)),
-            (block5_key(0x000e), f32_value(0.0)),
-        ]);
-        assert_eq!(remote_mask(&backend), Some(677.0));
-
-        backend.apply(&[
-            (hide_a, f32_value(-1.0)),
-            (mask_a, f32_value(1023.0)),
-            (block5_key(0x000f), f32_value(0.0)),
-        ]);
-        match backend.state.channels[&a].fields[&FieldId::HideState].value {
-            Value::Number(number) => assert_eq!(number, 1.0, "recall restores the hide state"),
-            _ => panic!("hide state is not a number"),
-        }
-        assert_eq!(
-            remote_mask(&backend),
-            Some(677.0),
-            "recall restores the remote-controls mask"
-        );
-
-        // The mask persists with the slot through a document round trip.
-        let data = backend.persist_live_state();
-        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        restored.load_live_state(&data).expect("typed load");
-        restored.apply(&[
-            (mask_a, f32_value(3.0)),
-            (block5_key(0x000f), f32_value(0.0)),
-        ]);
-        assert_eq!(
-            remote_mask(&restored),
-            Some(677.0),
-            "the stored mask survives persistence"
-        );
-    }
-
-    #[test]
     fn a_stored_layout_with_nothing_hidden_still_reports_occupied() {
         // Slot presence, not mask bits: a layout that hides no channel
         // sets no 0x0033 bit, yet the slot is stored and recallable.
@@ -30000,7 +29823,7 @@ mod tests {
         set_trim(&mut backend, -6.0);
         let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
         let payload = String::from_utf8_lossy(backend.snapshots[0].as_ref().expect("stored"));
-        for key in ["HideState", "RemoteControls", "LayoutOpenClose", "ChannelTrim"] {
+        for key in ["HideState", "LayoutOpenClose", "ChannelTrim"] {
             assert!(
                 !payload.contains(key),
                 "the stored payload carries no {key} field"
@@ -30021,16 +29844,8 @@ mod tests {
             "layout open/close preserved"
         );
         assert_eq!(trim(&backend), Some(-12.0), "channel trim preserved");
-        match backend.state.channels[&input0]
-            .fields
-            .get(&FieldId::RemoteControls)
-            .map(|field| field.value.clone())
-        {
-            Some(Value::Number(number)) => {
-                assert_eq!(number, 3.0, "remote-controls mask preserved")
-            }
-            other => panic!("mask is {other:?}"),
-        }
+        // Leaf 0x31 is GUI-local state: TCS has no field for it,
+        // so the set above was dropped.
     }
 
     #[test]
@@ -30058,19 +29873,26 @@ mod tests {
             1.0,
             "Load Record/Play recall restores RecordEnable"
         );
-        // The preference persists in the host document.
+        // The flag is a per-recall parameter: the recall consumed
+        // it, so it is not persisted and does not latch.
+        assert!(
+            !backend.load_rec_play_with_snapshot,
+            "the recall consumed the flag"
+        );
         let data = backend.persist_live_state();
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         restored.load_live_state(&data).expect("typed load");
         assert!(
-            restored.load_rec_play_with_snapshot,
-            "the preference survives persistence"
+            !restored.load_rec_play_with_snapshot,
+            "the flag never persists"
         );
     }
 
     #[test]
-    fn status_plane_state_round_trips_trim_mask_and_prefs() {
+    fn status_plane_state_round_trips_trim_and_recall_flags() {
         use crate::backend::Backend as _;
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let profile = mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
@@ -30091,19 +29913,16 @@ mod tests {
             vec![(0, 0, -6.0)],
             "the non-zero trim publishes"
         );
-        backend
-            .set_remote_controls(0, 0, 0x03fe)
-            .expect("mask set");
-        assert_eq!(
-            backend.remote_controls(),
-            vec![(0, 0, 0x03fe)],
-            "the non-default mask publishes"
+        // The recall flags are per-recall parameters, not state:
+        // set them, recall (empty slot), and they are consumed.
+        backend.set_snapshot_recall_flags(true, true);
+        assert!(backend.load_rec_play_with_snapshot);
+        assert!(backend.load_groups_with_snapshot);
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert!(
+            !backend.load_rec_play_with_snapshot && !backend.load_groups_with_snapshot,
+            "the recall consumed the flags"
         );
-        assert_eq!(backend.snapshot_preferences(), (false, false));
-        backend
-            .set_snapshot_preferences(true, true)
-            .expect("prefs set");
-        assert_eq!(backend.snapshot_preferences(), (true, true));
     }
 
     #[test]

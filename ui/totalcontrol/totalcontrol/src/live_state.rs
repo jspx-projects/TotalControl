@@ -149,15 +149,6 @@ pub struct LayoutMemberDocument {
     pub port: u16,
     pub lane: u16,
     pub hide: f32,
-    /// Leaf `0x31`, the remote-controls visibility mask. A document
-    /// written before the mask was stored has no value; the default
-    /// is the all-visible mask.
-    #[serde(default = "default_remote_controls_mask")]
-    pub remote_controls: f32,
-}
-
-fn default_remote_controls_mask() -> f32 {
-    1023.0
 }
 
 /// One stored layout slot: the hide state of every member channel.
@@ -228,15 +219,6 @@ pub struct HostDocument {
     /// property `0x0000`.  Zero means no recall since the state was built.
     #[serde(default)]
     pub snapshot_current: u32,
-    /// Load Record/Play with Snapshot: a recall also restores
-    /// RecordEnable and PlayChannel on input and output channels.
-    /// Off by default, as in the RME host.
-    #[serde(default)]
-    pub load_rec_play_with_snapshot: bool,
-    /// Load Groups with Snapshot: a recall also applies the stored
-    /// group memberships and per-cell group bits.  Off by default.
-    #[serde(default)]
-    pub load_groups_with_snapshot: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
