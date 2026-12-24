@@ -2387,11 +2387,13 @@ impl AssignAnim {
     }
 }
 
-/// One TCS Remote user as the GUI presents it.  No token is ever held:
-/// `has_token` only says a password is set.
+/// One TCS Remote user as the GUI presents it.  The stored plaintext
+/// token rides the page so the edit row can show the password.
+/// Hash-only legacy entries carry an empty token.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteUser {
     pub name: String,
+    pub token: String,
     /// `"full"`, `"view-only"` or `"scoped"`.
     pub rights: String,
     pub pairs: Vec<u32>,
@@ -2717,19 +2719,18 @@ pub enum Message {
     OscSendPortChanged(String),
     /// Settings sheet: the remote controller address feedback is sent to.
     OscSendHostChanged(String),
-    /// Remote section: enable the Remote server in TCS.
+    /// Remote page: enable the Remote server in TCS.
     SetRemoteEnabled(bool),
-    /// Remote section: enable user management in TCS.
+    /// Remote page: enable user management in TCS.
     SetRemoteUserMgmt(bool),
-    /// Remote section: the stored Remote port text.
+    /// Remote page: the stored Remote port text.
     RemotePortChanged(String),
     RemoteUserNameChanged(String),
     RemoteUserTokenChanged(String),
-    /// Remote section: 0 = All, 1 = View, 2 = Submix.
+    /// Remote page: 0 = All, 1 = View, 2 = Submix.
     RemoteUserRights(u8),
     RemoteUserPair(u32),
     RemoteUserEdit(String),
-    RemoteUserNew,
     RemoteUserSave,
     RemoteUserRemove(String),
     /// A controller worker (see `midi.rs`) just started — carries the
@@ -2769,6 +2770,10 @@ pub enum Message {
     OptionsMidiOsc,
     /// Close the MIDI and OSC dialog.
     ToggleMidiOsc,
+    /// Options menu: open the Remote settings page.
+    OptionsRemote,
+    /// Close the Remote settings page.
+    ToggleRemoteSettings,
     /// Options menu: open the ARC & Function Keys dialog.
     OptionsArcFunctionKeys,
     /// Close the ARC & Function Keys dialog.
@@ -3439,7 +3444,7 @@ pub struct TotalControl {
     pub osc_recv_text: String,
     pub osc_send_text: String,
     pub osc_send_host_text: String,
-    /// Remote server section of the MIDI and OSC dialog.  All values
+    /// Remote settings page.  All values
     /// come from the TCS `remote_clients` settings page; TCS owns them.
     pub remote_enabled: bool,
     pub remote_user_mgmt: bool,
@@ -3491,6 +3496,7 @@ pub struct TotalControl {
     pub show_controller_log: bool,
     /// The MIDI and OSC dialog (Options menu) is open.
     pub show_midi_osc: bool,
+    pub show_remote_settings: bool,
     /// The ARC & Function Keys dialog (Options menu) is open.
     pub show_arc_function_keys: bool,
     /// The tab the ARC & Function Keys dialog opens on, by index into
@@ -4438,6 +4444,7 @@ fn new_with_device_handle(
         controller_log: VecDeque::new(),
         show_controller_log: false,
         show_midi_osc: false,
+        show_remote_settings: false,
         show_arc_function_keys: false,
         arc_tab: 0,
         arc_page: serde_json::json!({}),
@@ -11891,6 +11898,9 @@ fn apply_tc_client_update(
                 link.settings_get("osc");
                 link.settings_get("midi");
             }
+            if state.show_remote_settings {
+                link.settings_get("remote_clients");
+            }
         }
     }
     if update.served.is_some() || state.tc_client.is_some() {
@@ -12102,6 +12112,11 @@ fn apply_tc_client_update(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or_default()
                                     .to_string(),
+                                token: u
+                                    .get("token")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string(),
                                 rights,
                                 pairs,
                                 has_token: u
@@ -12128,6 +12143,7 @@ fn apply_tc_client_update(
             if state.startup_mismatch.is_none() {
                 state.show_settings = false;
                 state.show_midi_osc = false;
+                state.show_remote_settings = false;
                 state.show_arc_function_keys = false;
                 state.show_about = false;
                 let mut items = Vec::new();
@@ -12289,6 +12305,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 | Message::ToggleSettings
                 | Message::OptionsMidiOsc
                 | Message::ToggleMidiOsc
+                | Message::OptionsRemote
+                | Message::ToggleRemoteSettings
                 | Message::OptionsArcFunctionKeys
                 | Message::ToggleArcFunctionKeys
                 | Message::OptionsChannelLayout
@@ -12350,11 +12368,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Midi,
         Arc,
         Remote,
+        GetRemote,
     }
     let tc_sync = if state.tc_client.is_some() {
         match &message {
             Message::OptionsSettings | Message::ToggleSettings => TcSync::GetStartup,
             Message::OptionsMidiOsc | Message::ToggleMidiOsc => TcSync::GetOscMidi,
+            Message::OptionsRemote | Message::ToggleRemoteSettings => TcSync::GetRemote,
             Message::OptionsArcFunctionKeys | Message::ToggleArcFunctionKeys => TcSync::GetArc,
             Message::ArcMenuValueSet { .. } | Message::ArcMenuButtonPressed { .. } => {
                 TcSync::SetArcMenu
@@ -13807,6 +13827,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 channel_layout_cancel(state);
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
+            } else if state.show_remote_settings {
+                state.show_remote_settings = false;
             } else if state.show_midi_osc {
                 state.show_midi_osc = false;
             } else if state.show_settings {
@@ -15233,7 +15255,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .cloned()
             {
                 state.remote_user_name = user.name.clone();
-                state.remote_user_token.clear();
+                state.remote_user_token = user.token.clone();
                 state.remote_user_rights = match user.rights.as_str() {
                     "view-only" => 1,
                     "scoped" => 2,
@@ -15242,13 +15264,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.remote_user_pair = user.pairs.first().copied();
                 state.remote_editing_user = Some(user.name);
             }
-        }
-        Message::RemoteUserNew => {
-            state.remote_user_name.clear();
-            state.remote_user_token.clear();
-            state.remote_user_rights = 0;
-            state.remote_user_pair = None;
-            state.remote_editing_user = None;
         }
         Message::RemoteUserSave => {
             let name = state.remote_user_name.trim().to_string();
@@ -15282,7 +15297,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 list.push(entry);
                 state.remote_pending_change =
                     Some(serde_json::json!({ "users": list }));
-                state.remote_user_token.clear();
                 state.remote_editing_user = Some(name);
             }
         }
@@ -15446,6 +15460,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_midi_osc = !state.show_midi_osc;
+        }
+        Message::OptionsRemote => {
+            state.options_menu = OptionsMenu::Closed;
+            suspend_mixer_input(state);
+            state.show_remote_settings = true;
+        }
+        Message::ToggleRemoteSettings => {
+            if !state.show_remote_settings {
+                suspend_mixer_input(state);
+            }
+            state.show_remote_settings = !state.show_remote_settings;
         }
         Message::OptionsArcFunctionKeys => {
             state.options_menu = OptionsMenu::Closed;
@@ -17027,6 +17052,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 if let Some(link) = &state.tc_client {
                     link.settings_get("osc");
                     link.settings_get("midi");
+                }
+            }
+            TcSync::GetRemote => {
+                if let Some(link) = &state.tc_client {
                     link.settings_get("remote_clients");
                 }
             }
@@ -17803,6 +17832,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.show_remote_settings {
+        base = stack(vec![base, remote_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.show_arc_function_keys {
         base = stack(vec![base, arc_function_keys_panel(state)])
             .width(Length::Fill)
@@ -18521,6 +18556,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                 ))
                 .push(item("TotalControl".into(), Message::OptionsSettings, true))
                 .push(item("MIDI and OSC".into(), Message::OptionsMidiOsc, true))
+                .push(item("Remote".into(), Message::OptionsRemote, true))
                 .push(item(
                     "Channel Layout".into(),
                     Message::OptionsChannelLayout,
@@ -18960,133 +18996,11 @@ fn controller_options_area<'a>(
 
 /// The MIDI and OSC dialog (Options > MIDI and OSC): the remote-control
 /// settings, separate from the app-level TotalControl settings.
-fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
+fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog;
     let scale = state.ui_scale;
     let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("MIDI and OSC", text_size);
-
-    // ---- MIDI (grayed out until enabled) ------------------------------
-    let midi_part = midi_controller_part(state);
-
-    // ---- OSC (grayed out until enabled) -------------------------------
-    let osc_on = state.osc_enabled;
-    let host_ip = std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| {
-            s.connect("8.8.8.8:80")?;
-            s.local_addr()
-        })
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "127.0.0.1".into());
-    let host_name = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let mut recv_input = text_input("7001", &state.osc_recv_text)
-        .width(Length::Fixed(70.0 * scale))
-        .size(text_size);
-    let mut send_input = text_input("9001", &state.osc_send_text)
-        .width(Length::Fixed(70.0 * scale))
-        .size(text_size);
-    let mut host_input = text_input("127.0.0.1", &state.osc_send_host_text)
-        .width(Length::Fixed(130.0 * scale))
-        .size(text_size);
-    if osc_on {
-        recv_input = recv_input.on_input(Message::OscRecvPortChanged);
-        send_input = send_input.on_input(Message::OscSendPortChanged);
-        host_input = host_input.on_input(Message::OscSendHostChanged);
-    }
-    let osc_part = column![
-        dialog::section("OSC", scale),
-        dialog::check(
-            "Enable",
-            osc_on,
-            Message::SetOscEnabled(!osc_on),
-            true,
-            scale,
-        ),
-        dialog::check(
-            "Show OSC debug log",
-            state.show_osc_log,
-            Message::ToggleOscLog,
-            osc_on,
-            scale,
-        ),
-        row![
-            text("Protocol")
-                .color(theme::text_primary())
-                .size(text_size),
-            dialog::radio_choice(
-                "RME 1.96",
-                state.osc_dialect == crate::osc::OscDialect::Classic,
-                Message::SetOscMode(crate::osc::OscDialect::Classic),
-                osc_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "RME Global",
-                state.osc_dialect == crate::osc::OscDialect::Global,
-                Message::SetOscMode(crate::osc::OscDialect::Global),
-                osc_on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        text(format!("This host: {host_ip} ({host_name})"))
-            .color(theme::text_sec())
-            .size(text_size),
-        row![
-            text("Input port")
-                .color(theme::text_primary())
-                .size(text_size),
-            recv_input,
-            text("Output port")
-                .color(theme::text_primary())
-                .size(text_size),
-            send_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Remote controller IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            host_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fill);
-
-    let arc_on = state.arc_enabled;
-    let mut arc_input = text_input("Device key", &state.arc_device_text)
-        .width(Length::Fixed(220.0 * scale))
-        .size(text_size);
-    if arc_on {
-        arc_input = arc_input.on_input(Message::SetArcDevice);
-    }
-    let arc_part = column![
-        dialog::section("ARC", scale),
-        dialog::check(
-            "Enable",
-            arc_on,
-            Message::SetArcEnabled(!arc_on),
-            true,
-            scale,
-        ),
-        dialog::help("The ARC USB control surface, configured separately from generic MIDI controllers.", scale),
-        row![
-            text("Device key")
-                .color(theme::text_primary())
-                .size(text_size),
-            arc_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fill);
+    let header = dialog::header("Remote", text_size);
 
     // ---- Remote (grayed out below its enables) -------------------------
     let remote_on = state.remote_enabled;
@@ -19275,7 +19189,6 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
         && !state.remote_user_name.trim().is_empty()
         && (state.remote_user_rights != 2 || state.remote_user_pair.is_some());
     let mut actions = row![
-        save_button("New", Message::RemoteUserNew, users_on),
         save_button("Save", Message::RemoteUserSave, can_save),
     ]
     .spacing(theme::SPACE_MD * scale);
@@ -19356,10 +19269,155 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
 
     let body = column![
         header,
+        remote_part,
+        dialog::footer(
+            vec![dialog::action_button(
+                "Close",
+                Message::ToggleRemoteSettings,
+                scale
+            )],
+            scale,
+        ),
+    ]
+    .spacing(theme::SPACE_XL * scale)
+    .width(Length::Fill);
+    centered_dialog(state, body.into(), Message::ToggleRemoteSettings, 520.0)
+}
+
+fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
+    use crate::widgets::dialog;
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let header = dialog::header("MIDI and OSC", text_size);
+
+    // ---- MIDI (grayed out until enabled) ------------------------------
+    let midi_part = midi_controller_part(state);
+
+    // ---- OSC (grayed out until enabled) -------------------------------
+    let osc_on = state.osc_enabled;
+    let host_ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:80")?;
+            s.local_addr()
+        })
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".into());
+    let host_name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let mut recv_input = text_input("7001", &state.osc_recv_text)
+        .width(Length::Fixed(70.0 * scale))
+        .size(text_size);
+    let mut send_input = text_input("9001", &state.osc_send_text)
+        .width(Length::Fixed(70.0 * scale))
+        .size(text_size);
+    let mut host_input = text_input("127.0.0.1", &state.osc_send_host_text)
+        .width(Length::Fixed(130.0 * scale))
+        .size(text_size);
+    if osc_on {
+        recv_input = recv_input.on_input(Message::OscRecvPortChanged);
+        send_input = send_input.on_input(Message::OscSendPortChanged);
+        host_input = host_input.on_input(Message::OscSendHostChanged);
+    }
+    let osc_part = column![
+        dialog::section("OSC", scale),
+        dialog::check(
+            "Enable",
+            osc_on,
+            Message::SetOscEnabled(!osc_on),
+            true,
+            scale,
+        ),
+        dialog::check(
+            "Show OSC debug log",
+            state.show_osc_log,
+            Message::ToggleOscLog,
+            osc_on,
+            scale,
+        ),
+        row![
+            text("Protocol")
+                .color(theme::text_primary())
+                .size(text_size),
+            dialog::radio_choice(
+                "RME 1.96",
+                state.osc_dialect == crate::osc::OscDialect::Classic,
+                Message::SetOscMode(crate::osc::OscDialect::Classic),
+                osc_on,
+                scale,
+            ),
+            dialog::radio_choice(
+                "RME Global",
+                state.osc_dialect == crate::osc::OscDialect::Global,
+                Message::SetOscMode(crate::osc::OscDialect::Global),
+                osc_on,
+                scale,
+            ),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        text(format!("This host: {host_ip} ({host_name})"))
+            .color(theme::text_sec())
+            .size(text_size),
+        row![
+            text("Input port")
+                .color(theme::text_primary())
+                .size(text_size),
+            recv_input,
+            text("Output port")
+                .color(theme::text_primary())
+                .size(text_size),
+            send_input,
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("Remote controller IP")
+                .color(theme::text_primary())
+                .size(text_size),
+            host_input,
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+
+    let arc_on = state.arc_enabled;
+    let mut arc_input = text_input("Device key", &state.arc_device_text)
+        .width(Length::Fixed(220.0 * scale))
+        .size(text_size);
+    if arc_on {
+        arc_input = arc_input.on_input(Message::SetArcDevice);
+    }
+    let arc_part = column![
+        dialog::section("ARC", scale),
+        dialog::check(
+            "Enable",
+            arc_on,
+            Message::SetArcEnabled(!arc_on),
+            true,
+            scale,
+        ),
+        dialog::help("The ARC USB control surface, configured separately from generic MIDI controllers.", scale),
+        row![
+            text("Device key")
+                .color(theme::text_primary())
+                .size(text_size),
+            arc_input,
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+
+
+    let body = column![
+        header,
         midi_part,
         arc_part,
         osc_part,
-        remote_part,
         dialog::footer(
             vec![dialog::action_button(
                 "Close",
