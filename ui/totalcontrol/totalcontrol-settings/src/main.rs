@@ -5,7 +5,8 @@
 //! `toggle` or `hide` to the running process and exits.
 //!
 //! Audio talks to the running TotalControl; the OSC, MIDI, TotalControl
-//! and Remote pages edit the shared host settings document.
+//! and Remote pages read and write TCS settings pages through the daemon
+//! socket.
 
 mod app;
 mod controllers;

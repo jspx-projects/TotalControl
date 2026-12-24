@@ -4,8 +4,10 @@
 //! window with all pages or one page in its own window.  Every window shares
 //! one settings document and one writer.
 //!
-//! Audio asks TotalControl for the device.  The OSC, MIDI, TotalControl and
-//! Remote pages edit the shared host settings document.
+//! Audio asks TotalControl for the device.  The OSC, MIDI and TotalControl
+//! pages read and write the TCS settings pages through the daemon socket;
+//! TCS settings are authoritative.  The Remote page reads the listener
+//! and users through the same socket.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -257,6 +259,9 @@ pub enum Message {
     SetAlwaysInit(bool),
     SetAudioPerformance(bool),
     SetAudioPerfMaxSleep(i32),
+    OscPageLoaded(Option<serde_json::Value>),
+    MidiPageLoaded(Option<serde_json::Value>),
+    StartupPageLoaded(Option<serde_json::Value>),
     RemoteLoaded(Option<td::RemoteInfo>),
     RemotePort(String),
     UsersLoaded(Vec<serde_json::Value>),
@@ -309,6 +314,12 @@ impl State {
             Task::perform(async { td::get() }, Message::AudioLoaded),
             Task::perform(async { td::remote() }, Message::RemoteLoaded),
             Task::perform(async { td::users().unwrap_or_default() }, Message::UsersLoaded),
+            Task::perform(async { td::page_get("osc").ok() }, Message::OscPageLoaded),
+            Task::perform(async { td::page_get("midi").ok() }, Message::MidiPageLoaded),
+            Task::perform(
+                async { td::page_get("startup").ok() },
+                Message::StartupPageLoaded,
+            ),
             Task::perform(async { EngineSnapshot::read(None) }, Message::EngineLoaded),
         ])
     }
@@ -321,9 +332,26 @@ impl State {
         })
     }
 
+    /// Push the edited pages to TCS, which owns the settings store, and
+    /// adopt the pages TCS reports back.  The startup page names the
+    /// served unit, so it is sent only while a unit is served.
     fn save(&mut self) {
-        if let Err(error) = self.settings.save() {
-            eprintln!("cannot save TotalControl settings: {error}");
+        match td::page_set("osc", &self.settings.osc_change()) {
+            Ok(page) => self.settings.apply_osc_page(&page),
+            Err(error) => eprintln!("cannot save the OSC settings: {error}"),
+        }
+        match td::page_set("midi", &self.settings.midi_change()) {
+            Ok(page) => self.settings.apply_midi_page(&page),
+            Err(error) => eprintln!("cannot save the MIDI settings: {error}"),
+        }
+        if self.audio.is_some() {
+            if let Some(key) = self.unit_key() {
+                let change = self.settings.startup_change(&key);
+                match td::page_set("startup", &change) {
+                    Ok(page) => self.settings.apply_startup_page(&key, &page),
+                    Err(error) => eprintln!("cannot save the startup settings: {error}"),
+                }
+            }
         }
     }
 
@@ -1111,6 +1139,23 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::SetAudioPerfMaxSleep(us) => {
             state.settings.audio_perf_max_sleep_us = us;
             state.save();
+        }
+        Message::OscPageLoaded(page) => {
+            if let Some(page) = page {
+                state.settings.apply_osc_page(&page);
+            }
+        }
+        Message::MidiPageLoaded(page) => {
+            if let Some(page) = page {
+                state.settings.apply_midi_page(&page);
+            }
+        }
+        Message::StartupPageLoaded(page) => {
+            if let Some(page) = page {
+                if let Some(key) = state.unit_key() {
+                    state.settings.apply_startup_page(&key, &page);
+                }
+            }
         }
         Message::RemoteLoaded(remote) => state.remote = remote,
         Message::UsersLoaded(users) => state.users = users,

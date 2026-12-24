@@ -152,6 +152,8 @@ struct Response {
     mismatch: Option<MismatchPending>,
     #[serde(default)]
     users: Option<Vec<Value>>,
+    #[serde(default)]
+    value: Option<Value>,
 }
 
 fn request_response(line: &str) -> Result<Response, String> {
@@ -265,6 +267,36 @@ pub fn set_users(users: &[Value]) -> Result<Vec<Value>, String> {
         Ok(response.users.unwrap_or_default())
     } else {
         Err(response.error.unwrap_or_else(|| "the daemon refused".into()))
+    }
+}
+
+/// Read one TCS settings page (`osc`, `midi` or `startup`).
+pub fn page_get(page: &str) -> Result<Value, String> {
+    let line = serde_json::json!({ "op": "page_get", "page": page }).to_string();
+    let response = request_response(&line)?;
+    if response.ok {
+        response
+            .value
+            .ok_or_else(|| "the daemon returned no page".to_string())
+    } else {
+        Err(response
+            .error
+            .unwrap_or_else(|| "the daemon refused the request".into()))
+    }
+}
+
+/// Write one TCS settings page and receive the refreshed page.
+pub fn page_set(page: &str, change: &Value) -> Result<Value, String> {
+    let line = serde_json::json!({ "op": "page_set", "page": page, "change": change }).to_string();
+    let response = request_response(&line)?;
+    if response.ok {
+        response
+            .value
+            .ok_or_else(|| "the daemon returned no page".to_string())
+    } else {
+        Err(response
+            .error
+            .unwrap_or_else(|| "the daemon refused the change".into()))
     }
 }
 

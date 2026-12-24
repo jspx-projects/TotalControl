@@ -183,7 +183,7 @@ struct DialogState {
     offered: HashMap<u64, (u64, u64)>,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     writers: Writers,
     dialog: Arc<Mutex<DialogState>>,
     page_revisions: Arc<Mutex<HashMap<String, u64>>>,
@@ -2039,7 +2039,14 @@ fn handle_settings(
         .copied()
         .unwrap_or(0);
     let data = if ok {
-        Some(settings_page_data(&page, backend, settings, remote, endpoint, shared))
+        Some(settings_page_data(
+            &page,
+            backend,
+            settings,
+            remote,
+            endpoint,
+            Some(shared),
+        ))
     } else {
         None
     };
@@ -2272,13 +2279,13 @@ fn merge_arc_assignment(
     }
 }
 
-fn settings_page_data(
+pub(crate) fn settings_page_data(
     page: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     settings: &Arc<Mutex<TcsSettings>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     endpoint: &str,
-    shared: &Shared,
+    shared: Option<&Shared>,
 ) -> serde_json::Value {
     match page {
         "audio_device" => backend
@@ -2365,7 +2372,7 @@ fn settings_page_data(
                 "remote_port": port,
                 "link_port": 7011,
                 "remote_clients": remote.lock().unwrap().client_ips().iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
-                "link_sessions": shared.writers.lock().unwrap().len(),
+                "link_sessions": shared.map(|shared| shared.writers.lock().unwrap().len()).unwrap_or(0),
                 "users": settings.lock().unwrap().public_users(),
             })
         }
@@ -2373,7 +2380,7 @@ fn settings_page_data(
     }
 }
 
-fn apply_settings_page(
+pub(crate) fn apply_settings_page(
     page: &str,
     change: &serde_json::Value,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
