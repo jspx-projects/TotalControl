@@ -630,6 +630,13 @@ The menu item stands below `MIDI and OSC`.
 The Remote settings are not part of the MIDI and OSC dialog.
 One Remote configuration in TCS serves the TC GUI link clients and TM Remote clients.
 
+The page carries two sections.
+The Config section carries `Enable Remote Server`, `Endpoint`, `Port` and `Clients`.
+The User management section carries `Enable User Management`, the users table and the user edit row.
+A slight space stands between `Enable User Management` and the users table.
+A space stands between the users table and the user edit row.
+No section heading repeats the dialog title.
+
 | Control | Form |
 |---|---|
 | Enable Remote Server | checkbox, default on |
@@ -663,7 +670,7 @@ The Submix picker offers the imported submixes by factory pair name.
 The picker order is TC display order.
 Submix rights require exactly one selected submix.
 
-While the Remote server is disabled, every control below `Enable Remote Server` is grayed out.
+While the Remote server is disabled, the Config rows below `Enable Remote Server` and every User management control are grayed out.
 While user management is off, the users table and the user edit controls are grayed out.
 The Remote settings page edits TCS settings over the settings plane.
 The settings-app Remote tab is report-only (§16.10).
@@ -3464,9 +3471,13 @@ A change to a template value changes every settings dialog.
   Two columns are separated by a vertical rule.
   Columns lay out as left-aligned stacks (§16.11.1).
 - Level 3, section: the section title stands in the secondary text colour.
+  A section title carries no rule line.
   Space above the section offsets it from the section before it.
   A heading after the first heading in a column carries extra space above it.
+  Sections stand apart by a clear vertical space.
   The first heading in a column carries no extra space above it.
+  A page with one section carries no section heading when that heading
+  would repeat the dialog title.
   An empty section title renders no heading and no offset.
   A section title that repeats the label of the section's only setting
   renders no heading.
