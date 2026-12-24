@@ -447,7 +447,7 @@ TCS settings have these pages:
 | ARC | Enabled, device key, ARC key and encoder assignments (§9.1.5). The ARC USB surface is configured separately from generic MIDI controllers. |
 | OSC | Enabled, dialect, input port, output port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
-| Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
+| Remote and clients | Remote endpoint and bound port, stored Remote port, link endpoint, the user list with rights, the Remote server and user-management enable flags, and the available submixes as stored pair index plus factory pair name |
 
 A client reads one page with a settings get.
 A client writes one page with a settings set.
@@ -839,6 +839,17 @@ TCS validates the Remote token against the user list
 A Remote session carries its user's rights.
 A Remote set outside the user's rights is acked and not applied.
 It produces no delta.
+
+The Remote server enable flag gates every Remote fetch.
+A disabled server refuses the fetch.
+With user management off, every fetch carries full rights.
+The user list has no effect then.
+With user management on, the fetch token must match a listed user.
+An empty user list accepts no Remote fetch.
+Disabling the server drops the live Remote sessions.
+Enabling user management drops the live Remote sessions.
+The `remote_clients` page serves each user by name, rights and pairs, plus whether a password is set.
+It never serves a token.
 
 ## 11. Dialog plane
 
