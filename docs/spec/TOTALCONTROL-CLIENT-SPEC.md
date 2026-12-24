@@ -420,8 +420,7 @@ TCS settings have these pages:
 |---|---|
 | Audio device | Clock source, references, pitch, optical and S/PDIF options, word clock options |
 | Audio engine | Desired rate, desired quantum, source-rate lock, audio performance |
-| OSC | Enabled, dialect, ports, feedback host |
-| MIDI | Enabled, debug log, per-device input/output/protocol, option values, key assignments |
+| MIDI | Device-domain controllers only: enabled, debug log, per-device input/output/protocol, option values, key assignments |
 | ARC | Enabled, device key, ARC key and encoder assignments (§9.1.5). The ARC USB surface is configured separately from generic MIDI controllers. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
 | Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
@@ -441,6 +440,10 @@ A client that misses a broadcast revision re-reads the page.
 
 Virtual surround outputs are TCS-state, not a settings page.
 The VU release rate is GUI config, not a settings page.
+Host-domain controllers are GUI config, not a settings page.
+That covers the USB MIDI ports of the GUI's own machine and every OSC
+listener ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+The `midi` page carries the device domain only: the unit's own ports.
 
 A scoped session sends no settings traffic.
 TCS refuses settings reads and writes from a scoped session.
@@ -655,7 +658,8 @@ The tab titles are the reference host's tab titles, verbatim.
 The client presents the definition from `Options > ARC & Function Keys`
 ([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1.4.1).
 Emission of the definition is not gated by the `midi` page's enabled value.
-The `midi` page's enabled value gates the generic controller instances only.
+The `midi` page's enabled value gates the device-domain generic controller instances only.
+Host-domain instances are gated by the running GUI's own GUI config.
 Emission is not gated on a unit being served.
 Without a served unit, TCS emits the ungated superset.
 Every superset choice is available offline.

@@ -2862,7 +2862,10 @@ definition, so any Mackie Control compatible surface works (Mackie Control,
 Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
 
 1. Connect the controller. A DIN surface goes into the unit's MIDI breakout
-   ports; a USB surface connects to the computer directly.
+   ports; a USB surface connects to the computer directly. A surface on the
+   unit's own ports runs in TotalControl itself and keeps working while no
+   window is open. A USB surface and OSC run in the window on their own
+   computer, so that computer needs TotalControl GUI running.
 2. In the MIDI part, turn on `Enable`. Pick the controller in the
    `Controller` list — every USB MIDI port and the unit's own ports are
    listed — then check `MIDI In` (and `MIDI Out` for feedback). Each checked
@@ -2926,6 +2929,19 @@ and `Push-off on-or` are the inverted forms: the command starts from
 its on value and switches off while a key is held — `Push-off on-or`
 keeps it off while any of its keys is held. `Load` (function keys)
 loads the snapshot on each press.
+
+**Channel Layout.** `Options > Channel Layout` lists every channel on the
+Inputs, Playbacks and Outputs tabs. The checkboxes on the right decide
+where a selected channel is visible: in the Mixer and Matrix, or for each
+of the MIDI and OSC controllers 1 to 4. A hidden channel keeps working —
+its routing and processing stay active — but it leaves the strip row and
+the remote's channel list, and a Mackie surface skips it inside its
+8-channel blocks. The `Color (Name Field)` listbox colours the name field
+of the selected channels: white (the default), grey, orange, red, blue,
+green, yellow or pink. That colour belongs to the window you set it in.
+The brown name field is different: it marks the channels a Mackie surface
+currently controls, and it follows the surface's window as you bank
+through the channels.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets

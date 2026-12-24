@@ -501,9 +501,14 @@ the choice is stored per device. The option area renders the definition's
 `options` array in file order: checkboxes, radio pairs, listboxes, headings
 and buttons, with group headings and `requires` gray-out. An assignment
 picker offers the definition's action choices; actions the model does not
-carry are marked unavailable. Toggling a control applies immediately. The
-enable switch, device choices, option values and assignments are host
-settings (STATE-SPEC §7.1). The engine, the definition format and the
+carry are marked unavailable. Toggling a control applies immediately.
+Every listbox entry names its hosting domain
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1):
+a unit port is a device-domain entry and a port of this GUI's machine is a
+host-domain entry.
+Device-domain choices are TCS settings (STATE-SPEC §7.1).
+Host-domain choices and the whole OSC part are this GUI's GUI config (§6).
+The engine, the definition format and the
 Mackie mapping are in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) and
 [`midi-controllers/MACKIE_MIDI.md`](midi-controllers/MACKIE_MIDI.md).
@@ -581,6 +586,28 @@ That switch gates only the generic controller instances of §1.4.
 An ARC USB on the host USB port has its own `Enable` in §1.4.
 Keys arriving through the served unit execute regardless of both switches.
 
+#### 1.4.2 Channel Layout dialog
+
+`Options > Channel Layout` opens the channel-layout dialog.
+It shows and hides channels per family and per controller slot.
+The model, the columns and the storage laws are in
+[`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §9.1.
+
+| Element | Content |
+|---|---|
+| Family tabs | Inputs, Playbacks, Outputs |
+| List columns | Channel; Name (User); In Use; Remote Controller; Hide; Color |
+| Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
+| Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink`; `(various)` for a mixed selection |
+| Actions | OK, Cancel |
+
+Edits apply to the selected channels while the dialog is open.
+OK closes the dialog and keeps the edits.
+Cancel closes the dialog and restores the state at open time.
+The assigned name-field colour paints the channel name (T1, §2.8.2).
+The colour is this GUI's GUI config.
+A channel in the active surface window shows the remote tint instead
+while the surface controls it (§2.8.2).
 
 ### 1.5 Quick view
 

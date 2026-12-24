@@ -314,6 +314,10 @@ The GUI config restores the durable presentation state:
 - whether original channel names are shown;
 - Control Room panel open state;
 - the meter VU fallback release rate and the numeric readout source (peak or RMS);
+- host-domain controller configuration: the USB MIDI ports of this GUI's
+  machine and the OSC listeners of this GUI;
+- the host-domain bits of the per-channel controller-visibility masks;
+- the assigned name-field colour of every channel;
 - the last file-dialog folder.
 
 Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
@@ -380,16 +384,20 @@ quantum or period and the source-rate lock are in
 | Selected unit | The unit key TotalControl serves, or a request to select the only present unit |
 | Remote | Listener host and port |
 | Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. |
-| OSC | Enabled, dialect, ports and feedback destination address |
-| MIDI controllers | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol |
+| MIDI controllers (device domain) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports only |
 | Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
 | Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. |
 
-The OSC receive port defaults to 7001 and the send port to 9001. A MIDI
-controller instance is one enabled input port with its protocol; its
+The OSC receive port defaults to 7001 and the send port to 9001.
+OSC configuration is GUI config (§6), not a TCS setting.
+A MIDI controller instance is one enabled input port with its protocol; its
 navigation state (row, window, submix, trim) is runtime state, not persisted.
 The device key is `device:<i>` for the open unit's ports and `<card_id>:<i>`
-for a separate USB card. The controller model is in
+for a separate USB card.
+`device:<i>` counts the unit card's ports only, in rawmidi order.
+It never counts a USB card.
+`<card_id>:<i>` counts that card's ports only.
+The controller model is in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md).
 
 ### 7.2 Per unit

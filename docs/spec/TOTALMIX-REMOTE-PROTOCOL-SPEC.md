@@ -1428,6 +1428,21 @@ remote-controls mask.
 Channel Layout state is not part of the mixer undo stack; undo restores the
 mixer, not the channel layout.
 
+The remote-controls mask is ten bits.
+Bits 0..3 are MIDI Controller 1..4.
+Bits 4..7 are OSC Controller 1..4.
+Bit n set means the channel is visible to controller slot n.
+The dialog tests one byte of the mask, bits 0..7.
+Bits 8 and 9 carry no dialog column.
+The assigned name-field colour is not part of the mask and not part of a
+layout slot.
+The dialog carries it as a separate per-channel index on the row:
+0 white (default), 1 grey, 2 orange, 3 red, 4 blue, 5 green, 6 yellow,
+7 pink.
+The brown name field of channels under Mackie control is a third thing:
+the painting application computes it from the surface window membership.
+No served property carries it.
+
 Open item: the record set of the external-controller hide flags (MIDI and
 OSC controllers 1..4).  The Remote's Channel Layout dialog edits those flags;
 they are separate from the host Mixer/Matrix hide state in `0x0030` and the
