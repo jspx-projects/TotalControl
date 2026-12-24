@@ -854,6 +854,10 @@ A hash-only legacy entry serves an empty token.
 No hash is ever served.
 The served submixes follow TC display order.
 Each served pair stays the stored internal pair index.
+The `osc` and `remote_clients` pages serve `our_ip`: the TCS host's IP address and host name in one string.
+TCS computes the value on the TCS host.
+A client renders it as an information-only readout and never computes its own address for it.
+The value carries no port suffix.
 
 ## 11. Dialog plane
 

@@ -575,22 +575,26 @@ process instantiates it only for the ports it owns (§2.1).
 
 ## 9. Settings dialog
 
-`Options > MIDI and OSC` holds the MIDI part. The controller listbox
+`Options > MIDI` holds the MIDI part. The controller listbox
 lists device-domain ports and local ports in one list (§2.1). Every entry
-names its domain. The rows, in order:
+names its domain.
+The RME ARC USB never appears in the list.
+It runs through the ARC surface configuration, not through a generic controller instance.
+The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
-| 1 | Enable | checkbox, the master switch of the MIDI part |
+| 1 | Enable MIDI | checkbox, the master switch of the MIDI part |
 | 2 | Show MIDI debug log | checkbox |
 | 3 | Controller | listbox: one entry per device of §5.1 |
 | 4 | MIDI In / MIDI Out | two checkboxes for the selected device |
 | 5 | Protocol | listbox: one entry per loaded definition, preselected by §5.3 |
-| 6 | Protocol file | read-only line: file name and version |
-| 7 | Options | the presentation of the selected definition, §4.6 |
-| 8 | Assignment | the assignment table of §4.5, when present |
+| 6 | Controller options | section: the presentation of the selected definition, §4.6, when one is loaded |
+| 7 | Assignment | the assignment table of §4.5, inside the Controller options section when present |
 
-`Enable` switches the whole MIDI part. With `Enable` off the engine opens no
+The Controller options heading carries a tooltip naming the definition file.
+No row shows a file and version line.
+`Enable MIDI` switches the whole MIDI part. With `Enable MIDI` off the engine opens no
 port. The device, protocol and option choices stay stored while it is off.
 Every change applies at once. An option with `requires` is grayed out while
 the requirement is off.
