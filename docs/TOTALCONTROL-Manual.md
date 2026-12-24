@@ -615,15 +615,19 @@ it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
 The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
-`names` (`user`/`orig.`) and `routing` (`submix`/`free`), and below them two
+`names` (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`
+(`peak`/`rms`), and below them two
 mode toggles: `excl. solo` and `live`. `live` switches on Live Mode, where PFL
 replaces Solo on the input and playback strips; `excl. solo` switches on
 Exclusive Solo/PFL, keeping one Solo or PFL active at a time. Both are the same
 settings as the Control Room's Solo/PFL Mode section (see
 [section 10](#10-control-room)) and are shared with every client: a press here
 changes the mode for all connected GUIs and remotes, and a change made anywhere
-else lights the toggle here. Each toggle is lit in the solo colour while its
-mode is on.
+else lights the toggle here. Each toggle carries the same selected surface as
+the sidebar's other switch buttons while its mode is on. The `meters` row
+chooses what the numeric level readout under each fader shows: the peak level
+or the RMS level. The meter bars always follow RMS. The choice is this GUI's
+own and does not change other clients.
 
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
@@ -1060,8 +1064,19 @@ the fader group's own colour. They are the same size as the sidebar's other
 buttons. A master that is switched off takes a muted version of its colour.
 
 The mute and solo groups build themselves. You do not have to set anything
-up: every channel you mute joins the global mute group, and every channel you
-solo joins the global solo group. All you need to remember is the button.
+up. Every muted channel is in the `M` master's set, and every soloed channel
+is in the `S` master's set. This holds whichever client or control muted or
+soloed the channel: a mute made on the device itself joins the set when
+TotalControl adopts it. All you need to remember is the button.
+
+One rule decides every channel's state. A channel is muted when a
+switched-on named mute group contains it, or when the `M` master is on and
+the channel is selected. The same rule with the solo group and the `S`
+master decides every solo. A channel in a switched-on named group shows
+the group's mark when the channel is not selected, while its group is
+being edited, or when the group is on but the master is off. A selected
+channel that is not muted by either rule shows the pause mark while the
+master is off. Solo follows the same three cases.
 
 `M` is on when TotalControl starts. While no channel is muted its outline is
 dimmed in its blue; while at least one channel is muted its outline and
@@ -2081,17 +2096,28 @@ immediately, and the reverse. Submenus open on the first click.
 
 ### Snapshots
 
-**Snapshots** are eight numbered slots, each with a name. Select a slot and
-edit its name in the field below the Store action. They store a complete mixer
+**Snapshots** are eight numbered slots, each with a name. Press a slot twice
+in quick succession to rename it in place: the slot becomes a text field,
+Enter keeps the name and Escape drops it. An empty name restores the
+default `Mix n` label. They store a complete mixer
 state but not the GUI config, groups or layout. Recall applies the stored mix
-to the device at once. TCS saves TCS-state every minute while it changes and
+to the device at once. The slot recalled or stored last is lit in every
+client, also in a TotalMix Remote. TCS saves TCS-state every minute while it changes and
 again when TCS closes, the unit is lost or units are switched. The GUI config
 is saved separately by the GUI.
 
 ### Layouts
 
-**Layouts** are six slots for the collapsed/expanded strip set. They are part
-of TCS-state, not separate mixer states. The strip layout itself — sizes,
+**Layouts** are six slots for the collapsed/expanded strip set. Storing a
+layout captures this GUI's collapsed set. The slot contents and their names
+are part of TCS-state and are shared with every client, including a
+TotalMix Remote. Press a layout slot twice in quick succession to rename it
+in place, as with snapshots. Collapsing or expanding a strip after a recall
+marks the active layout with the dirty dot; storing clears it. A layout
+recall applies the stored set in the GUI that asked for it; other GUIs keep
+their own collapsed strips. Each GUI therefore keeps its own strip
+presentation while the stored slots stay shared. The slots are not part of
+undo: undo restores the mix, never a layout. The strip layout itself — sizes,
 colours and which controls a channel type shows — is the optional
 `gui-layout.json` presentation file. It applies to the whole installation and
 can carry a section for an individual interface model. The collapsed/expanded

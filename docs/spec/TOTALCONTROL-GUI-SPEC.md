@@ -2967,16 +2967,21 @@ policy also covers it. The startup settings set both groups' policies.
   No DSP-load percentage is shown.
   No load value is decoded from the protocol.
 - The Options panel rows are `rows` (`3`/`2`), `names`
-  (`user`/`orig.`) and `routing` (`submix`/`free`).
+  (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`
+  (`peak`/`rms`).
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
+  The `meters` row selects the source of the strips' numeric strength
+  readout: the peak word or the RMS word. The meter bars always follow
+  RMS. The choice is GUI-local presentation state.
   Below `routing` the card carries two mode toggles, `excl. solo` and
   `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are
   TCS-state, not view state: a press sends the control-room change and the
   served flag adopts the result, so every client shows the same mode. Each
-  is an on/off toggle lit in the solo colour while its mode is on.
+  is an on/off toggle and carries the same selected surface as the other
+  sidebar switch buttons while its mode is on.
 - The Options segmented rows and the two mode toggles share the slot-button
   height (`SLOT_BTN_H`), so every button in the card stands at one height.
 - Sidebar labels use `TEXT_SM`, the Options caption size.
@@ -2990,6 +2995,21 @@ policy also covers it. The startup settings set both groups' policies.
   `Interrupt` or `Isochronous`.
 - The snapshot, group and mixer-layout slot buttons share one
   height: the Mix1 cell height.
+- A second press on a snapshot or mixer-layout slot button renames the
+  slot in place: the cell becomes a text field at the button's height.
+  Enter keeps the typed name. An empty name restores the slot's default
+  label. Escape drops the typed name. The name is written to the same
+  store that serves the slot, so every client renames together.
+- The active snapshot slot follows the served current snapshot: a store
+  or recall from any client lights the same slot in every GUI. A slot
+  picked locally as a store target keeps its selection until a served
+  store or recall replaces it.
+- A mixer-layout slot modified since it was recalled or stored carries
+  the dirty dot. Collapsing or expanding a strip marks the active
+  layout dirty. A store or a recall clears the mark.
+- A stored layout slot reads as stored in every TC GUI, including a
+  layout that hides no channel. Slot occupancy is server slot
+  presence, not a served mask bit.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

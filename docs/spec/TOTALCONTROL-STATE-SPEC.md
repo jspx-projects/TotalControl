@@ -137,14 +137,13 @@ The GUI config contains:
 
 | Field group | Contents |
 |---|---|
-| Temporary group | The `F` membership and its ganged flag |
-| View | View, row mode, sidebar, panels, FX panel, UI scale, quick channel, matrix mode |
+| View | View, row mode, routing mode and free targets, sidebar, panels, FX panel, UI scale, quick channel, matrix mode |
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
 | Monitoring | Control Room panel open state; the Control Room mixer settings are TCS-state |
 | Names | Whether original channel names are shown |
-| Meter display | The VU fallback release rate |
+| Meter display | The VU fallback release rate and the numeric readout source (peak or RMS) |
 | Files | The last file-dialog folder |
 | Name | The GUI configuration display name |
 
@@ -304,7 +303,7 @@ The GUI config restores the durable presentation state:
 
 - window size, position, fullscreen/maximised state;
 - scroll positions;
-- view, row mode and sidebar state;
+- view, row mode, routing mode and free targets, and sidebar state;
 - open sidebar panels, FX panel and channel panels/flyouts;
 - collapsed strips;
 - UI scale, as the value for frames before the first window-size
@@ -313,9 +312,8 @@ The GUI config restores the durable presentation state:
 - selected output and split side, quick channel and matrix mono mode;
 - active snapshot and active layout references;
 - whether original channel names are shown;
-- the temporary fader group;
 - Control Room panel open state;
-- the meter VU fallback release rate;
+- the meter VU fallback release rate and the numeric readout source (peak or RMS);
 - the last file-dialog folder.
 
 Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
@@ -452,9 +450,11 @@ uses a template without those elements, and a layout override cannot add them
 back. Unsupported elements are not drawn and have no action. A device template
 may arrange the supported elements; it cannot add an unsupported one.
 
-TCS-state stores layout presets and the active preset. The GUI config stores
-the channel visibility and collapse state. The layout document supplies the
-templates those presets render with; it is not another state store.
+TCS-state stores the layout presets (their contents and names). The active
+layout reference is GUI config.
+Each GUI stores its own collapsed-strip state in its GUI config. Two GUIs
+connected to one unit therefore keep independent collapse presentations.
+The layout document supplies the templates those presets render with; it is not another state store.
 
 ## 9. Migration
 

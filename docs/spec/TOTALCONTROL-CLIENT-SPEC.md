@@ -896,7 +896,8 @@ The following state is local to each TotalControl GUI client. It is never writte
 | Window position, window size and fullscreen state | Local to each GUI. |
 | Two-row / three-row view mode | Local to each GUI. |
 | Slideout state: which panel is open on which strip, expand and collapse of slideouts | Local to each GUI. |
-| Channel minimized/collapsed state per strip; mixer layout slot contents; active layout indicator | Local to each GUI. A layout recall requested in this GUI adopts the served hide state once. |
+| Channel minimized/collapsed state per strip; active layout indicator | Local to each GUI. A layout recall requested in this GUI adopts the served hide state once, in this GUI only. |
+| Mixer layout slot contents and slot names | TCS-state, served to every client. A layout store requested in this GUI first establishes this GUI's collapsed set as the served hide state, then stores the slot on the server. |
 | Submix/free routing-mode presentation, including per-strip free targets | Local to each GUI. Values written through it are mixer state and synchronize. |
 | Selected submix and selected side; Main-display flag | Local to each GUI. |
 | Sidebar state: open/closed, panel-open flags, sidebar zoom, mixer scroll position | Local to each GUI. |
@@ -905,6 +906,7 @@ The following state is local to each TotalControl GUI client. It is never writte
 | FX panel open/closed | Local to each GUI. |
 | Channel template document (`gui-layout.json` geometry, visual tokens, colours and templates) | Local to each machine. It carries no mixer values. |
 | Show-original-names display toggle | Local to each GUI. |
+| Numeric meter readout source (peak/RMS) | Local to each GUI. |
 | Hover, keyboard focus, selection anchor, text-editing and rename-in-progress buffers, drag state, group-edit session, Assign-menu state, Control Room settings dialog open state | Transient per-GUI state. A commit of an edit is mixer state and synchronizes. |
 
 Live meter levels are telemetry in both classes. Meter frames carry no mixer state. Per-GUI VU ballistics and release rate are presentation state.
