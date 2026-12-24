@@ -3455,6 +3455,9 @@ pub struct TotalControl {
     /// The TCS host IP address and host name as served on the `osc`
     /// and `remote_clients` pages. Information only.
     pub our_ip_text: String,
+    /// The served unit's ALSA card id on the TCS host, from the
+    /// `midi` settings page. Empty in standalone mode.
+    pub served_card_id: String,
     pub remote_port_text: String,
     pub remote_clients: Vec<String>,
     pub remote_users: Vec<RemoteUser>,
@@ -4427,6 +4430,7 @@ fn new_with_device_handle(
         remote_enabled: true,
         remote_user_mgmt: true,
         our_ip_text: String::new(),
+        served_card_id: String::new(),
         remote_port_text: String::new(),
         remote_clients: Vec::new(),
         remote_users: Vec::new(),
@@ -4844,10 +4848,21 @@ fn instance_map(state: &TotalControl, inst: usize) -> Option<&crate::controllers
         .and_then(|p| p.map.as_ref())
 }
 
+/// The unit's ALSA card id for controller discovery: the TCS-served id
+/// when a TCS is attached, else the local device's own id. A mirror
+/// device's own id comes from its mock topology and names no real card.
+fn unit_card_id(state: &TotalControl) -> String {
+    if state.served_card_id.is_empty() {
+        state.device.card_id()
+    } else {
+        state.served_card_id.clone()
+    }
+}
+
 /// The device key of a listbox device: the unit's ports keep the stable
 /// `device:<i>` key across unit switches; a USB card uses its card id.
 fn controller_device_key(state: &TotalControl, device: &crate::controllers::discover::MidiDevice) -> String {
-    if device.card_id == state.device.card_id() {
+    if device.card_id == unit_card_id(state) {
         format!("device:{}", device.midi)
     } else {
         device.key()
@@ -4873,7 +4888,9 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
             } else {
                 choice.protocol.clone()
             };
-            if state.controller_protocols.iter().any(|p| p.id() == protocol && p.map.is_some()) {
+            if protocol != "rme_arc_usb"
+                && state.controller_protocols.iter().any(|p| p.id() == protocol && p.map.is_some())
+            {
                 wanted.push((key, device.clone(), protocol, choice.output));
             }
         }
@@ -4953,7 +4970,7 @@ fn preselect_protocol(state: &TotalControl, device: &crate::controllers::discove
         return id.to_string();
     }
     // Rule 4: a Fireface unit port defaults to Mackie Control.
-    if device.card_id == state.device.card_id() {
+    if device.card_id == unit_card_id(state) {
         if state.controller_protocols.iter().any(|p| p.id() == "mackie_control") {
             return "mackie_control".into();
         }
@@ -4961,7 +4978,7 @@ fn preselect_protocol(state: &TotalControl, device: &crate::controllers::discove
     state
         .controller_protocols
         .iter()
-        .find(|p| p.map.is_some())
+        .find(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.id().to_string())
         .unwrap_or_default()
 }
@@ -4978,8 +4995,9 @@ fn refresh_controller_devices(state: &mut TotalControl) {
         .controller_devices
         .get(state.controller_selected_device)
         .map(|d| controller_device_key(state, d));
+    let unit_card = unit_card_id(state);
     state.controller_devices =
-        crate::controllers::discover::controller_devices(&state.device.card_id());
+        crate::controllers::discover::controller_devices(&unit_card);
     // The simulation offers the model's own ports even without rawmidi
     // nodes, so the dialog stays usable. Real hardware lists only the
     // MIDI ports that exist.
@@ -5004,7 +5022,6 @@ fn refresh_controller_devices(state: &mut TotalControl) {
             });
         }
     }
-    let unit_card = state.device.card_id();
     let rank = |d: &crate::controllers::discover::MidiDevice| -> u8 {
         if crate::controllers::discover::preselect(d, &state.controller_protocols).is_some() {
             0
@@ -12049,6 +12066,12 @@ fn apply_tc_client_update(
                 {
                     state.controller_settings = settings;
                 }
+                if let Some(v) = data.get("card_id").and_then(|v| v.as_str()) {
+                    if !v.is_empty() && v != state.served_card_id {
+                        state.served_card_id = v.to_string();
+                        refresh_controller_devices(state);
+                    }
+                }
             }
             "arc" => {
                 if let Some(v) = data.get("enabled").and_then(|v| v.as_bool()) {
@@ -18776,9 +18799,11 @@ fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
         choice.protocol.clone()
     };
     let protocols = &state.controller_protocols;
+    // The ARC definition never appears as a generic controller protocol.
+    // It runs only through the ARC surface configuration.
     let protocol_options: Vec<String> = protocols
         .iter()
-        .filter(|p| p.map.is_some())
+        .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.name().to_string())
         .collect();
     let selected_name = protocols
@@ -19382,43 +19407,9 @@ fn midi_panel(state: &TotalControl) -> Element<'_, Message> {
     // ---- MIDI controller (grayed out until Enable MIDI) --------------
     let midi_part = midi_controller_part(state);
 
-    // ---- ARC (grayed out until Enable ARC) ----------------------------
-    let arc_on = state.arc_enabled;
-    let mut arc_input = text_input("Device key", &state.arc_device_text)
-        .width(Length::Fixed(220.0 * scale))
-        .size(text_size);
-    if arc_on {
-        arc_input = arc_input.on_input(Message::SetArcDevice);
-    }
-    let arc_part = column![
-        dialog::section_title_tip(
-            "ARC",
-            "The ARC USB control surface, configured separately from generic MIDI controllers."
-                .to_string(),
-            scale,
-        ),
-        dialog::check(
-            "Enable ARC",
-            arc_on,
-            Message::SetArcEnabled(!arc_on),
-            true,
-            scale,
-        ),
-        row![
-            text("Device key")
-                .color(theme::text_primary())
-                .size(text_size),
-            arc_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-
     let body = column![
         header,
-        dialog_sections(vec![midi_part, arc_part.into()], scale),
+        dialog_sections(vec![midi_part], scale),
         dialog::footer(
             vec![dialog::action_button(
                 "Close",
@@ -20782,15 +20773,47 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             }
             columns_row = columns_row.push(column_body);
         }
-        let page_body = column![
-            columns_row,
-            row![
-                iced::widget::Space::new().width(Length::Fill),
-                make_close(),
+        let mut page_body = column![].spacing(theme::SPACE_XL);
+        // The PC bank owns the ARC USB surface switch and its device
+        // key (GUI-SPEC §1.4.1). The rows above the assignment columns
+        // carry this panel's menu text size, like the rest of the page.
+        if tab.get("id").and_then(|v| v.as_str()) == Some("arc_usb") {
+            let arc_on = state.arc_enabled;
+            let mut arc_input = text_input("Device key", &state.arc_device_text)
+                .width(Length::Fixed(220.0))
+                .size(theme::TEXT_MENU);
+            if arc_on {
+                arc_input = arc_input.on_input(Message::SetArcDevice);
+            }
+            // The Device key label has no `text_primary` partner in
+            // this panel: `arc_menu_label` is the panel's plain label.
+            let arc_block = column![
+                checkbox(arc_on)
+                    .font(iced::Font::DEFAULT)
+                    .label("Enable ARC")
+                    .text_size(theme::TEXT_MENU)
+                    .style(theme::checkbox)
+                    .on_toggle(move |_| Message::SetArcEnabled(!arc_on)),
+                row![
+                    arc_menu_label("Device key"),
+                    arc_input,
+                ]
+                .spacing(theme::SPACE_MD)
+                .align_y(iced::Alignment::Center),
             ]
-            .spacing(theme::SPACE_MD),
-        ]
-        .spacing(theme::SPACE_XL);
+            .spacing(theme::SPACE_MD)
+            .width(Length::Fill);
+            page_body = page_body.push(arc_block);
+        }
+        page_body = page_body
+            .push(columns_row)
+            .push(
+                row![
+                    iced::widget::Space::new().width(Length::Fill),
+                    make_close(),
+                ]
+                .spacing(theme::SPACE_MD),
+            );
         let page = container(page_body)
             .style(theme::tabbed_page)
             .padding(theme::SPACE_XL)
