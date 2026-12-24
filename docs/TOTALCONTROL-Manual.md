@@ -412,8 +412,9 @@ and a Close action. The page body does not repeat the name.
   OVR rule. Virtual surround is part of the current mix and is edited in the
   mixer GUI. The VU release is a GUI preference and is not a TCS setting.
 - **Remote** shows the endpoint TotalMix Remote connects to, the port and the
-  number of connected clients. The port is editable while TCS is stopped and
-  fixed while it is connected. The next TCS start binds the chosen port.
+  number of connected clients. It is report-only. Edit the port and the users
+  on the mixer GUI's Remote settings page (**Options > Remote**). The next TCS
+  start binds the chosen port.
 
 The settings process is one instance. A second launch brings the requested
 window forward instead of starting another process. Opening a settings window
@@ -524,8 +525,23 @@ that client's own submix view and does not move the host or another client.
 - Selecting another unit in the TCS tray switches the served unit. The
   Remote reloads the state and reconnects.
 
-The Remote protocol in TCS does not authenticate users.  Run it only
-on a trusted local network and do not expose the Remote port to the internet.
+#### Remote users
+
+Open **Options > Remote** in the mixer GUI.  That page holds the server and
+user-management switches, the port and the user list.  One configuration
+serves TotalMix Remote and the TotalControl GUI link.
+
+User management is on by default.  On a fresh installation no Remote can
+connect until you add the first user.  Type a name and a password, then save.
+Enter the same name and password in the Remote client.  Each Remote client
+carries one user.  Rights are **All**, **View** or **Submix**.  A submix user
+reaches one submix only.  Click a user in the table to load it into the edit
+fields, password included.  Leave the password field empty on save to keep
+the existing password.
+
+Turn user management off to accept every Remote client with full rights.  Do
+that only on a trusted local network.  Never expose the Remote port to the
+internet.
 
 ### Check the device
 

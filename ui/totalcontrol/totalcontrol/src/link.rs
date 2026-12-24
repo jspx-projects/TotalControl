@@ -2367,13 +2367,33 @@ pub(crate) fn settings_page_data(
                 Some((h, p)) => (h.to_string(), p.parse::<u32>().unwrap_or(7009)),
                 None => (endpoint.to_string(), 7009),
             };
+            let (remote_enabled, user_management_enabled, users, stored_port) = {
+                let s = settings.lock().unwrap();
+                (
+                    s.remote_enabled(),
+                    s.user_management_enabled(),
+                    s.public_users(),
+                    s.remote_port(),
+                )
+            };
+            let submixes: Vec<serde_json::Value> = backend
+                .lock()
+                .unwrap()
+                .submix_names()
+                .into_iter()
+                .map(|(pair, name)| serde_json::json!({ "pair": pair, "name": name }))
+                .collect();
             serde_json::json!({
                 "remote_host": host,
                 "remote_port": port,
+                "stored_remote_port": stored_port,
                 "link_port": 7011,
+                "remote_enabled": remote_enabled,
+                "user_management_enabled": user_management_enabled,
+                "submixes": submixes,
                 "remote_clients": remote.lock().unwrap().client_ips().iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
                 "link_sessions": shared.map(|shared| shared.writers.lock().unwrap().len()).unwrap_or(0),
-                "users": settings.lock().unwrap().public_users(),
+                "users": users,
             })
         }
         _ => serde_json::json!({}),
@@ -2385,7 +2405,7 @@ pub(crate) fn apply_settings_page(
     change: &serde_json::Value,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     settings: &Arc<Mutex<TcsSettings>>,
-    _remote: &Arc<Mutex<RemoteSessions>>,
+    remote: &Arc<Mutex<RemoteSessions>>,
     _endpoint: &str,
 ) -> Result<(), String> {
     let obj = change
@@ -2579,25 +2599,50 @@ pub(crate) fn apply_settings_page(
             Ok(())
         }
         "remote_clients" => {
-            let mut state = settings.lock().unwrap();
-            if let Some(users) = obj.get("users") {
-                let arr = users
-                    .as_array()
-                    .ok_or("users must be a list")?;
-                state.replace_users(arr)?;
-            }
-            if let Some(port) = obj.get("remote_port") {
-                let port = port
-                    .as_u64()
-                    .ok_or("remote_port must be a number")?;
-                if !(1..=65535).contains(&port) {
-                    return Err("remote_port must be 1..65535".into());
+            let mut drop_sessions = false;
+            {
+                let mut state = settings.lock().unwrap();
+                if let Some(users) = obj.get("users") {
+                    let arr = users
+                        .as_array()
+                        .ok_or("users must be a list")?;
+                    state.replace_users(arr)?;
                 }
-                state.set_remote_port(Some(port as u16));
+                if let Some(port) = obj.get("remote_port") {
+                    let port = port
+                        .as_u64()
+                        .ok_or("remote_port must be a number")?;
+                    if !(1..=65535).contains(&port) {
+                        return Err("remote_port must be 1..65535".into());
+                    }
+                    state.set_remote_port(Some(port as u16));
+                }
+                if let Some(enabled) = obj.get("remote_enabled") {
+                    let enabled = enabled
+                        .as_bool()
+                        .ok_or("remote_enabled must be a boolean")?;
+                    if state.remote_enabled() && !enabled {
+                        drop_sessions = true;
+                    }
+                    state.set_remote_enabled(enabled);
+                }
+                if let Some(enabled) = obj.get("user_management_enabled") {
+                    let enabled = enabled
+                        .as_bool()
+                        .ok_or("user_management_enabled must be a boolean")?;
+                    if enabled && !state.user_management_enabled() {
+                        drop_sessions = true;
+                    }
+                    state.set_user_management_enabled(enabled);
+                }
+                // The port binds at the next TCS start; a running listener
+                // keeps its port.  Reported in the refreshed page.
+                state.save().map_err(|e| e.to_string())?;
             }
-            // The port binds at the next TCS start; a running listener
-            // keeps its port.  Reported in the refreshed page.
-            state.save().map_err(|e| e.to_string())
+            if drop_sessions {
+                remote.lock().unwrap().drop_remote_sessions();
+            }
+            Ok(())
         }
         other => Err(format!("unknown settings page {other}")),
     }

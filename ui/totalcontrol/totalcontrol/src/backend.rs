@@ -446,6 +446,13 @@ pub trait Backend: Send {
         Err("this backend has no device settings".into())
     }
 
+    /// The available submixes for user-rights assignment: stored pair
+    /// index and factory pair name, in TC display order.  Empty when
+    /// the backend carries no served unit.
+    fn submix_names(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+
     /// The profile of the served unit, when the backend carries one.
     /// TCS derives the ARC menu definition from it (CLIENT-SPEC §9.1).
     fn arc_profile_id(&self) -> Option<totalcontrol_core::profile::ProfileId> {

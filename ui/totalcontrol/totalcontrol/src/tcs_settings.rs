@@ -114,6 +114,13 @@ pub struct Settings {
     /// an explicit `--http`/`--udp` command-line address wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_port: Option<u16>,
+    /// Whether the Remote server accepts connections.  Default on.
+    #[serde(default = "default_true")]
+    pub remote_enabled: bool,
+    /// Whether Remote connections must authenticate as a listed user.
+    /// Default on.  While on, an empty user list accepts no Remote.
+    #[serde(default = "default_true")]
+    pub user_management_enabled: bool,
     /// Host engine preferences shared by every unit.
     #[serde(default)]
     pub engine: EngineSettings,
@@ -139,6 +146,10 @@ fn default_ovr_samples() -> u32 {
     3
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn schema() -> u32 {
     SCHEMA
 }
@@ -150,6 +161,8 @@ impl Default for Settings {
             units: BTreeMap::new(),
             selected_unit: None,
             remote_port: None,
+            remote_enabled: true,
+            user_management_enabled: true,
             engine: EngineSettings::default(),
             ovr_samples: default_ovr_samples(),
             extra: Map::new(),
@@ -279,6 +292,24 @@ impl Settings {
     /// Store the Remote listener port.  `None` clears it.
     pub fn set_remote_port(&mut self, port: Option<u16>) {
         self.remote_port = port.filter(|port| *port != 0);
+    }
+
+    /// Whether the Remote server accepts connections.
+    pub fn remote_enabled(&self) -> bool {
+        self.remote_enabled
+    }
+
+    pub fn set_remote_enabled(&mut self, enabled: bool) {
+        self.remote_enabled = enabled;
+    }
+
+    /// Whether Remote connections must authenticate as a listed user.
+    pub fn user_management_enabled(&self) -> bool {
+        self.user_management_enabled
+    }
+
+    pub fn set_user_management_enabled(&mut self, enabled: bool) {
+        self.user_management_enabled = enabled;
     }
 
     /// One-time fill-absent import from the retired `host-settings.json`.
@@ -621,6 +652,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_flags_default_on_and_round_trip() {
+        let temp = TempEnv::new("remote-flags");
+        std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
+        std::fs::write(temp.path(), r#"{"schema":1}"#).unwrap();
+        let absent = Settings::load_from(&temp.path());
+        assert!(absent.remote_enabled());
+        assert!(absent.user_management_enabled());
+        let mut settings = Settings::default();
+        settings.set_remote_enabled(false);
+        settings.set_user_management_enabled(false);
+        settings.save_to(&temp.path()).expect("save");
+        let loaded = Settings::load_from(&temp.path());
+        assert!(!loaded.remote_enabled());
+        assert!(!loaded.user_management_enabled());
+    }
+
+    #[test]
     fn an_extra_remote_port_migrates_to_the_typed_field() {
         let temp = TempEnv::new("remote-port");
         std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
@@ -686,6 +734,10 @@ impl Rights {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserEntry {
     pub name: String,
+    /// The plaintext password token, when the entry was written
+    /// through the settings plane.  Empty for hash-only entries
+    /// written before token storage existed.
+    pub token: String,
     /// RME passkey (word) for the Remote token check.
     pub passkey: u32,
     /// SHA-256 of the token, hex.  The link HMAC key.
@@ -777,6 +829,7 @@ impl Settings {
             .filter_map(|u| {
                 Some(UserEntry {
                     name: u.get("name")?.as_str()?.to_string(),
+                    token: u.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     passkey: u.get("passkey").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                     token_hash: u.get("token_hash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     rights: Rights::from_json(u.get("rights").unwrap_or(&serde_json::Value::Null)),
@@ -792,6 +845,7 @@ impl Settings {
             .map(|u| {
                 serde_json::json!({
                     "name": u.name,
+                    "token": u.token,
                     "passkey": u.passkey,
                     "token_hash": u.token_hash,
                     "rights": u.rights.to_json(),
@@ -805,6 +859,7 @@ impl Settings {
     pub fn make_user(name: &str, token: &str, rights: Rights) -> UserEntry {
         UserEntry {
             name: name.to_string(),
+            token: token.to_string(),
             passkey: passkey_for(token),
             token_hash: token_hash(token),
             rights,
@@ -832,6 +887,21 @@ mod user_tests {
         let proof = auth_proof(&token_hash("secret"), b"nonce");
         assert_eq!(proof.len(), 64);
         assert_ne!(proof, auth_proof(&token_hash("other"), b"nonce"));
+    }
+
+    #[test]
+    fn user_token_round_trips_for_editing() {
+        let mut settings = Settings::default();
+        settings
+            .replace_users(&[serde_json::json!({
+                "name": "alice",
+                "token": "secret",
+                "rights": "full",
+            })])
+            .unwrap();
+        let public = settings.public_users();
+        assert_eq!(public[0]["token"], "secret");
+        assert_eq!(settings.users()[0].token, "secret");
     }
 }
 
@@ -862,11 +932,21 @@ impl Settings {
         Ok(())
     }
 
-    /// The public user list for display: name and rights, no secrets.
+    /// The user list for display on a full settings session: name,
+    /// rights, whether a password is set, and the stored plaintext
+    /// token when one is stored.  Hash-only legacy entries serve an
+    /// empty token.  No hash is ever served.
     pub fn public_users(&self) -> Vec<serde_json::Value> {
         self.users()
             .iter()
-            .map(|u| serde_json::json!({ "name": u.name, "rights": u.rights.to_json() }))
+            .map(|u| {
+                serde_json::json!({
+                    "name": u.name,
+                    "token": u.token,
+                    "rights": u.rights.to_json(),
+                    "has_token": !u.token_hash.is_empty() || u.passkey != 0,
+                })
+            })
             .collect()
     }
 }

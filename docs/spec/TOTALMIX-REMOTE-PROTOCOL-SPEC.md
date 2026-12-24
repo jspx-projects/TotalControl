@@ -242,10 +242,14 @@ TCS defines its own filter for all three classes in
 
 The defined TCS behavior is in
 [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10:
-TCS validates the token against its user list when users are configured.
+a disabled Remote server refuses the fetch.
+With user management off, every fetch carries full rights.
+With user management on, the token must match a listed user.
+An empty user list accepts no fetch.
 A session carries its user's rights.
 A set outside the user's rights is acked and not applied.
 The TMFX refusal form for such a set is an open item (§6.8).
+The host signal for user management off is an open item (§6.8).
 
 ## 4. State blob
 
@@ -2600,6 +2604,7 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 | Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are unknown. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
+| Authentication: user-management-off signal | Each TM Remote client supports one manually entered user. The client computes the token from the device-list polynomial (§3.1, §3.2). No host-to-client user-management signal is known. Hypothesis: the host serves a zero polynomial while user management is off. | A TotalMix FX capture with user management off and on, recording the device-list polynomial and whether the fetch carries a token suffix. |
 | Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
 | Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |
 | TCP control session | A TCP control path exists only against a non-RME server. Its trigger is unknown. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |

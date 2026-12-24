@@ -5239,6 +5239,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let slot = slot as usize;
         let Some(payload) = self.snapshots[slot].clone() else {
+            // An empty-slot recall changes no mixer value.  It still
+            // selects the slot, so every client agrees on the current
+            // slot and the slot can be the next store target.
+            self.snapshot_current = slot as u32 + 1;
             return true;
         };
         let mut document: crate::live_state::Document =
@@ -9118,6 +9122,26 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn arc_profile_id(&self) -> Option<totalcontrol_core::profile::ProfileId> {
         self.device.profile_id()
+    }
+
+    fn submix_names(&self) -> Vec<(u32, String)> {
+        let Some(id) = self.device.profile_id() else {
+            return Vec::new();
+        };
+        let profile = totalcontrol_core::profiles::profile(id);
+        // TC display order, never device block order.  The pair value
+        // stays the stored internal pair index.
+        self.device
+            .output_display_order()
+            .iter()
+            .filter_map(|internal| {
+                profile
+                    .channels
+                    .outputs
+                    .get(*internal)
+                    .map(|spec| (*internal as u32, submix_pair_label(spec.left, spec.right)))
+            })
+            .collect()
     }
 
     fn arc_generation(&self) -> u8 {
@@ -16835,6 +16859,24 @@ fn input_sync_json<D: RmeDevice>(device: &D) -> serde_json::Value {
         })
         .collect();
     serde_json::Value::Array(rows)
+}
+
+/// The factory name of one linked output pair ("AN 1/2", "SPDIF").
+fn submix_pair_label(left: &str, right: &str) -> String {
+    if left == right {
+        return left.to_string();
+    }
+    if let Some(prefix) = left.strip_suffix(" L") {
+        if right == format!("{prefix} R") {
+            return prefix.to_string();
+        }
+    }
+    let right_num: String = right.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+    if right_num.is_empty() {
+        format!("{left}/{right}")
+    } else {
+        format!("{left}/{right_num}")
+    }
 }
 
 /// The device facts and audio settings one settings dialog shows.
