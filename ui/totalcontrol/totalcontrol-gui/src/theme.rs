@@ -587,9 +587,11 @@ pub fn strip_panel(
         // An assigned strip colour (Channel Layout dialog) tints the
         // whole card end to end, over the active-surface tone: the
         // reference paints the entire strip in the assigned colour.
+        // The blend stays a little under the name colour's strength so
+        // the card reads as a tint, not a solid block.
         let base = match assigned {
             Some(a) => container::Style {
-                background: Some(Background::Color(blend(surface(), a, 0.45))),
+                background: Some(Background::Color(blend(surface(), a, 0.38))),
                 ..base
             },
             None => base,

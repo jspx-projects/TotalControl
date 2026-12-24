@@ -927,7 +927,13 @@ If the device disconnects, the meters fall to silence with the normal
 release instead of freezing at their last reading.
 
 Input and playback meters are pre-fader and post-trim: the trim changes the
-reading, the send fader and selected submix do not. Hardware output meters
+reading, the send fader and selected submix do not. The meter words are
+the device's pre-effects words: TotalControl has no Post FX meter switch.
+The host application's View Options `Post FX` switches all level meters
+before or after the effects; adopting it needs a decoded post-effects
+meter tap per backend.
+
+Hardware output meters
 are post-fader and go to zero when the output is muted. The Fireface UC and
 UCX take both the RMS bar and the peak line from their hardware meter
 pages. The UC's device output RMS words are post-fader and already include
