@@ -114,6 +114,20 @@ fn carry_channel_fields(from: &MixerState, fields: &[FieldId], to: &mut MixerSta
     restore_carried_channel_fields(to, carried_channel_fields(from, fields));
 }
 
+/// Adopt a reconciled device read-back into a model field, reporting whether
+/// the stored value changed.  Every poll reconcile that adopts a device value
+/// goes through here.  A changed adoption marks the poll so the durable-state
+/// generation advances even when the served blob does not move: a decoupled
+/// selection (the mute the device already shows under an engaged master) is
+/// durable state the saver must capture.  An unchanged adoption leaves the
+/// generation alone, so an idle poll does not save.
+fn adopt_reconciled(field: &mut FieldValue, value: Value) -> bool {
+    let changed = field.value != value;
+    field.value = value;
+    field.meta.sync = Sync::InSync;
+    changed
+}
+
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
 /// Reset monitor levels from the host monitor pass (reset_mix.c:830-904):
@@ -554,6 +568,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// A counter that changes when the durable live state changes.  The state
     /// saver uses it to avoid rebuilding and serializing a clean document.
     generation: u64,
+    /// Set when a reconcile in the current poll adopts a changed model value.
+    /// A decoupled selection (the mute the device already shows) can change
+    /// the durable state without moving the served blob, so the generation
+    /// must advance on the adoption too, not only on the blob diff.
+    poll_adopted: bool,
     /// The record order of the loaded state.  The Remote client builds its
     /// channel list from the order of the records, so the served blob keeps
     /// the seed order instead of sorting by key.
@@ -1141,6 +1160,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             extra: Vec::new(),
             sequence: 1,
             generation: 0,
+            poll_adopted: false,
             seed_order: Vec::new(),
             ext_in: (false, None, 0.0),
             pfl_mode: false,
@@ -2172,9 +2192,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             } else {
                 field.meta.sync = Sync::Divergent;
             }
-        } else {
-            field.value = Value::Bool(actual);
-            field.meta.sync = Sync::InSync;
+        } else if adopt_reconciled(field, Value::Bool(actual)) {
+            self.poll_adopted = true;
         }
     }
 
@@ -2834,8 +2853,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
-                field.value = Value::Number(actual);
-                field.meta.sync = Sync::InSync;
+                if adopt_reconciled(field, Value::Number(actual)) {
+                    self.poll_adopted = true;
+                }
             }
         }
     }
@@ -3479,8 +3499,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
-                field.value = Value::Number(actual);
-                field.meta.sync = Sync::InSync;
+                if adopt_reconciled(field, Value::Number(actual)) {
+                    self.poll_adopted = true;
+                }
             }
         }
     }
@@ -3945,8 +3966,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
-                field.value = Value::Number(actual);
-                field.meta.sync = Sync::InSync;
+                if adopt_reconciled(field, Value::Number(actual)) {
+                    self.poll_adopted = true;
+                }
             }
         }
     }
@@ -10013,6 +10035,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
+        self.poll_adopted = false;
         self.reconcile_input_bools();
         self.reconcile_input_numbers(false);
         self.reconcile_playback_bools();
@@ -10049,7 +10072,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .collect(),
             None => Vec::new(),
         };
-        if !changed.is_empty() {
+        // The generation advances on a served-blob change or on a reconcile
+        // that adopted a changed model value.  A decoupled selection can be
+        // durable state the blob already shows, so the adoption must save too.
+        if !changed.is_empty() || self.poll_adopted {
             self.generation = self.generation.wrapping_add(1);
         }
         self.last_state = Some(current);
@@ -27596,6 +27622,54 @@ mod tests {
         backend.device_mut().inputs_mut()[0].mute = true;
         let _ = backend.poll_changes();
         assert_ne!(backend.live_state_generation(), before);
+    }
+
+    #[test]
+    fn a_device_mute_adopted_without_a_blob_change_still_advances_the_generation() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let profile = mixer_profile::for_device(backend.device.as_device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        // A device mute lands while a write is pending: the reconcile holds
+        // the selection, but the served blob already shows the device value.
+        backend.device_mut().inputs_mut()[0].mute = true;
+        backend
+            .state
+            .channels
+            .get_mut(&id)
+            .expect("input 0 strip")
+            .fields
+            .get_mut(&FieldId::Mute)
+            .expect("mute field")
+            .meta
+            .sync = Sync::Pending;
+        let _ = backend.poll_changes();
+        let before = backend.live_state_generation();
+        // The write settles and the reconcile adopts the device mute as the
+        // in-sync selection.  The served blob does not move — it already
+        // showed the device value — but the durable selection changed, so the
+        // generation must advance or the autosave never persists the mute.
+        backend
+            .state
+            .channels
+            .get_mut(&id)
+            .expect("input 0 strip")
+            .fields
+            .get_mut(&FieldId::Mute)
+            .expect("mute field")
+            .meta
+            .sync = Sync::InSync;
+        let _ = backend.poll_changes();
+        assert_ne!(backend.live_state_generation(), before);
+        let selection = backend
+            .state
+            .channels
+            .get(&id)
+            .expect("input 0 strip")
+            .fields
+            .get(&FieldId::Mute)
+            .expect("mute field");
+        assert_eq!(selection.value, Value::Bool(true));
     }
 
     #[test]
