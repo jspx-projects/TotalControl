@@ -190,9 +190,11 @@ pub struct HostDocument {
     /// Block-3 0x000f, the Free FaderGroup flag.
     #[serde(default)]
     pub free_fader: bool,
-    /// The Mute Global master (block-3 0x0001): enable flag and the members
-    /// held while it is suspended.  Engaged by default, including for a
-    /// document written before the master was persisted.
+    /// The Mute Global master (block-3 0x0001): enable flag. The member
+    /// list records the derived selections at snapshot time; the
+    /// selections themselves restore from the carried channel Mute
+    /// fields. Engaged by default, including for a document written
+    /// before the master was persisted.
     #[serde(default = "default_true")]
     pub global_mute_enabled: bool,
     #[serde(default)]

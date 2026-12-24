@@ -106,15 +106,13 @@ pub struct Groups {
     /// The global `F` master.  An empty group leaves it off.
     global_enabled: bool,
     /// Block-3 0x0001, the Mute Global master enable flag.  Engaged from
-    /// the first frame; a press suspends the set, a second press re-applies it.
+    /// the first frame; a press suspends the set, a second press re-applies
+    /// it.  The member set is not stored: it is the channels whose mute
+    /// selection is on, and a suspended master keeps those selections.
     mute_global_enabled: bool,
-    /// The mute members held while the Mute Global master is suspended.
-    /// While engaged the effective set is the channels currently muted.
-    mute_global_members: BTreeSet<ChannelId>,
-    /// Block-3 0x0002, the Solo Global master enable flag.
+    /// Block-3 0x0002, the Solo Global master enable flag.  Its member set
+    /// is likewise the channels whose solo selection is on.
     solo_global_enabled: bool,
-    /// The solo members held while the Solo Global master is suspended.
-    solo_global_members: BTreeSet<ChannelId>,
 }
 
 impl Default for Groups {
@@ -128,9 +126,7 @@ impl Default for Groups {
             // The mute and solo masters are engaged from the first frame
             // (the host default block-3 table serves both at 1).
             mute_global_enabled: true,
-            mute_global_members: Default::default(),
             solo_global_enabled: true,
-            solo_global_members: Default::default(),
         }
     }
 }
@@ -278,28 +274,18 @@ impl Groups {
         self.solo_global_enabled
     }
 
-    /// The mute members held while the master is suspended.
-    pub fn mute_global_members(&self) -> &BTreeSet<ChannelId> {
-        &self.mute_global_members
-    }
-
-    /// The solo members held while the master is suspended.
-    pub fn solo_global_members(&self) -> &BTreeSet<ChannelId> {
-        &self.solo_global_members
-    }
-
-    /// Set the Mute Global master flag and its held member set.  The
-    /// caller fans the mute state out to the device; an empty set may
-    /// stay engaged (the master can be switched off while empty).
-    pub fn set_mute_global(&mut self, on: bool, members: BTreeSet<ChannelId>) {
+    /// Set the Mute Global master enable flag.  The member set is the
+    /// channels whose mute selection is on; it is derived, not stored, and
+    /// survives a suspend.  An empty set may stay engaged (the master can be
+    /// switched off while empty).
+    pub fn set_mute_global_enabled(&mut self, on: bool) {
         self.mute_global_enabled = on;
-        self.mute_global_members = members;
     }
 
-    /// Set the Solo Global master flag and its held member set.
-    pub fn set_solo_global(&mut self, on: bool, members: BTreeSet<ChannelId>) {
+    /// Set the Solo Global master enable flag.  Its member set is likewise
+    /// the channels whose solo selection is on.
+    pub fn set_solo_global_enabled(&mut self, on: bool) {
         self.solo_global_enabled = on;
-        self.solo_global_members = members;
     }
 
     /// Set one channel's membership in a stored fader group.

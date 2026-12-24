@@ -881,6 +881,7 @@ Channel hide state and layout masks are served host state. TM Remote clients app
 | Trim, EQ, dynamics | Mirrored | Mirrored | Mirrored |
 | Control Room assignments, states and settings | Mirrored | Mirrored where the protocol carries the field | Mirrored where the protocol carries the field |
 | Stored groups | Mirrored as built | Masks and flags served | Enable flags only |
+| Mute/solo global masters | Mirrored | Enable flags `0x0001`/`0x0002` served; the pause face derives per client from the enable and the selections | Enable flags only |
 | Temporary fader group | Mirrored as built | Free-group mask and flag served | Free-group mask and flag |
 | Snapshots and snapshot names | Mirrored | Mirrored | Mirrored |
 | Audio settings | Mirrored | Mirrored where carried | Where carried |
@@ -905,7 +906,6 @@ The following state is local to each TotalControl GUI client. It is never writte
 | Channel template document (`gui-layout.json` geometry, visual tokens, colours and templates) | Local to each machine. It carries no mixer values. |
 | Show-original-names display toggle | Local to each GUI. |
 | Hover, keyboard focus, selection anchor, text-editing and rename-in-progress buffers, drag state, group-edit session, Assign-menu state, Control Room settings dialog open state | Transient per-GUI state. A commit of an edit is mixer state and synchronizes. |
-| Mute/solo master suspended memory | Local to each GUI. The master member sets derive from synchronized mute/solo state. |
 
 Live meter levels are telemetry in both classes. Meter frames carry no mixer state. Per-GUI VU ballistics and release rate are presentation state.
 

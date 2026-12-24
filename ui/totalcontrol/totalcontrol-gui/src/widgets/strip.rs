@@ -20,7 +20,7 @@ use crate::widgets::layout::{
     StripLayout, TemplateId, TEMPLATES, SUBMIX_H,
 };
 use crate::widgets::knob::{knob, Knob};
-use crate::widgets::pause_mark::pause_mark;
+use crate::widgets::pause_mark::{pause_mark, LETTER_GAP_RATIO};
 
 /// Base sizes at `scale == 1.0` (`theme::SCALE_DEFAULT`) — every dimension
 /// in a strip is one of these times `StripParams::scale`, so the window's
@@ -439,6 +439,18 @@ pub struct StripParams<'a> {
     /// (`theme::armed_outline_toggle`). Set by `app::finish_params`.
     pub mute_armed: bool,
     pub solo_armed: bool,
+    /// Individual mute selection `s` (reference Chan Mute / solo bit 6).
+    /// Survives a suspended master.  Mode-agnostic: the served selection in
+    /// TC mode, the held individual value standalone.  Set by `finish_params`.
+    pub mute_selected: bool,
+    pub solo_selected: bool,
+    /// Global Mute / Solo master enable `e` (true engaged, false suspended).
+    pub mute_global_on: bool,
+    pub solo_global_on: bool,
+    /// A mute / solo group is the active edit group `a` (membership-edit
+    /// mode).  In edit mode a click toggles membership, not the selection.
+    pub mute_edit_active: bool,
+    pub solo_edit_active: bool,
     pub cue: bool,
     /// Whether this backend can cue outputs at all.  False leaves the
     /// right button slot empty instead of drawing a dead CUE button.
@@ -575,11 +587,11 @@ pub(crate) fn left_label_wide<'a>(
 }
 
 /// `label` with the master's pause mark before or after it, centred in a
-/// button; without `paused` it is the plain centred label.
+/// button; without `paused` it is the plain centred label. The mark is a
+/// fixed proportion of `size`, so every pause face shares one reference.
 pub(crate) fn centered_master_label<'a>(
     label: &'a str,
     size: f32,
-    scale: f32,
     color: Color,
     paused: bool,
     pause_before: bool,
@@ -592,15 +604,15 @@ pub(crate) fn centered_master_label<'a>(
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
             size,
         )));
-    let mark = pause_mark(color, scale);
+    let mark = pause_mark(color, size);
     let content: Element<'a, Message> = if pause_before {
         row![mark, label]
-            .spacing(theme::SPACE_TIGHT * scale)
+            .spacing(LETTER_GAP_RATIO * size)
             .align_y(alignment::Vertical::Center)
             .into()
     } else {
         row![label, mark]
-            .spacing(theme::SPACE_TIGHT * scale)
+            .spacing(LETTER_GAP_RATIO * size)
             .align_y(alignment::Vertical::Center)
             .into()
     };
@@ -676,11 +688,44 @@ pub(crate) fn pan_text(pan: i8) -> String {
     }
 }
 
-/// Host group faces.  Priority: draft place number while an edit
-/// session holds the channel, then plain lit while the individual
-/// record is on, then the circled letter for any named membership
-/// (bright when an engaged group holds the channel, dimmed
-/// otherwise), then the plain letter.
+/// Host group faces, from the decoded reference paint law (TMFX/Remote
+/// channel paint 14001f907/14001f93e/14001f9a4; see the group-vs-global
+/// decode §8).  Inputs per button: individual selection `s`, global enable
+/// `e`, membership `m` (`mute_group`), group-effective `g` (`mute_group_on`,
+/// any engaged containing group), edit-active `a`.  Derived:
+///   effective L = g || (e && s)        (the audible value, lit bit)
+///   circle    C = m && (!s || a || (g && !e))
+///   pause     P = s && !L && !a        (selected but not audible)
+/// The circle is the membership marker; it is suppressed only when the
+/// channel is plainly lit by its own selection with the master ON and no
+/// engaged group holding it under pause.  Pause and circle are exclusive.
+/// Draft place number takes priority while an edit session holds the channel.
+fn mute_effective(p: &StripParams) -> bool {
+    p.mute_group_on || (p.mute_global_on && p.mute_selected)
+}
+
+fn solo_effective(p: &StripParams) -> bool {
+    p.solo_group_on || (p.solo_global_on && p.solo_selected)
+}
+
+fn mute_circle(p: &StripParams) -> bool {
+    p.mute_group.is_some()
+        && (!p.mute_selected || p.mute_edit_active || (p.mute_group_on && !p.mute_global_on))
+}
+
+fn solo_circle(p: &StripParams) -> bool {
+    p.solo_group.is_some()
+        && (!p.solo_selected || p.solo_edit_active || (p.solo_group_on && !p.solo_global_on))
+}
+
+fn mute_pause(p: &StripParams) -> bool {
+    p.mute_selected && !mute_effective(p) && !p.mute_edit_active
+}
+
+fn solo_pause(p: &StripParams) -> bool {
+    p.solo_selected && !solo_effective(p) && !p.solo_edit_active
+}
+
 pub(crate) fn mute_face_label(p: &StripParams) -> &'static str {
     match p.mute_draft {
         Some(1) => return "M1",
@@ -689,14 +734,7 @@ pub(crate) fn mute_face_label(p: &StripParams) -> &'static str {
         Some(4) => return "M4",
         _ => {}
     }
-    if p.mute {
-        "M"
-    } else if mute_circled_bright(p) {
-        "Ⓜ"
-    } else if p.mute_armed {
-        // Pause face: plain letter, circle hidden underneath.
-        "M"
-    } else if p.mute_group.is_some() {
+    if mute_circle(p) {
         "Ⓜ"
     } else {
         "M"
@@ -711,44 +749,39 @@ pub(crate) fn solo_face_label(p: &StripParams) -> &'static str {
         Some(4) => return "S4",
         _ => {}
     }
-    if p.solo {
-        "S"
-    } else if solo_circled_bright(p) {
-        "Ⓢ"
-    } else if p.solo_armed {
-        // Pause face: plain letter, circle hidden underneath.
-        "S"
-    } else if p.solo_group.is_some() {
+    if solo_circle(p) {
         "Ⓢ"
     } else {
         "S"
     }
 }
 
-/// Circled-bright takes precedence over the pause face: while a named
-/// group is the effective source, the suspended global master's pause
-/// mark does not show on the member button.
+/// Circled AND lit: the membership circle shows while an engaged group (or
+/// the gated individual selection) holds the channel audibly effective.  A
+/// circled-but-unlit member (group OFF) is not bright.
 pub(crate) fn mute_circled_bright(p: &StripParams) -> bool {
-    !p.mute && p.mute_draft.is_none() && p.mute_group.is_some() && p.mute_group_on
+    mute_circle(p) && mute_effective(p)
 }
 
 pub(crate) fn solo_circled_bright(p: &StripParams) -> bool {
-    !p.solo && p.solo_draft.is_none() && p.solo_group.is_some() && p.solo_group_on
+    solo_circle(p) && solo_effective(p)
 }
 
-/// Whether the Mute button renders lit (active) for `p`: the record
-/// is on, a named group is the effective source, or the channel is a
-/// pending member of the place being edited — a pressed edit button
-/// is active, so it lights like any other pressed button.
+/// Whether the Mute button renders lit (active): the effective value is on,
+/// or the channel is a pending member of the place being edited (a pressed
+/// edit button lights like any other pressed button).
 pub(crate) fn mute_button_lit(p: &StripParams) -> bool {
-    p.mute || mute_circled_bright(p) || p.mute_draft.is_some()
+    mute_effective(p) || p.mute_draft.is_some()
 }
 
 /// The Solo button's lit state, with the same edit-session rule.
 /// In PFL mode the button presents PFL, never the solo draft.
 pub(crate) fn solo_button_lit(p: &StripParams) -> bool {
-    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
-    solo_active || solo_circled_bright(p) || (!p.pfl && p.solo_draft.is_some())
+    if p.pfl {
+        p.pfl_active
+    } else {
+        solo_effective(p) || p.solo_draft.is_some()
+    }
 }
 
 /// One of the two numerical strength readouts.  Text only, in a
@@ -1094,8 +1127,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let second_h = geo.second_h;
     let expand_h = geo.expand_h;
 
-    let mute_bright = mute_circled_bright(&p);
-    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
+    let mute_paused = mute_pause(&p) && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
             mute_face_label(&p),
@@ -1104,7 +1136,6 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             } else {
                 theme::TEXT_SM * scale
             },
-            scale,
             theme::mute_color(),
             mute_paused,
             true,
@@ -1126,8 +1157,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
-    let solo_bright = !p.pfl && solo_circled_bright(&p);
-    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
+    let solo_paused = !p.pfl && solo_pause(&p) && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
@@ -1136,7 +1166,6 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             } else {
                 theme::TEXT_SM * scale
             },
-            scale,
             theme::solo_color(),
             solo_paused,
             false,
@@ -1374,8 +1403,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
 
-    let mute_bright = mute_circled_bright(&p);
-    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
+    let mute_paused = mute_pause(&p) && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
             mute_face_label(&p),
@@ -1384,7 +1412,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             } else {
                 theme::TEXT_SM * scale
             },
-            scale,
             theme::mute_color(),
             mute_paused,
             true,
@@ -1406,8 +1433,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
-    let solo_bright = !p.pfl && solo_circled_bright(&p);
-    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
+    let solo_paused = !p.pfl && solo_pause(&p) && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
@@ -1416,7 +1442,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             } else {
                 theme::TEXT_SM * scale
             },
-            scale,
             theme::solo_color(),
             solo_paused,
             false,

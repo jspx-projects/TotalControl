@@ -610,39 +610,33 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let any_pfl = crate::app::any_channel_pfl(state);
     let has_group = crate::app::temporary_group_exists(state);
     let pfl = state.control_room.pfl_replaces_solo;
-    // Mute and solo start engaged and have no idle face. The master
-    // face is bright while the set acts (a channel is muted/soloed),
-    // dimmed in its hue while engaged with an empty set, and the dim
-    // pause tint while suspended.
-    let mute_pause = state.mute_master.suspended;
-    let mute_has_members = crate::app::any_channel_muted(state);
-    let solo_pause = !pfl && state.solo_master.suspended;
+    // Mute and solo start engaged and have no idle face. The face is
+    // derived from the enable and the selections: bright while the set
+    // acts (a selection is present and the master is engaged), dimmed in
+    // its hue while engaged with an empty set, and the dim pause tint
+    // while suspended with selections still present. A suspended master
+    // with no selection shows the empty (off) face, not pause.
+    let mute_has_members = crate::app::any_mute_selection(state);
+    let mute_pause = state.mute_master.suspended && mute_has_members;
     let solo_has_members = if pfl {
         any_pfl
     } else {
-        crate::app::any_channel_soloed(state)
+        crate::app::any_solo_selection(state)
     };
+    let solo_pause = !pfl && state.solo_master.suspended && solo_has_members;
     let fader_color = theme::group_temporary();
     // The normal strip-button presentation, pause marks included.
     let mute_content = centered_master_label(
         "M",
         theme::TEXT_SM * scale,
-        scale,
         theme::mute_color(),
         mute_pause,
         true,
     );
-    let (solo_label, solo_size) = if pfl && any_pfl {
-        ("F", theme::TEXT_SM * scale)
-    } else if pfl || solo_pause {
-        ("S", theme::TEXT_SM * scale)
-    } else {
-        ("S", theme::TEXT_SM * scale)
-    };
+    let solo_label = if pfl && any_pfl { "F" } else { "S" };
     let solo_content = centered_master_label(
         solo_label,
-        solo_size,
-        scale,
+        theme::TEXT_SM * scale,
         theme::solo_color(),
         solo_pause,
         false,
@@ -853,15 +847,17 @@ fn segmented_row<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     segment_track(
-        button(centered_label_wide(left_label, theme::TEXT_SM * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+        button(centered_label_fixed(left_label, theme::TEXT_SM * scale))
+            .padding([0.0, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
+            .height(SEGMENT_CELL_H * scale)
             .style(theme::segment_cell(left_active))
             .on_press_maybe(on_left)
             .into(),
-        button(centered_label_wide(right_label, theme::TEXT_SM * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+        button(centered_label_fixed(right_label, theme::TEXT_SM * scale))
+            .padding([0.0, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
+            .height(SEGMENT_CELL_H * scale)
             .style(theme::segment_cell(!left_active))
             .on_press_maybe(on_right)
             .into(),
@@ -875,9 +871,10 @@ fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Elem
     let mut r = row![].spacing(theme::SPACE_HAIRLINE * scale);
     for (label, lit, msg) in cells {
         r = r.push(
-            button(centered_label_wide(*label, theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+            button(centered_label_fixed(*label, theme::TEXT_SM * scale))
+                .padding([0.0, theme::SPACE_TIGHT * scale])
                 .width(Length::Fill)
+                .height(SEGMENT_CELL_H * scale)
                 .style(theme::segment_cell(*lit))
                 .on_press_maybe(msg.clone()),
         );
@@ -885,6 +882,7 @@ fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Elem
     container(r)
         .padding(theme::SPACE_TIGHT * scale)
         .width(Length::Fill)
+        .height(SLOT_BTN_H * scale)
         .style(theme::segment_track)
         .into()
 }
@@ -898,6 +896,7 @@ fn segment_track<'a>(
     container(row![left, right].spacing(theme::SPACE_HAIRLINE * scale))
         .padding(theme::SPACE_TIGHT * scale)
         .width(Length::Fill)
+        .height(SLOT_BTN_H * scale)
         .style(theme::segment_track)
         .into()
 }
@@ -1087,6 +1086,49 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
+    // Solo/PFL mode toggles (TMFX Settings > Mixer). `live` is Live Mode:
+    // PFL replaces Solo on the input and playback strips. `excl. solo` is
+    // Exclusive Solo/PFL: one Solo or PFL active at a time. Both are
+    // TCS-state (block-3 0x0023 / 0x0041), so a press sends the same
+    // control-room message the dialog uses and the served state adopts the
+    // result for every client.
+    body = body.push(
+        row![
+            hint(
+                button(centered_label_fixed("excl. solo", theme::TEXT_SM * scale))
+                    .width(Length::Fill)
+                    .height(SLOT_BTN_H * scale)
+                    .padding(0)
+                    .style(theme::toggle_button(
+                        state.control_room.exclusive_solo_pfl,
+                        theme::solo_color(),
+                    ))
+                    .on_press(Message::ControlRoomExclusiveSoloPfl(
+                        !state.control_room.exclusive_solo_pfl,
+                    )),
+                "Exclusive Solo/PFL: keep one Solo or PFL active",
+                scale,
+            ),
+            hint(
+                button(centered_label_fixed("live", theme::TEXT_SM * scale))
+                    .width(Length::Fill)
+                    .height(SLOT_BTN_H * scale)
+                    .padding(0)
+                    .style(theme::toggle_button(
+                        state.control_room.pfl_replaces_solo,
+                        theme::solo_color(),
+                    ))
+                    .on_press(Message::ControlRoomPflReplacesSolo(
+                        !state.control_room.pfl_replaces_solo,
+                    )),
+                "Live Mode: PFL replaces Solo on the source strips",
+                scale,
+            ),
+        ]
+        .spacing(theme::SPACE_TIGHT * scale)
+        .width(Length::Fill),
+    );
+
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill)
@@ -1097,6 +1139,11 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// cells, store/edit/clear actions): the Mix1 cell's natural height,
 /// padding plus text line at scale 1.
 const SLOT_BTN_H: f32 = 25.0;
+
+/// The Options segmented cell height: the shared button height minus the
+/// track's top and bottom padding, so a whole segmented row stands at
+/// `SLOT_BTN_H` like every other button in the card.
+const SEGMENT_CELL_H: f32 = SLOT_BTN_H - 2.0 * theme::SPACE_TIGHT;
 
 const SNAPSHOT_COUNT: u8 = 8;
 

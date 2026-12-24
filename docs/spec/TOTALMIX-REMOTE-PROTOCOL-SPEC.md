@@ -833,32 +833,46 @@ every routing of the channel. Global solo membership acts on the cells
 of the selected submix.
 
 **Global masters in TCS.** The host serves `0x0001` and `0x0002` from its
-own master state. Each master is engaged from the first frame. A press to
-suspend captures the channels the device holds muted (or soloed), holds
-that set, and clears the state on every member. A press to engage re-applies
-the held set. The fan-out runs through the same semantic setters and
-cell-flag laws a client write uses. While the mute master is suspended, an
-individual mute write keeps the held set in step: a write on a held member
-ejects it, a mute on a non-member joins it, and a linked pair joins and
-leaves together. Every origin — TC client, TM Remote, OSC, MIDI — reaches
-the one transition, so the served flag and the member state are identical
-on every client. The master enable and its held set persist with the host
+own master enables. Each master is engaged from the first frame. The
+selection lives on the channel leaves: the mute selection is the
+individual mute record, the solo selection is the cell Solo bit of the
+selected submix. The device holds the effective value: the individual
+selection gated by the enable, OR an enabled group override. The enable
+gates only the individual term; an engaged group keeps its members
+effective across the suspend, gated only by its own group enable. A press
+to suspend clears the individual effective state on
+every selected channel and keeps the selections. A press to engage
+re-applies them. The re-apply runs through the same semantic setters and
+cell-flag laws a client write uses. While the mute master is suspended,
+an individual mute write changes the selection only: a write on a
+selected member ejects it, a mute on a non-member selects it without
+audibly muting, and a linked pair joins and leaves together. Every
+origin — TC client, TM Remote, OSC, MIDI — reaches the one transition,
+so the served flag and the selections are identical on every client.
+The master enables and the channel selections persist with the host
 document.
 
-**Host GUI faces.** The host strip button shows one face. The face
-priority is:
+**Host GUI faces.** The host strip button shows one face. Let the
+effective value be an engaged containing group OR the individual selection
+with the master engaged. The circle is the membership marker; the pause
+mark stands before `M` and after `S`.
 
-| Priority | Condition | Face |
-|---|---|---|
-| 1 | Global-effective: global member with master on, or individual record on | Plain lit letter |
-| 2 | Named-effective: member of an engaged named group | Circled letter, bright |
-| 3 | Global member with master suspended and no active term | Plain letter with pause mark |
-| 4 | Named member with its group off | Circled letter, dimmed |
+| Face | Condition |
+|---|---|
+| Circled letter, bright | Group member and effective |
+| Circled letter, dimmed | Group member, not effective |
+| Plain lit letter | Individually selected with the master engaged (circle suppressed) |
+| Plain letter with pause mark | Individually selected, not effective: master suspended, no engaged group keeping it on |
+| Plain dimmed letter | No selection and no membership |
 
-Membership under a plain lit face or a pause face is not visible. The
-pause mark stands before `M` and after `S`. The global master button
-shows the same pause mark while its set is suspended. An enabled group
-with no members lights its card cell and changes no strip.
+The circle is suppressed only when the channel is plainly lit by its own
+individual selection with the master engaged. An engaged group under a
+paused master keeps its member effective, so that member shows the circled
+letter lit, not the pause mark. The global master button
+shows the same pause mark while suspended with selections present;
+suspended with no selection it shows the empty face. The master's member
+set is the individual selections; group-only members do not enter it. An
+enabled group with no members lights its card cell and changes no strip.
 
 **Edit sessions.** Pressing `edit` opens a session. The place cells
 flash. The `edit` button reads `end edit` and flashes. Opening a place

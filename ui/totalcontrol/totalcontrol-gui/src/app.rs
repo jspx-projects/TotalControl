@@ -2398,22 +2398,18 @@ pub enum Message {
     Mute(ChannelId, bool),
     Solo(ChannelId, bool),
     /// The sidebar's global "M" button (`sidebar::msf_row`), TotalMix's
-    /// Mute Master: if any channel is muted, unmutes exactly those and
-    /// remembers them (`TotalControl::last_cleared_mutes`); if none is, mutes
-    /// the remembered set again. The same shape as `GlobalSoloToggle`.
-    /// RME's manual: "As soon as any Mute button is pressed, the Mute
-    /// Master button lights up ... With this button all selected mutes can
-    /// be switched off and on again." It used to mute *every* channel
-    /// instead, which is a panic button TotalMix does not have, and left
-    /// the button unlit while a single channel was muted.
+    /// Mute Master: a binary enable over the automatic mute set. The
+    /// selection lives on the channel leaves; the master gates the
+    /// effective mute written to the device. Suspending keeps every
+    /// selection and clears the effective mutes (the pause face);
+    /// engaging re-applies them. RME's manual: "With this button all
+    /// selected mutes can be switched off and on again."
     GlobalMuteToggle,
-    /// The sidebar's global "S" button — a real toggle, symmetric with
-    /// `GlobalMuteToggle`: if anything is soloed, clears every solo and
-    /// remembers which channels those were (`TotalControl::last_cleared_solos`);
-    /// if nothing is soloed and there's a remembered set, restores solo
-    /// on exactly those channels instead. There's no sensible "solo
-    /// everything" (unlike mute), so restoring the prior set is the
-    /// toggle's other direction rather than that.
+    /// The sidebar's global "S" button — the same law as
+    /// `GlobalMuteToggle` over the solo selections: a binary enable, the
+    /// selections survive a suspend, and the effective solo is gated by
+    /// the enable. In PFL mode the button cancels the active PFL instead
+    /// (measured in TotalMix: no restore on a second press).
     GlobalSoloToggle,
     Phantom(usize, bool),
     Pad(usize, bool),
@@ -7176,6 +7172,21 @@ fn finish_params<'a>(
     p.renaming = p.renameable && state.renaming == Some(p.cid);
     p.mute_armed = mute_armed(state, p.cid);
     p.solo_armed = solo_armed(state, p.cid);
+    // Decoded face inputs (group-vs-global decode §8): the individual
+    // selection s, the global enable e, and the edit-active flag a.  The
+    // membership m and group-effective g are mute_group / mute_group_on above.
+    p.mute_selected = mute_selection(state, p.cid);
+    p.solo_selected = solo_selection(state, p.cid);
+    p.mute_global_on = !state.mute_master.suspended;
+    p.solo_global_on = !state.solo_master.suspended;
+    p.mute_edit_active = state.group_edit.as_ref().is_some_and(|edit| {
+        edit.target
+            .is_some_and(|(_, link)| link == sidebar::GroupLink::Mute)
+    });
+    p.solo_edit_active = state.group_edit.as_ref().is_some_and(|edit| {
+        edit.target
+            .is_some_and(|(_, link)| link == sidebar::GroupLink::Solo)
+    });
     p.rename_buf = &state.rename_buf;
     p
 }
@@ -7586,10 +7597,21 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
 
 /// Same idea as `set_channel_volume`, for mute.
 fn set_channel_mute(state: &mut TotalControl, cid: ChannelId, m: bool) {
+    // The device holds the effective mute: the individual selection gated by
+    // the global Mute master enable.  In standalone the GUI owns that gate, so
+    // a selection made while the master is suspended joins the set but does
+    // not audibly mute ("if it's off, mute simply doesn't function").  In TC
+    // mode TCS owns the gate; the GUI forwards the individual selection and
+    // the served effective value adopts back.
+    let effective = if state.tc_client.is_some() {
+        m
+    } else {
+        m && !state.mute_master.suspended
+    };
     let _ = match cid {
-        ChannelId::Input(ch) => state.device.set_input_mute(ch / 2, ch % 2, m),
-        ChannelId::Playback(ch) => state.device.set_playback_mute(ch / 2, ch % 2, m),
-        ChannelId::Output(ch) => state.device.set_output_mute(ch / 2, ch % 2, m),
+        ChannelId::Input(ch) => state.device.set_input_mute(ch / 2, ch % 2, effective),
+        ChannelId::Playback(ch) => state.device.set_playback_mute(ch / 2, ch % 2, effective),
+        ChannelId::Output(ch) => state.device.set_output_mute(ch / 2, ch % 2, effective),
     };
 }
 
@@ -7841,20 +7863,30 @@ fn paired_channels(state: &TotalControl, cid: ChannelId) -> Vec<ChannelId> {
     }
 }
 
-/// Whether `cid` is a member of the suspended Mute master: it is unmuted
-/// and shows the pause mark. A click on it toggles the channel and removes
-/// it from the set.
+/// Whether `cid`'s mute is selected: the individual mute selection survives
+/// a suspended master.  In TC mode the served mirror carries the selection
+/// directly; in standalone the device holds the gated effective value, so the
+/// held member set is the selection while suspended.  The union is the
+/// selection in both modes.
+fn mute_selection(state: &TotalControl, cid: ChannelId) -> bool {
+    state.mute_master.members.contains(&cid) || channel_is_muted(state, cid)
+}
+
+/// The same for `cid`'s solo selection.
+fn solo_selection(state: &TotalControl, cid: ChannelId) -> bool {
+    state.solo_master.members.contains(&cid) || channel_is_soloed(state, cid)
+}
+
+/// Whether `cid` is a selected member the suspended Mute master holds off:
+/// the selection stays, the device is unmuted, and the button shows the pause
+/// mark.  A click on it toggles the selection.
 pub(crate) fn mute_armed(state: &TotalControl, cid: ChannelId) -> bool {
-    state.mute_master.suspended
-        && state.mute_master.members.contains(&cid)
-        && !channel_is_muted(state, cid)
+    state.mute_master.suspended && mute_selection(state, cid)
 }
 
 /// The same for the Solo master and `cid`'s solo.
 pub(crate) fn solo_armed(state: &TotalControl, cid: ChannelId) -> bool {
-    state.solo_master.suspended
-        && state.solo_master.members.contains(&cid)
-        && !channel_is_soloed(state, cid)
+    state.solo_master.suspended && solo_selection(state, cid)
 }
 
 /// Whether at least one channel is currently soloed — drives the
@@ -7863,6 +7895,18 @@ pub(crate) fn any_channel_soloed(state: &TotalControl) -> bool {
     all_channel_ids(state)
         .into_iter()
         .any(|cid| channel_is_soloed(state, cid))
+}
+
+/// Whether any mute selection is present — the Mute master's member set.
+/// A suspended master keeps its selections, so this stays true while paused;
+/// it is what separates the paused face from the empty (off) face.
+pub(crate) fn any_mute_selection(state: &TotalControl) -> bool {
+    !state.mute_master.members.is_empty() || any_channel_muted(state)
+}
+
+/// Whether any solo selection is present — the Solo master's member set.
+pub(crate) fn any_solo_selection(state: &TotalControl) -> bool {
+    !state.solo_master.members.is_empty() || any_channel_soloed(state)
 }
 
 /// Whether any input or playback PFL control is active.
@@ -11331,10 +11375,11 @@ fn apply_tc_client_update(
         state.selected = update.free_group.0.iter().copied().collect();
         state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
         // The Mute/Solo Global masters are served flags (block-3
-        // 0x0001/0x0002).  The GUI is a passive view: it adopts the served
-        // enable state so a press from any client (Remote, OSC, another TC
-        // GUI) is reflected here.  The member set stays a local display
-        // cache reconciled from the device state.
+        // 0x0001/0x0002).  A local toggle flips optimistically and sends
+        // the flipped target; adoption reconciles the served enable here,
+        // so a press from any client (Remote, OSC, another TC GUI) — or a
+        // refused write — ends in the served state.  The member set stays
+        // a local display cache reconciled from the device state.
         state.mute_master.suspended = !update.global_masters.0;
         state.solo_master.suspended = !update.global_masters.1;
         state.layout_occupied = update.layout_occupied;
@@ -13048,10 +13093,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if group_edit_click(state, cid) {
                 return Task::none();
             }
-            // The group is automatic: muting always mutes the channel and
-            // joins it, whatever the master's state. Clicking a member
-            // toggles it and takes it out of the group again. A linked pair
-            // joins and leaves together.
+            // The selection is automatic: a mute click toggles the channel's
+            // mute selection and its membership. A selected member clicked
+            // again leaves the set. A linked pair joins and leaves together.
+            // The device write is the effective mute gated by the master
+            // enable, so a selection made while the master is suspended joins
+            // the set but does not audibly mute.
             // Stored mute-group fan-out is TCS-owned (a device override
             // over the individual records); the GUI sends the origin
             // write only and tracks the origin pair in the mute master.
@@ -13084,11 +13131,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if group_edit_click(state, cid) {
                 return Task::none();
             }
-            // While the solo master is suspended, an S click toggles
-            // master membership only: the channel stays out of solo.
-            // (Mute differs: a mute click while its master is suspended
-            // still mutes at once, because the global mute set acts
-            // through the individual records.)
+            // While the solo master is suspended, an S click toggles the
+            // solo selection only: the channel stays out of solo, the same
+            // law as the mute master (the effective solo is gated by the
+            // enable).
             if state.solo_master.suspended && !state.control_room.pfl_replaces_solo {
                 let targets = paired_channels(state, cid);
                 if targets
@@ -13166,15 +13212,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GlobalMuteToggle => {
             if state.tc_client.is_some() {
-                // TCS owns the master and its fan-out.  The GUI sends the
-                // toggle intent; the served flag adopts the result, so a
-                // press from any client shows the same state here.  The
-                // target enable is the current suspended flag: a suspended
-                // master engages, an engaged master suspends.
+                // TCS owns the master and its fan-out.  The GUI runs the
+                // same transition the group-link toggle uses: flip the
+                // local flag, send the flipped target, and let the served
+                // flag reconcile on adoption.  A second press before
+                // adoption computes from the flipped flag, so two presses
+                // toggle twice instead of re-sending one stale target.
+                state.mute_master.suspended = !state.mute_master.suspended;
                 tc_action(
                     state,
                     "global_master",
-                    serde_json::json!({ "kind": "mute", "on": state.mute_master.suspended }),
+                    serde_json::json!({ "kind": "mute", "on": !state.mute_master.suspended }),
                 );
                 return Task::none();
             }
@@ -13210,13 +13258,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 state.solo_master = MasterSet::default();
             } else if state.tc_client.is_some() {
-                // TCS owns the master and its fan-out; the GUI sends the
-                // toggle intent and adopts the served flag.  The PFL
-                // cancel above stays a host strip action in every mode.
+                // TCS owns the master and its fan-out; the GUI runs the
+                // same flip-then-send transition as the mute master and
+                // the group-link toggle, and adopts the served flag.  The
+                // PFL cancel above stays a host strip action in every mode.
+                state.solo_master.suspended = !state.solo_master.suspended;
                 tc_action(
                     state,
                     "global_master",
-                    serde_json::json!({ "kind": "solo", "on": state.solo_master.suspended }),
+                    serde_json::json!({ "kind": "solo", "on": !state.solo_master.suspended }),
                 );
             } else if state.solo_master.suspended {
                 state.solo_master.suspended = false;
@@ -21762,6 +21812,12 @@ fn strip_params<'a>(
         solo: false,
         mute_armed: false,
         solo_armed: false,
+        mute_selected: false,
+        solo_selected: false,
+        mute_global_on: true,
+        solo_global_on: true,
+        mute_edit_active: false,
+        solo_edit_active: false,
 
         cue: false,
         cue_supported: false,
@@ -28663,6 +28719,51 @@ mod tests {
     }
 
     #[test]
+    fn the_control_strip_mode_toggles_adopt_the_served_pfl_flags() {
+        // The options card's `live` and `excl. solo` buttons present the
+        // served block-3 flags 0x0023/0x0041: a local press sets the flag,
+        // and a publication from any origin adopts it back.
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ControlRoomPflReplacesSolo(true));
+        let _ = update(&mut state, Message::ControlRoomExclusiveSoloPfl(true));
+        assert!(state.control_room.pfl_replaces_solo);
+        assert!(state.control_room.exclusive_solo_pfl);
+        let publication = |pfl: bool, exclusive: bool| {
+            let mut scene = totalcontrol_core::Scene::new("Fireface UCX");
+            scene.settings.pfl_mode = pfl;
+            scene.settings.pfl_exclusive = exclusive;
+            crate::tc_client::TcClientUpdate {
+                scene,
+                connected: true,
+                notice: None,
+                settings: std::collections::HashMap::new(),
+                engine: None,
+                logs: Vec::new(),
+                dialog: None,
+                snapshot_names: Default::default(),
+                units: Vec::new(),
+                served: None,
+                info: None,
+                endpoint: None,
+                current_submix: None,
+                groups_fader: Default::default(),
+                groups_mute: Default::default(),
+                groups_solo: Default::default(),
+                free_group: (Vec::new(), false),
+                global_masters: (true, true),
+                hidden_channels: Vec::new(),
+                layout_occupied: [false; 6],
+            }
+        };
+        apply_tc_client_update(&mut state, publication(false, false));
+        assert!(!state.control_room.pfl_replaces_solo, "the served flag adopts");
+        assert!(!state.control_room.exclusive_solo_pfl);
+        apply_tc_client_update(&mut state, publication(true, true));
+        assert!(state.control_room.pfl_replaces_solo);
+        assert!(state.control_room.exclusive_solo_pfl);
+    }
+
+    #[test]
     fn a_link_update_without_main_keeps_the_control_room_assigned() {
         // The placeholder publication before the first handshake carries
         // no Main assignment; the Control Room never shows without Main.
@@ -30128,6 +30229,68 @@ mod tests {
     }
 
     #[test]
+    fn tc_channel_faces_follow_the_decoded_group_global_matrix() {
+        // TC mode: the served mirror carries the individual selection even
+        // while the master is suspended.  The faces follow the decoded matrix
+        // (group-vs-global decode §8.3).  Row 12 (engaged group + paused
+        // master + selection) is circled lit, not pause — the regression the
+        // old !p.mute/!p.solo guard broke in TC mode.
+        let tc_state = || {
+            let mut state = new(true, None, None);
+            let init = crate::tc_client::client("/nonexistent/tcg-ms-face-matrix.sock");
+            state.tc_client = Some(init.handle);
+            state
+        };
+        let a = ChannelId::Input(0);
+
+        // Row 12: selection + engaged group + paused master -> circled lit.
+        let mut state = tc_state();
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        super::set_channel_mute(&mut state, a, true);
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        assert!(state.mute_master.suspended);
+        assert!(channel_is_muted(&state, a), "the served selection survives suspend");
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_selected && p.mute_group_on && !p.mute_global_on);
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "row 12: circled");
+        assert!(strip::mute_circled_bright(&p), "row 12: circled lit");
+        assert!(strip::mute_button_lit(&p));
+
+        // Row 7: group-only member, engaged group, paused master -> circled
+        // lit; the group holds it audibly on.
+        let mut state = tc_state();
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(!p.mute_selected && p.mute_group_on && !p.mute_global_on);
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "row 7: circled");
+        assert!(strip::mute_circled_bright(&p), "row 7: group holds it lit");
+
+        // Row 4: individual selection, no group, paused master -> pause face
+        // (plain letter, not lit).
+        let mut state = tc_state();
+        super::set_channel_mute(&mut state, a, true);
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_selected && p.mute_group.is_none() && !p.mute_global_on);
+        assert_eq!(strip::mute_face_label(&p), "M", "row 4: plain letter");
+        assert!(!strip::mute_circled_bright(&p));
+        assert!(!strip::mute_button_lit(&p), "row 4: held off, not lit");
+
+        // Solo row 12 analogue: selection + engaged solo group + paused master.
+        let mut state = tc_state();
+        assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        super::set_channel_solo(&mut state, a, true);
+        let _ = update(&mut state, Message::GlobalSoloToggle);
+        assert!(state.solo_master.suspended);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.solo_selected && p.solo_group_on && !p.solo_global_on);
+        assert_eq!(strip::solo_face_label(&p), "Ⓢ", "solo row 12: circled");
+        assert!(strip::solo_circled_bright(&p), "solo row 12: circled lit");
+        assert!(strip::solo_button_lit(&p));
+    }
+
+    #[test]
     fn an_output_click_in_a_solo_edit_ejects_every_member() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
@@ -30800,7 +30963,7 @@ mod tests {
     }
 
     #[test]
-    fn muting_while_the_master_is_off_mutes_and_joins_the_set() {
+    fn muting_while_the_master_is_off_selects_and_joins_the_set() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let other = ChannelId::Playback(0);
@@ -30809,13 +30972,23 @@ mod tests {
         let _ = update(&mut state, Message::GlobalMuteToggle);
         assert!(mute_armed(&state, a), "held off by the master");
         assert!(!mute_armed(&state, other), "never muted, never armed");
-        // The group is automatic: a new mute mutes at once and joins, while
-        // the existing member stays held with the pause glyph.
+        // The selection is automatic: a new mute joins the set, but while the
+        // master is suspended it does not audibly mute — the effective mute is
+        // gated by the enable.  The new member shows the pause glyph, and the
+        // existing member stays held.
         let _ = update(&mut state, Message::Mute(other, true));
-        assert!(channel_is_muted(&state, other), "a new mute mutes at once");
+        assert!(
+            !channel_is_muted(&state, other),
+            "a selection made while suspended does not audibly mute"
+        );
         assert!(state.mute_master.members.contains(&other));
-        assert!(!mute_armed(&state, other), "a muted member is not paused");
-        assert!(mute_armed(&state, a), "the held set survives a new member");
+        assert!(mute_armed(&state, other), "the new selected member is paused");
+        assert!(mute_armed(&state, a), "the selections survive a new member");
+        // Engaging re-applies every selection, including the one made while
+        // suspended.
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        assert!(channel_is_muted(&state, other), "engage mutes the selection");
+        assert!(channel_is_muted(&state, a));
     }
 
     #[test]
@@ -30829,6 +31002,58 @@ mod tests {
             !state.mute_master.suspended,
             "a second press switches it on"
         );
+    }
+
+    #[test]
+    fn a_tc_master_double_press_toggles_twice_before_adoption() {
+        // The TC toggle runs the group-link transition: flip locally,
+        // send the flipped target. A second press before adoption must
+        // compute from the flipped flag, not the stale mirror, so two
+        // presses send two opposite targets instead of one repeated one.
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tcg-ms-toggle-test.sock");
+        state.tc_client = Some(init.handle);
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        assert!(state.mute_master.suspended, "the first press flips locally");
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        assert!(
+            !state.mute_master.suspended,
+            "the second press computes from the flipped flag"
+        );
+        let _ = update(&mut state, Message::GlobalSoloToggle);
+        assert!(state.solo_master.suspended);
+        let _ = update(&mut state, Message::GlobalSoloToggle);
+        assert!(!state.solo_master.suspended);
+        // Adoption still owns the final state: a served publication
+        // reconciles the optimistic flip, whichever way it went.
+        let publication = |masters: (bool, bool)| crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            global_masters: masters,
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+        };
+        apply_tc_client_update(&mut state, publication((false, false)));
+        assert!(state.mute_master.suspended, "the served enable adopts");
+        assert!(state.solo_master.suspended);
+        apply_tc_client_update(&mut state, publication((true, true)));
+        assert!(!state.mute_master.suspended);
+        assert!(!state.solo_master.suspended);
     }
 
     #[test]
@@ -30881,7 +31106,7 @@ mod tests {
         assert!(!channel_is_soloed(&state, c), "a suspended join stays out");
         assert!(state.solo_master.members.contains(&c));
         assert!(solo_armed(&state, c), "the new member is paused, not soloed");
-        assert!(solo_armed(&state, a), "the held set survives a new member");
+        assert!(solo_armed(&state, a), "the selections survive a new member");
 
         // The next press applies the whole set.
         let _ = update(&mut state, Message::GlobalSoloToggle);
@@ -30929,15 +31154,19 @@ mod tests {
         assert!(!state.mute_master.members.contains(&right));
         assert!(!channel_is_muted(&state, left));
 
-        // Master off: the pair is held, then a click switches it on and
-        // removes it. A later off press must not collect it again.
+        // Master off: the pair is held, then a click deselects it and it
+        // stays unmuted while suspended. A later off press must not collect
+        // it again.
         let _ = update(&mut state, Message::Mute(left, true));
         let _ = update(&mut state, Message::GlobalMuteToggle);
         assert!(mute_armed(&state, right), "the pair is held together");
         let _ = update(&mut state, Message::Mute(left, true));
         assert!(!state.mute_master.members.contains(&left));
         assert!(!state.mute_master.members.contains(&right));
-        assert!(channel_is_muted(&state, right));
+        assert!(
+            !channel_is_muted(&state, right),
+            "deselected while suspended stays unmuted"
+        );
         let _ = update(&mut state, Message::GlobalMuteToggle);
         let _ = update(&mut state, Message::GlobalMuteToggle);
         assert!(
@@ -31000,7 +31229,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_mute_member_click_toggles_it_and_leaves_the_set() {
+    fn a_held_mute_member_click_removes_membership_without_muting() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -31012,7 +31241,10 @@ mod tests {
         assert!(mute_armed(&state, a));
 
         let _ = update(&mut state, Message::Mute(a, true));
-        assert!(channel_is_muted(&state, a), "the member switches on");
+        assert!(
+            !channel_is_muted(&state, a),
+            "while suspended the click never mutes"
+        );
         assert!(
             !state.mute_master.members.contains(&a),
             "and leaves the set"
