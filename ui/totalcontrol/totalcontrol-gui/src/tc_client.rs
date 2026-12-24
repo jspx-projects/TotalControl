@@ -48,6 +48,32 @@ fn ballistics_for_model(model: &str) -> crate::widgets::fader::MeterBallistics {
     }
 }
 
+/// Served group membership masks by leaf address.
+///
+/// Source channels carry one flag word per destination row; outputs carry
+/// one fader property leaf (channel-wide).  The flat member lists in
+/// `TcClientUpdate` remain the union projection for backward compatibility;
+/// the per-destination view is what the GUI uses to show and edit membership
+/// at the selected submix.
+#[derive(Clone, Debug, Default)]
+pub struct ServedGroupMasks {
+    pub cells: std::collections::HashMap<(ChannelId, u8), u32>,
+    pub outputs: std::collections::HashMap<ChannelId, u32>,
+}
+
+impl ServedGroupMasks {
+    pub fn mask(&self, channel: ChannelId, dest: u8) -> u32 {
+        match channel {
+            ChannelId::Output(_) => {
+                self.outputs.get(&channel).copied().unwrap_or(0)
+            }
+            ChannelId::Input(_) | ChannelId::Playback(_) => {
+                self.cells.get(&(channel, dest)).copied().unwrap_or(0)
+            }
+        }
+    }
+}
+
 struct Shared {
     scene: Scene,
     generation: u64,
@@ -79,6 +105,8 @@ struct Shared {
     groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     /// Free (shift-click) fader group members and gate.
     free_group: (Vec<ChannelId>, bool),
+    /// Per-destination membership masks from the served flag leaves.
+    group_masks: ServedGroupMasks,
     /// Mute/Solo Global master enable flags (block-3 0x0001/0x0002).
     /// Engaged from the first frame.
     global_masters: (bool, bool),
@@ -121,6 +149,7 @@ pub struct TcClientUpdate {
     pub groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
     pub groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     pub free_group: (Vec<ChannelId>, bool),
+    pub group_masks: ServedGroupMasks,
     pub global_masters: (bool, bool),
     pub hidden_channels: Vec<ChannelId>,
     pub layout_occupied: [bool; 6],
@@ -216,6 +245,7 @@ impl TcClientHandle {
             groups_mute: shared.groups_mute.clone(),
             groups_solo: shared.groups_solo.clone(),
             free_group: shared.free_group.clone(),
+            group_masks: shared.group_masks.clone(),
             global_masters: shared.global_masters,
             hidden_channels: shared.hidden_channels.clone(),
             layout_occupied: shared.layout_occupied,
@@ -444,6 +474,7 @@ pub fn client(target: &str) -> TcClientInit {
         groups_mute: Default::default(),
         groups_solo: Default::default(),
         free_group: (Vec::new(), false),
+        group_masks: Default::default(),
         global_masters: (true, true),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
@@ -549,6 +580,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
+    let mut group_masks = ServedGroupMasks::default();
     let mut global_masters = (true, true);
     let mut hidden_channels: Vec<ChannelId> = Vec::new();
     // Slot occupancy rides the engine-status plane (server slot
@@ -600,6 +632,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
                 if mask != 0 {
                     let disp = (element & 0xff) as usize;
                     let cid = ChannelId::Output(order.internal_channel(disp));
+                    group_masks.outputs.insert(cid, mask);
                     for slot in 0..4 {
                         push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
                         push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
@@ -612,7 +645,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             }
             continue;
         }
-        if key[0] == 2 && key[1] >= 2 && key[3] & 0x40 != 0 {
+        if key[0] == 2 && key[3] & 0x40 != 0 {
             let mask = v as i32 as u32;
             if mask != 0 {
                 let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
@@ -621,6 +654,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
                 } else {
                     ChannelId::Input(src)
                 };
+                group_masks.cells.insert((cid, key[1]), mask);
                 for slot in 0..4 {
                     push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
                     push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
@@ -657,6 +691,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.groups_mute = groups_mute;
     shared.groups_solo = groups_solo;
     shared.free_group = free_group;
+    shared.group_masks = group_masks;
     shared.global_masters = global_masters;
     shared.hidden_channels = hidden_channels;
     shared.snapshot_current = snapshot_current;

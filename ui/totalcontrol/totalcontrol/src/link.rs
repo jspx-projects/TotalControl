@@ -1617,8 +1617,17 @@ pub(crate) fn dispatch_action(
                         .collect()
                 })
                 .unwrap_or_default();
+            let dest = request
+                .params
+                .get("dest")
+                .and_then(|v| v.as_i64())
+                .filter(|d| *d >= 0)
+                .map(|d| d as usize);
             let result = {
-                backend.lock().unwrap().set_global_fader_group(&members, on)
+                backend
+                    .lock()
+                    .unwrap()
+                    .set_global_fader_group(&members, on, dest)
             };
             match result {
                 Ok(changed) => {
@@ -1691,8 +1700,19 @@ pub(crate) fn dispatch_action(
                 .and_then(|v| v.as_i64())
                 .filter(|d| *d >= 0)
                 .map(|d| d as usize);
+            let all_destinations = request
+                .params
+                .get("all_destinations")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let result = {
-                backend.lock().unwrap().group_set_members(text("kind"), slot, &members, dest)
+                backend.lock().unwrap().group_set_members(
+                    text("kind"),
+                    slot,
+                    &members,
+                    dest,
+                    all_destinations,
+                )
             };
             match result {
                 Ok(changed) => {

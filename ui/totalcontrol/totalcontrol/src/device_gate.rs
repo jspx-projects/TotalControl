@@ -72,6 +72,13 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
         self.device.flush_control_writes()
     }
 
+    /// Hand Main/MainB output-fader coupling to the shared mixer backend
+    /// (or back to the device) without turning it into a mixer write.
+    pub fn set_output_fader_coupling_suppressed(&mut self, suppressed: bool) {
+        self.device
+            .set_output_fader_coupling_suppressed(suppressed);
+    }
+
     /// Reset the scalar strip defaults of every channel over a field
     /// range, through the server's reset-defaults table. Model mutation
     /// plus the device syncs that table performs; the gate owns the

@@ -185,6 +185,9 @@ pub enum WriteOp {
     SoloLeaf { channel: ChannelId, on: bool },
     /// One per-submix solo scope.
     SoloAt { channel: ChannelId, pair: usize, on: bool },
+    /// Silence or restore one matrix cell's effective send for an enabled
+    /// mute group.  The stored cell level is not changed.
+    CellMute { channel: ChannelId, block: usize, on: bool },
     /// One output fader side level (linear).
     OutputVolume { pair: usize, side: usize, volume: f32 },
     /// One channel trim in dB.
@@ -246,7 +249,8 @@ impl WriteOp {
             | WriteOp::SplitSourceFader { .. }
             | WriteOp::MatrixCoefficient { .. }
             | WriteOp::PairVolume { .. }
-            | WriteOp::PairPan { .. } => "SetMatrixCell",
+            | WriteOp::PairPan { .. }
+            | WriteOp::CellMute { .. } => "SetMatrixCell",
             WriteOp::Link { .. } => "SetLink",
             WriteOp::Solo { .. } | WriteOp::SoloLeaf { .. } | WriteOp::SoloAt { .. } => {
                 "SetSoloScope"
@@ -443,6 +447,7 @@ impl WriteOp {
                 | WriteOp::DynamicsBlock { .. }
                 | WriteOp::SoloLeaf { .. }
                 | WriteOp::SoloAt { .. }
+                | WriteOp::CellMute { .. }
                 | WriteOp::OutputVolume { .. }
                 | WriteOp::Trim { .. }
                 | WriteOp::ResetNames
@@ -532,6 +537,9 @@ impl WriteOp {
             }
             WriteOp::SoloLeaf { channel, on } => device.set_solo(*channel, *on),
             WriteOp::SoloAt { channel, pair, on } => device.set_solo_at(*channel, *pair, *on),
+            WriteOp::CellMute { channel, block, on } => {
+                device.set_cell_mute(*channel, *block, *on)
+            }
             WriteOp::OutputVolume { pair, side, volume } => {
                 device.set_output_volume(*pair, *side, *volume)
             }
@@ -604,6 +612,11 @@ impl WriteOp {
                 pair,
                 on,
             } => device.set_solo_at(*channel, *pair, *on),
+            WriteOp::CellMute {
+                channel,
+                block,
+                on,
+            } => device.set_cell_mute(*channel, *block, *on),
             WriteOp::Link {
                 family,
                 pair,
@@ -757,6 +770,7 @@ impl WriteOp {
             | WriteOp::DynamicsBlock { .. }
             | WriteOp::SoloLeaf { .. }
             | WriteOp::SoloAt { .. }
+            | WriteOp::CellMute { .. }
             | WriteOp::OutputVolume { .. }
             | WriteOp::Trim { .. }
             | WriteOp::ResetNames

@@ -159,22 +159,6 @@ impl Groups {
         }
     }
 
-    /// Whether an enabled group of `kind` contains the channel.
-    pub fn override_on(&self, kind: GroupKind, channel: ChannelId) -> bool {
-        let index = kind.index();
-        (0..GROUP_COUNT).any(|group| {
-            self.flags[index][group] && self.members[index][group].contains(&channel)
-        })
-    }
-
-    pub fn mute_override(&self, channel: ChannelId) -> bool {
-        self.override_on(GroupKind::Mute, channel)
-    }
-
-    pub fn solo_override(&self, channel: ChannelId) -> bool {
-        self.override_on(GroupKind::Solo, channel)
-    }
-
     /// The leaf bits of every enabled group of one kind.
     pub fn enabled_mask(&self, kind: GroupKind) -> u32 {
         let index = kind.index();
@@ -441,16 +425,16 @@ mod tests {
     }
 
     #[test]
-    fn an_enabled_group_overrides_only_its_members() {
+    fn an_enabled_group_mask_carries_only_enabled_places() {
         let a = ChannelId::new(Family::Input, 0, 0);
-        let b = ChannelId::new(Family::Input, 0, 1);
         let mut groups = Groups::default();
         groups.set_members(GroupKind::Mute, 0, BTreeSet::from([a]));
-        assert!(!groups.mute_override(a));
+        assert_eq!(groups.enabled_mask(GroupKind::Mute), 0);
         groups.set_flag(GroupKind::Mute, 0, true);
-        assert!(groups.mute_override(a));
-        assert!(!groups.mute_override(b));
-        assert!(!groups.solo_override(a));
+        groups.set_flag(GroupKind::Solo, 2, true);
+        assert_eq!(groups.enabled_mask(GroupKind::Mute), 0x2);
+        assert_eq!(groups.enabled_mask(GroupKind::Solo), 0x200);
+        assert!(groups.members(GroupKind::Mute, 0).contains(&a));
     }
 
     #[test]

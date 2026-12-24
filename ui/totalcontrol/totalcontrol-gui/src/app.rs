@@ -3102,6 +3102,8 @@ pub struct GroupEdit {
     /// chosen; Escape restores them (clicks remote as they are made).
     pub before: Vec<ChannelId>,
     pub before_linked: bool,
+    /// The submix destination row this edit session targets.
+    pub dest: u8,
 }
 
 /// One master's stored set. The resting master is idle: not suspended, empty,
@@ -3556,6 +3558,11 @@ pub struct TotalControl {
     pub undo_stack: Vec<Scene>,
     pub redo_stack: Vec<Scene>,
     pub groups: [Group; 4],
+    /// Served group-membership leaf masks in TC-client mode.  Membership is
+    /// per destination cell in TotalMix, so the GUI evaluates membership at
+    /// the selected submix from these masks; `groups` keeps the union view
+    /// and the standalone (non-TCS) membership store.
+    pub tc_group_masks: crate::tc_client::ServedGroupMasks,
     /// The open group-edit session. `None` when the panel is idle; `Some`
     /// while all storage places flash (no target yet) or the chosen one
     /// flashes and accepts membership clicks.
@@ -4405,6 +4412,7 @@ fn new_with_device_handle(
         undo_stack: Vec::new(),
         redo_stack: Vec::new(),
         groups: Default::default(),
+        tc_group_masks: Default::default(),
         group_edit: None,
         group_flash: false,
         group_clearing: false,
@@ -7408,12 +7416,12 @@ fn finish_params<'a>(
     // Membership is per kind: the mute face reads only mute places,
     // the solo face only solo places.
     let containing = |link: sidebar::GroupLink| -> Vec<usize> {
-        state
-            .groups
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| paired.iter().any(|c| g.members(link).contains(c)))
-            .map(|(i, _)| i)
+        (0..state.groups.len())
+            .filter(|&slot| {
+                paired
+                    .iter()
+                    .any(|cid| group_member_at(state, slot, link, *cid))
+            })
             .collect()
     };
     let mute_containing = containing(sidebar::GroupLink::Mute);
@@ -8101,16 +8109,63 @@ pub(crate) fn adopt_active_master_members(state: &mut TotalControl) {
     }
 }
 
+/// Whether TC-client per-destination masks are available.
+fn has_tc_group_masks(state: &TotalControl) -> bool {
+    state.tc_client.is_some()
+        && (!state.tc_group_masks.cells.is_empty()
+            || !state.tc_group_masks.outputs.is_empty())
+}
+
+/// The free-group members at one destination row, from the served masks in
+/// TC-client mode or the local selection otherwise.
+fn free_members_at_dest(state: &TotalControl, dest: u8) -> Vec<ChannelId> {
+    if !has_tc_group_masks(state) {
+        return state.selected.iter().copied().collect();
+    }
+    let mut members = Vec::new();
+    for (&(cid, cell_dest), &mask) in &state.tc_group_masks.cells {
+        if cell_dest == dest && mask & 0x10000 != 0 {
+            members.push(cid);
+        }
+    }
+    for (&cid, &mask) in &state.tc_group_masks.outputs {
+        if mask & 0x10000 != 0 {
+            members.push(cid);
+        }
+    }
+    members
+}
+
+/// Whether any destination's free group has a member.
+fn free_group_has_any(state: &TotalControl) -> bool {
+    if has_tc_group_masks(state) {
+        return state
+            .tc_group_masks
+            .cells
+            .values()
+            .chain(state.tc_group_masks.outputs.values())
+            .any(|mask| mask & 0x10000 != 0);
+    }
+    !state.selected.is_empty()
+}
+
 /// Whether the global fader group has any member. The group exists as soon
 /// as the first strip is Shift+clicked, even before it has a peer to gang.
 pub(crate) fn temporary_group_exists(state: &TotalControl) -> bool {
-    !state.selected.is_empty()
+    free_group_has_any(state)
 }
 
 /// Whether `cid` is a member whose group is ganged — the condition for the
 /// member colour. An unganged group keeps its members but shows no colour.
 fn temporary_group_contains(state: &TotalControl, cid: ChannelId) -> bool {
-    state.fader_ganged && state.selected.contains(&cid)
+    if !state.fader_ganged {
+        return false;
+    }
+    if has_tc_group_masks(state) {
+        let dest = assignment_wire_dest(state, cid) as u8;
+        return state.tc_group_masks.mask(cid, dest) & 0x10000 != 0;
+    }
+    state.selected.contains(&cid)
 }
 
 /// The channels a mute or solo click switches together: the channel itself
@@ -8227,6 +8282,7 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
     let Some((group, link)) = state.group_edit.as_ref().and_then(|e| e.target) else {
         return false;
     };
+    let dest = state.group_edit.as_ref().map(|e| e.dest).unwrap_or(0);
     let paired = paired_channels(state, cid);
     // Membership is per strip (the clicked cid); pair expansion applies
     // only to the mute/solo state a join sets.
@@ -8271,7 +8327,7 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
         });
         if blocked {
             state.group_edit.as_mut().unwrap().pending.clear();
-            apply_group_edit(state, group, link, Vec::new(), false, None);
+            apply_group_edit(state, group, link, Vec::new(), false, Some(dest as i32));
             return true;
         }
     }
@@ -8288,7 +8344,7 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
         }
         edit.pending.clone()
     };
-    apply_group_edit(state, group, link, pending, false, Some(assignment_wire_dest(state, cid)));
+    apply_group_edit(state, group, link, pending, false, Some(dest as i32));
     // Membership only: joining changes no mute/solo state (verified
     // against the TMFX host GUI: an edit click adds the membership,
     // the channel keeps its current mute state).  The global master
@@ -8300,26 +8356,28 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
 /// Remote the temporary (shift-click) fader group to TCS as it changes:
 /// membership and gang state ride one action, applied server-side to
 /// the free-group masks/flag and broadcast to every client.
-fn sync_temp_group(state: &mut TotalControl) {
+fn sync_temp_group(state: &mut TotalControl, dest: Option<u8>) {
     if state.tc_client.is_none() {
         return;
     }
+    let dest = dest.unwrap_or_else(|| submix_wire_dest(state));
     let members: Vec<serde_json::Value> = state
         .selected
         .iter()
-        .map(|c| {
-            let dest = assignment_wire_dest(state, *c);
-            match c {
-                ChannelId::Input(i) => serde_json::json!([0, i, dest]),
-                ChannelId::Playback(i) => serde_json::json!([1, i, dest]),
-                ChannelId::Output(i) => serde_json::json!([2, i, dest]),
-            }
+        .map(|c| match c {
+            ChannelId::Input(i) => serde_json::json!([0, i, dest]),
+            ChannelId::Playback(i) => serde_json::json!([1, i, dest]),
+            ChannelId::Output(i) => serde_json::json!([2, i, dest]),
         })
         .collect();
     tc_action(
         state,
         "group_set_global",
-        serde_json::json!({ "members": members, "on": state.fader_ganged }),
+        serde_json::json!({
+            "members": members,
+            "on": state.fader_ganged,
+            "dest": dest,
+        }),
     );
 }
 
@@ -8344,7 +8402,12 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
         tc_action(
             state,
             "group_set_members",
-            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
+            serde_json::json!({
+                "kind": kind,
+                "slot": slot,
+                "members": [],
+                "all_destinations": true,
+            }),
         );
         tc_action(
             state,
@@ -8369,22 +8432,139 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
 /// The wire destination row a group assignment writes to: the
 /// strip's active submix destination (the reference producer
 /// writes the one cell at the strip's followed dest; Main is
-/// dest 0). Outputs ignore it server-side (fader property).
+/// dest 0).  A split output pair's selected side is part of its
+/// destination row.  Outputs have no destination (channel-wide
+/// fader property leaf).
 fn assignment_wire_dest(state: &TotalControl, cid: ChannelId) -> i32 {
-    let pair = match cid {
-        ChannelId::Output(i) => i / 2,
-        _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
-    };
+    match cid {
+        ChannelId::Output(_) => return 0,
+        _ => {}
+    }
+    let pair = strip_target_pair(state, cid).unwrap_or(state.sel_out);
     if pair == totalcontrol_link::addressing::MAIN_PAIR {
         return 0;
     }
+    let side = bound_block_side(state, cid, pair);
     let disp = state
         .device
         .output_display_order()
         .iter()
         .position(|&candidate| candidate == pair)
         .unwrap_or(pair);
-    (2 + disp * 2) as i32
+    (2 + disp * 2 + side) as i32
+}
+
+/// Wire destination row of the currently selected submix (including the
+/// selected side of a split output pair); 0 for the Main pseudo-submix.
+fn submix_wire_dest(state: &TotalControl) -> u8 {
+    if state.show_main {
+        return 0;
+    }
+    let pair = state
+        .sel_out
+        .min(state.device.output_pair_count().saturating_sub(1));
+    let linked = state.device.outputs_one_per_pair() || state.device.output_linked(pair);
+    let side = if linked {
+        0
+    } else {
+        state.sel_out_side.min(1)
+    };
+    let disp = state
+        .device
+        .output_display_order()
+        .iter()
+        .position(|&candidate| candidate == pair)
+        .unwrap_or(pair);
+    (2 + disp * 2 + side) as u8
+}
+
+/// The flag-word bit of one storage place.
+fn group_link_bit(link: sidebar::GroupLink, slot: usize) -> u32 {
+    match link {
+        sidebar::GroupLink::Mute => 0x2 << slot,
+        sidebar::GroupLink::Solo => 0x80 << slot,
+        sidebar::GroupLink::Fader => 0x1000 << slot,
+    }
+}
+
+/// One channel's membership in a group place at its bound destination.
+/// In TC-client mode the served leaf masks are the truth and membership is
+/// per destination cell; standalone mode keeps the local Groups store.
+fn group_member_at(
+    state: &TotalControl,
+    slot: usize,
+    link: sidebar::GroupLink,
+    cid: ChannelId,
+) -> bool {
+    if state.tc_client.is_some()
+        && (!state.tc_group_masks.cells.is_empty()
+            || !state.tc_group_masks.outputs.is_empty())
+    {
+        let dest = assignment_wire_dest(state, cid) as u8;
+        return state
+            .tc_group_masks
+            .mask(cid, dest)
+            & group_link_bit(link, slot)
+            != 0;
+    }
+    state
+        .groups
+        .get(slot)
+        .is_some_and(|group| group.members(link).contains(&cid))
+}
+
+/// Whether a group place has a member at any destination row.
+fn group_has_any_member(state: &TotalControl, slot: usize, link: sidebar::GroupLink) -> bool {
+    if state.tc_client.is_none()
+        || (state.tc_group_masks.cells.is_empty()
+            && state.tc_group_masks.outputs.is_empty())
+    {
+        return state
+            .groups
+            .get(slot)
+            .is_some_and(|group| !group.members(link).is_empty());
+    }
+    let bit = group_link_bit(link, slot);
+    state
+        .tc_group_masks
+        .cells
+        .values()
+        .chain(state.tc_group_masks.outputs.values())
+        .any(|mask| mask & bit != 0)
+}
+
+/// The members of one group place at one destination row, in TC-client
+/// mode from the served leaf masks and in standalone mode from the local
+/// channel store.
+fn group_members_at_dest(
+    state: &TotalControl,
+    slot: usize,
+    link: sidebar::GroupLink,
+    dest: u8,
+) -> Vec<ChannelId> {
+    if state.tc_client.is_none()
+        || (state.tc_group_masks.cells.is_empty()
+            && state.tc_group_masks.outputs.is_empty())
+    {
+        return state
+            .groups
+            .get(slot)
+            .map(|group| group.members(link).clone())
+            .unwrap_or_default();
+    }
+    let bit = group_link_bit(link, slot);
+    let mut members = Vec::new();
+    for (&(cid, cell_dest), &mask) in &state.tc_group_masks.cells {
+        if cell_dest == dest && mask & bit != 0 {
+            members.push(cid);
+        }
+    }
+    for (&cid, &mask) in &state.tc_group_masks.outputs {
+        if mask & bit != 0 {
+            members.push(cid);
+        }
+    }
+    members
 }
 
 fn apply_group_edit(
@@ -11536,16 +11716,7 @@ fn note_submix_selected(state: &mut TotalControl) {
     if state.tc_client.is_none() {
         return;
     }
-    let dest = if state.show_main {
-        0u8
-    } else {
-        let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
-            state.device.output_display_order(),
-        );
-        // Wire destination byte: the pair's first destination
-        // block (display numbering) plus the hardware base of 2.
-        (order.dest_block(state.sel_out, 0) + 2) as u8
-    };
+    let dest = submix_wire_dest(state);
     let _ = state.device.set_current_submix(dest);
 }
 
@@ -11748,8 +11919,16 @@ fn apply_tc_client_update(
                 state.groups[slot].fader_members = update.groups_fader.0[slot].clone();
             }
         }
-        state.selected = update.free_group.0.iter().copied().collect();
-        state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
+        state.tc_group_masks = update.group_masks;
+        let free_members = update.free_group.0;
+        if has_tc_group_masks(state) {
+            let dest = submix_wire_dest(state);
+            state.selected = free_members_at_dest(state, dest).into_iter().collect();
+            state.fader_ganged = update.free_group.1 && free_group_has_any(state);
+        } else {
+            state.selected = free_members.iter().copied().collect();
+            state.fader_ganged = update.free_group.1 && !free_members.is_empty();
+        }
         // The Mute/Solo Global masters are served flags (block-3
         // 0x0001/0x0002).  A local toggle flips optimistically and sends
         // the flipped target; adoption reconciles the served enable here,
@@ -13609,7 +13788,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         link,
                         edit.before.clone(),
                         edit.before_linked,
-                        None,
+                        Some(edit.dest as i32),
                     );
                 }
             } else if state.group_clearing {
@@ -14910,12 +15089,29 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // Shift+click adds or removes this strip in the global
                 // fader group for its row and turns the group on, RME's
                 // gesture. There is no range-select and no Ctrl+click.
-                if !state.selected.remove(&cid) {
-                    state.selected.insert(cid);
+                let dest = assignment_wire_dest(state, cid) as u8;
+                if has_tc_group_masks(state) {
+                    let mut members: HashSet<ChannelId> =
+                        free_members_at_dest(state, dest).into_iter().collect();
+                    if !members.remove(&cid) {
+                        members.insert(cid);
+                    }
+                    state.selected = members;
+                    // A membership toggle keeps the free master engaged;
+                    // the server clears the flag when no member remains on
+                    // any destination.  Sending off here would clear other
+                    // destinations' memberships.
+                    state.fader_ganged = true;
+                    state.select_anchor = Some(cid);
+                    sync_temp_group(state, Some(dest));
+                } else {
+                    if !state.selected.remove(&cid) {
+                        state.selected.insert(cid);
+                    }
+                    state.fader_ganged = !state.selected.is_empty();
+                    state.select_anchor = Some(cid);
+                    sync_temp_group(state, Some(dest));
                 }
-                state.fader_ganged = !state.selected.is_empty();
-                state.select_anchor = Some(cid);
-                sync_temp_group(state);
             }
             // Both gestures focus the strip; a plain click leaves the
             // stored fader group exactly as it was.
@@ -14935,10 +15131,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if state.fader_ganged {
                 state.selected.clear();
                 state.fader_ganged = false;
-                sync_temp_group(state);
-            } else if !state.selected.is_empty() {
+                sync_temp_group(state, None);
+            } else if free_group_has_any(state) {
                 state.fader_ganged = true;
-                sync_temp_group(state);
+                sync_temp_group(state, None);
             }
             state.last_activity = Instant::now();
         }
@@ -16537,7 +16733,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
                 if let Some((group, link)) = edit.target {
-                    apply_group_edit(state, group, link, edit.pending, true, None);
+                    apply_group_edit(
+                        state,
+                        group,
+                        link,
+                        edit.pending,
+                        true,
+                        Some(edit.dest as i32),
+                    );
                 }
             }
             None => {
@@ -16557,13 +16760,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
                 if let Some((group, previous)) = edit.target {
-                    apply_group_edit(state, group, previous, edit.pending, true, None);
+                    apply_group_edit(
+                        state,
+                        group,
+                        previous,
+                        edit.pending,
+                        true,
+                        Some(edit.dest as i32),
+                    );
                 }
-                let seeded = state
-                    .groups
-                    .get(idx)
-                    .map(|g| g.members(link).clone())
-                    .unwrap_or_default();
+                let dest = submix_wire_dest(state);
+                let seeded = group_members_at_dest(state, idx, link, dest);
                 let before_linked = state
                     .groups
                     .get(idx)
@@ -16578,35 +16785,36 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     pending: seeded.clone(),
                     before: seeded,
                     before_linked,
+                    dest,
                 });
                 // Opening the place suspends its group effect until
                 // `end edit` re-engages it (the host's edit law).
-                let current = state
-                    .groups
-                    .get(idx)
-                    .map(|g| g.members(link).clone())
-                    .unwrap_or_default();
-                apply_group_edit(state, idx, link, current, false, None);
-            } else if let Some(g) = state.groups.get_mut(idx) {
+                let current = group_members_at_dest(state, idx, link, dest);
+                apply_group_edit(state, idx, link, current, false, Some(dest as i32));
+            } else {
                 // An empty group has nothing to toggle: a press on an
                 // undefined place neither engages the link nor lights
                 // the cell — the same rule the `F` master follows.
-                if g.members(link).is_empty() {
+                if !group_has_any_member(state, idx, link) {
                     return Task::none();
                 }
-                let on = match link {
-                    sidebar::GroupLink::Mute => {
-                        g.mute_linked = !g.mute_linked;
-                        g.mute_linked
+                let on = if let Some(g) = state.groups.get_mut(idx) {
+                    match link {
+                        sidebar::GroupLink::Mute => {
+                            g.mute_linked = !g.mute_linked;
+                            g.mute_linked
+                        }
+                        sidebar::GroupLink::Solo => {
+                            g.solo_linked = !g.solo_linked;
+                            g.solo_linked
+                        }
+                        sidebar::GroupLink::Fader => {
+                            g.fader_linked = !g.fader_linked;
+                            g.fader_linked
+                        }
                     }
-                    sidebar::GroupLink::Solo => {
-                        g.solo_linked = !g.solo_linked;
-                        g.solo_linked
-                    }
-                    sidebar::GroupLink::Fader => {
-                        g.fader_linked = !g.fader_linked;
-                        g.fader_linked
-                    }
+                } else {
+                    false
                 };
                 if state.tc_client.is_some() {
                     let kind = match link {
@@ -29720,6 +29928,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            group_masks: Default::default(),
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
@@ -29765,6 +29974,7 @@ mod tests {
                 groups_mute: Default::default(),
                 groups_solo: Default::default(),
                 free_group: (Vec::new(), false),
+                group_masks: Default::default(),
                 global_masters: (true, true),
                 hidden_channels: Vec::new(),
                 layout_occupied: [false; 6],
@@ -29865,6 +30075,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            group_masks: Default::default(),
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
@@ -29909,6 +30120,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            group_masks: Default::default(),
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
@@ -30102,6 +30314,7 @@ mod tests {
             groups_mute,
             groups_solo,
             free_group: (Vec::new(), false),
+            group_masks: Default::default(),
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
@@ -30118,6 +30331,54 @@ mod tests {
         assert!(state.groups[1].solo_linked, "S2 link adopted");
         assert!(state.groups[1].solo_members.contains(&b), "S2 member adopted");
         assert!(state.groups[1].mute_members.is_empty());
+    }
+
+    #[test]
+    fn tc_group_membership_follows_the_selected_submix_cell() {
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tc-group-dest.sock");
+        state.tc_client = Some(init.handle);
+        let a = ChannelId::Input(0);
+        let display = state.device.output_display_order();
+        let pair_a = display[0];
+        let pair_b = display[1];
+        state.routing_mode = RoutingMode::Submix;
+        state.show_main = false;
+        state.sel_out = pair_a;
+        state.sel_out_side = 0;
+        state.groups[0].mute_linked = true;
+        let dest_a = super::submix_wire_dest(&state);
+        state.tc_group_masks.cells.insert((a, dest_a), 0x2);
+
+        let p = super::finish_params(&state, strip_params(&state, a, pair_a));
+        assert_eq!(p.mute_group, Some(1));
+        assert!(p.mute_group_on, "member at the selected submix is shown");
+
+        state.sel_out = pair_b;
+        let p = super::finish_params(&state, strip_params(&state, a, pair_b));
+        assert_eq!(p.mute_group, None, "membership is per destination row");
+        assert!(!p.mute_group_on);
+    }
+
+    #[test]
+    fn a_group_assignment_targets_the_selected_split_destination_side() {
+        let mut state = new(true, None, None);
+        state.routing_mode = RoutingMode::Submix;
+        state.show_main = false;
+        let pair = state.device.output_display_order()[1];
+        state.device.set_output_linked(pair, false).unwrap();
+        state.sel_out = pair;
+        state.sel_out_side = 1;
+        let disp = state
+            .device
+            .output_display_order()
+            .iter()
+            .position(|&candidate| candidate == pair)
+            .unwrap();
+        assert_eq!(
+            super::assignment_wire_dest(&state, ChannelId::Input(0)),
+            (2 + disp * 2 + 1) as i32
+        );
     }
 
     #[test]
@@ -32171,6 +32432,7 @@ mod tests {
             groups_mute: Default::default(),
             groups_solo: Default::default(),
             free_group: (Vec::new(), false),
+            group_masks: Default::default(),
             global_masters: masters,
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],

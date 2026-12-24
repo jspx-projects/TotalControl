@@ -836,9 +836,11 @@ Bit 6 tests against `0x0002` like every other term. Selector 20 (fader)
 tests bits 12..15. Bit 16 has no enable test in the resolver, and no
 read of `0x000f` exists in the setter or follow-up: the free
 move is gated only by bit 16 being present in the leaves. Named-group
-effectiveness is per destination cell. Global mute membership acts on
-every routing of the channel. Global solo membership acts on the cells
-of the selected submix.
+effectiveness is per destination cell: an enabled mute group silences
+only the member cells whose flag word carries its bit, and an enabled
+solo group soloes only those cells. The channel-wide individual mute
+acts on every routing of the channel. The individual solo acts on the
+cells of the selected submix.
 
 **Global masters in TCS.** The host serves `0x0001` and `0x0002` from its
 own master enables. Each master is engaged from the first frame. The

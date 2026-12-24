@@ -1079,6 +1079,10 @@ pub struct Fireface {
     soloed: HashSet<ChannelId>,
     /// Solo state scoped to one output pair (submix): `(channel, pair)`.
     soloed_at: HashSet<(ChannelId, usize)>,
+    /// Matrix cells silenced by an enabled mute group, keyed by source
+    /// channel and physical matrix block.  The stored send level is kept;
+    /// this is the effective-send override.
+    cell_mutes: HashSet<(ChannelId, usize)>,
     /// Saved volumes/pans for a muted input or playback, by submix pair.
     mute_saved: HashMap<ChannelId, (Vec<f32>, Vec<i8>)>,
     /// Saved output fader while the output is muted.
@@ -1097,6 +1101,10 @@ pub struct Fireface {
     /// Cued output pair, its target pair, and the target FX-return levels
     /// saved while Cue is active.
     cue_state: Option<(usize, usize, Vec<(usize, f32)>)>,
+    /// Set by the shared mixer backend while it owns the Main/MainB output
+    /// fader cross-write law, so the device setters do not couple a second
+    /// time.
+    output_fader_coupling_suppressed: bool,
     /// Speaker pairs and their saved levels while control-room Dim is
     /// engaged.  RME's Dim attenuates the monitor speakers (Main and
     /// Speaker B), not the Phones outputs.
@@ -1654,6 +1662,7 @@ impl Fireface {
             muted: HashSet::new(),
             soloed: HashSet::new(),
             soloed_at: HashSet::new(),
+            cell_mutes: HashSet::new(),
             mute_saved: HashMap::new(),
             output_mute_saved: HashMap::new(),
             mute_fx_saved: None,
@@ -1663,6 +1672,7 @@ impl Fireface {
             pfl_target: None,
             pfl_mode: false,
             pfl_exclusive: false,
+            output_fader_coupling_suppressed: false,
             cue_state: None,
             dim_saved: Vec::new(),
             dim_amount_db: -20.0,
@@ -2272,6 +2282,10 @@ impl Fireface {
     }
 
     fn uc_write_matrix(&self, block: usize, source: usize, linear: f32) -> Result<(), Error> {
+        let linear = match Self::matrix_source_channel(source) {
+            Some(channel) if self.cell_mutes.contains(&(channel, block)) => 0.0,
+            _ => linear,
+        };
         let address = (block as u16) * uc::MIX_STRIDE + source as u16;
         let (mut value, index) = uc::matrix_word(linear, address);
         if linear > 0.0 && self.uc_output_phase(block) {
@@ -3205,6 +3219,15 @@ impl Fireface {
     // ── UCX write paths ───────────────────────────────────────────────
 
     fn ucx_write_matrix(&self, dsp_output: u8, source: Source, linear: f64) -> Result<(), Error> {
+        let channel = match source {
+            Source::Input(index) => ChannelId::Input(index),
+            Source::Playback(index) => ChannelId::Playback(index),
+        };
+        let linear = if self.cell_mutes.contains(&(channel, dsp_output as usize)) {
+            0.0
+        } else {
+            linear
+        };
         let reg = ucx::matrix_reg(dsp_output, source);
         let value = ucx::matrix_gain(linear);
         self.write_word(reg, value)?;
@@ -6028,7 +6051,10 @@ impl Fireface {
     /// write is device-specific. It is bidirectional and never copies an
     /// absolute level, so a Speaker B pair set below Main stays below Main.
     fn couple_speaker_b(&mut self, idx: usize, old: f32, new: f32) -> Result<(), Error> {
-        if !self.speaker_b_linked || self.speaker_b_coupling_suppressed {
+        if !self.speaker_b_linked
+            || self.speaker_b_coupling_suppressed
+            || self.output_fader_coupling_suppressed
+        {
             return Ok(());
         }
         let (Some(main), Some(b)) = (self.settings.main_out, self.settings.main_b_out) else {
@@ -6080,7 +6106,11 @@ impl Fireface {
         old_db: f32,
         new_db: f32,
     ) -> Result<(), Error> {
-        if !self.speaker_b_linked || self.speaker_b_coupling_suppressed || self.is_uc() {
+        if !self.speaker_b_linked
+            || self.speaker_b_coupling_suppressed
+            || self.output_fader_coupling_suppressed
+            || self.is_uc()
+        {
             return Ok(());
         }
         let (Some(main), Some(b)) = (self.settings.main_out, self.settings.main_b_out) else {
@@ -7209,6 +7239,107 @@ impl Fireface {
         }
     }
 
+    /// Internal output pair and side of one physical matrix block.
+    fn output_pair_side_for_block(&self, block: usize) -> Option<(usize, usize)> {
+        for pair in 0..self.outputs.len() / 2 {
+            let [left, right] = if self.is_uc() {
+                [pair * 2, pair * 2 + 1]
+            } else {
+                let dsp = ucx::output_pair_dsp(pair)?;
+                [dsp, dsp + 1]
+            };
+            if block == left {
+                return Some((pair, 0));
+            }
+            if block == right {
+                return Some((pair, 1));
+            }
+        }
+        None
+    }
+
+    /// Rewrite one cell's effective coefficient after its mute override
+    /// changed.  The matrix writers apply the override themselves, so this
+    /// only supplies the stored gain (including width/M-S processing).
+    fn rewrite_cell_after_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+    ) -> Result<(), Error> {
+        let Some((pair, side)) = self.output_pair_side_for_block(block) else {
+            return Ok(());
+        };
+        match channel {
+            ChannelId::Input(idx) => {
+                let base = idx & !1;
+                let width_active = self
+                    .inputs
+                    .get(base)
+                    .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc)
+                    || self
+                        .inputs
+                        .get(idx)
+                        .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc);
+                if width_active {
+                    if self.is_uc() {
+                        self.uc_write_input_pair(base, pair)
+                    } else {
+                        self.ucx_write_input_pair(base, pair)
+                    }
+                } else if self.is_uc() {
+                    let gain = self.cell_gain(channel, block).unwrap_or(0.0)
+                        * self.trim_gain(channel);
+                    self.uc_write_matrix(block, idx, gain)
+                } else {
+                    let source = Source::Input(idx);
+                    let gain = if let Some(stored) = self.matrix_overrides.get(&(idx, block)) {
+                        *stored * self.trim_gain(channel)
+                    } else {
+                        self.cell_gain(channel, block).unwrap_or(0.0)
+                            * self.dest_trim(channel, pair * 2 + side)
+                    };
+                    self.ucx_write_matrix(block as u8, source, gain as f64)
+                }
+            }
+            ChannelId::Playback(idx) => {
+                let base = idx & !1;
+                let width_active = self
+                    .playbacks
+                    .get(base)
+                    .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc)
+                    || self
+                        .playbacks
+                        .get(idx)
+                        .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc);
+                if width_active {
+                    if self.is_uc() {
+                        self.uc_write_playback_pair(base, pair)
+                    } else {
+                        self.ucx_write_playback_pair(base, pair)
+                    }
+                } else if self.is_uc() {
+                    let gain = self.cell_gain(channel, block).unwrap_or(0.0)
+                        * self.trim_gain(channel);
+                    let source = 18 + idx;
+                    self.uc_write_matrix(block, source, gain)
+                } else {
+                    let dev = self.playbacks[idx].id;
+                    let source_index = Self::matrix_source_index(channel).unwrap_or(idx);
+                    let gain = if let Some(stored) =
+                        self.matrix_overrides.get(&(source_index, block))
+                    {
+                        *stored * self.trim_gain(channel)
+                    } else {
+                        self.cell_gain(channel, block).unwrap_or(0.0)
+                            * self.dest_trim(channel, pair * 2 + side)
+                    };
+                    self.ucx_write_matrix(block as u8, Source::Playback(dev), gain as f64)
+                }
+            }
+            ChannelId::Output(_) => Ok(()),
+        }
+    }
+
     /// Store a muted output's fader level. On the UC the output fader word
     /// is the mute mechanism (mute writes zero), so the level is held for
     /// unmute and no device word moves. On every other model the output
@@ -7631,6 +7762,7 @@ impl RmeDevice for Fireface {
             playback.balance.iter_mut().for_each(|b| *b = 0);
         }
         self.matrix_overrides.clear();
+        self.cell_mutes.clear();
     }
 
     fn matrix_cell(&self, channel: ChannelId, block: usize) -> Option<f32> {
@@ -8516,6 +8648,39 @@ impl RmeDevice for Fireface {
             self.write_playback_send(idx, pair)?;
         }
         Ok(())
+    }
+
+    fn set_cell_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        mute: bool,
+    ) -> Result<(), Error> {
+        if matches!(channel, ChannelId::Output(_)) {
+            return Err(Error::InvalidChannel("output is not a matrix source".into()));
+        }
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let was = self.cell_mutes.contains(&(channel, block));
+        if was == mute {
+            return Ok(());
+        }
+        if mute {
+            self.cell_mutes.insert((channel, block));
+        } else {
+            self.cell_mutes.remove(&(channel, block));
+        }
+        let _batch = self.begin_write_batch();
+        self.rewrite_cell_after_mute(channel, block)
+    }
+
+    fn cell_muted(&self, channel: ChannelId, block: usize) -> Result<bool, Error> {
+        Ok(self.cell_mutes.contains(&(channel, block)))
+    }
+
+    fn set_output_fader_coupling_suppressed(&mut self, suppressed: bool) {
+        self.output_fader_coupling_suppressed = suppressed;
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -10184,6 +10349,7 @@ impl RmeDevice for Fireface {
         }
         self.soloed.clear();
         self.muted.clear();
+        self.cell_mutes.clear();
         self.mute_saved.clear();
         self.output_mute_saved.clear();
 
@@ -12335,6 +12501,29 @@ mod tests {
     }
 
     #[test]
+    fn ucx_backend_coupling_suppression_leaves_the_peer_to_the_backend() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_output_volume(1, 0, 0.4).unwrap();
+        dev.set_output_volume(2, 0, 0.8).unwrap();
+        dev.set_speaker_b_linked(true).unwrap();
+
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_output_volume(1, 0, 0.25).unwrap();
+        assert!(
+            (dev.outputs()[4].volume - 0.8).abs() < 1e-5,
+            "suppressed device coupling leaves the peer untouched"
+        );
+        dev.set_output_fader_coupling_suppressed(false);
+        dev.set_output_volume(1, 0, 0.2).unwrap();
+        assert!(
+            (dev.outputs()[4].volume - 0.64).abs() < 1e-5,
+            "restoring device coupling keeps standalone behaviour"
+        );
+    }
+
+    #[test]
     fn ucx_speaker_b_link_follows_dim() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
@@ -13425,6 +13614,49 @@ mod tests {
             }),
             "unsolo restores the submix send"
         );
+    }
+
+    #[test]
+    fn ucx_cell_mute_silences_only_the_addressed_submix_block() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_volume(1, 0, 0, 0.5).unwrap();
+        dev.set_playback_volume(1, 0, 1, 0.6).unwrap();
+        let channel = ChannelId::Playback(2);
+        let block0 = dev.matrix_blocks_for_pair(0)[0];
+        let block1 = dev.matrix_blocks_for_pair(1)[0];
+        assert_ne!(dev.cell_gain(channel, block0).unwrap_or(0.0), 0.0);
+        assert_ne!(dev.cell_gain(channel, block1).unwrap_or(0.0), 0.0);
+        let reg0 = ucx::matrix_reg(block0 as u8, Source::Playback(dev.playbacks()[2].id));
+        let reg1 = ucx::matrix_reg(block1 as u8, Source::Playback(dev.playbacks()[2].id));
+        writes.lock().unwrap().clear();
+
+        dev.set_cell_mute(channel, block0, true).unwrap();
+        assert!(dev.cell_muted(channel, block0).unwrap());
+        let sent = writes.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value == 0))
+            }),
+            "the muted submix block writes a zero send"
+        );
+        assert!(
+            !sent.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg1 && *value == 0))
+            }),
+            "another submix keeps its send"
+        );
+        assert_ne!(
+            dev.cell_gain(channel, block0).unwrap_or(0.0),
+            0.0,
+            "the stored cell level is kept"
+        );
+
+        writes.lock().unwrap().clear();
+        dev.set_cell_mute(channel, block0, false).unwrap();
+        assert!(!dev.cell_muted(channel, block0).unwrap());
+        assert!(writes.lock().unwrap().iter().any(|w| {
+            matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value != 0))
+        }));
     }
 
     #[test]
