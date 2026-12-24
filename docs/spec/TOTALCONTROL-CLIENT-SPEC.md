@@ -276,7 +276,8 @@ An `Action` names one transition of the action inventory:
 | Action family | Actions |
 |---|---|
 | Reset | Reset Mix with one variant |
-| Libraries | Snapshot store, recall and rename. Layout store and recall. Preset store, recall and factory recall. |
+| Libraries | Snapshot store, recall and rename. Layout store and recall. Preset store, recall and factory recall. Set the two snapshot load preferences (`load_rec_play_with_snapshot`, `load_groups_with_snapshot`). |
+| Host channel state | Set one channel's trim (`block`, `index`, `db`). Set one channel's remote-controls mask (`block`, `index`, `mask`, clamped 0..1023). |
 | Groups | Set group members, toggle a group link, clear a group. Set the global fader group. Toggle the mute master. Toggle the solo master. |
 | Monitor | Assign a monitor path. Set the Cue target. Engage or release Talkback with its configuration. Set Dim. Recall Dim. Set Speaker B. Set Mono. Set Mute FX. Set External Input. |
 | Scene | Apply a scene document. Export the current scene document. Apply a factory scene. |
@@ -397,7 +398,17 @@ Engine status carries:
 - the transport diagnostics counters in their reset classes;
 - the digital input lock states;
 - the host sink volume;
-- the server journal's undo and redo depths.
+- the server journal's undo and redo depths;
+- which layout slots hold a stored layout;
+- the host-only channel state that has no served record: the non-zero
+  channel trims and the non-default remote-controls masks, each entry
+  `[block, internal channel index, value]`;
+- the two snapshot load preferences.
+
+An absent trim entry means trim 0. An absent mask entry means mask
+1023. A client adopts the published trims, masks and preferences as
+server state. It does not adopt masks while its Channel Layout dialog
+is open.
 
 Rates are integer hertz.
 Quantum and period are integer frames.

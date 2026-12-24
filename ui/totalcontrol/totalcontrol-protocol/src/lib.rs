@@ -78,6 +78,7 @@ pub enum FieldId {
     HideState,
     LayoutOpenClose,
     Reserved1,
+    RemoteControls,
     CellLevel,
     CellPan,
     CellFlags,

@@ -270,6 +270,9 @@ where
         FieldId::Label => Some(Value::Text(label.to_string())),
         FieldId::Link => Some(Value::Bool(linked)),
         FieldId::ChannelTrim => trim.map(Value::Number),
+        // Host-only visibility mask: no device value exists. The
+        // backend carries it across rebuilds like the hide state.
+        FieldId::RemoteControls => None,
         FieldId::OutputFaderLevel
         | FieldId::OutputFaderBalance
         | FieldId::OutputFaderProperty

@@ -125,7 +125,7 @@ TCS-state carries:
 |---|---|
 | Mixer | Channels, matrix cells, fader values, links and the derived Main row |
 | Control Room | Assignments, monitor paths, monitor globals and Cue target |
-| Libraries | Eight snapshots and their names, six layout slots, four mute, four solo and four fader groups, the global fader group and the mute/solo masters |
+| Libraries | Eight snapshots and their names, six layout slots, four mute, four solo and four fader groups, the global fader group, the mute/solo masters and the two snapshot load preferences |
 | Names | Channel labels and name buffers |
 | Host stores | Cell leaves, hidden sides, link leaves, block 5, effect presets, opaque records and runtime Control Room values |
 | Device observation | Last-known device values, timestamp and firmware, for diagnostics |
@@ -255,6 +255,17 @@ A scene load sends the scene to TotalControl. TotalControl validates it, applies
 same semantic actions as a client write, and saves the resulting TCS-state.
 A snapshot copies the current TCS-state into a slot; it does not read a file.
 
+A snapshot payload carries mixer values only. It excludes the layout
+fields (`0x0030`, `0x0031`, `0x0032` and the computed `0x0033`) and the
+host-only channel trim. A recall preserves the current values of those
+fields. A recall also preserves the current groups and the current
+Record/Play values on input and output channels. The two snapshot
+load preferences turn each preservation off: Load Record/Play with
+Snapshot applies the stored Record/Play values. Load Groups with
+Snapshot applies the stored groups and per-cell group bits. Both
+preferences default to off. Both are TCS-state settings, never
+snapshot content.
+
 A scene Save writes the chosen scene to a `.tcscene` file. TotalControl owns the scene
 format and the write.
 
@@ -297,6 +308,15 @@ carried as `global_fader_members` and `global_fader_enabled`. The block-3
 group flags are served records. Membership is served in the cell and
 fader masks (§7.5 of the mixer-state specification).
 
+Two channel fields are host-only state with no served record: the
+channel trim and the remote-controls mask. TCS-state persists both as
+typed channel fields. Leaf `0x0031` is the remote-controls mask. TCS
+never serves it in the state blob. A layout slot member stores the
+channel's hide value and its remote-controls mask. A layout document
+written before masks were stored defaults the mask to 1023. TC GUIs
+receive the trims and masks on the link status plane
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §8).
+
 ## 6. GUI config
 
 The GUI config restores the durable presentation state:
@@ -316,7 +336,8 @@ The GUI config restores the durable presentation state:
 - the meter VU fallback release rate and the numeric readout source (peak or RMS);
 - host-domain controller configuration: the USB MIDI ports of this GUI's
   machine and the OSC listeners of this GUI;
-- the host-domain bits of the per-channel controller-visibility masks;
+- the per-channel controller-visibility masks in standalone mode (in
+  tc-client mode the masks are TCS-state);
 - the assigned name-field colour of every channel;
 - the last file-dialog folder.
 

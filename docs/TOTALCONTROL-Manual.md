@@ -2106,32 +2106,60 @@ immediately, and the reverse. Submenus open on the first click.
 
 ### Snapshots
 
-**Snapshots** are eight numbered slots, each with a name. Press a slot twice
-in quick succession to rename it in place: the slot becomes a text field,
-Enter keeps the name and Escape drops it. An empty name restores the
-default `Mix n` label. They store a complete mixer
-state but not the GUI config, groups or layout. Recall applies the stored mix
-to the device at once. The slot recalled or stored last is lit in every
-client, also in a TotalMix Remote. TCS saves TCS-state every minute while it changes and
-again when TCS closes, the unit is lost or units are switched. The GUI config
-is saved separately by the GUI.
+**Snapshots** are eight slots named Mix 1 to Mix 8. A snapshot remembers
+how the mixer sounded at one moment: faders, mutes, solos, EQ, dynamics,
+routing, FX and the Control Room. Storing captures the current mix.
+Recalling brings that mix back at once, in every window and in a
+TotalMix Remote. The last slot stored or recalled stays lit everywhere.
+
+A snapshot remembers the sound only. It does not remember which strips
+are hidden, which controllers may see a channel, group memberships, or
+trim gains. Recalling a snapshot therefore never changes your strip
+layout, your controller visibility, your groups or your trims.
+
+Two switches sit under the slots. They decide two exceptions:
+
+- `Load Rec/Play` off (the usual setting): recalling leaves the
+  record-enable and play switches exactly as they are now. On: the
+  snapshot's settings apply.
+- `Load Groups` off (the usual setting): recalling leaves group
+  memberships as they are now. On: the snapshot's groups apply.
+
+Both switches are shared settings. Changing one in a window changes it
+in every window. Press a slot twice in quick succession to rename it in
+place: the slot becomes a text field, Enter keeps the name and Escape
+drops it. An empty name restores the default `Mix n` label. TCS saves
+everything automatically while it changes and again when it closes, the
+unit is lost or units are switched. Nothing here is saved by hand.
 
 ### Layouts
 
-**Layouts** are six slots for the collapsed/expanded strip set. Storing a
-layout captures this GUI's collapsed set. The slot contents and their names
-are part of TCS-state and are shared with every client, including a
-TotalMix Remote. Press a layout slot twice in quick succession to rename it
-in place, as with snapshots. Collapsing or expanding a strip after a recall
-marks the active layout with the dirty dot; storing clears it. A layout
-recall applies the stored set in the GUI that asked for it; other GUIs keep
-their own collapsed strips. Each GUI therefore keeps its own strip
-presentation while the stored slots stay shared. The slots are not part of
-undo: undo restores the mix, never a layout. The strip layout itself — sizes,
-colours and which controls a channel type shows — is the optional
-`gui-layout.json` presentation file. It applies to the whole installation and
-can carry a section for an individual interface model. The collapsed/expanded
-strip state is GUI config.
+**Layouts** are six slots that remember how the mixer screen is
+arranged. Each layout remembers two things for every channel: whether
+the strip is hidden, and which controllers — MIDI or OSC 1 to 4 — may
+see the channel. Storing captures both at once. Recalling brings both
+back. A layout never changes how anything sounds: no fader moves.
+
+The Channel Layout dialog (Options → Channel Layout) edits the same two
+things channel by channel: the `Hide` column for the main screen, and
+the controller columns for MIDI/OSC visibility. OK keeps the edits.
+Cancel puts everything back as it was when the dialog opened.
+
+Controller visibility is a shared setting: when connected to TCS, every
+window shows the same visibility and a change in one window appears in
+all of them. Without a connection, visibility belongs to that window
+alone and is saved with its workspace settings.
+
+Recalling a layout shows or hides strips in the window that asked for
+it. Other windows keep their own strips as they are. Press a layout
+slot twice in quick succession to rename it in place, as with
+snapshots. Collapsing or expanding a strip after a recall marks the
+active layout with the dirty dot; storing clears it. Layouts are not
+part of snapshots and not part of undo: undo restores the mix, never a
+layout. The last thing to know is a naming trap: a "layout" here means
+which strips are visible. The sizes, colours and controls drawn on each
+strip are a separate presentation setting (`gui-layout.json`), described
+where the GUI preferences are.
 
 Undo restores the mix as it was before your last mix-changing step; every
 continuous drag of one control counts as a single step. A drag in

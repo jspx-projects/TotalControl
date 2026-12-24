@@ -91,7 +91,6 @@ fn input_records(out: &mut Vec<Record>, c: &InputChannel) {
     out.push(channel_record(0, i as u8, 0x000f, on(c.record)));
     out.push(channel_record(0, i as u8, 0x0010, on(c.autoset)));
     out.push(channel_record(0, i as u8, 0x0011, c.talkback_select));
-    out.push(channel_record(0, i as u8, 0x0031, c.trim));
     out.push(channel_record(0, i as u8, 0x0014, on(c.pad)));
     if let Some(eq) = &c.eq {
         eq_records(out, 0, i, eq);
@@ -115,7 +114,6 @@ fn playback_records(out: &mut Vec<Record>, c: &PlaybackChannel) {
     out.push(channel_record(1, i as u8, 0x000b, if c.fx_send_db <= -65.0 { -300.0 } else { c.fx_send_db }));
     out.push(channel_record(1, i as u8, 0x000f, on(c.record)));
     out.push(channel_record(1, i as u8, 0x0011, c.talkback_select as f32));
-    out.push(channel_record(1, i as u8, 0x0031, c.trim));
 }
 
 fn output_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder, c: &OutputChannel) {
@@ -402,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn unproject_then_project_round_trips_trim_solo_main_and_pfl_mode() {
+    fn unproject_then_project_round_trips_solo_main_and_pfl_mode() {
         let mut scene = records_to_scene("Fireface UCX", &[]);
         scene.inputs[0].trim = -6.0;
         scene.inputs[0].solo = true;
@@ -415,7 +413,10 @@ mod tests {
         });
         let records = scene_to_records(&scene);
         let back = records_to_scene("Fireface UCX", &records);
-        assert_eq!(back.inputs[0].trim, -6.0);
+        // Trim has no wire property: it never travels in records
+        // (it rides the TC status plane), so a record round trip
+        // carries the default zero.
+        assert_eq!(back.inputs[0].trim, 0.0);
         assert!(back.inputs[0].solo);
         assert!(back.settings.pfl_mode);
         assert!(back.settings.pfl_exclusive);

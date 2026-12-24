@@ -1407,10 +1407,11 @@ which carries only the slot names.
 
 Snapshot content is mixer values only. It covers strip fields `0x00` through
 `0x2f`, matrix cells, output Room EQ fields `0x34` through `0x54` when present,
-and block-3 settings. It excludes hide state (`0x0030`), layout masks
+and block-3 settings. It excludes hide state (`0x0030`), the
+remote-controls leaf (`0x0031`), layout open/close (`0x0032`), layout masks
 (`0x0033`), layout presets, group memberships and flags, presets, snapshot
-names, and the current submix selection. A snapshot recall leaves hide state
-and layout masks unchanged.
+names, and the current submix selection. A snapshot recall leaves hide state,
+remote-controls masks and layout masks unchanged.
 
 A snapshot recall applies strip fields `0x0f` (RecordEnable) and `0x10`
 (PlayChannel) on input and output channels only when the host preference

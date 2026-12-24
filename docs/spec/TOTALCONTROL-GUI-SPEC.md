@@ -607,7 +607,11 @@ Cancel closes the dialog and restores the state at open time.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
-The colour and the slot bits live in this GUI's workspace view.
+The colour lives in this GUI's workspace view. The slot bits are
+server state in tc-client mode: a toggle sends the channel's new mask
+to TCS at once. Cancel re-sends the restored mask for every channel
+whose mask changed. In standalone mode the slot bits live in this
+GUI's workspace view instead.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
@@ -2629,9 +2633,11 @@ one output and carries one cue; a split pair carries one cue per channel.
 It is exclusive across outputs. Releasing Cue, moving it to another output,
 or changing the target restores the previous target submix and FX returns.
 
-The second level for an output destination lists the predetermined hardware
-channel names—`None` first, then every hardware output in display order, the
-current output in bold. It never shows user names. Choosing `None` clears the
+The second level for an output destination lists hardware channel pair
+names—`None` first, then every hardware output in display order, the
+current output in bold. Pair names follow the View → Names law
+(§15): `orig.` shows factory names. `user` shows a custom label where
+one exists and the device name where none exists. Choosing `None` clears the
 destination. Main Out is the exception: it always holds a pair, defaults to
 AN 1/2 and offers no `None`, so Speaker B can never be the only Control Room
 channel. Both levels use the same button width, and every label is centred.
@@ -2666,7 +2672,7 @@ Control Room channel names are predetermined and are exactly the first six
 Assign names: `Main`, `Speaker B`, `Phones 1`–`Phones 4`. View → Names does
 not change them. They are not user editable; clicking the name selects the
 channel but never opens the rename field. The Assign menu uses those names in
-its first level and the predetermined hardware names in its second level.
+its first level and pair names under the View → Names law in its second level.
 
 Assigning a pair moves its channel out of the Hardware Outputs row into the
 Control Room section, named for its destination, and the panel widens to hold
@@ -3025,6 +3031,8 @@ policy also covers it. The startup settings set both groups' policies.
   (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
+  Linked-pair bus labels follow the same law.
+  The Assign second-level pair names follow the same law.
   The `user`/`orig.` choice is always selectable.
   The `meters` row carries two independent toggles, `post fx` and
   `rms`. Neither excludes the other. Both share the slot-button
@@ -3072,6 +3080,20 @@ policy also covers it. The startup settings set both groups' policies.
 - A stored layout slot reads as stored in every TC GUI, including a
   layout that hides no channel. Slot occupancy is server slot
   presence, not a served mask bit.
+- A layout store captures each channel's hide state and its
+  remote-controls mask. A layout recall restores both.
+- A snapshot recall changes mixer values only. It leaves hidden
+  strips, controller visibility and channel trims unchanged.
+- The Snapshots panel carries two toggles, `Load Rec/Play` and
+  `Load Groups`. Both are off by default. Off, a recall leaves
+  Record/Play and group memberships unchanged. On, a recall applies
+  the stored values. In tc-client mode both toggles are server
+  state and every TC GUI shows the same setting. Standalone, they
+  are GUI-local and inert.
+- Channel trims and remote-controls masks are server state in
+  tc-client mode. Every TC GUI shows the server's trims and masks.
+  A publication does not overwrite masks while the Channel Layout
+  dialog is open. Standalone, masks live in the GUI workspace.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

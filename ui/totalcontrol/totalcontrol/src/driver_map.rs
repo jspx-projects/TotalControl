@@ -161,6 +161,7 @@ static CHANNEL_WRITES: &[ChannelWrite] = &[
     ChannelWrite { field: FieldId::OutputStripLevel, families: OUTPUT_FAMILY, ucx: ucx(0x00), uc: DeviceWrite::UcOutputLevel, readback: Readback::Device, note: "UC 0x1a level with the 0x12 master" },
     ChannelWrite { field: FieldId::OutputStripBalance, families: OUTPUT_FAMILY, ucx: ucx(0x01), uc: DeviceWrite::UcOutputLevel, readback: Readback::Device, note: "UC balance is two channel levels" },
     ChannelWrite { field: FieldId::ChannelTrim, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "host trim" },
+    ChannelWrite { field: FieldId::RemoteControls, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "remote-controls visibility mask; never served" },
 ];
 
 /// One expanded driver row.

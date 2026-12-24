@@ -911,6 +911,7 @@ pub static REGISTRY: &[FieldSpec] = &[
     field!(ExpThreshold, "Expander threshold", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
     field!(ExpRatio, "Expander ratio", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
     field!(HideState, "Hide state", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(RemoteControls, "Remote controls", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Config, None),
     field!(LayoutOpenClose, "Layout open/close", Status, Code, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Telemetry, None),
     field!(Reserved1, "Layout mask", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
 ];

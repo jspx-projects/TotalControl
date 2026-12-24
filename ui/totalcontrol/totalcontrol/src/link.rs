@@ -1737,6 +1737,52 @@ pub(crate) fn dispatch_action(
                 Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
         }
+        "set_remote_controls" => {
+            let block = num("block").unwrap_or(0) as u8;
+            let index = num("index").unwrap_or(0) as usize;
+            let mask = request
+                .params
+                .get("mask")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1023.0)
+                .round()
+                .clamp(0.0, 1023.0) as u16;
+            let result = {
+                backend.lock().unwrap().set_remote_controls(block, index, mask)
+            };
+            match result {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
+            }
+        }
+        "set_snapshot_preferences" => {
+            let load_rec_play = request
+                .params
+                .get("load_rec_play_with_snapshot")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let load_groups = request
+                .params
+                .get("load_groups_with_snapshot")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let result = {
+                backend
+                    .lock()
+                    .unwrap()
+                    .set_snapshot_preferences(load_rec_play, load_groups)
+            };
+            match result {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
+            }
+        }
         "set_recall_amount" => {
             let db = request.params.get("db").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             let result = {
@@ -3360,7 +3406,15 @@ fn engine_status_json(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> serde_json::Value {
     let snap = engine.snapshot();
-    let (audio_snapshot, undo_depth, redo_depth, layout_occupied) = {
+    let (
+        audio_snapshot,
+        undo_depth,
+        redo_depth,
+        layout_occupied,
+        channel_trims,
+        remote_controls,
+        snapshot_preferences,
+    ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
         (
@@ -3368,6 +3422,9 @@ fn engine_status_json(
             undo_depth,
             redo_depth,
             guard.layout_occupied(),
+            guard.channel_trims(),
+            guard.remote_controls(),
+            guard.snapshot_preferences(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3423,6 +3480,15 @@ fn engine_status_json(
         // that hides no channel sets no served mask bit, so slot
         // presence cannot be derived from the records alone.
         "layout_occupied": layout_occupied,
+        // Host-only channel state with no Remote wire property: the
+        // non-zero trims and the non-default remote-controls masks
+        // (leaf 0x31, host state), each [block, internal index, value].
+        // Absence means the default (trim 0, mask 1023).
+        "channel_trims": channel_trims,
+        "remote_controls": remote_controls,
+        // The snapshot load preferences (both default off).
+        "load_rec_play_with_snapshot": snapshot_preferences.0,
+        "load_groups_with_snapshot": snapshot_preferences.1,
     })
 }
 
