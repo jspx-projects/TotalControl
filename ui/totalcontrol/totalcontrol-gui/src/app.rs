@@ -19224,7 +19224,7 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
                 state.remote_endpoint_text.clone()
             })
             .color(if remote_on {
-                theme::text_primary()
+                theme::text_sec()
             } else {
                 theme::disabled_text()
             })
@@ -19246,7 +19246,7 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
                 .size(text_size),
             text(clients_text)
                 .color(if remote_on {
-                    theme::text_primary()
+                    theme::text_sec()
                 } else {
                     theme::disabled_text()
                 })
