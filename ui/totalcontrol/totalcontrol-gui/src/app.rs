@@ -2387,6 +2387,17 @@ impl AssignAnim {
     }
 }
 
+/// One TCS Remote user as the GUI presents it.  No token is ever held:
+/// `has_token` only says a password is set.
+#[derive(Clone, Debug, Default)]
+pub struct RemoteUser {
+    pub name: String,
+    /// `"full"`, `"view-only"` or `"scoped"`.
+    pub rights: String,
+    pub pairs: Vec<u32>,
+    pub has_token: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
@@ -2706,6 +2717,21 @@ pub enum Message {
     OscSendPortChanged(String),
     /// Settings sheet: the remote controller address feedback is sent to.
     OscSendHostChanged(String),
+    /// Remote section: enable the Remote server in TCS.
+    SetRemoteEnabled(bool),
+    /// Remote section: enable user management in TCS.
+    SetRemoteUserMgmt(bool),
+    /// Remote section: the stored Remote port text.
+    RemotePortChanged(String),
+    RemoteUserNameChanged(String),
+    RemoteUserTokenChanged(String),
+    /// Remote section: 0 = All, 1 = View, 2 = Submix.
+    RemoteUserRights(u8),
+    RemoteUserPair(u32),
+    RemoteUserEdit(String),
+    RemoteUserNew,
+    RemoteUserSave,
+    RemoteUserRemove(String),
     /// A controller worker (see `midi.rs`) just started — carries the
     /// instance index and the sender used to push feedback bytes out.
     ControllerReady(usize, mpsc::Sender<Vec<u8>>),
@@ -3413,6 +3439,21 @@ pub struct TotalControl {
     pub osc_recv_text: String,
     pub osc_send_text: String,
     pub osc_send_host_text: String,
+    /// Remote server section of the MIDI and OSC dialog.  All values
+    /// come from the TCS `remote_clients` settings page; TCS owns them.
+    pub remote_enabled: bool,
+    pub remote_user_mgmt: bool,
+    pub remote_endpoint_text: String,
+    pub remote_port_text: String,
+    pub remote_clients: Vec<String>,
+    pub remote_users: Vec<RemoteUser>,
+    pub remote_submixes: Vec<(u32, String)>,
+    pub remote_user_name: String,
+    pub remote_user_token: String,
+    pub remote_user_rights: u8,
+    pub remote_user_pair: Option<u32>,
+    pub remote_editing_user: Option<String>,
+    pub remote_pending_change: Option<serde_json::Value>,
     /// `--osc` was passed: the command line overrides the saved switch.
     pub osc_cli: bool,
     /// User override of the RMS bar release ("VU fallback"), in dB/s.
@@ -4369,6 +4410,19 @@ fn new_with_device_handle(
         osc_recv_text: osc_recv_port.to_string(),
         osc_send_text: osc_send_port.to_string(),
         osc_send_host_text: osc_send_host.to_string(),
+        remote_enabled: true,
+        remote_user_mgmt: true,
+        remote_endpoint_text: String::new(),
+        remote_port_text: String::new(),
+        remote_clients: Vec::new(),
+        remote_users: Vec::new(),
+        remote_submixes: Vec::new(),
+        remote_user_name: String::new(),
+        remote_user_token: String::new(),
+        remote_user_rights: 0,
+        remote_user_pair: None,
+        remote_editing_user: None,
+        remote_pending_change: None,
         osc_cli,
         vu_release_db_s: None,
         rme: crate::osc_rme::RmeState::default(),
@@ -11980,6 +12034,85 @@ fn apply_tc_client_update(
                 }
                 state.arc_page = data.clone();
             }
+            "remote_clients" => {
+                if let Some(v) = data.get("remote_enabled").and_then(|v| v.as_bool()) {
+                    state.remote_enabled = v;
+                }
+                if let Some(v) = data.get("user_management_enabled").and_then(|v| v.as_bool()) {
+                    state.remote_user_mgmt = v;
+                }
+                let host = data
+                    .get("remote_host")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let bound = data.get("remote_port").and_then(|v| v.as_u64());
+                if !host.is_empty() {
+                    state.remote_endpoint_text = match bound {
+                        Some(port) => format!("{host}:{port}"),
+                        None => host.to_string(),
+                    };
+                }
+                if let Some(stored) = data.get("stored_remote_port").and_then(|v| v.as_u64()) {
+                    state.remote_port_text = stored.to_string();
+                } else if let Some(port) = bound {
+                    state.remote_port_text = port.to_string();
+                }
+                if let Some(clients) = data.get("remote_clients").and_then(|v| v.as_array()) {
+                    state.remote_clients = clients
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                }
+                if let Some(submixes) = data.get("submixes").and_then(|v| v.as_array()) {
+                    state.remote_submixes = submixes
+                        .iter()
+                        .filter_map(|v| {
+                            Some((
+                                v.get("pair")?.as_u64()? as u32,
+                                v.get("name")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+                if let Some(users) = data.get("users").and_then(|v| v.as_array()) {
+                    state.remote_users = users
+                        .iter()
+                        .map(|u| {
+                            let (rights, pairs) = match u.get("rights") {
+                                Some(serde_json::Value::Object(o)) => {
+                                    let pairs = o
+                                        .get("submix")
+                                        .and_then(|a| a.as_array())
+                                        .map(|a| {
+                                            a.iter()
+                                                .filter_map(|n| n.as_u64().map(|n| n as u32))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    ("scoped".to_string(), pairs)
+                                }
+                                Some(serde_json::Value::String(s)) => {
+                                    (s.clone(), Vec::new())
+                                }
+                                _ => ("full".to_string(), Vec::new()),
+                            };
+                            RemoteUser {
+                                name: u
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                rights,
+                                pairs,
+                                has_token: u
+                                    .get("has_token")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            }
+                        })
+                        .collect();
+                }
+            }
             _ => {}
         }
     }
@@ -12216,6 +12349,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Osc,
         Midi,
         Arc,
+        Remote,
     }
     let tc_sync = if state.tc_client.is_some() {
         match &message {
@@ -12236,6 +12370,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             | Message::OscSendPortChanged(_)
             | Message::OscSendHostChanged(_) => TcSync::Osc,
             Message::SetArcEnabled(_) | Message::SetArcDevice(_) => TcSync::Arc,
+            Message::SetRemoteEnabled(_)
+            | Message::SetRemoteUserMgmt(_)
+            | Message::RemotePortChanged(_)
+            | Message::RemoteUserSave
+            | Message::RemoteUserRemove(_) => TcSync::Remote,
             Message::SetControllersEnabled(_)
             | Message::ToggleControllerLog
             | Message::SetControllerIn(_, _)
@@ -15059,6 +15198,115 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetArcDevice(text) => {
             state.arc_device_text = text;
         }
+        Message::SetRemoteEnabled(on) => {
+            state.remote_enabled = on;
+            state.remote_pending_change =
+                Some(serde_json::json!({ "remote_enabled": on }));
+        }
+        Message::SetRemoteUserMgmt(on) => {
+            state.remote_user_mgmt = on;
+            state.remote_pending_change =
+                Some(serde_json::json!({ "user_management_enabled": on }));
+        }
+        Message::RemotePortChanged(text) => {
+            state.remote_port_text = text
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .take(5)
+                .collect();
+            if let Ok(port) = state.remote_port_text.trim().parse::<u32>() {
+                if (1..=65535).contains(&port) {
+                    state.remote_pending_change =
+                        Some(serde_json::json!({ "remote_port": port }));
+                }
+            }
+        }
+        Message::RemoteUserNameChanged(text) => state.remote_user_name = text,
+        Message::RemoteUserTokenChanged(text) => state.remote_user_token = text,
+        Message::RemoteUserRights(rights) => state.remote_user_rights = rights,
+        Message::RemoteUserPair(pair) => state.remote_user_pair = Some(pair),
+        Message::RemoteUserEdit(name) => {
+            if let Some(user) = state
+                .remote_users
+                .iter()
+                .find(|u| u.name == name)
+                .cloned()
+            {
+                state.remote_user_name = user.name.clone();
+                state.remote_user_token.clear();
+                state.remote_user_rights = match user.rights.as_str() {
+                    "view-only" => 1,
+                    "scoped" => 2,
+                    _ => 0,
+                };
+                state.remote_user_pair = user.pairs.first().copied();
+                state.remote_editing_user = Some(user.name);
+            }
+        }
+        Message::RemoteUserNew => {
+            state.remote_user_name.clear();
+            state.remote_user_token.clear();
+            state.remote_user_rights = 0;
+            state.remote_user_pair = None;
+            state.remote_editing_user = None;
+        }
+        Message::RemoteUserSave => {
+            let name = state.remote_user_name.trim().to_string();
+            let submix_ready =
+                state.remote_user_rights != 2 || state.remote_user_pair.is_some();
+            if !name.is_empty() && submix_ready {
+                let rights = match state.remote_user_rights {
+                    1 => serde_json::json!("view-only"),
+                    2 => {
+                        serde_json::json!({ "submix": [state.remote_user_pair.unwrap()] })
+                    }
+                    _ => serde_json::json!("full"),
+                };
+                let mut list: Vec<serde_json::Value> = state
+                    .remote_users
+                    .iter()
+                    .filter(|u| u.name != name)
+                    .map(|u| {
+                        let rights = if u.rights == "scoped" {
+                            serde_json::json!({ "submix": u.pairs })
+                        } else {
+                            serde_json::json!(u.rights)
+                        };
+                        serde_json::json!({ "name": u.name, "rights": rights })
+                    })
+                    .collect();
+                let mut entry = serde_json::json!({ "name": name, "rights": rights });
+                if !state.remote_user_token.is_empty() {
+                    entry["token"] = serde_json::json!(state.remote_user_token);
+                }
+                list.push(entry);
+                state.remote_pending_change =
+                    Some(serde_json::json!({ "users": list }));
+                state.remote_user_token.clear();
+                state.remote_editing_user = Some(name);
+            }
+        }
+        Message::RemoteUserRemove(name) => {
+            let list: Vec<serde_json::Value> = state
+                .remote_users
+                .iter()
+                .filter(|u| u.name != name)
+                .map(|u| {
+                    let rights = if u.rights == "scoped" {
+                        serde_json::json!({ "submix": u.pairs })
+                    } else {
+                        serde_json::json!(u.rights)
+                    };
+                    serde_json::json!({ "name": u.name, "rights": rights })
+                })
+                .collect();
+            state.remote_pending_change = Some(serde_json::json!({ "users": list }));
+            if state.remote_editing_user.as_deref() == Some(name.as_str()) {
+                state.remote_editing_user = None;
+                state.remote_user_name.clear();
+                state.remote_user_token.clear();
+            }
+        }
         Message::SetOscMode(mode) => {
             state.osc_dialect = mode;
             rebuild_osc_config(state);
@@ -16779,6 +17027,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 if let Some(link) = &state.tc_client {
                     link.settings_get("osc");
                     link.settings_get("midi");
+                    link.settings_get("remote_clients");
                 }
             }
             TcSync::GetArc => {
@@ -16838,6 +17087,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             "device_key": state.arc_device_text,
                         }),
                     );
+                }
+            }
+            TcSync::Remote => {
+                if let Some(change) = state.remote_pending_change.take() {
+                    if let Some(link) = &state.tc_client {
+                        link.settings_set("remote_clients", change);
+                    }
                 }
             }
             TcSync::Midi => {
@@ -18832,11 +19088,278 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
 
+    // ---- Remote (grayed out below its enables) -------------------------
+    let remote_on = state.remote_enabled;
+    let users_on = remote_on && state.remote_user_mgmt;
+    let mut port_input = text_input("7009", &state.remote_port_text)
+        .width(Length::Fixed(70.0 * scale))
+        .size(text_size);
+    if remote_on {
+        port_input = port_input.on_input(Message::RemotePortChanged);
+    }
+    let submix_name = |pair: u32| {
+        state
+            .remote_submixes
+            .iter()
+            .find(|(p, _)| *p == pair)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| pair.to_string())
+    };
+    let table_header = row![
+        text("Name")
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fixed(76.0 * scale)),
+        text("Password")
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fixed(76.0 * scale)),
+        text("Rights")
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fixed(72.0 * scale)),
+        text("Submix")
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fill),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center);
+    let mut table = column![table_header].spacing(theme::SPACE_SM * scale);
+    if state.remote_users.is_empty() {
+        table = table.push(
+            text("—")
+                .color(theme::disabled_text())
+                .size(text_size),
+        );
+    }
+    for user in &state.remote_users {
+        let rights = match user.rights.as_str() {
+            "view-only" => "View",
+            "scoped" => "Submix",
+            _ => "All",
+        };
+        let submix = user
+            .pairs
+            .first()
+            .map(|pair| submix_name(*pair))
+            .unwrap_or_else(|| "—".to_string());
+        let row_el = row![
+            text(user.name.clone())
+                .color(theme::text_primary())
+                .size(text_size)
+                .width(Length::Fixed(76.0 * scale)),
+            text(if user.has_token { "••••••••" } else { "—" })
+                .color(theme::text_primary())
+                .size(text_size)
+                .width(Length::Fixed(76.0 * scale)),
+            text(rights)
+                .color(theme::text_primary())
+                .size(text_size)
+                .width(Length::Fixed(72.0 * scale)),
+            text(submix)
+                .color(theme::text_primary())
+                .size(text_size)
+                .width(Length::Fill),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center);
+        let area = if users_on {
+            mouse_area(row_el).on_press(Message::RemoteUserEdit(user.name.clone()))
+        } else {
+            mouse_area(row_el)
+        };
+        table = table.push(area);
+    }
+    let users_table = container(table)
+        .style(theme::display_face)
+        .padding([theme::SPACE_MD * scale, theme::SPACE_MD * scale])
+        .width(Length::Fill);
+    let mut name_input = text_input("Name", &state.remote_user_name)
+        .width(Length::Fixed(140.0 * scale))
+        .size(text_size);
+    let mut token_input = text_input("Password", &state.remote_user_token)
+        .secure(true)
+        .width(Length::Fixed(140.0 * scale))
+        .size(text_size);
+    if users_on {
+        name_input = name_input.on_input(Message::RemoteUserNameChanged);
+        token_input = token_input.on_input(Message::RemoteUserTokenChanged);
+    }
+    let mut edit_row = column![
+        row![
+            text("Name")
+                .color(theme::text_primary())
+                .size(text_size),
+            name_input,
+            text("Password")
+                .color(theme::text_primary())
+                .size(text_size),
+            token_input,
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("Rights")
+                .color(theme::text_primary())
+                .size(text_size),
+            dialog::radio_choice(
+                "All",
+                state.remote_user_rights == 0,
+                Message::RemoteUserRights(0),
+                users_on,
+                scale,
+            ),
+            dialog::radio_choice(
+                "View",
+                state.remote_user_rights == 1,
+                Message::RemoteUserRights(1),
+                users_on,
+                scale,
+            ),
+            dialog::radio_choice(
+                "Submix",
+                state.remote_user_rights == 2,
+                Message::RemoteUserRights(2),
+                users_on,
+                scale,
+            ),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale);
+    if state.remote_user_rights == 2 {
+        let labels: Vec<String> = state
+            .remote_submixes
+            .iter()
+            .map(|(_, n)| n.clone())
+            .collect();
+        let pairs = state.remote_submixes.clone();
+        let selected = state
+            .remote_user_pair
+            .and_then(|pair| state.remote_submixes.iter().find(|(p, _)| *p == pair))
+            .map(|(_, n)| n.clone());
+        let pick = pick_list(labels, selected, move |label: String| {
+            let pair = pairs
+                .iter()
+                .find(|(_, n)| *n == label)
+                .map(|(p, _)| *p)
+                .unwrap_or(0);
+            Message::RemoteUserPair(pair)
+        })
+        .style(theme::pick_list)
+        .text_size(text_size);
+        edit_row = edit_row.push(
+            row![
+                text("Submix")
+                    .color(theme::text_primary())
+                    .size(text_size),
+                pick,
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    let save_button = |label: &'static str, message: Message, enabled: bool| {
+        let b = button(text(label).size(text_size))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::ghost_button);
+        if enabled {
+            b.on_press(message)
+        } else {
+            b
+        }
+    };
+    let can_save = users_on
+        && !state.remote_user_name.trim().is_empty()
+        && (state.remote_user_rights != 2 || state.remote_user_pair.is_some());
+    let mut actions = row![
+        save_button("New", Message::RemoteUserNew, users_on),
+        save_button("Save", Message::RemoteUserSave, can_save),
+    ]
+    .spacing(theme::SPACE_MD * scale);
+    if let Some(editing) = &state.remote_editing_user {
+        actions = actions.push(save_button(
+            "Remove",
+            Message::RemoteUserRemove(editing.clone()),
+            users_on,
+        ));
+    }
+    edit_row = edit_row.push(actions);
+    let clients_text = if state.remote_clients.is_empty() {
+        "—".to_string()
+    } else {
+        state.remote_clients.join(", ")
+    };
+    let remote_part = column![
+        dialog::section("Remote", scale),
+        dialog::check(
+            "Enable Remote Server",
+            remote_on,
+            Message::SetRemoteEnabled(!remote_on),
+            true,
+            scale,
+        ),
+        dialog::check(
+            "Enable User Management",
+            state.remote_user_mgmt,
+            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
+            remote_on,
+            scale,
+        ),
+        row![
+            text("Endpoint")
+                .color(theme::text_primary())
+                .size(text_size),
+            text(if state.remote_endpoint_text.is_empty() {
+                "—".to_string()
+            } else {
+                state.remote_endpoint_text.clone()
+            })
+            .color(if remote_on {
+                theme::text_primary()
+            } else {
+                theme::disabled_text()
+            })
+            .size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("Port")
+                .color(theme::text_primary())
+                .size(text_size),
+            port_input,
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("Clients")
+                .color(theme::text_primary())
+                .size(text_size),
+            text(clients_text)
+                .color(if remote_on {
+                    theme::text_primary()
+                } else {
+                    theme::disabled_text()
+                })
+                .size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        users_table,
+        edit_row,
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+
     let body = column![
         header,
         midi_part,
         arc_part,
         osc_part,
+        remote_part,
         dialog::footer(
             vec![dialog::action_button(
                 "Close",
