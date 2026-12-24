@@ -18994,8 +18994,8 @@ fn controller_options_area<'a>(
     area.into()
 }
 
-/// The MIDI and OSC dialog (Options > MIDI and OSC): the remote-control
-/// settings, separate from the app-level TotalControl settings.
+/// The Remote settings page (Options > Remote): the TCS Remote
+/// server configuration and user management.
 fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog;
     let scale = state.ui_scale;
@@ -19205,20 +19205,13 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
     } else {
         state.remote_clients.join(", ")
     };
-    let remote_part = column![
-        dialog::section("Remote", scale),
+    let config_part = column![
+        dialog::section_title("Config", scale),
         dialog::check(
             "Enable Remote Server",
             remote_on,
             Message::SetRemoteEnabled(!remote_on),
             true,
-            scale,
-        ),
-        dialog::check(
-            "Enable User Management",
-            state.remote_user_mgmt,
-            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
-            remote_on,
             scale,
         ),
         row![
@@ -19261,11 +19254,28 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+    let users_part = column![
+        dialog::section_title("User management", scale),
+        dialog::check(
+            "Enable User Management",
+            state.remote_user_mgmt,
+            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
+            remote_on,
+            scale,
+        ),
+        iced::widget::Space::new().height(theme::SPACE_LG * scale),
         users_table,
+        iced::widget::Space::new().height(theme::SPACE_LG * scale),
         edit_row,
     ]
     .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
+    let remote_part = column![config_part, users_part]
+        .spacing(theme::SPACE_XL * scale)
+        .width(Length::Fill);
 
     let body = column![
         header,
@@ -19284,6 +19294,8 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
     centered_dialog(state, body.into(), Message::ToggleRemoteSettings, 520.0)
 }
 
+/// The MIDI and OSC dialog (Options > MIDI and OSC): the remote-control
+/// settings, separate from the app-level TotalControl settings.
 fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog;
     let scale = state.ui_scale;

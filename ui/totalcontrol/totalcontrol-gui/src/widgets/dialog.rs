@@ -42,6 +42,15 @@ pub fn section(label: &'static str, scale: f32) -> Element<'static, Message> {
     .into()
 }
 
+/// A plain section title: secondary-colour text, no rule line
+/// (GUI-SPEC §16.11, level 3).
+pub fn section_title(label: &'static str, scale: f32) -> Element<'static, Message> {
+    text(label)
+        .color(theme::text_sec())
+        .size(theme::TEXT_DIALOG * scale)
+        .into()
+}
+
 /// A muted help line. Settings dialogs carry short labels only; the
 /// explanations live in the manual.
 pub fn help(label: &'static str, scale: f32) -> Element<'static, Message> {
