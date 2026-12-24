@@ -2163,8 +2163,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         actual: bool,
     ) {
+        let output_group_muted =
+            id.family == Family::Output && self.output_mute_group_active(id);
         let mute_gated = field_id == FieldId::Mute
-            && (!self.groups.mute_global_enabled() || self.groups.mute_override(id));
+            && (!self.groups.mute_global_enabled() || output_group_muted);
         let stored = self
             .state
             .channels
@@ -3354,38 +3356,116 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
                 .collect(),
         );
+        let suppress_coupling = field_id == FieldId::OutputFaderLevel;
+        if suppress_coupling {
+            self.device.set_output_fader_coupling_suppressed(true);
+        }
         let outcome = self.device.submit(&plan).0;
+        if suppress_coupling {
+            self.device.set_output_fader_coupling_suppressed(false);
+        }
         let actual = self.output_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
         // The partner of a linked pair follows the same device value.
         self.reconcile_output_numbers(false);
         if outcome == WriteOutcome::Acked && field_id == FieldId::OutputFaderLevel {
             if let Some(old) = fader_old {
-                // Dest 0 is a dummy here (outputs have no destination
-                // row): the one-scan narrowing and the rise exception
-                // are cell-followup laws and do not apply to output
-                // fader writes, which the reference setter handles in
-                // its output sections, not in cell_followup. A mover
-                // in both a stored group and the free group gangs
-                // both (see the_free_group_excludes_... test).
-                // The delta is read from the effective old level: a
-                // silent output reads -300 dB from the device model
-                // (linear 0), but its fader leaf floor is -65 dB, so
-                // a drag away from silence carries the same delta a
-                // -65 start would. Candidates use the same floor
-                // (see the output scan in group_fader_law).
+                // Output fader records are block-2 kind-1 field-0 cell
+                // writes in the reference setter.  They take the same
+                // cell_followup law as a direct hardware cell write:
+                // one qualifying group only, raw delta, raw donor and
+                // follower levels, and the direct-write large-rise
+                // exception.  The dest-0 byte is only a placeholder.
                 self.group_fader_law(
                     Family::Output,
                     serialize::BLOCK_SOURCE_OUTPUT,
                     index,
                     0,
-                    requested - old.clamp(-65.0, 6.0),
+                    old,
                     requested,
                     None,
                 );
+                // The Main/MainB cross-write follows the fan-out.  The
+                // device setter's own coupling is suppressed above so this
+                // single shared law owns the peer motion.
+                self.speaker_b_cross_write_law(index, old, requested);
             }
         }
         outcome
+    }
+
+    /// The decoded Main/MainB output-fader cross-write (model_setter
+    /// 14001e82f..14001eaf0): a direct block-2 field-0 fader write on the
+    /// assigned Main Out or Main B base channel moves the other monitor
+    /// pair by the raw dB delta, with the large-rise `old + 2.0` exception.
+    /// It is skipped when the two fader leaves already share an enabled
+    /// stored fader group or the free group; in that case the fader-group
+    /// fan-out already moved the peer.  The target pair's both rows receive
+    /// the same level without re-entering the fan-out or this law.
+    fn speaker_b_cross_write_law(
+        &mut self,
+        source_index: usize,
+        old_written: f32,
+        new_written: f32,
+    ) {
+        if self.group_fanout || self.loading || self.scene_apply {
+            return;
+        }
+        let settings = self.device.settings();
+        if !settings.speaker_b_linked {
+            return;
+        }
+        let (Some(main), Some(main_b)) = (settings.main_out, settings.main_b_out) else {
+            return;
+        };
+        if main == main_b {
+            return;
+        }
+        let outputs = self.device.outputs().len();
+        if main * 2 + 1 >= outputs || main_b * 2 + 1 >= outputs {
+            return;
+        }
+        let order = self.device.output_display_order();
+        let source_display =
+            internal_to_display(&order, source_index / 2) * 2 + source_index % 2;
+        let main_base = internal_to_display(&order, main) * 2;
+        let main_b_base = internal_to_display(&order, main_b) * 2;
+        let target_pair = if source_display == main_base {
+            main_b
+        } else if source_display == main_b_base {
+            main
+        } else {
+            return;
+        };
+        let main_mask = self.output_leaf_mask(main * 2);
+        let main_b_mask = self.output_leaf_mask(main_b * 2);
+        let enabled_stored = self.groups.enabled_fader_mask();
+        if main_mask & main_b_mask & enabled_stored & 0xf000 != 0 {
+            return;
+        }
+        if self.groups.free_fader
+            && main_mask
+                & main_b_mask
+                & crate::groups::FREE_FADER_BIT
+                != 0
+        {
+            return;
+        }
+        let old_target = self
+            .output_number(target_pair * 2, FieldId::OutputFaderLevel)
+            .unwrap_or(-300.0);
+        let delta = new_written - old_written;
+        let target_new = if old_target > -130.0 && delta > 130.0 {
+            old_target + 2.0
+        } else {
+            old_target + delta
+        };
+        let was_fanout = self.group_fanout;
+        self.group_fanout = true;
+        for target in [target_pair * 2, target_pair * 2 + 1] {
+            let _ = self.set_output_number(target, FieldId::OutputFaderLevel, target_new);
+        }
+        self.group_fanout = was_fanout;
     }
 
     /// Set one monitor path level through the assigned output pair's fader.
@@ -4729,6 +4809,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// One channel's leaf group bits at one destination row.  Sources
+    /// carry membership on the destination cell; an output has one fader
+    /// property leaf and ignores the destination.
+    fn leaf_group_bits_at(
+        &self,
+        channel: crate::mixer_model::ChannelId,
+        dest: usize,
+    ) -> u32 {
+        let Some((family, index)) = self.channel_device_index(channel) else {
+            return 0;
+        };
+        match family {
+            Family::Output => self.output_leaf_mask(index),
+            Family::Input | Family::Playback => {
+                let block = if family == Family::Input {
+                    serialize::BLOCK_SOURCE_INPUT
+                } else {
+                    serialize::BLOCK_SOURCE_PLAYBACK
+                };
+                (self.cell(block, index, dest).flags.round() as i64 as u32)
+                    & crate::groups::GROUP_LEAF_MASK
+            }
+        }
+    }
+
     /// The union of one channel's leaf group bits: every hardware
     /// destination cell for a source, the fader property for an
     /// output. This is the channel's membership as the leaves
@@ -4784,6 +4889,55 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         false
     }
 
+    /// One group's members at one destination row.  Sources contribute
+    /// when their cell flag word at `dest` carries the group bit; an
+    /// output contributes when its fader property leaf carries it (outputs
+    /// have no per-submix routing).
+    fn group_members_at(
+        &self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        dest: usize,
+    ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
+        if group >= crate::groups::GROUP_COUNT {
+            return Default::default();
+        }
+        self.members_with_bit_at(crate::groups::group_bit(kind, group), dest)
+    }
+
+    /// Every channel whose leaf carries `bit` at destination `dest`.
+    /// Outputs carry their single fader property leaf at every destination.
+    fn members_with_bit_at(
+        &self,
+        bit: u32,
+        dest: usize,
+    ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
+        let mut set = std::collections::BTreeSet::new();
+        for (block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+            (serialize::BLOCK_SOURCE_PLAYBACK, self.device.playbacks().len()),
+        ] {
+            for index in 0..count {
+                if let Some(id) = self.model_channel_id(block, index) {
+                    if self.leaf_group_bits_at(id, dest) & bit != 0 {
+                        set.insert(id);
+                    }
+                }
+            }
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        for index in 0..self.device.outputs().len() {
+            if let Some(id) =
+                mixer_projection::output_id(self.device.as_device(), profile, index)
+            {
+                if self.output_leaf_mask(index) & bit != 0 {
+                    set.insert(id);
+                }
+            }
+        }
+        set
+    }
+
     /// Refresh the host membership projection of one channel from
     /// its leaves. Every leaf-changing write path calls this for
     /// the written channel (and its linked partner), so the
@@ -4830,7 +4984,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some((family, index)) = self.channel_device_index(channel) else {
             return;
         };
-        if matches!(family, Family::Output) || !self.source_pair_linked(family, index) {
+        if family == Family::Output {
+            // A linked output pair mirrors the fader property leaf to its
+            // partner; the partner's host projection follows that leaf.
+            if self.device.output_linked(index / 2) {
+                if let Some(partner) =
+                    self.model_channel_id(serialize::BLOCK_SOURCE_OUTPUT, index ^ 1)
+                {
+                    self.refresh_group_projection(partner, force);
+                }
+            }
+            return;
+        }
+        if !self.source_pair_linked(family, index) {
             return;
         }
         let block = match family {
@@ -4860,22 +5026,39 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // keeps the assignment shape untouched. Gating this on "no
         // leaf bits anywhere" lost every output membership whenever
         // any source bit survived.
+        // Migration writes the reference assignment shape: one cell at the
+        // active submix destination.  A stored assignment with Main active
+        // emits no record for an input/playback strip; the free group writes
+        // the dest-0 cell.  A channel that already has any leaf bit keeps
+        // its per-destination assignment untouched.
+        let active_dest = self.current_submix_dest();
         for kind in crate::groups::GroupKind::ALL {
             for group in 0..crate::groups::GROUP_COUNT {
                 let members: Vec<_> =
                     self.groups.members(kind, group).iter().copied().collect();
                 let bit = crate::groups::group_bit(kind, group);
                 for channel in members {
-                    if self.leaf_group_bits(channel) == 0 {
-                        self.set_leaf_bit(channel, bit, true, None);
+                    if self.leaf_group_bits(channel) & bit != 0 {
+                        continue;
                     }
+                    if active_dest == 0
+                        && matches!(channel.family, Family::Input | Family::Playback)
+                    {
+                        continue;
+                    }
+                    self.set_leaf_bit(channel, bit, true, Some(active_dest));
                 }
             }
         }
         let global: Vec<_> = self.groups.global_members().iter().copied().collect();
         for channel in global {
-            if self.leaf_group_bits(channel) == 0 {
-                self.set_leaf_bit(channel, crate::groups::FREE_FADER_BIT, true, None);
+            if self.leaf_group_bits(channel) & crate::groups::FREE_FADER_BIT == 0 {
+                self.set_leaf_bit(
+                    channel,
+                    crate::groups::FREE_FADER_BIT,
+                    true,
+                    Some(active_dest),
+                );
             }
         }
         for (block, source) in self.all_sources() {
@@ -8445,6 +8628,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         slot: u8,
         members: &[(u8, u16)],
         dest: Option<usize>,
+        all_destinations: bool,
     ) -> Result<Vec<Record>, String> {
         let kind = match kind {
             "mute" => crate::groups::GroupKind::Mute,
@@ -8474,7 +8658,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 }
             })
             .collect();
-        if !self.set_group_members_at_dest(kind, slot as usize, set, dest) {
+        if !self.set_group_members_impl(kind, slot as usize, set, dest, all_destinations) {
             return Err("group membership law refused".into());
         }
         let depths_before = self.journal_depths();
@@ -8487,6 +8671,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         &mut self,
         members: &[(u8, u16, i32)],
         on: bool,
+        dest: Option<usize>,
     ) -> Result<Vec<Record>, String> {
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
@@ -8502,7 +8687,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             Default::default();
         let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
             .iter()
-            .filter_map(|(family, index, dest)| {
+            .filter_map(|(family, index, member_dest)| {
                 let index = *index as usize;
                 let id = match family {
                     0 => mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
@@ -8510,42 +8695,62 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     2 => mixer_projection::output_id(self.device.as_device(), profile, index),
                     _ => None,
                 }?;
-                if *dest >= 0 {
-                    dests.insert(id, *dest as usize);
+                if *member_dest >= 0 {
+                    dests.insert(id, *member_dest as usize);
                 }
                 Some(id)
             })
             .collect();
-        // The leaves carry the free membership, pair-closed while
-        // linked; the master off state clears every member's bit 16.
+        let target_dest = dest.unwrap_or_else(|| self.current_submix_dest());
+        // The leaves carry the free membership per destination cell
+        // (outputs carry it on their fader property leaf), pair-closed
+        // while linked.  The master off state clears every member's bit 16.
         let effective_new = if on {
             self.pair_closure(&set)
         } else {
             std::collections::BTreeSet::new()
         };
-        let effective_old = self.pair_closure(self.groups.global_members());
+        let effective_old = if on {
+            self.pair_closure(
+                &self.members_with_bit_at(crate::groups::FREE_FADER_BIT, target_dest),
+            )
+        } else {
+            self.pair_closure(self.groups.global_members())
+        };
         let affected: Vec<crate::mixer_model::ChannelId> = effective_old
             .symmetric_difference(&effective_new)
             .copied()
             .collect();
-        let default_dest = self.current_submix_dest();
         for &channel in &affected {
             let member = effective_new.contains(&channel);
-            // Free assignment writes the one assigned destination
-            // (Main/dest 0 included, unlike stored assignment);
-            // removal clears every row.
-            let dest = if member {
-                Some(dests.get(&channel).copied().unwrap_or(default_dest))
+            let write_dest = if member {
+                Some(
+                    dests
+                        .get(&channel)
+                        .copied()
+                        .unwrap_or(target_dest),
+                )
+            } else if on && !matches!(channel.family, Family::Output) {
+                Some(target_dest)
             } else {
                 None
             };
-            self.set_leaf_bit(channel, crate::groups::FREE_FADER_BIT, member, dest);
+            self.set_leaf_bit(
+                channel,
+                crate::groups::FREE_FADER_BIT,
+                member,
+                write_dest,
+            );
         }
-        self.groups.set_global_members(effective_new.clone());
-        self.groups
-            .set_global_enabled(on && !effective_new.is_empty());
         for &channel in &affected {
             self.refresh_channel_and_partner(channel, true);
+        }
+        if !on {
+            self.groups.set_global_members(Default::default());
+            self.groups.set_global_enabled(false);
+        } else {
+            let any = !self.groups.global_members().is_empty();
+            self.groups.set_global_enabled(any);
         }
         let depths_before = self.journal_depths();
         let changed = self.blob_diff_since(&before);
@@ -9300,6 +9505,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
             self.reconcile_links();
             self.repair_linked_output_cells();
+            self.apply_mute_group_override();
             return Ok(changed);
         }
 
@@ -9690,6 +9896,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.sync_main_cells();
         }
         self.repair_linked_output_cells();
+        self.apply_mute_group_override();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         if !changed.is_empty() {
             if let Some(entry) = self.journal_pending.take() {
@@ -10016,6 +10223,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.sync_main_cells();
         self.apply_main_to_device();
         self.refresh_state();
+        if !self.loading && !self.scene_apply {
+            self.apply_mute_group_override();
+        }
         self.generation = self.generation.wrapping_add(1);
         outcome
     }
@@ -11394,43 +11604,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// per-destination shift loop: the caller passes the union of
     /// the mover's hardware leaves, the mover source is skipped at
     /// every destination, and the rise exception does not apply.
+    ///
+    /// The delta is the raw written-value change: the reference
+    /// follower law (`cell_followup` 14001bf10) reads the raw mover
+    /// leaf and raw record value and does not clamp either endpoint.
+    /// The follower level is stored verbatim (no clamp); only the
+    /// enable pass clamps a member to +6 dB.
     fn group_fader_law(
         &mut self,
         family: Family,
         source_block: u8,
         source: usize,
         dest: usize,
-        delta: f32,
+        old_written: f32,
         written_new: f32,
         addressed_leaf_mask: Option<u32>,
     ) {
-        if self.group_fanout
-            || self.loading
-            || self.scene_apply
-            || delta.abs() < 0.001
-        {
+        if self.group_fanout || self.loading || self.scene_apply {
             return;
         }
-        // The reference delta helper caps both endpoints at the leaf
-        // ceiling before differencing (cell_helper_c: param_4/param_5
-        // capped at DAT_1401cacec, 6.0 dB).  On the display leaves
-        // this layer stores, the ceiling is the mover cell's own
-        // maximum and the floor is the off level, so an in-range
-        // drag is unchanged and an out-of-range leaf cannot fan its
-        // garbage delta out to the group.
-        let max_db = match family {
-            Family::Output => 6.0206,
-            Family::Input | Family::Playback if dest == 0 => {
-                self.main_level_max(source_block, source)
-            }
-            Family::Input | Family::Playback => {
-                self.cell_level_max(source_block, source, dest)
-            }
-        };
-        let old_basis = written_new - delta;
-        let delta = sanitized_cell_level(written_new, max_db)
-            - sanitized_cell_level(old_basis, max_db);
-        if delta == 0.0 {
+        let delta = written_new - old_written;
+        if delta.abs() < 0.001 {
             return;
         }
         // The mover's mask is the addressed cell's own leaf,
@@ -11444,19 +11638,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let enabled_stored = self.groups.enabled_fader_mask();
         let stored_hit = moved_mask & enabled_stored & 0xf000 != 0;
-        let free_hit = moved_mask & crate::groups::FREE_FADER_BIT != 0
-            && self.groups.global_enabled();
+        // The reference free-group resolver term is unconditional on
+        // bit 16, and the cell_followup b == 18 scan does not test the
+        // block-3 0x0f enable leaf.  Only the member leaves gate it.
+        let free_hit = moved_mask & crate::groups::FREE_FADER_BIT != 0;
         if !stored_hit && !free_hit {
             return;
         }
         // The reference follow-up scans once per call, for the first
         // qualifying group in FaderGroup1..4, Free order
         // (14001c163: the scan-entry flag is consumed by the first
-        // scan). A direct hardware write therefore gangs one group
-        // only. The Main loop re-enters per routed send with the
-        // handled mask accumulated, so every qualifying group scans
-        // once there.
-        let moved_mask = if dest == 0 {
+        // scan). A direct hardware write and an output fader write
+        // therefore gang one group only; an output fader uses the
+        // same direct path (block 2, kind 1, field 0). The Main loop
+        // re-enters per shifted send with the handled mask
+        // accumulated, so the caller passes the full mask for a
+        // Main-row move only.
+        let is_main_row = matches!(family, Family::Input | Family::Playback) && dest == 0;
+        let direct = !is_main_row;
+        let moved_mask = if is_main_row {
             moved_mask
         } else if stored_hit {
             let first = (moved_mask & enabled_stored & 0xf000).trailing_zeros();
@@ -11540,10 +11740,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // `old - (-65 - written_new)`, with no delta term
                     // — the silent mover's basis floors at -65.
                     let mut new_level = old + delta;
-                    // The reference exception applies only to a direct
-                    // cell write (followup flag 0); the Main-loop
-                    // writes carry flag 1 and take the plain delta.
-                    if dest != 0 && old > -130.0 && delta > 130.0 {
+                    // The reference exception applies to a direct
+                    // cell write (followup flag 0), output fader
+                    // writes included; the Main-loop writes carry
+                    // flag 1 and take the plain raw delta.
+                    if direct && old > -130.0 && delta > 130.0 {
                         new_level = old - (-65.0 - written_new);
                     }
                     // RevSend follow for a candidate at a Main row:
@@ -11578,14 +11779,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let old = self
                 .output_number(index, FieldId::OutputFaderLevel)
                 .unwrap_or(-300.0);
-            // A silent candidate still follows: it reads -300 dB
-            // from the device model (linear 0) but its leaf floor
-            // is -65 dB, the same basis the mover delta uses, so
-            // two silent members dragged together land together.
-            // Skipping silent candidates left a silent Phones pair
-            // unganged while its partner moved alone.
-            let old = old.clamp(-65.0, 6.0);
-            pending_outputs.push((index, old + delta));
+            // Output fader cells are ordinary candidates of the
+            // block-2 cell_followup path: raw old level, raw delta,
+            // and the same direct-write large-rise exception.
+            let mut new_level = old + delta;
+            if direct && old > -130.0 && delta > 130.0 {
+                new_level = old - (-65.0 - written_new);
+            }
+            pending_outputs.push((index, new_level));
         }
         self.group_fanout = true;
         for (block, index, target, new_level) in pending_cells {
@@ -11780,46 +11981,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if context.linked {
             sources.push(context.addressed_source ^ 1);
         }
-        // The MainOut-pair cross-write rise (model_setter 14001d9a0
-        // output-pair section): a follower cell at the MainOut
-        // counterpart destination whose old level is above -130 on a
-        // rise of more than 130 dB lands at old + 2.0 instead of the
-        // verbatim copy.
-        let (main_dest_a, main_dest_b) = {
-            let settings = self.device.settings();
-            match (settings.main_out, settings.main_b_out) {
-                (Some(main_a), Some(main_b)) => (
-                    Some(self.wire_dest_of_output(main_a * 2)),
-                    Some(self.wire_dest_of_output(main_b * 2)),
-                ),
-                _ => (None, None),
-            }
-        };
-        let main_counterpart = |target: usize| -> bool {
-            (Some(context.dest) == main_dest_a && Some(target) == main_dest_b)
-                || (Some(context.dest) == main_dest_b && Some(target) == main_dest_a)
-        };
-        let rise_delta = context
-            .fader_old
-            .map(|old| context.number - old)
-            .unwrap_or(0.0);
+        // model_setter 14001e6xx..14001e82f copies the written field
+        // value verbatim to every destination in the destination
+        // group, and to the linked partner source.  The output-pair
+        // Main/MainB cross-write (with its old + 2.0 rise) is a
+        // separate block-2 output fader law and does not belong to
+        // this input/playback destination-group copy.
         self.group_fanout = true;
         for target in dests {
             for &source in &sources {
-                let mut value = context.number;
-                if context.field == 0 && rise_delta > 130.0 && main_counterpart(target) {
-                    let old = self.cell(context.source_block, source, target).level;
-                    if old > -130.0 {
-                        value = old + 2.0;
-                    }
-                }
                 let key = crate::state_map::cell_key(
                     source as u8,
                     target as u8,
                     context.field as u8,
                     context.source_block,
                 );
-                self.write_record(key, crate::record::f32_value(value));
+                self.write_record(key, crate::record::f32_value(context.number));
             }
         }
         self.group_fanout = false;
@@ -11930,7 +12107,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                     context.source_block,
                                     context.addressed_source,
                                     context.dest,
-                                    context.number - old,
+                                    old,
                                     context.number,
                                     Some(context.addressed_leaf_mask),
                                 );
@@ -11994,6 +12171,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
             return false;
+        }
+        if handled && field == 2 && !self.loading && !self.scene_apply {
+            // A flag-word write can change an enabled mute group's member
+            // set; re-apply the per-cell effective-send overrides.
+            self.apply_cell_mutes();
         }
         log::trace!("cell transition: {} changed address(es)", changes.len());
         handled
@@ -12247,6 +12429,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // is the same membership.
                 let hw_leaf_union = (HARDWARE_DESTINATION_BASE
                     ..HARDWARE_DESTINATION_BASE + self.device.outputs().len())
+                    .filter(|&dest| {
+                        // The reference Main loop enters cell_followup
+                        // only for rows it actually shifts: the row
+                        // gate, No Trim gate and old > -200 gate all
+                        // run first, and the mover mask is the leaf of
+                        // that shifted row.
+                        let internal =
+                            display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
+                        let no_trim = self
+                            .device
+                            .outputs()
+                            .get(internal)
+                            .is_some_and(|channel| channel.no_trim);
+                        if no_trim {
+                            return false;
+                        }
+                        if !self.destination_displayed(dest)
+                            && !self.mono_odd_parity_row(source_block, addressed_source, dest)
+                        {
+                            return false;
+                        }
+                        self.cell(source_block, addressed_source, dest).level > -200.0
+                    })
                     .fold(0u32, |acc, dest| {
                         acc | (self.cell(source_block, addressed_source, dest).flags.round()
                             as i64 as u32)
@@ -12256,20 +12461,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 } else {
                     Family::Playback
                 };
-                // The delta basis takes the cell_helper_c endpoint
-                // law (see group_fader_law): both Main endpoints
-                // clamp to the source's own leaf range before the
-                // difference, so the routed-send shift and the group
-                // fan-out share one basis.
-                let main_max = self.main_level_max(source_block, addressed_source);
-                let main_delta = sanitized_cell_level(number, main_max)
-                    - sanitized_cell_level(old, main_max);
+                // Main-row delta is the raw change of the row-0 cell
+                // (model_setter 14001e510: old - new subtracted from
+                // every shifted cell).  There is no endpoint clamp.
+                let main_delta = number - old;
                 self.group_fader_law(
                     family,
                     source_block,
                     addressed_source,
                     0,
-                    main_delta,
+                    old,
                     number,
                     Some(hw_leaf_union),
                 );
@@ -12713,6 +12914,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // The leaf just written is the membership; the
                     // host projection follows it.
                     self.refresh_group_projection(id, false);
+                    if !self.loading && !self.scene_apply {
+                        self.apply_mute_group_override();
+                    }
                     true
                 }
                 _ => false,
@@ -13323,10 +13527,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Set every output fader to 0 dB.
     fn set_output_volumes(&mut self) {
+        self.device.set_output_fader_coupling_suppressed(true);
         for pair in 0..self.device.output_pair_count() {
             let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 0, volume: 1.0 });
             let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 1, volume: 1.0 });
         }
+        self.device.set_output_fader_coupling_suppressed(false);
         // The output fader pan is the pair balance; the reset default is
         // centre.  The volume setter does not clear it.
         for channel in self.device.outputs_mut() {
@@ -13353,6 +13559,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 writes.push((pair, RESET_PHONES_DB));
             }
         }
+        self.device.set_output_fader_coupling_suppressed(true);
         for (pair, db) in writes {
             let gain = db_to_linear(db);
             for side in 0..2 {
@@ -13363,6 +13570,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 });
             }
         }
+        self.device.set_output_fader_coupling_suppressed(false);
     }
 
     /// Drop seeded matrix-cell records that a reset supersedes.
@@ -14501,6 +14709,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // restore bit 16 for every global member.
             self.reset_fader_masks();
         }
+        self.apply_mute_group_override();
         self.finish_law_transition(TransitionKind::Reset, &before);
         true
     }
@@ -15728,15 +15937,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.set_group_members_at_dest(kind, group, members, None)
     }
 
-    /// Replace one group's membership, writing added channels'
-    /// bits at `dest` (wire destination row; `None` = the current
-    /// submix destination). Removed channels clear on every row.
+    /// Replace one group's membership at one destination.  `dest` is the
+    /// wire destination row (`None` = the current submix destination).
+    /// Members are compared at that destination only, so a member at
+    /// another destination is neither removed nor copied into this one.
     pub fn set_group_members_at_dest(
         &mut self,
         kind: crate::groups::GroupKind,
         group: usize,
         members: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
         dest: Option<usize>,
+    ) -> bool {
+        self.set_group_members_impl(kind, group, members, dest, false)
+    }
+
+    /// Replace one group's membership, optionally clearing every
+    /// destination row of a removed channel (the explicit clear-group
+    /// action).  A destination-scoped edit touches only its one destination.
+    fn set_group_members_impl(
+        &mut self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        members: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+        dest: Option<usize>,
+        all_destinations: bool,
     ) -> bool {
         let Some(order) =
             compiled_law_order(TransitionKind::Group, Direction::Any, LawContext::ANY)
@@ -15748,7 +15972,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for law in order {
             match law {
                 LawId::GroupMembership => {
-                    handled = self.group_membership_law(kind, group, members.clone(), dest);
+                    handled = self.group_membership_law(
+                        kind,
+                        group,
+                        members.clone(),
+                        dest,
+                        all_destinations,
+                    );
                 }
                 LawId::GroupMute => {
                     if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
@@ -15764,30 +15994,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         handled
     }
 
-    /// `GroupMembership`: replace one group's member set. The
-    /// leaves carry the membership: the bit is written to every
-    /// cell of each added channel and cleared on every cell of
-    /// each removed channel, pair-closed while a pair is linked.
-    /// The host set is then the leaves' projection.
+    /// `GroupMembership`: replace one group's member set.  Membership is
+    /// per destination cell: assignment writes the selected submix cell,
+    /// and a destination-scoped removal clears only that cell.  Outputs
+    /// carry their membership on the fader property leaf (channel-wide).
+    /// Pair-linked source halves move together at the written destination.
+    /// The host sets remain the union projection of the leaves.
     fn group_membership_law(
         &mut self,
         kind: crate::groups::GroupKind,
         group: usize,
         members: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
         dest: Option<usize>,
+        all_destinations: bool,
     ) -> bool {
         if group >= crate::groups::GROUP_COUNT {
             return false;
         }
         let effective_new = self.pair_closure(&members);
-        let effective_old =
-            self.pair_closure(&self.groups.members(kind, group).clone());
         let bit = crate::groups::group_bit(kind, group);
-        // Assignment writes the one cell at the strip's active
-        // submix destination (the reference producer shape). At
-        // Main (dest 0) a stored assignment emits nothing for
-        // input/playback strips. Removal clears every row.
         let assign_dest = dest.unwrap_or_else(|| self.current_submix_dest());
+        let effective_old = if all_destinations {
+            self.pair_closure(&self.groups.members(kind, group).clone())
+        } else {
+            self.pair_closure(&self.group_members_at(kind, group, assign_dest))
+        };
         let affected: Vec<crate::mixer_model::ChannelId> = effective_old
             .symmetric_difference(&effective_new)
             .copied()
@@ -15795,18 +16026,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for &channel in &affected {
             let member = effective_new.contains(&channel);
             let write_dest = if member {
+                // Stored assignment at Main (dest 0) emits no record for an
+                // input or playback strip; an output has no destination.
                 if assign_dest == 0
                     && matches!(channel.family, Family::Input | Family::Playback)
                 {
                     continue;
                 }
                 Some(assign_dest)
-            } else {
+            } else if all_destinations
+                && !matches!(channel.family, Family::Output)
+            {
                 None
+            } else {
+                Some(assign_dest)
             };
             self.set_leaf_bit(channel, bit, member, write_dest);
         }
-        self.groups.set_members(kind, group, effective_new);
         for &channel in &affected {
             self.refresh_channel_and_partner(channel, true);
         }
@@ -15968,16 +16204,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         &mut self,
         channel: crate::mixer_model::ChannelId,
     ) -> bool {
-        let added = self.groups.toggle_global_member(channel);
-        // Add writes bit 16 at the current submix destination
-        // (the shift-click producer shape, Main included);
-        // removal clears every row.
-        let dest = if added {
-            Some(self.current_submix_dest())
-        } else {
-            None
-        };
-        self.set_leaf_bit(channel, crate::groups::FREE_FADER_BIT, added, dest);
+        // Shift-click toggles the membership bit of the current submix
+        // destination cell (Main/dest 0 included).  A member at another
+        // destination is a distinct cell and stays untouched.
+        let dest = self.current_submix_dest();
+        let member_at_dest =
+            self.leaf_group_bits_at(channel, dest) & crate::groups::FREE_FADER_BIT != 0;
+        let added = !member_at_dest;
+        self.set_leaf_bit(
+            channel,
+            crate::groups::FREE_FADER_BIT,
+            added,
+            Some(dest),
+        );
         self.refresh_channel_and_partner(channel, true);
         added
     }
@@ -16042,22 +16281,94 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             })
     }
 
-    /// The effective mute the device must hold for one channel: the
-    /// individual selection gated by the global Mute master enable, OR an
-    /// enabled mute-group override.  The group term is gated only by its own
-    /// group enable, never by the global master — an engaged mute group keeps
-    /// its members muted while the global master is suspended (reference
-    /// resolver selector 6 and the device flush mute word).  A suspended
-    /// master keeps every individual selection in the model; the pause face
-    /// is derived from the surviving selections, not from a cleared set.
-    fn effective_mute(&self, id: crate::mixer_model::ChannelId, selection: bool) -> bool {
-        (selection && self.groups.mute_global_enabled()) || self.groups.mute_override(id)
+    /// Whether an output channel is muted by an enabled mute group.  An
+    /// output has no per-submix routing; its membership rides the output
+    /// fader property leaf and the group enable gates the term.
+    fn output_mute_group_active(&self, id: crate::mixer_model::ChannelId) -> bool {
+        if id.family != Family::Output {
+            return false;
+        }
+        let Some((Family::Output, index)) = self.channel_device_index(id) else {
+            return false;
+        };
+        self.output_leaf_mask(index)
+            & self.groups.enabled_mask(crate::groups::GroupKind::Mute)
+            != 0
     }
 
-    /// Write the effective mute of every channel.  The served individual
-    /// value stays in the model; the device holds the individual selection
-    /// gated by the global Mute master enable, OR the enabled mute-group
-    /// override (which the global master does not gate).
+    /// The effective channel mute the device must hold for one channel.
+    ///
+    /// Input and playback mute fields are channel-wide individual selections
+    /// gated by the global Mute master; a mute group silences individual
+    /// destination cells instead (see `apply_cell_mutes`).  Outputs have no
+    /// per-submix routing, so an enabled mute group mutes the output channel
+    /// through its fader property leaf.
+    fn effective_mute(&self, id: crate::mixer_model::ChannelId, selection: bool) -> bool {
+        let individual = selection && self.groups.mute_global_enabled();
+        individual || self.output_mute_group_active(id)
+    }
+
+    /// Apply the enabled mute-group override to every input and playback
+    /// matrix cell.  The cells whose flag word carries an enabled mute-group
+    /// bit are silenced through the device's per-cell override; their stored
+    /// levels are untouched.  A linked output pair forms one routing, so its
+    /// even row's membership applies to both sides of the pair.
+    fn apply_cell_mutes(&mut self) {
+        let enabled = self
+            .groups
+            .enabled_mask(crate::groups::GroupKind::Mute);
+        let order = self.device.output_display_order();
+        let pairs = self.device.output_pair_count();
+        for (source_block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+            (
+                serialize::BLOCK_SOURCE_PLAYBACK,
+                self.device.playbacks().len(),
+            ),
+        ] {
+            for index in 0..count {
+                let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
+                    ChannelId::Input(index)
+                } else {
+                    ChannelId::Playback(index)
+                };
+                for pair in 0..pairs {
+                    let display = order
+                        .iter()
+                        .position(|&candidate| candidate == pair)
+                        .unwrap_or(pair);
+                    let linked = self.device.output_linked(pair);
+                    let blocks = self.device.matrix_blocks_for_pair(pair);
+                    for side in 0..2 {
+                        let row = if linked {
+                            HARDWARE_DESTINATION_BASE + display * 2
+                        } else {
+                            HARDWARE_DESTINATION_BASE + display * 2 + side
+                        };
+                        let flags =
+                            self.cell(source_block, index, row).flags.round() as i64 as u32;
+                        let mute = flags & enabled != 0;
+                        let block = blocks[side];
+                        let currently =
+                            self.device.cell_muted(channel, block).unwrap_or(false);
+                        if currently != mute {
+                            self.emit(WriteOp::CellMute {
+                                channel,
+                                block,
+                                on: mute,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write the effective mute of every channel and cell.  The served
+    /// individual value stays in the model; the device holds the individual
+    /// selection gated by the global Mute master enable.  An enabled mute
+    /// group mutes outputs through their channel mute and input/playback
+    /// routings through the per-cell override.
     fn apply_mute_group_override(&mut self) {
         let profile = mixer_profile::for_device(self.device.as_device());
         for (family, block, count) in [
@@ -16126,6 +16437,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
         }
+        self.apply_cell_mutes();
     }
 
     /// Decode a block-5 preset action value.
@@ -22651,18 +22963,38 @@ mod tests {
         assert!(backend.groups.flag(GroupKind::Mute, 0));
         assert!(members
             .iter()
-            .all(|member| backend.groups.mute_override(*member)));
+            .all(|member| backend.leaf_group_bits_at(*member, 2) & 0x2 != 0));
         for member in &members {
             assert_eq!(backend.model_bool(*member, FieldId::Mute), Some(false));
         }
 
+        // The group silences the member cells at the selected submix only;
+        // the channel-wide individual mute stays off.
+        let display_pair = 0;
+        let internal_pair = backend.device().output_display_order()[display_pair];
+        let blocks = backend.device().matrix_blocks_for_pair(internal_pair);
+        let other_pair = backend.device().output_display_order()[1];
+        let other_blocks = backend.device().matrix_blocks_for_pair(other_pair);
         for index in [0, 2, 4] {
-            assert!(backend.device().inputs()[index].mute, "input {index}");
+            assert!(!backend.device().inputs()[index].mute, "input {index}");
         }
         // Membership is pair-closed: assigning the linked pair
         // strips carries both halves, so their partners mute too.
         for index in [1, 3, 5] {
-            assert!(backend.device().inputs()[index].mute, "input {index}");
+            assert!(!backend.device().inputs()[index].mute, "input {index}");
+            let channel = ChannelId::Input(index);
+            for block in blocks {
+                assert!(
+                    backend.device().cell_muted(channel, block).unwrap(),
+                    "input {index} block {block} is group-muted"
+                );
+            }
+            for block in other_blocks {
+                assert!(
+                    !backend.device().cell_muted(channel, block).unwrap(),
+                    "input {index} block {block} stays audible in another submix"
+                );
+            }
         }
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
@@ -22682,8 +23014,120 @@ mod tests {
             crate::serialize::block3_key(0x0003),
             f32_value(0.0),
         )]);
-        for index in [0, 2, 4] {
-            assert!(!backend.device().inputs()[index].mute, "input {index}");
+        for index in [0, 1, 2, 3, 4, 5] {
+            let channel = ChannelId::Input(index);
+            for block in blocks {
+                assert!(
+                    !backend.device().cell_muted(channel, block).unwrap(),
+                    "input {index} block {block} unmuted after disabling the group"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mute_group_is_scoped_to_the_assignment_submix() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let input0 = totalcontrol_core::ChannelId::Input(0);
+        // Assign at wire destination 2 (display pair 0), enable, then move
+        // the selected submix and assign the same channel there.  The two
+        // destination rows are independent memberships.
+        assert!(backend.set_group_members_at_dest(
+            GroupKind::Mute,
+            0,
+            group_members(&backend, Family::Input, &[0]),
+            Some(2)
+        ));
+        backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(1.0))]);
+        let display = backend.device().output_display_order();
+        let block_a = backend.device().matrix_blocks_for_pair(display[0])[0];
+        let block_b = backend.device().matrix_blocks_for_pair(display[1])[0];
+        assert!(backend.device().cell_muted(input0, block_a).unwrap());
+        assert!(!backend.device().cell_muted(input0, block_b).unwrap());
+
+        assert!(backend.set_group_members_at_dest(
+            GroupKind::Mute,
+            0,
+            group_members(&backend, Family::Input, &[0, 2]),
+            Some(4)
+        ));
+        // Adding input 2 at destination 4 must not copy input 0 from
+        // destination 2 or remove input 0 from destination 4's sibling.
+        assert_ne!(backend.cell(0, 0, 2).flags.round() as u32 & 0x2, 0);
+        assert_eq!(backend.cell(0, 2, 2).flags.round() as u32 & 0x2, 0);
+        assert_ne!(backend.cell(0, 0, 4).flags.round() as u32 & 0x2, 0);
+        assert_ne!(backend.cell(0, 2, 4).flags.round() as u32 & 0x2, 0);
+        assert!(backend.device().cell_muted(input0, block_b).unwrap());
+        // Editing destination 4 to omit input 0 clears only destination 4.
+        assert!(backend.set_group_members_at_dest(
+            GroupKind::Mute,
+            0,
+            group_members(&backend, Family::Input, &[2]),
+            Some(4)
+        ));
+        assert_ne!(
+            backend.cell(0, 0, 2).flags.round() as u32 & 0x2,
+            0,
+            "destination 2 keeps its membership"
+        );
+        assert_eq!(backend.cell(0, 0, 4).flags.round() as u32 & 0x2, 0);
+        assert_ne!(backend.cell(0, 2, 4).flags.round() as u32 & 0x2, 0);
+    }
+
+    #[test]
+    fn legacy_group_membership_migration_writes_the_active_submix_only() {
+        use crate::groups::GroupKind;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.set_current_submix(4);
+        let inputs = group_members(&backend, Family::Input, &[0]);
+        backend.groups.set_members(GroupKind::Mute, 0, inputs.clone());
+        backend.groups.set_members(GroupKind::Fader, 0, inputs.clone());
+        for member in inputs {
+            backend.groups.set_global_member(member, true);
+        }
+        backend.refresh_all_group_projections();
+
+        let flags = backend.cell(0, 0, 4).flags.round() as u32;
+        assert_ne!(flags & 0x2, 0, "mute group migrated at dest 4");
+        assert_ne!(flags & 0x1000, 0, "fader group migrated at dest 4");
+        assert_ne!(flags & 0x10000, 0, "free group migrated at dest 4");
+        assert_eq!(
+            backend.cell(0, 0, 2).flags,
+            0.0,
+            "destination 2 is not materialized"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 0).flags,
+            0.0,
+            "stored groups emit no source Main-row bit"
+        );
+
+        // With Main as the active submix a stored input assignment emits
+        // no source record; the free group writes the dest-0 cell.
+        let mut main = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        main.set_current_submix(0);
+        let inputs = group_members(&main, Family::Input, &[0]);
+        main.groups.set_members(GroupKind::Mute, 0, inputs.clone());
+        main.groups.set_members(GroupKind::Fader, 0, inputs.clone());
+        for member in inputs {
+            main.groups.set_global_member(member, true);
+        }
+        main.refresh_all_group_projections();
+        let main_flags = main.cell(0, 0, 0).flags.round() as u32;
+        assert_eq!(main_flags & 0x2, 0);
+        assert_eq!(main_flags & 0x1000, 0);
+        assert_ne!(main_flags & 0x10000, 0, "free group writes dest 0");
+        for dest in 2..20 {
+            assert_eq!(
+                main.cell(0, 0, dest).flags,
+                0.0,
+                "no stored source bit migrated at dest {dest}"
+            );
         }
     }
 
@@ -22854,7 +23298,17 @@ mod tests {
         backend.set_group_members(GroupKind::Mute, 0, members);
         backend.apply(&[(crate::serialize::block3_key(0x0003), f32_value(1.0))]);
         backend.apply(&[(channel_key(0, 4, 0x0002, 0), f32_value(1.0))]);
-        assert!(backend.device().inputs()[0].mute, "the group mutes 0");
+        let group_block = backend.device().matrix_blocks_for_pair(
+            backend.device().output_display_order()[0],
+        )[0];
+        assert!(
+            backend
+                .device()
+                .cell_muted(ChannelId::Input(0), group_block)
+                .unwrap(),
+            "the group mutes input 0's routing into the assigned submix"
+        );
+        assert!(!backend.device().inputs()[0].mute);
         assert!(backend.device().inputs()[4].mute, "the selection mutes 4");
 
         // Suspend the global Mute master: the individual mute (4) goes off,
@@ -22863,7 +23317,10 @@ mod tests {
         // (reference flush mute word keeps bits 1..4 with bit 0 dropped).
         backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(0.0))]);
         assert!(
-            backend.device().inputs()[0].mute,
+            backend
+                .device()
+                .cell_muted(ChannelId::Input(0), group_block)
+                .unwrap(),
             "the engaged mute group survives the suspend"
         );
         assert!(
@@ -22873,7 +23330,10 @@ mod tests {
 
         // Engage: the individual selection mutes again; the member stays.
         backend.apply(&[(crate::serialize::block3_key(0x0001), f32_value(1.0))]);
-        assert!(backend.device().inputs()[0].mute);
+        assert!(backend
+            .device()
+            .cell_muted(ChannelId::Input(0), group_block)
+            .unwrap());
         assert!(backend.device().inputs()[4].mute);
     }
 
@@ -22971,11 +23431,18 @@ mod tests {
         )]);
 
         let an1 = channel_key(0, 0, 0x0002, 0);
+        let group_block = backend.device().matrix_blocks_for_pair(
+            backend.device().output_display_order()[0],
+        )[0];
         backend.apply(&[(an1, f32_value(0.0))]);
         assert!(
-            backend.device().inputs()[0].mute,
-            "the group still mutes input 0"
+            backend
+                .device()
+                .cell_muted(ChannelId::Input(0), group_block)
+                .unwrap(),
+            "the group still mutes input 0's cell"
         );
+        assert!(!backend.device().inputs()[0].mute);
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&records[&an1]), 0.0);
@@ -22993,9 +23460,13 @@ mod tests {
             crate::serialize::block3_key(0x0003),
             f32_value(0.0),
         )]);
+        assert!(backend.device().inputs()[0].mute);
         assert!(
-            backend.device().inputs()[0].mute,
-            "the individual mute survives the group"
+            !backend
+                .device()
+                .cell_muted(ChannelId::Input(0), group_block)
+                .unwrap(),
+            "the individual mute survives the group and the cell unmutes"
         );
     }
 
@@ -23015,8 +23486,18 @@ mod tests {
             crate::serialize::block3_key(0x0003),
             f32_value(1.0),
         )]);
+        let group_block = backend.device().matrix_blocks_for_pair(
+            backend.device().output_display_order()[0],
+        )[0];
         for index in [0, 1, 2, 3] {
-            assert!(backend.device().inputs()[index].mute, "input {index}");
+            assert!(
+                backend
+                    .device()
+                    .cell_muted(ChannelId::Input(index), group_block)
+                    .unwrap(),
+                "input {index}"
+            );
+            assert!(!backend.device().inputs()[index].mute, "input {index}");
         }
 
         assert!(backend.set_group_members(
@@ -23027,7 +23508,10 @@ mod tests {
         assert!(backend.groups.flag(GroupKind::Mute, 0));
         for index in [0, 1, 2, 3] {
             assert!(
-                !backend.device().inputs()[index].mute,
+                !backend
+                    .device()
+                    .cell_muted(ChannelId::Input(index), group_block)
+                    .unwrap(),
                 "input {index} unmuted after clear"
             );
         }
@@ -23070,7 +23554,9 @@ mod tests {
         let members = group_members(&restored, Family::Playback, &[2, 3]);
         assert!(members
             .iter()
-            .all(|member| restored.groups.override_on(GroupKind::Solo, *member)));
+            .all(|member| restored.leaf_group_bits_at(*member, 2)
+                & crate::groups::group_bit(GroupKind::Solo, 1)
+                != 0));
         assert!(restored.groups.global_enabled());
         // The toggled channels are linked-pair representatives;
         // membership is pair-closed, so both halves are members.
@@ -23339,11 +23825,11 @@ mod tests {
     }
 
     #[test]
-    fn a_main_out_pair_rise_lands_at_old_plus_two_instead_of_the_verbatim_copy() {
-        // The MainOut-pair cross-write rise (model_setter output-pair
-        // section): on a rise over 130 dB with the follower above
-        // -130, the MainOut counterpart cell lands at old + 2.0, not
-        // at the written level. A small move still copies verbatim.
+    fn destination_group_follow_copies_verbatim_on_every_move() {
+        // The MainA/MainB destination group copies the written value
+        // verbatim, including on a rise over 130 dB.  The output-pair
+        // old + 2.0 cross-write belongs to block-2 output fader
+        // records, not to the input/playback destination-group copy.
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -23363,8 +23849,8 @@ mod tests {
         backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
         assert_eq!(backend.cell(0, 0, 8).level, -10.0);
         assert_eq!(
-            backend.cell(0, 0, 2).level, -18.0,
-            "the MainOut counterpart lands at old + 2.0 on the large rise"
+            backend.cell(0, 0, 2).level, -10.0,
+            "the MainB copy is the written value verbatim on a large rise"
         );
 
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -180.0, 0.0, 0.0);
@@ -23372,7 +23858,7 @@ mod tests {
         backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-170.0))]);
         assert_eq!(
             backend.cell(0, 0, 2).level, -170.0,
-            "a small move still copies verbatim"
+            "a small move copies verbatim"
         );
     }
 
@@ -23459,11 +23945,11 @@ mod tests {
     }
 
     #[test]
-    fn an_output_drag_gangs_both_a_stored_group_and_the_free_group() {
-        // An output mover carries the dummy destination 0 in
-        // TotalControl, so the one-scan narrowing of a direct cell
-        // write does not apply: one output drag gangs its stored
-        // group and the free group in the same move.
+    fn an_output_drag_gangs_the_first_qualifying_group_only() {
+        // An output fader record is a block-2 kind-1 field-0 cell
+        // write in the reference setter, so cell_followup runs its
+        // one-scan rule: the first enabled stored group wins and a
+        // free-only member does not move.
         use crate::groups::GroupKind;
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
@@ -23492,15 +23978,20 @@ mod tests {
         backend.toggle_global_fader_member(id1);
 
         backend.set_output_number(0, FieldId::OutputFaderLevel, -6.0);
-        for index in [1, 2] {
-            let level = backend
-                .output_number(index, FieldId::OutputFaderLevel)
-                .expect("output level");
-            assert!(
-                (level + 6.0).abs() < 0.01,
-                "output {index} follows the drag by the same delta, reads {level}"
-            );
-        }
+        let stored_member = backend
+            .output_number(2, FieldId::OutputFaderLevel)
+            .expect("output level");
+        assert!(
+            (stored_member + 6.0).abs() < 0.01,
+            "the stored-group member follows the drag, reads {stored_member}"
+        );
+        let free_only = backend
+            .output_number(1, FieldId::OutputFaderLevel)
+            .expect("output level");
+        assert!(
+            (free_only + 20.0).abs() < 0.01,
+            "the free-only member does not move on the stored group scan, reads {free_only}"
+        );
     }
 
     #[test]
@@ -23942,6 +24433,148 @@ mod tests {
             backend.cell(0, 4, 2).level,
             -20.0,
             "free-only peer does not move on the same direct write"
+        );
+    }
+
+    #[test]
+    fn a_group_follower_uses_the_raw_delta_beyond_the_cell_limits() {
+        // cell_followup reads the raw mover leaf and raw record value
+        // and stores the follower verbatim: no endpoint clamp, no
+        // follower clamp.  Only the enable pass clamps to +6.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        // Out-of-range mover leaf above the +6.02 cell maximum.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(9.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -21.0,
+            "raw delta -1 is applied to the follower"
+        );
+
+        // Mover leaf below the -300 off sentinel.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -310.0, 0.0, bit);
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-305.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -15.0,
+            "raw delta +5 is applied to the follower"
+        );
+
+        // The follower itself is stored verbatim above the ceiling.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, 0.0, 0.0, bit);
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(6.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, 16.0,
+            "the follower leaf is not clamped"
+        );
+    }
+
+    #[test]
+    fn an_unlinked_member_moves_without_its_pair_partner() {
+        // A split (unlinked) input pair exposes two independent
+        // cells.  Only the cell whose own flag carries the group bit
+        // follows; the unflagged pair partner stays put.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let bit = crate::groups::fader_group_bit(0) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 2, -30.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -40.0, 0.0, 0.0);
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-10.0))]);
+        assert_eq!(backend.cell(0, 0, 2).level, -10.0);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -10.0,
+            "the unlinked member follows the same raw delta"
+        );
+        assert_eq!(
+            backend.cell(0, 1, 2).level, -30.0,
+            "the unflagged pair partner does not move"
+        );
+        assert_eq!(
+            backend.cell(0, 3, 2).level, -40.0,
+            "another unflagged unlinked cell does not move"
+        );
+    }
+
+    #[test]
+    fn the_free_group_follower_runs_while_only_the_bit_is_set() {
+        // cell_followup b == 18 bypasses the block-3 0x0f enable leaf
+        // test; the free bit on the two leaves is the membership gate.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let free = crate::groups::FREE_FADER_BIT as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, free);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, free);
+        backend.apply(&[(crate::serialize::block3_key(0x000f), f32_value(0.0))]);
+        assert!(
+            !backend.groups.global_enabled(),
+            "the block-3 free flag is off"
+        );
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level, -6.0,
+            "the bit-16 member follows without the 0x0f leaf"
+        );
+    }
+
+    #[test]
+    fn a_main_row_drag_uses_the_raw_main_delta() {
+        // model_setter 14001e510 subtracts old_row0 - new_row0 from
+        // each routed cell with no endpoint clamp.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, 10.0);
+
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(9.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).level, -21.0,
+            "the send follows the raw -1 dB Main delta"
         );
     }
 
@@ -24504,6 +25137,111 @@ mod tests {
         );
     }
 
+    fn speaker_b_test_backend(
+        main_db: f32,
+        b_db: f32,
+    ) -> (CoreBackend<MockDevice>, usize, usize) {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        let main = order[0];
+        let main_b = order[1];
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = Some(main);
+            settings.main_b_out = Some(main_b);
+        }
+        backend.set_output_number(main * 2, FieldId::OutputFaderLevel, main_db);
+        backend.set_output_number(main_b * 2, FieldId::OutputFaderLevel, b_db);
+        backend
+            .apply(&[(crate::serialize::block3_key(0x0010), crate::record::f32_value(1.0))]);
+        (backend, main, main_b)
+    }
+
+    #[test]
+    fn speaker_b_link_cross_writes_the_other_monitor_pair_by_raw_delta() {
+        use totalcontrol_core::RmeDevice as _;
+        let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
+        backend.set_output_number(main * 2, FieldId::OutputFaderLevel, -10.0);
+        for index in [main_b * 2, main_b * 2 + 1] {
+            let level = backend
+                .output_number(index, FieldId::OutputFaderLevel)
+                .unwrap();
+            assert!(
+                (level + 20.0).abs() < 0.01,
+                "target channel {index} follows by +10 dB, got {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn speaker_b_cross_write_skips_when_both_monitor_faders_share_a_group() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
+        let profile = mixer_profile::for_device(backend.device());
+        let main_id = mixer_projection::output_id(backend.device(), profile, main * 2)
+            .expect("main output id");
+        let b_id = mixer_projection::output_id(backend.device(), profile, main_b * 2)
+            .expect("main b output id");
+        backend.set_leaf_bit(main_id, crate::groups::fader_group_bit(0), true, None);
+        backend.set_leaf_bit(b_id, crate::groups::fader_group_bit(0), true, None);
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+        assert!(backend.groups.flag(GroupKind::Fader, 0));
+        backend.set_output_number(main * 2, FieldId::OutputFaderLevel, -10.0);
+        let level = backend
+            .output_number(main_b * 2, FieldId::OutputFaderLevel)
+            .unwrap();
+        assert!(
+            (level + 20.0).abs() < 0.01,
+            "the group fan-out moves the peer once, got {level}"
+        );
+    }
+
+    #[test]
+    fn speaker_b_cross_write_skips_when_both_monitor_faders_share_the_free_group() {
+        use totalcontrol_core::RmeDevice as _;
+        let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
+        let profile = mixer_profile::for_device(backend.device());
+        let main_id = mixer_projection::output_id(backend.device(), profile, main * 2)
+            .expect("main output id");
+        let b_id = mixer_projection::output_id(backend.device(), profile, main_b * 2)
+            .expect("main b output id");
+        backend.set_leaf_bit(
+            main_id,
+            crate::groups::FREE_FADER_BIT,
+            true,
+            None,
+        );
+        backend.set_leaf_bit(b_id, crate::groups::FREE_FADER_BIT, true, None);
+        backend.refresh_channel_and_partner(main_id, true);
+        backend.refresh_channel_and_partner(b_id, true);
+        assert!(backend.groups.free_fader);
+        backend.set_output_number(main * 2, FieldId::OutputFaderLevel, -10.0);
+        let level = backend
+            .output_number(main_b * 2, FieldId::OutputFaderLevel)
+            .unwrap();
+        assert!(
+            (level + 20.0).abs() < 0.01,
+            "the free fan-out moves the peer once, got {level}"
+        );
+    }
+
+    #[test]
+    fn speaker_b_cross_write_uses_the_large_rise_exception() {
+        use totalcontrol_core::RmeDevice as _;
+        let (mut backend, main, main_b) = speaker_b_test_backend(-300.0, -10.0);
+        backend.set_output_number(main * 2, FieldId::OutputFaderLevel, 0.0);
+        let level = backend
+            .output_number(main_b * 2, FieldId::OutputFaderLevel)
+            .unwrap();
+        assert!(
+            (level + 8.0).abs() < 0.01,
+            "a rise over 130 dB lands at old + 2.0 dB, got {level}"
+        );
+    }
+
     #[test]
     fn the_free_group_excludes_enabled_stored_group_members() {
         use crate::record::f32_value;
@@ -24536,10 +25274,17 @@ mod tests {
         assert!((backend.output_number(a, FieldId::OutputFaderLevel).unwrap() + 20.0).abs() < 0.01);
         assert!((backend.output_number(b, FieldId::OutputFaderLevel).unwrap() + 30.0).abs() < 0.01);
 
-        // The stored group moves b, and the free group moves c.
+        // A direct output move scans only the first qualifying group:
+        // the enabled stored group moves b; the free group does not
+        // scan on the same write, so c stays put.
         backend.apply(&[(fader_key(0, 0), f32_value(-10.0))]);
         assert!((backend.output_number(b, FieldId::OutputFaderLevel).unwrap() + 20.0).abs() < 0.01);
-        assert!((backend.output_number(c, FieldId::OutputFaderLevel).unwrap() + 20.0).abs() < 0.01);
+        backend.apply(&[(fader_key(4, 0), f32_value(-30.0))]);
+        assert!(
+            (backend.output_number(c, FieldId::OutputFaderLevel).unwrap() + 30.0).abs() < 0.01,
+            "the free group moves c when c is the free mover"
+        );
+        assert!((backend.output_number(a, FieldId::OutputFaderLevel).unwrap() + 10.0).abs() < 0.01);
     }
 
     #[test]

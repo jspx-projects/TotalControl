@@ -1129,17 +1129,21 @@ effective value: clients compute effective mute, solo and fader
 membership from the stored bits and the block-3 enable leaves, exactly
 as the reference resolver does. A source channel carries its bits on
 individual destination cells. Assigning a channel writes the bit on the
-one cell at the strip's active submix destination. A stored-group
-assignment with Main as the active submix writes no record for an input
-or playback strip. A free-group assignment with Main active writes the
-destination-0 cell. An output channel carries its bits on its fader
-property. Removing a channel clears the bit on all of its cells. While a
+one cell at its active submix destination, including the selected side
+of a split output pair. A stored-group assignment with Main as the
+active submix writes no record for an input or playback strip. A
+free-group assignment with Main active writes the destination-0 cell. A
+destination-scoped membership edit compares and changes only that
+destination row: a member at another destination is neither removed nor
+copied into the edited destination. An explicit clear of a group clears
+every destination row of its removed channels. An output channel
+carries its bits on its fader property (one channel-wide leaf). While a
 source pair is linked, a flag write to either half is mirrored to the
 partner half at the same destination, so both halves carry the same
-bits there. The host membership sets are a projection of the leaves: a
-channel is a member exactly when any of its leaves carries the bit.
-Every write path that changes a leaf refreshes the projection and the
-served typed state in the same transaction, so the stores cannot
+bits there. The host membership sets are a union projection of the
+leaves: a channel is a member exactly when any of its leaves carries
+the bit. Every write path that changes a leaf refreshes the projection
+and the served typed state in the same transaction, so the stores cannot
 diverge.
 
 A group enables only while it has members. An enable write to an empty
@@ -1152,17 +1156,23 @@ group is never highlighted. Each client owns its group-edit session and
 pushes the resulting membership and enable to the server; the server keeps
 no edit state.
 
-A mute group is a host override. The channel's stored and served Mute field is
-the individual value. The device holds the OR of the individual value gated
-by the Mute Global enable and every enabled mute group that contains the
-channel. The group term is gated only by its own group enable, never by the
-Mute Global enable, so an enabled mute group keeps its members muted while
-the Mute Global master is suspended. Turning a group on or off
-rewrites the device mute of the members; the served individual records stay
-unchanged. An individual mute write while the group is enabled stores the
-individual value and writes the gated OR. A device read-back that contradicts
-the effective value
-is `Divergent`; the individual value is retained.
+A mute group is a per-destination cell override. The channel's stored and
+served Mute field is the individual value. The device holds the individual
+value gated by the Mute Global enable; an individual mute acts on every
+routing of the channel. An enabled mute group silences each member cell
+whose flag word carries the group bit at its destination row, so the mute
+applies only to the submixes where the channel is a member. The stored cell
+level and the served individual records stay unchanged. The group term is
+gated only by its own group enable, never by the Mute Global enable, so an
+enabled mute group keeps its member cells silent while the Mute Global
+master is suspended. An output channel has no per-submix routing; an
+enabled mute group mutes the output channel through its fader property
+leaf. Turning a group on or off, changing its members, or writing a flag
+word re-applies the per-cell effective-send override. An individual mute
+write while the group is enabled stores the individual value and writes
+the gated individual mute. A device channel read-back that contradicts the
+individual effective value is `Divergent`; the individual value and the
+per-cell override are retained.
 
 The mute and solo global masters are the block-3 enable leaves `0x0001`
 and `0x0002`. The selection lives on the channel leaves: the individual
@@ -1183,41 +1193,49 @@ selections persist as channel state.
 A fader group moves relatively. The addressed cell's own leaf mask
 selects the group, read before linked-pair normalization substitutes the
 even base cell. A stored bit selects only while its block-3 enable leaf
-is on. The scan covers every source cell at every hardware destination
-and every output fader whose leaf shares a selected bit. The right
-destination row of a linked output pair is skipped; the pair mirror
-carries it. The written cell and its linked partner cell at the written
-destination are skipped as candidates. Output members move their output
-fader level. The delta is the written cell's level change in dB.
-TotalControl clamps both endpoints into the mover leaf's range (the cell off
-level −300 dB to the cell's own maximum) before the difference. An in-range
-drag is unchanged. An out-of-range leaf cannot fan out a corrupt delta. The
-binary cell fan-out applies the raw delta with no endpoint clamp. That clamp
-is a TotalControl divergence. The resulting delta is applied verbatim with no
-further clamp: a silent member at −300 lands at −300−Δ, a routed member can
-land above +6 or below −65 in the leaf, and the device clamp applies only at
-the hardware write. A pan write clamps the stored pan leaf into [−1, 1]. A
-written value within 0.006 of the stored leaf stores the leaf
-and runs no mirror, group or Main follow-up and marks no device write dirty.
-TotalControl applies the same deadband on the live hardware path. Load and
-scene-apply replay write leaves directly and are not deadband-gated. The output-fader helper is a separate law from the cell
-fan-out. The helper clamps both delta endpoints to [−65, +6]. The helper
-gates on the follower leaf above −200. The helper zeroes a delta below 0.1.
-An output candidate at or below −200 is skipped by the helper. One exception
-applies to direct cell writes: when the written cell rises by more than 130
-dB and the member's old level is strictly above −130, the member lands at
-`old − (−65 − written_new)` instead of `old + Δ`. In the binary, a
-MainOut-pair member rise lands at `old + 2.0` instead of the verbatim copy. Enabling a stored fader group re-applies each member cell's
-level as `min(level, +6)`, with any result at or below −200 rewritten to
-−300, at every destination row including Main; unchanged levels emit no
-record. A Main-row write shifts every routed hardware send of the
-source and enters the same fan-out once per group through each shifted
-send's own leaf, the mover's own cells excluded. The destination-0
-leaf carries no group bit and gates nothing. The large-rise exception
-above applies only to a direct hardware cell write. A direct hardware
-write scans one group only, the first qualifying group in Fader Group
-1..4, free order. A Main-row write scans each qualifying group once,
-through its per-send loop.
+is on. The free bit is unconditional in the resolver; its block-3
+`0x000f` leaf is not tested by the fan-out scan, and the member leaves'
+bit 16 is the membership gate. The scan covers every source cell at every
+hardware destination and every output fader whose leaf shares a selected
+bit. The right destination row of a linked output pair is skipped; the
+pair mirror carries it. The written cell and its linked partner cell at
+the written destination are skipped as candidates. Output members move
+their output fader level.
+
+The delta is the raw written cell level change in dB. The mover's old leaf
+and the written value are differenced without clamping, and the follower's
+new level is stored verbatim with no further clamp. A silent member at −300
+lands at −300 + Δ, and a member can land above +6 or below −65 in the
+leaf; the device clamp applies only at the hardware write. One exception
+applies to direct cell writes (hardware cells and output fader records):
+when the written cell rises by more than 130 dB and the member's old level
+is strictly above −130, the member lands at `old − (−65 − written_new)`
+instead of `old + Δ`. A pan write clamps the stored pan leaf into [−1, 1].
+A written value within 0.006 of the stored leaf stores the leaf and runs no
+mirror, group or Main follow-up and marks no device write dirty; load and
+scene-apply replay write leaves directly and are not deadband-gated.
+
+A direct hardware write and an output fader write scan one group only:
+the first qualifying group in Fader Group 1..4, free order. The free group
+follows only same-family source cells (input move to inputs, playback move
+to playbacks, output move to output faders), and a candidate carrying any
+enabled stored-group bit is excluded from free moves. Stored groups cross
+families. An output fader record is a block-2 kind-1 field-0 cell write
+in the reference setter and takes that same cell follow-up law. After the
+follow-up, the Main/MainB Speaker B link cross-writes the other monitor
+pair's fader only when the two fader leaves do not already share an
+enabled stored group or the free group; a direct rise over 130 dB on a
+member above −130 lands at `old + 2.0` in that cross-write.
+
+Enabling a stored fader group re-applies each member cell's level as
+`min(level, +6)`, with any result at or below −200 rewritten to −300, at
+every destination row including Main; unchanged levels emit no record.
+A Main-row write shifts every routed hardware send of the source whose old
+level is above −200 and whose destination is not a No Trim output by the
+raw Main delta, then enters the fan-out from each shifted send's own leaf.
+The mover's own source cells are excluded; the destination-0 leaf carries
+no group bit and gates nothing. The large-rise exception above applies
+only to a direct write, not to the Main loop.
 
 Destination groups are a separate coupling. An output channel whose
 MirrorTo strip field reads above 0.5 unions its destination row with
@@ -1261,8 +1279,10 @@ membership, serves the full mask back and gangs an enabled stored group. A
 fader click also updates block-5 `0x0032`, the page scalar; the server keeps
 it as host state and serves it back without deriving the mixer from it.
 
-A solo group is a resolver override, per cell. A cell's effective solo is
-its individual solo bit OR any enabled solo-group bit on its own leaf.
+A solo group is a resolver override, per cell, on the same destination
+scope as a mute group: a member cell is soloed only at the destinations whose
+flag word carries the bit. A cell's effective solo is its individual solo bit
+OR any enabled solo-group bit on its own leaf.
 Individual solo records stay individual, and the served records carry
 the stored leaves verbatim: bit 6 in a served flag word is the
 individual bit, never the effective value. Clients compute the effective

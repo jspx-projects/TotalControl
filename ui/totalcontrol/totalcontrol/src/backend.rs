@@ -254,6 +254,7 @@ pub trait Backend: Send {
         _slot: u8,
         _members: &[(u8, u16)],
         _dest: Option<usize>,
+        _all_destinations: bool,
     ) -> Result<Vec<Record>, String> {
         Err("group membership is not supported by this backend".into())
     }
@@ -272,6 +273,7 @@ pub trait Backend: Send {
         &mut self,
         _members: &[(u8, u16, i32)],
         _on: bool,
+        _dest: Option<usize>,
     ) -> Result<Vec<Record>, String> {
         Err("global fader group is not supported by this backend".into())
     }

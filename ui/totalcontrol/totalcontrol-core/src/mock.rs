@@ -87,6 +87,10 @@ pub struct MockDevice {
     main_coefficients: std::collections::HashMap<(ChannelId, usize), f32>,
     /// Solo state scoped to one output pair (submix).
     soloed_at: std::collections::HashSet<(ChannelId, usize)>,
+    /// Matrix cells silenced by an enabled mute group.  The stored send
+    /// level stays in `volumes`/`matrix_overrides`; this is only the
+    /// effective-send override.
+    cell_mutes: std::collections::HashSet<(ChannelId, usize)>,
     /// The actual clock pitch, distinct from the stored host setting
     /// (`settings.pitch_percent`). `write_pitch_clock` moves this without
     /// touching the saved setting, mirroring the Fireface backend.
@@ -448,6 +452,7 @@ impl MockDevice {
             split_source_faders: std::collections::HashMap::new(),
             main_coefficients: std::collections::HashMap::new(),
             soloed_at: std::collections::HashSet::new(),
+            cell_mutes: std::collections::HashSet::new(),
             clock_pitch: 0.0,
             drained_gains: std::collections::HashMap::new(),
             drained_volumes: std::collections::HashMap::new(),
@@ -1192,6 +1197,7 @@ impl RmeDevice for MockDevice {
             playback.balance.iter_mut().for_each(|balance| *balance = 0);
         }
         self.matrix_overrides.clear();
+        self.cell_mutes.clear();
     }
 
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
@@ -1395,6 +1401,30 @@ impl RmeDevice for MockDevice {
             }
         }
         Ok(())
+    }
+
+    fn set_cell_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        mute: bool,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        if matches!(channel, ChannelId::Output(_)) {
+            return Err(Error::InvalidChannel("output is not a matrix source".into()));
+        }
+        if mute {
+            self.cell_mutes.insert((channel, block));
+        } else {
+            self.cell_mutes.remove(&(channel, block));
+        }
+        Ok(())
+    }
+
+    fn cell_muted(&self, channel: ChannelId, block: usize) -> Result<bool, Error> {
+        Ok(self.cell_mutes.contains(&(channel, block)))
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -2153,6 +2183,7 @@ impl RmeDevice for MockDevice {
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
+        self.cell_mutes.clear();
         Ok(())
     }
 

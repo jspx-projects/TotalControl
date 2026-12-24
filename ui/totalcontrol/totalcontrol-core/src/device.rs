@@ -1283,6 +1283,32 @@ pub trait RmeDevice {
         self.solo(channel)
     }
 
+    /// Silence or restore one matrix cell's effective send without changing
+    /// its stored level.  Used by the per-submix mute-group override: a mute
+    /// group is stored on destination cell flags, so its audible effect is a
+    /// per-cell silence, never a channel-wide mute.  `block` is the physical
+    /// matrix block returned by `matrix_blocks_for_pair`.
+    fn set_cell_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        mute: bool,
+    ) -> Result<(), Error> {
+        let _ = (channel, block, mute);
+        Ok(())
+    }
+
+    /// Whether one matrix cell is currently silenced by a host mute-group
+    /// override.  Backends without per-cell state report false.
+    fn cell_muted(&self, channel: ChannelId, block: usize) -> Result<bool, Error> {
+        let _ = (channel, block);
+        Ok(false)
+    }
+
+    /// Suppress the backend's own Speaker B fader coupling while the shared
+    /// mixer backend owns the decoded Main/MainB cross-write law.
+    fn set_output_fader_coupling_suppressed(&mut self, _suppressed: bool) {}
+
     // ── Preamp controls (input-only: 48V, pad, gain) ────────────────
 
     /// Set 48V phantom power for an input. Errors if the input isn't a

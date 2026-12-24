@@ -1090,8 +1090,9 @@ label are bright in its blue, with no fill. Press
 it and the whole mute group switches off for the moment: the master and
 every selected channel show the pause mark before the `M`, and the channels
 become audible again. The selections stay in place. Press `M` again and the
-same channels are muted together. The mute group works on every routing,
-not only the submix you are looking at.
+same channels are muted together. The mute master works on every routing,
+not only the submix you are looking at. A named mute group is per submix:
+a member is muted only on the routings where it belongs to that group.
 
 The pause mark means the selections are kept, not cleared. Clicking a
 channel that is already in the group takes it out of the group; a linked
@@ -1101,12 +1102,15 @@ it; it joins the group and mutes when you press `M` again. A master that
 is off with no selection shows the plain dimmed face, without the pause
 mark.
 
-A named mute group that is switched on keeps its members muted even while
-the `M` master is paused. Those members show the circled `M`, lit, not the
-pause mark: the group holds them, not the master. The `M` master pauses
-only the channels you muted individually. A channel you muted individually
-and that also belongs to a switched-on mute group stays muted while the
-master is paused, and shows the circled `M` lit.
+A named mute group that is switched on keeps its members muted on their
+group routings even while the `M` master is paused. On a submix where a
+channel belongs to the group, the channel shows the circled `M`, lit, not
+the pause mark: the group holds it, not the master. Switch to another
+submix and the same channel shows no group membership there unless it also
+belongs to the group on that routing. The `M` master pauses only the
+channels you muted individually. A channel you muted individually and that
+also belongs to a switched-on mute group stays muted while the master is
+paused, and shows the circled `M` lit where it is a member.
 
 `S` works the same way for solos over the current submix, with the same
 bright and dimmed faces. A switched-on solo group likewise keeps its
@@ -2179,7 +2183,8 @@ bottom stays there until the dragged fader moves far enough to carry it
 back up. Dragging any member fully down takes the whole group fully down.
 Mute and solo propagate the same way.
 To clear one group, press `clear` and then click its place. Clearing a
-mute group unmutes its members and returns their buttons to plain `M`.
+mute group clears its memberships on every submix, unmutes its members and
+returns their buttons to plain `M`.
 
 The fader groups carry red, blue, green and violet, on their cells and on the
 caps of their members; mute cells are steel blue and solo cells amber. A group
@@ -2205,8 +2210,11 @@ Group editing works the same way in TotalControl and TotalMix FX:
 - During the session a member's button shows the place number, such as
   `M2`, instead of the circled letter, and it lights up like any pressed
   button.
-- A click toggles membership in the chosen place only. Joining does not
-  mute, solo or move the channel. Joining is additive for mute and solo:
+- Membership is per submix. A click toggles membership in the chosen place
+  at the current routing only; select another output submix to edit that
+  submix's membership. Clearing a group removes its memberships everywhere.
+  Joining does not mute, solo or move the channel. Joining is additive for
+  mute and solo:
   the channel keeps its other groups. A fader cap that already belongs to
   a stored fader group cannot join another stored fader group. Click the
   cap itself; clicks on the strip body only select it.
