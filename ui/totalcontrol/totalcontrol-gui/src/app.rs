@@ -1476,9 +1476,96 @@ impl DeviceHandle {
     pub fn device_output_peaks(&self) -> Option<Vec<f32>> {
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
-            return d.output_peaks_internal(true);
+            return d.output_peaks_internal(false);
         }
         None
+    }
+
+    /// Post-effects tap availability: the backend carries separate
+    /// pre-effects and post-effects meter pages, so the Options
+    /// `post fx` switch applies.  Every backend answers for itself;
+    /// the GUI law only reads this capability.
+    pub fn post_fx_available(&self) -> bool {
+        match self {
+            DeviceHandle::Mirror(d) => d.meters().post_fx_available,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.has_post_fx_tap(),
+            _ => false,
+        }
+    }
+
+    /// Post-effects input RMS words, same order as
+    /// [`Self::device_input_meters`].  `None` without a post tap.
+    pub fn device_input_meters_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().inputs_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.input_post_meters(),
+            _ => None,
+        }
+    }
+
+    /// Post-effects input peak words.  `None` without a post tap.
+    pub fn input_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().input_peaks_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.input_post_peaks(),
+            _ => None,
+        }
+    }
+
+    /// Post-effects hardware-output RMS words, internal order.
+    /// `None` without a post tap.
+    pub fn device_output_meters_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().outputs_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.output_meters_internal(true),
+            _ => None,
+        }
+    }
+
+    /// Post-effects hardware-output peak words, internal order.
+    /// `None` without a post tap.
+    pub fn device_output_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().output_peaks_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.output_peaks_internal(true),
+            _ => None,
+        }
+    }
+
+    /// Post-effects peak words from the shared meter bus (TC client).
+    pub fn bus_input_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().input_peaks_post.to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn bus_output_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().output_peaks_post.to_vec())
+            }
+            _ => None,
+        }
     }
 
     pub fn fx_peaks(&self) -> Option<[f32; 2]> {
@@ -1549,7 +1636,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mirror(d) => Some(d.meters().outputs.to_vec()),
             #[cfg(feature = "alsa")]
-            DeviceHandle::Fireface(d) => d.output_meters_internal(true),
+            DeviceHandle::Fireface(d) => d.output_meters_internal(false),
             #[cfg(feature = "alsa")]
             DeviceHandle::BabyfaceClassic(d) => Some(d.output_meters()),
             _ => None,
@@ -2668,6 +2755,29 @@ pub enum Message {
     /// The ARC & Function Keys dialog: press a menu button by its
     /// value key (`arc_all_off_device` and the like).
     ArcMenuButtonPressed { value_key: String },
+    /// Options menu: open the Channel Layout dialog.
+    OptionsChannelLayout,
+    /// Close the Channel Layout dialog, applying the edits (OK).
+    ToggleChannelLayout,
+    /// The Channel Layout dialog: select a family tab (0 inputs,
+    /// 1 playbacks, 2 outputs).
+    ChannelLayoutTab(usize),
+    /// The Channel Layout dialog: select a channel row.
+    ChannelLayoutSelect(ChannelId),
+    /// The Channel Layout dialog: hide or show a channel in the main
+    /// Mixer/Matrix view (the GUI-local collapsed presentation).
+    ChannelLayoutHideMain(ChannelId, bool),
+    /// The Channel Layout dialog: hide or show a channel for one
+    /// controller slot (bit 0..7 of the visibility mask).
+    ChannelLayoutHideSlot(ChannelId, u8, bool),
+    /// The Channel Layout dialog: assign a strip colour (index into
+    /// `theme::ASSIGNED_COLOUR_NAMES`; 0 clears).
+    ChannelLayoutColour(ChannelId, u8),
+    /// The Channel Layout dialog: confirm the edits and close (OK).
+    ChannelLayoutOk,
+    /// The Channel Layout dialog: restore the state at open and close
+    /// (Cancel).
+    ChannelLayoutCancel,
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
@@ -2788,8 +2898,16 @@ pub enum Message {
     /// will save into.
     SnapshotClicked(u8),
     SnapshotStore,
-    /// Rename the selected snapshot slot.
-    SnapshotNameChanged(String),
+    /// Typing in a slot cell's in-place name field (snapshot or layout;
+    /// a second press on the cell opened it).  Enter commits
+    /// (`SlotNameCommit`).
+    SlotNameChanged(String),
+    /// Enter in a slot name field: keep the typed name everywhere.
+    SlotNameCommit,
+    /// The Options panel's "meters" row: the numeric strength readout
+    /// follows the RMS word (`true`) or the peak word (`false`).
+    SetMeterReadoutRms(bool),
+    SetMeterPostFx(bool),
     /// Opens or commits a group-assignment session. Opening one flashes
     /// every storage place; choosing a cell (`GroupLinkToggle`) keeps that
     /// one flashing and seeds its membership; strip clicks then toggle
@@ -2857,6 +2975,9 @@ pub enum Message {
 pub enum EditField {
     Rename,
     Db,
+    /// The slot grid's in-place name field (no strip is involved; the
+    /// `ChannelId` carried beside it is unused).
+    SlotName,
 }
 
 /// How the Mixer lays its three sections out.  TotalMix offers the
@@ -2939,6 +3060,9 @@ pub use totalcontrol_core::audio_path::EngineRateMode;
 pub(crate) const RENAME_INPUT_ID: &str = "strip-rename";
 /// The typed-dB field's widget id, for the same reason.
 pub(crate) const DB_INPUT_ID: &str = "strip-db";
+/// The slot-name field's widget id, for the same reason.  Only one
+/// slot cell edits at a time, so one id serves both grids.
+pub(crate) const SLOT_NAME_INPUT_ID: &str = "slot-name";
 
 // ── App state ────────────────────────────────────────────────────
 
@@ -3077,6 +3201,15 @@ pub struct TotalControl {
     /// the set means collapsed. This is the *target* state; the strip may
     /// still be mid-transition, tracked separately in `collapse_anim`.
     pub collapsed: HashSet<ChannelId>,
+    /// Assigned strip colours (Channel Layout dialog), by channel;
+    /// index into `theme::ASSIGNED_COLOUR_NAMES`, non-default only.
+    /// GUI-local presentation state, saved with the workspace.
+    pub channel_colours: HashMap<ChannelId, u8>,
+    /// Per-channel controller visibility masks (Channel Layout
+    /// dialog), non-default entries only; see
+    /// `CHANNEL_VISIBILITY_DEFAULT`. GUI-local, saved with the
+    /// workspace.
+    pub channel_visibility: HashMap<ChannelId, u16>,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
     /// settled (see `Message::CollapseTick`), which also lets the extra
@@ -3318,6 +3451,20 @@ pub struct TotalControl {
     /// The next menu change to write to the settings plane, built by
     /// the change handler and sent after the update match.
     pub arc_pending_change: Option<serde_json::Value>,
+    /// The Channel Layout dialog (Options menu) is open.
+    pub show_channel_layout: bool,
+    /// The family tab of the Channel Layout dialog (0 inputs,
+    /// 1 playbacks, 2 outputs). Kept across closes this session.
+    pub channel_layout_tab: usize,
+    /// The channel the Channel Layout dialog edits.
+    pub channel_layout_selected: Option<ChannelId>,
+    /// The collapsed set, colours and visibility masks at the moment
+    /// the Channel Layout dialog opened; Cancel restores them.
+    pub channel_layout_snapshot: Option<(
+        HashSet<ChannelId>,
+        HashMap<ChannelId, u8>,
+        HashMap<ChannelId, u16>,
+    )>,
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
@@ -3427,6 +3574,29 @@ pub struct TotalControl {
     pub pending_layout_recall: bool,
     /// Layout slots the server reports as stored (served masks).
     pub layout_occupied: [bool; 6],
+    /// User-visible names of the six layout slots.  In TC-client mode
+    /// these follow the served block-5 buffers; standalone they are
+    /// workspace state, like the snapshot names.
+    pub layout_names: [String; 6],
+    /// Whether the collapsed set changed since `active_layout` was
+    /// recalled or stored: the sidebar marks the slot, as it does a
+    /// modified snapshot.
+    pub layout_dirty: bool,
+    /// The slot cell being renamed in place (kind, one-based slot):
+    /// a second press on a slot cell opens it.  `slot_name_buf` is
+    /// the typed text; Enter commits, Escape drops it.
+    pub slot_name_edit: Option<(sidebar::SlotKind, usize)>,
+    pub slot_name_buf: String,
+    /// The last slot press, for double-press rename detection.
+    pub last_slot_press: Option<(sidebar::SlotKind, u8, Instant)>,
+    /// The numeric strength readout follows the RMS word when set,
+    /// the peak word otherwise.  GUI-local presentation state.
+    pub meter_readout_rms: bool,
+    /// The Post FX meter tap: bars and numeric readouts read the
+    /// device's post-effects meter pages instead of the standard
+    /// pre-effects pages, where the backend carries both.  GUI-local
+    /// presentation state, like `meter_readout_rms`.
+    pub meter_post_fx: bool,
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
@@ -3809,11 +3979,14 @@ const PEAK_RELEASE_END: f32 = 0.06;
 const PEAK_RELEASE_MS: f32 = 260.0;
 
 /// The numeric strength readout layout from meter levels.  The
-/// caller passes raw peak levels: TotalMix's numeric level
-/// follows the peak field, while its bar follows RMS,
-/// so the readout must not ride the RMS ballistics chain.  A
-/// linked pair carries its right-hand value in the left
-/// channel's `[1]` slot; split channels leave it empty.
+/// caller passes display levels in the readout's selected source:
+/// the raw peak word by default (TotalMix's numeric level follows
+/// the peak field, while its bar follows RMS, so the readout must
+/// not ride the RMS ballistics chain), or the sine-normalised RMS
+/// display level (`rms_display_level`, the bar's own law) when the
+/// Options meters row selects RMS.  A linked pair carries its
+/// right-hand value in the left channel's `[1]` slot; split
+/// channels leave it empty.
 fn strength_from_levels(
     levels: &[f32],
     linked: impl Fn(usize) -> bool,
@@ -4105,6 +4278,8 @@ fn new_with_device_handle(
         fx_meters: [MeterAnim::new(), MeterAnim::new()],
         fx_overload: [false, false],
         collapsed: HashSet::new(),
+        channel_colours: HashMap::new(),
+        channel_visibility: HashMap::new(),
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         flyout_anim: HashMap::new(),
@@ -4179,6 +4354,10 @@ fn new_with_device_handle(
         arc_tab: 0,
         arc_page: serde_json::json!({}),
         arc_pending_change: None,
+        show_channel_layout: false,
+        channel_layout_tab: 0,
+        channel_layout_selected: None,
+        channel_layout_snapshot: None,
         window_focused: true,
         show_device_panel: false,
         talkback_on: false,
@@ -4234,6 +4413,13 @@ fn new_with_device_handle(
         active_layout: None,
         pending_layout_recall: false,
         layout_occupied: [false; 6],
+        layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
+        layout_dirty: false,
+        slot_name_edit: None,
+        slot_name_buf: String::new(),
+        last_slot_press: None,
+        meter_readout_rms: false,
+        meter_post_fx: false,
         active_snapshot: None,
         stored_snapshots: std::array::from_fn(|i| snapshots[i].is_some()),
         snapshots,
@@ -4505,6 +4691,7 @@ pub(crate) fn attach_device_service(state: &mut TotalControl) {
     state.device_updates = updates;
     state.device_service = Some(service);
     apply_vu_release(state);
+    apply_meter_post_fx(state);
 }
 
 /// Rebuild the effective OSC config from the settings switch and ports.
@@ -4861,6 +5048,17 @@ pub fn apply_host_settings(state: &mut TotalControl, settings: crate::host_setti
 /// Publish the "VU fallback" bar release choice on the shared meter bus.
 /// The service applies it to the ballistics' bar release; `None` keeps the
 /// device's measured rate.  The peak hold and peak release are unaffected.
+/// Publish the Post FX meter switch on the shared meter bus.  The
+/// canvas bar law (`bus_levels`) reads the post-effects arrays while
+/// it is set; the tick reads the same state for the numeric readouts.
+fn apply_meter_post_fx(state: &TotalControl) {
+    if let Some(bus) = &state.meter_bus {
+        if let Ok(mut m) = bus.lock() {
+            m.post_fx = state.meter_post_fx;
+        }
+    }
+}
+
 fn apply_vu_release(state: &TotalControl) {
     if let Some(bus) = &state.meter_bus {
         if let Ok(mut m) = bus.lock() {
@@ -4868,6 +5066,16 @@ fn apply_vu_release(state: &TotalControl) {
                 .vu_release_db_s
                 .filter(|v| workspaces::VU_RELEASE_CHOICES.contains(v));
         }
+    }
+}
+
+/// Sort key for the channel/value pairs stored in a workspace file:
+/// inputs, then playbacks, then outputs, each in channel order.
+fn channel_pair_key(cid: ChannelId) -> (u8, usize) {
+    match cid {
+        ChannelId::Input(i) => (0, i),
+        ChannelId::Playback(i) => (1, i),
+        ChannelId::Output(i) => (2, i),
     }
 }
 
@@ -4928,6 +5136,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
         mute_master: state.mute_master.clone(),
         solo_master: state.solo_master.clone(),
         layouts: state.layouts.clone(),
+        layout_names: state.layout_names.clone(),
         labels: state.labels.iter().map(|(c, l)| (*c, l.clone())).collect(),
         view: WorkspaceView {
             view: state.view,
@@ -4949,10 +5158,30 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             sel_out_side: state.sel_out_side,
             quick_channel: state.quick_channel,
             show_original_names: state.show_original_names,
+            meter_readout_rms: state.meter_readout_rms,
+            meter_post_fx: state.meter_post_fx,
             matrix_mono: state.matrix_mono,
             active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
             collapsed: state.collapsed.clone(),
+            channel_colours: {
+                let mut pairs: Vec<(ChannelId, u8)> = state
+                    .channel_colours
+                    .iter()
+                    .map(|(cid, index)| (*cid, *index))
+                    .collect();
+                pairs.sort_by_key(|(cid, _)| channel_pair_key(*cid));
+                pairs
+            },
+            channel_visibility: {
+                let mut pairs: Vec<(ChannelId, u16)> = state
+                    .channel_visibility
+                    .iter()
+                    .map(|(cid, mask)| (*cid, *mask))
+                    .collect();
+                pairs.sort_by_key(|(cid, _)| channel_pair_key(*cid));
+                pairs
+            },
             flyouts: state
                 .flyout_open
                 .iter()
@@ -5041,6 +5270,15 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.select_anchor = workspace.view.select_anchor;
     state.focus_channel = workspace.view.focus_channel;
     state.layouts = workspace.layouts.clone();
+    state.layout_names = std::array::from_fn(|i| {
+        workspace
+            .layout_names
+            .get(i)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Layout {}", i + 1))
+    });
+    state.layout_dirty = false;
     state.active_layout = workspace.view.active_layout;
     state.active_snapshot = workspace.view.active_snapshot;
     state.collapsed = workspace
@@ -5050,6 +5288,27 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .copied()
         .map(|channel| normalize_channel(state, channel))
         .filter(|&channel| channel_exists(state, channel))
+        .collect();
+    state.channel_colours = workspace
+        .view
+        .channel_colours
+        .iter()
+        .map(|(channel, index)| (normalize_channel(state, *channel), (*index).min(7)))
+        .filter(|(channel, index)| *index != 0 && channel_exists(state, *channel))
+        .collect();
+    state.channel_visibility = workspace
+        .view
+        .channel_visibility
+        .iter()
+        .map(|(channel, mask)| {
+            (
+                normalize_channel(state, *channel),
+                (*mask & 0x03ff) | 0x0300,
+            )
+        })
+        .filter(|(channel, mask)| {
+            *mask != CHANNEL_VISIBILITY_DEFAULT && channel_exists(state, *channel)
+        })
         .collect();
     state.collapse_anim.clear();
     state.flyout_open = workspace
@@ -5116,6 +5375,8 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .collect();
     state.quick_channel = workspace.view.quick_channel;
     state.show_original_names = workspace.view.show_original_names;
+    state.meter_readout_rms = workspace.view.meter_readout_rms;
+    state.meter_post_fx = workspace.view.meter_post_fx;
     state.matrix_mono = workspace.view.matrix_mono;
     state.control_room = workspace.control_room.clone();
     state.assign = workspace.assign;
@@ -5128,6 +5389,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.surround_71 = workspace.surround_71;
     state.vu_release_db_s = workspace.vu_release_db_s;
     apply_vu_release(state);
+    apply_meter_post_fx(state);
     state.window_size = workspace.window_size;
     state.window_position = workspace.view.window_position;
     state.fullscreen = workspace.view.fullscreen;
@@ -6934,7 +7196,13 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::RowScrolled(..)
             | Message::ToggleFullscreen(_)
             | Message::SetRowMode(_)
+            | Message::SetMeterReadoutRms(_)
+            | Message::SetMeterPostFx(_)
             | Message::ToggleCollapse(_)
+            | Message::ChannelLayoutHideMain(..)
+            | Message::ChannelLayoutHideSlot(..)
+            | Message::ChannelLayoutColour(..)
+            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
@@ -10135,6 +10403,96 @@ fn controller_counts(state: &TotalControl) -> [usize; 3] {
     ]
 }
 
+/// The default per-channel controller visibility mask (Channel Layout
+/// dialog): every slot visible. Bits 0..3 are MIDI Controller 1..4,
+/// bits 4..7 are OSC Controller 1..4; bits 8 and 9 carry no column and
+/// stay set (CONTROLLER-SPEC §9.1).
+pub const CHANNEL_VISIBILITY_DEFAULT: u16 = 0x03ff;
+
+/// The visibility mask of `cid` (its pair representative's), or the
+/// default all-visible mask when no entry is stored.
+fn channel_visibility_mask(state: &TotalControl, cid: ChannelId) -> u16 {
+    state
+        .channel_visibility
+        .get(&normalize_channel(state, cid))
+        .copied()
+        .unwrap_or(CHANNEL_VISIBILITY_DEFAULT)
+}
+
+/// Whether `cid` is visible to controller slot `slot` (0..7): a
+/// main-hidden channel is visible to no controller, and a slot whose
+/// bit is clear is hidden from that slot (CONTROLLER-SPEC §9.1). No
+/// instance reads the slot bits until slot binding lands; the columns
+/// are shown but inert until then.
+fn channel_visible_to_slot(state: &TotalControl, cid: ChannelId, slot: u8) -> bool {
+    !state.collapsed.contains(&normalize_channel(state, cid))
+        && channel_visibility_mask(state, cid) & (1u16 << slot) != 0
+}
+
+/// The assigned strip colour of `cid`'s strip, or `None` for the
+/// default appearance.
+fn assigned_colour_of(state: &TotalControl, cid: ChannelId) -> Option<iced::Color> {
+    let index = state
+        .channel_colours
+        .get(&normalize_channel(state, cid))
+        .copied()
+        .unwrap_or(0);
+    theme::assigned_colour(index)
+}
+
+/// The channels of one family tab of the Channel Layout dialog
+/// (0 inputs, 1 playbacks, 2 outputs), every channel in order.
+fn channel_layout_channels(state: &TotalControl, tab: usize) -> Vec<ChannelId> {
+    let count = match tab {
+        1 => state.device.playbacks().len(),
+        2 => state.device.outputs().len(),
+        _ => state.device.inputs().len(),
+    };
+    (0..count)
+        .map(|i| match tab {
+            1 => ChannelId::Playback(i),
+            2 => ChannelId::Output(i),
+            _ => ChannelId::Input(i),
+        })
+        .filter(|&cid| channel_exists(state, cid))
+        .collect()
+}
+
+/// The slots a visibility mask shows the channel to, as `M1, O1, …`,
+/// or `-` when it shows to none (the reference dialog's Remote
+/// Controller cell).
+fn channel_layout_remote_text(mask: u16) -> String {
+    let mut slots: Vec<String> = Vec::new();
+    for bit in 0..8u16 {
+        if mask & (1u16 << bit) != 0 {
+            let kind = if bit < 4 { 'M' } else { 'O' };
+            slots.push(format!("{kind}{}", bit % 4 + 1));
+        }
+    }
+    if slots.is_empty() {
+        "-".to_string()
+    } else {
+        slots.join(", ")
+    }
+}
+
+/// Restore the collapsed set, colours and masks captured when the
+/// Channel Layout dialog opened, and close it (Cancel, and Escape).
+fn channel_layout_cancel(state: &mut TotalControl) {
+    if let Some((collapsed, colours, visibility)) = state.channel_layout_snapshot.take() {
+        let current = state.collapsed.clone();
+        for &cid in current.difference(&collapsed).collect::<Vec<_>>() {
+            set_collapsed(state, cid, false);
+        }
+        for &cid in collapsed.difference(&current).collect::<Vec<_>>() {
+            set_collapsed(state, cid, true);
+        }
+        state.channel_colours = colours;
+        state.channel_visibility = visibility;
+    }
+    state.show_channel_layout = false;
+}
+
 /// The row as a strip list: a linked pair is one strip (its left channel)
 /// unless "Map Stereo to 2 Mono Channels" is on.
 fn controller_row_strips(
@@ -10157,7 +10515,11 @@ fn controller_row_strips(
             Bus::Playback => ChannelId::Playback(idx),
             Bus::Output => ChannelId::Output(idx),
         };
-        strips.push(cid);
+        // A main-hidden channel is in no controller's list
+        // (CONTROLLER-SPEC §9.1).
+        if !state.collapsed.contains(&cid) {
+            strips.push(cid);
+        }
         if !stereo_to_mono && pair_linked(state, cid) && idx + 1 < count {
             idx += 2;
         } else {
@@ -10541,6 +10903,8 @@ fn set_collapsed(state: &mut TotalControl, cid: ChannelId, target: bool) {
     } else {
         state.collapsed.remove(&cid);
     }
+    // The collapsed set no longer matches the recalled/stored layout.
+    state.layout_dirty = true;
 }
 
 /// Opens `(cid, kind)` — adds it to the open set without disturbing any
@@ -10781,6 +11145,15 @@ fn is_undoable(message: &Message) -> bool {
             | Message::AssignOutput(..)
             | Message::AssignCueTarget(_)
             | Message::ToggleCollapse(_)
+            | Message::OptionsChannelLayout
+            | Message::ToggleChannelLayout
+            | Message::ChannelLayoutTab(_)
+            | Message::ChannelLayoutSelect(_)
+            | Message::ChannelLayoutHideMain(..)
+            | Message::ChannelLayoutHideSlot(..)
+            | Message::ChannelLayoutColour(..)
+            | Message::ChannelLayoutOk
+            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::CloseFlyout
             | Message::CollapseTick
@@ -10829,6 +11202,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleSidebarPanel(_)
             | Message::ToggleSidebar
             | Message::SetRowMode(_)
+            | Message::SetMeterReadoutRms(_)
+            | Message::SetMeterPostFx(_)
             | Message::DimToggle
             | Message::Dim(_)
             | Message::TalkbackChanged(_)
@@ -10862,7 +11237,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SnapshotStore
-            | Message::SnapshotNameChanged(_)
+            | Message::SlotNameChanged(_)
+            | Message::SlotNameCommit
             | Message::GroupEditToggle
             | Message::GroupLinkToggle(..)
             | Message::GroupFlash
@@ -11004,7 +11380,7 @@ fn changes_workspace(message: &Message) -> bool {
         message,
         Message::SnapshotClicked(_)
             | Message::SnapshotStore
-            | Message::SnapshotNameChanged(_)
+            | Message::SlotNameCommit
             | Message::LayoutClicked(_)
             | Message::LayoutStore
             | Message::GroupEditToggle
@@ -11469,6 +11845,21 @@ fn apply_tc_client_update(
         apply_engine_status(state, status);
     }
     state.snapshot_names = update.snapshot_names;
+    state.layout_names = update.layout_names;
+    // The served current snapshot (block-3 0x0000) lights the slot a
+    // recall or store from any origin selected.  A changed selection
+    // means the mix was just recalled or stored on the server, so the
+    // dirty mark clears; an unchanged selection keeps a local dirty.
+    // Only a served selection adopts: `None` (nothing stored or
+    // recalled on the server yet) must not clear a locally selected
+    // slot, which is how an empty slot is picked as a store target.
+    if let Some(served) = update.snapshot_current.filter(|slot| (1..=8).contains(slot)) {
+        let served = served as usize;
+        if state.active_snapshot != Some(served) {
+            state.active_snapshot = Some(served);
+            state.snapshot_dirty = false;
+        }
+    }
     for (page, (revision, data)) in &update.settings {
         // Revision 0 is every page's first state, before its first
         // write. Skip only revisions already applied; the first data
@@ -11609,6 +12000,85 @@ fn apply_tc_client_update(
     geometry_task
 }
 
+/// Whether this slot press completes a double press on the same cell
+/// (the rename gesture), recording the press either way.  The first
+/// press keeps its ordinary meaning (select/recall); the second opens
+/// the in-place name field instead of repeating it.
+fn slot_double_press(state: &mut TotalControl, kind: sidebar::SlotKind, slot: u8) -> bool {
+    let now = Instant::now();
+    let is_double = state
+        .last_slot_press
+        .is_some_and(|(kind_, slot_, at)| kind_ == kind && slot_ == slot && at.elapsed() < Duration::from_millis(400));
+    state.last_slot_press = Some((kind, slot, now));
+    is_double
+}
+
+/// Open the in-place name field on one slot cell, seeded with its
+/// current name.  Opening another cell's field first commits the one
+/// being typed, as `RenameStart` does for strips.
+fn start_slot_rename(
+    state: &mut TotalControl,
+    kind: sidebar::SlotKind,
+    slot: usize,
+) -> Task<Message> {
+    if state
+        .slot_name_edit
+        .is_some_and(|open| open != (kind, slot))
+    {
+        commit_slot_rename(state);
+    }
+    state.slot_name_buf = match kind {
+        sidebar::SlotKind::Snapshot => state
+            .snapshot_names
+            .get(slot - 1)
+            .cloned()
+            .unwrap_or_default(),
+        sidebar::SlotKind::Layout => state
+            .layout_names
+            .get(slot - 1)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    state.slot_name_edit = Some((kind, slot));
+    state.field_opening = true;
+    Task::batch([
+        iced::widget::operation::focus(SLOT_NAME_INPUT_ID),
+        iced::widget::operation::select_all(SLOT_NAME_INPUT_ID),
+    ])
+}
+
+/// Commit the in-place slot rename: the typed name (trimmed; empty
+/// restores the slot's default label) goes to the local name list and,
+/// in TC-client mode, to the server's served name buffer, so every
+/// client renames together.
+fn commit_slot_rename(state: &mut TotalControl) {
+    let Some((kind, slot)) = state.slot_name_edit.take() else {
+        return;
+    };
+    let name = state.slot_name_buf.trim().to_string();
+    state.slot_name_buf.clear();
+    match kind {
+        sidebar::SlotKind::Snapshot => {
+            if let Some(slot_name) = state.snapshot_names.get_mut(slot - 1) {
+                *slot_name = name.clone();
+            }
+            state.workspace_dirty = true;
+            if let Some(link) = &state.tc_client {
+                link.rename_snapshot(slot - 1, &name);
+            }
+        }
+        sidebar::SlotKind::Layout => {
+            if let Some(slot_name) = state.layout_names.get_mut(slot - 1) {
+                *slot_name = name.clone();
+            }
+            state.workspace_dirty = true;
+            if let Some(link) = &state.tc_client {
+                link.rename_layout(slot - 1, &name);
+            }
+        }
+    }
+}
+
 pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // The mismatch dialog's default answer is the TotalControl side:
     // Enter activates it, and Escape (dismissal) leaves it there too.
@@ -11647,6 +12117,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 | Message::ToggleMidiOsc
                 | Message::OptionsArcFunctionKeys
                 | Message::ToggleArcFunctionKeys
+                | Message::OptionsChannelLayout
+                | Message::ToggleChannelLayout
                 | Message::OptionsAudio
         )
     {
@@ -12053,6 +12525,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     let mix_changed = changes_mix(&message);
     if mix_changed {
         state.snapshot_dirty = true;
+    }
+    // A slot double press renames only when the two presses are
+    // consecutive gestures: any intervening mix or workspace change
+    // (a fader tweak between two recalls) breaks the pair, so the
+    // second press keeps its ordinary recall meaning.
+    if !matches!(
+        message,
+        Message::SnapshotClicked(_) | Message::LayoutClicked(_)
+    ) && (mix_changed || changes_workspace(&message))
+    {
+        state.last_slot_press = None;
     }
     // Capture the live model before a host-originated mix change.  At the
     // end of this update only the fields that actually changed are merged
@@ -12487,11 +12970,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             let input_trims: Vec<f32> = state.device.inputs().iter().map(|c| c.trim).collect();
+            // The one Post FX tap selection: when the switch is on and
+            // the backend carries a post-effects tap, every meter level
+            // below (bars and numeric readouts alike) reads the post
+            // arrays; playback has one tap and never changes.
+            let post_fx = state.meter_post_fx && state.device.post_fx_available();
             let raw_input = if state.connected {
-                state
-                    .device
-                    .device_input_meters()
-                    .unwrap_or_else(|| state.device.input_meters())
+                if post_fx {
+                    state
+                        .device
+                        .device_input_meters_post()
+                        .unwrap_or_else(|| state.device.input_meters())
+                } else {
+                    state
+                        .device
+                        .device_input_meters()
+                        .unwrap_or_else(|| state.device.input_meters())
+                }
             } else {
                 vec![0.0; state.device.inputs().len()]
             };
@@ -12506,10 +13001,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let (pb_levels, device_output) = if state.connected {
                 if let Some(pb) = state.device.device_playback_peaks() {
                     state.playback_tap_channels = state.device.playbacks().len();
-                    (pb, state.device.device_output_peaks())
+                    let out = if post_fx {
+                        state.device.device_output_peaks_post()
+                    } else {
+                        state.device.device_output_peaks()
+                    };
+                    (pb, out)
                 } else if let Some(pb) = state.device.device_playback_meters() {
                     state.playback_tap_channels = state.device.playbacks().len();
-                    (pb, state.device.device_output_meters())
+                    let out = if post_fx {
+                        state.device.device_output_meters_post()
+                    } else {
+                        state.device.device_output_meters()
+                    };
+                    (pb, out)
                 } else {
                     let (tap_levels, tap_channels) = state.playback_tap.drain();
                     state.playback_tap_channels = tap_channels;
@@ -12518,7 +13023,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     } else {
                         tap_levels.to_vec()
                     };
-                    (pb, state.device.device_output_meters())
+                    let out = if post_fx {
+                        state.device.device_output_meters_post()
+                    } else {
+                        state.device.device_output_meters()
+                    };
+                    (pb, out)
                 }
             } else {
                 (
@@ -12551,21 +13061,30 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             state.fx_overload = state.device.fx_overload().unwrap_or([false, false]);
             // The numerical strength fields read the tick's snapshot.  The
-            // guard is shorter than the 250 ms metered tick so no tick is
+            // guard matches the metered tick (both 200 ms) so no tick is
             // skipped; the tick is their clock, not a second timer.
             // Numeric readouts print the raw peak levels, sampled
             // on this tick at the metered rate: TotalMix's number
             // follows the peak field while its bar follows RMS.
-            // A hold stage of our own made the numbers lag the
-            // peaks behind it; the device peak word already
-            // carries its short decay.
-            let in_peaks = trim_meter_levels(
-                &state
+            // The Options meters row switches the number to the
+            // RMS display level instead — the same sine-normalised
+            // level the bar draws, from the one law in
+            // `rms_display_level`; the bars always follow RMS
+            // either way.  Under Post FX every source above (and the
+            // peak words here) reads the post-effects tap.
+            let in_peaks_source = if post_fx {
+                state
+                    .device
+                    .bus_input_peaks_post()
+                    .or_else(|| state.device.input_peaks_post())
+                    .unwrap_or_else(|| in_levels.clone())
+            } else {
+                state
                     .device
                     .bus_input_peaks()
-                    .unwrap_or_else(|| in_levels.clone()),
-                &input_trims,
-            );
+                    .unwrap_or_else(|| in_levels.clone())
+            };
+            let in_peaks = trim_meter_levels(&in_peaks_source, &input_trims);
             let pb_peaks = trim_meter_levels(
                 &state
                     .device
@@ -12573,10 +13092,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .unwrap_or_else(|| pb_levels.clone()),
                 &playback_trims,
             );
-            let out_peaks = state
-                .device
-                .bus_output_peaks()
-                .unwrap_or_else(|| out_levels.clone());
+            let out_peaks = if post_fx {
+                state
+                    .device
+                    .bus_output_peaks_post()
+                    .unwrap_or_else(|| out_levels.clone())
+            } else {
+                state
+                    .device
+                    .bus_output_peaks()
+                    .unwrap_or_else(|| out_levels.clone())
+            };
             if state.strength_at.elapsed() >= Duration::from_millis(STRENGTH_READOUT_GUARD_MS) {
                 state.strength_at = Instant::now();
                 if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
@@ -12591,13 +13117,39 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.strength_outputs.first()
                     );
                 }
-                state.strength_inputs = strength_from_levels(&in_peaks, |pair| {
+                // One display law for bar and readout alike: in RMS
+                // mode the number is the same sine-normalised RMS the
+                // bar draws (`rms_display_level`), never a second
+                // normalisation coded here; in peak mode it is the raw
+                // peak word. The playback RMS source is the RMS feed,
+                // not the tick's peak-preferring bar level.
+                let (in_read, pb_read, out_read): (Vec<f32>, Vec<f32>, Vec<f32>) =
+                    if state.meter_readout_rms {
+                        let pb_rms = trim_meter_levels(
+                            &state
+                                .device
+                                .device_playback_meters()
+                                .unwrap_or_else(|| pb_levels.clone()),
+                            &playback_trims,
+                        );
+                        let norm = |levels: &[f32]| {
+                            levels
+                                .iter()
+                                .map(|&level| crate::widgets::fader::rms_display_level(level))
+                                .collect()
+                        };
+                        (norm(&in_levels), norm(&pb_rms), norm(&out_levels))
+                    } else {
+                        (in_peaks.clone(), pb_peaks.clone(), out_peaks.clone())
+                    };
+                let (in_read, pb_read, out_read) = (&in_read, &pb_read, &out_read);
+                state.strength_inputs = strength_from_levels(in_read, |pair| {
                     state.device.input_pair_linked(pair)
                 });
-                state.strength_playbacks = strength_from_levels(&pb_peaks, |pair| {
+                state.strength_playbacks = strength_from_levels(pb_read, |pair| {
                     state.device.playback_linked(pair)
                 });
-                state.strength_outputs = strength_from_levels(&out_peaks, |pair| {
+                state.strength_outputs = strength_from_levels(out_read, |pair| {
                     state.device.output_linked(pair)
                 });
             }
@@ -13074,12 +13626,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.control_room_settings_open = false;
             } else if state.show_device_panel {
                 state.show_device_panel = false;
+            } else if state.show_channel_layout {
+                channel_layout_cancel(state);
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
             } else if state.show_midi_osc {
                 state.show_midi_osc = false;
             } else if state.show_settings {
                 state.show_settings = false;
+            } else if state.slot_name_edit.is_some() {
+                state.slot_name_edit = None;
+                state.slot_name_buf.clear();
             } else if state.renaming.is_some() {
                 state.renaming = None;
                 state.rename_buf.clear();
@@ -14616,6 +15173,76 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.show_arc_function_keys = !state.show_arc_function_keys;
         }
         Message::ArcTabSelected(tab) => state.arc_tab = tab,
+        Message::OptionsChannelLayout => {
+            state.options_menu = OptionsMenu::Closed;
+            suspend_mixer_input(state);
+            state.channel_layout_snapshot = Some((
+                state.collapsed.clone(),
+                state.channel_colours.clone(),
+                state.channel_visibility.clone(),
+            ));
+            let channels = channel_layout_channels(state, state.channel_layout_tab);
+            if !state
+                .channel_layout_selected
+                .is_some_and(|cid| channels.contains(&cid))
+            {
+                state.channel_layout_selected = channels.first().copied();
+            }
+            state.show_channel_layout = true;
+        }
+        Message::ToggleChannelLayout => {
+            if !state.show_channel_layout {
+                suspend_mixer_input(state);
+                state.channel_layout_snapshot = Some((
+                    state.collapsed.clone(),
+                    state.channel_colours.clone(),
+                    state.channel_visibility.clone(),
+                ));
+                state.show_channel_layout = true;
+            } else {
+                state.channel_layout_snapshot = None;
+                state.show_channel_layout = false;
+            }
+        }
+        Message::ChannelLayoutTab(tab) => {
+            state.channel_layout_tab = tab;
+            state.channel_layout_selected =
+                channel_layout_channels(state, tab).first().copied();
+        }
+        Message::ChannelLayoutSelect(cid) => state.channel_layout_selected = Some(cid),
+        Message::ChannelLayoutHideMain(cid, hidden) => {
+            let cid = normalize_channel(state, cid);
+            set_collapsed(state, cid, hidden);
+        }
+        Message::ChannelLayoutHideSlot(cid, slot, hidden) => {
+            let cid = normalize_channel(state, cid);
+            let mut mask = channel_visibility_mask(state, cid);
+            if hidden {
+                mask &= !(1u16 << slot);
+            } else {
+                mask |= 1u16 << slot;
+            }
+            // Bits 8 and 9 carry no column and stay set.
+            mask |= 0x0300;
+            if mask == CHANNEL_VISIBILITY_DEFAULT {
+                state.channel_visibility.remove(&cid);
+            } else {
+                state.channel_visibility.insert(cid, mask);
+            }
+        }
+        Message::ChannelLayoutColour(cid, index) => {
+            let cid = normalize_channel(state, cid);
+            if index == 0 {
+                state.channel_colours.remove(&cid);
+            } else {
+                state.channel_colours.insert(cid, index.min(7));
+            }
+        }
+        Message::ChannelLayoutOk => {
+            state.channel_layout_snapshot = None;
+            state.show_channel_layout = false;
+        }
+        Message::ChannelLayoutCancel => channel_layout_cancel(state),
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
@@ -15681,6 +16308,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         .map(move |f| Message::FieldFocus(EditField::Db, cid, f)),
                 );
             }
+            if state.slot_name_edit.is_some() {
+                checks.push(
+                    iced::widget::operation::is_focused(SLOT_NAME_INPUT_ID).map(|f| {
+                        Message::FieldFocus(EditField::SlotName, ChannelId::Input(0), f)
+                    }),
+                );
+            }
             return Task::batch(checks);
         }
         Message::FieldFocus(field, cid, focused) => {
@@ -15691,6 +16325,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     }
                     EditField::Db if state.editing == Some(cid) => {
                         return update(state, Message::EditCommit);
+                    }
+                    EditField::SlotName if state.slot_name_edit.is_some() => {
+                        return update(state, Message::SlotNameCommit);
                     }
                     _ => {}
                 }
@@ -15832,18 +16469,26 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.control_room.exclusive_solo_pfl = on;
             apply_control_room_settings(state);
         }
-        Message::SnapshotNameChanged(name) => {
-            if let Some(n) = state.active_snapshot {
-                if let Some(slot) = state.snapshot_names.get_mut(n - 1) {
-                    *slot = name.clone();
-                    state.workspace_dirty = true;
-                }
-                if let Some(link) = &state.tc_client {
-                    link.rename_snapshot(n - 1, &name);
-                }
-            }
+        Message::SlotNameChanged(name) => {
+            state.slot_name_buf = name;
+        }
+        Message::SlotNameCommit => {
+            commit_slot_rename(state);
+        }
+        Message::SetMeterReadoutRms(rms) => {
+            state.meter_readout_rms = rms;
+        }
+        Message::SetMeterPostFx(post) => {
+            state.meter_post_fx = post;
+            apply_meter_post_fx(state);
         }
         Message::SnapshotClicked(n) => {
+            if state.slot_name_edit == Some((sidebar::SlotKind::Snapshot, n as usize)) {
+                return Task::none();
+            }
+            if slot_double_press(state, sidebar::SlotKind::Snapshot, n) {
+                return start_slot_rename(state, sidebar::SlotKind::Snapshot, n as usize);
+            }
             if state.tc_client.is_some() {
                 state.active_snapshot = Some(n as usize);
                 state.snapshot_dirty = false;
@@ -15988,6 +16633,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
+            if state.slot_name_edit == Some((sidebar::SlotKind::Layout, n as usize)) {
+                return Task::none();
+            }
+            if slot_double_press(state, sidebar::SlotKind::Layout, n) {
+                return start_slot_rename(state, sidebar::SlotKind::Layout, n as usize);
+            }
+            state.layout_dirty = false;
             if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
                 state.pending_layout_recall = true;
@@ -16024,12 +16676,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         "layout_store",
                         serde_json::json!({ "slot": n - 1, "hidden": hidden }),
                     );
+                    state.layout_dirty = false;
                 }
                 return Task::none();
             }
             if let Some(n) = state.active_layout {
                 state.layouts[(n - 1) as usize] = Some(state.collapsed.clone());
                 state.workspace_dirty = true;
+                state.layout_dirty = false;
             }
         }
     }
@@ -16397,8 +17051,10 @@ const TICK_HIDDEN: Duration = Duration::from_millis(250);
 /// back to a faster tick at once.
 const TICK_IDLE: Duration = Duration::from_millis(100);
 /// The metered idle tick: one clock that drives the M1 readouts and the
-/// periodic housekeeping, so they cannot beat against each other.
-const TICK_READOUT: Duration = Duration::from_millis(250);
+/// periodic housekeeping, so they cannot beat against each other.  200 ms
+/// matches TotalMix FX's numeric-readout renewal: its 50 fps timer renews
+/// the numeric text every 10 frames (5 Hz).
+const TICK_READOUT: Duration = Duration::from_millis(200);
 /// How long after the last change the tick stays fast: longer than the
 /// meters' release, so a fading peak is drawn to the end.
 const ACTIVE_FOR: Duration = Duration::from_millis(1500);
@@ -16827,6 +17483,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     if state.show_arc_function_keys {
         base = stack(vec![base, arc_function_keys_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+    if state.show_channel_layout {
+        base = stack(vec![base, channel_layout_panel(state)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -17537,6 +18199,11 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                 ))
                 .push(item("TotalControl".into(), Message::OptionsSettings, true))
                 .push(item("MIDI and OSC".into(), Message::OptionsMidiOsc, true))
+                .push(item(
+                    "Channel Layout".into(),
+                    Message::OptionsChannelLayout,
+                    true,
+                ))
                 .push(item(
                     "ARC & Function Keys".into(),
                     Message::OptionsArcFunctionKeys,
@@ -19055,6 +19722,202 @@ fn arc_centered_dialog<'a>(
                 }),
         )
         .on_press(close),
+    )
+}
+
+/// The Channel Layout dialog (Options > Channel Layout): per channel,
+/// the main Mixer/Matrix visibility, the eight controller-slot
+/// visibilities and the assigned strip colour (CONTROLLER-SPEC §9.1).
+/// Framed like the ARC & Function Keys dialog: header band, family
+/// tab strip, tabbed page on the backing, actions at the bottom right
+/// inside the page. Edits apply at once; Cancel (and Escape) restores
+/// the state captured when the dialog opened.
+fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
+    use crate::widgets::dialog;
+    let header = dialog::header("Channel Layout", theme::TEXT_MENU);
+    let list_w = 380.0;
+    let right_w = 210.0;
+    let content_width = list_w + right_w + theme::SPACE_LG + 4.0 * theme::SPACE_XL;
+    let make_button = |label: &'static str, message: Message| -> Element<'static, Message> {
+        iced::widget::button(arc_menu_label(label))
+            .padding([theme::SPACE_SM, theme::SPACE_LG])
+            .style(theme::menu_button)
+            .on_press(message)
+            .into()
+    };
+
+    let mut strip = row![].spacing(2).width(Length::Fill);
+    for (index, title) in ["Inputs", "Playbacks", "Outputs"].iter().enumerate() {
+        let mut button = iced::widget::button(arc_menu_label(*title))
+            .padding([theme::SPACE_LG, theme::SPACE_XL])
+            .style(theme::settings_tab(state.channel_layout_tab == index));
+        if state.channel_layout_tab != index {
+            button = button.on_press(Message::ChannelLayoutTab(index));
+        }
+        strip = strip.push(button);
+    }
+    strip = strip.push(iced::widget::Space::new().width(Length::Fill));
+
+    let heading = |label: &str| {
+        text(label.to_string())
+            .size(theme::TEXT_MENU)
+            .color(theme::text_sec())
+    };
+    let channels = channel_layout_channels(state, state.channel_layout_tab);
+    let mut rows = column![].spacing(2);
+    for &cid in &channels {
+        let index = match cid {
+            ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
+        };
+        let name = user_label(state, cid)
+            .map(str::to_string)
+            .unwrap_or_else(|| quick_channel_title(state, cid));
+        let mask = channel_visibility_mask(state, cid);
+        let hidden = state.collapsed.contains(&normalize_channel(state, cid));
+        let swatch = match assigned_colour_of(state, cid) {
+            Some(colour) => text("●").size(theme::TEXT_MENU).color(colour),
+            None => text("-").size(theme::TEXT_MENU).color(theme::text_sec()),
+        };
+        let selected = state.channel_layout_selected == Some(cid);
+        let mut button = iced::widget::button(
+            row![
+                text(format!("{}", index + 1))
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(52.0)),
+                text(name)
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fill),
+                text(channel_layout_remote_text(mask))
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(118.0)),
+                text(if hidden { "Hide" } else { "-" })
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(40.0)),
+                swatch.width(Length::Fixed(36.0)),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([theme::SPACE_SM, theme::SPACE_MD])
+        .style(theme::settings_tab(selected));
+        if !selected {
+            button = button.on_press(Message::ChannelLayoutSelect(cid));
+        }
+        rows = rows.push(button);
+    }
+    if channels.is_empty() {
+        rows = rows.push(heading("No channels"));
+    }
+    let list = column![
+        row![
+            heading("Channel").width(Length::Fixed(52.0)),
+            heading("Name (User)").width(Length::Fill),
+            heading("Remote Controller").width(Length::Fixed(118.0)),
+            heading("Hide").width(Length::Fixed(40.0)),
+            heading("Color").width(Length::Fixed(36.0)),
+        ]
+        .spacing(theme::SPACE_SM),
+        scrollable(rows)
+            .height(Length::Fixed(288.0))
+            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            .style(theme::scrollable),
+    ]
+    .spacing(theme::SPACE_MD)
+    .width(Length::Fixed(list_w));
+
+    let selected = state.channel_layout_selected;
+    let enabled = selected.is_some();
+    let sel = selected.unwrap_or(ChannelId::Input(0));
+    let main_hidden =
+        enabled && state.collapsed.contains(&normalize_channel(state, sel));
+    let mask = if enabled {
+        channel_visibility_mask(state, sel)
+    } else {
+        CHANNEL_VISIBILITY_DEFAULT
+    };
+    let slot_hidden = |bit: u8| mask & (1u16 << bit) == 0;
+    let mut side = column![dialog::section("Hide Channel in", 1.0)]
+        .spacing(theme::SPACE_MD)
+        .width(Length::Fixed(right_w));
+    side = side.push(dialog::check(
+        "Mixer/Matrix",
+        main_hidden,
+        Message::ChannelLayoutHideMain(sel, !main_hidden),
+        enabled,
+        1.0,
+    ));
+    for (bit, label) in [
+        (0u8, "MIDI Controller 1"),
+        (1, "MIDI Controller 2"),
+        (2, "MIDI Controller 3"),
+        (3, "MIDI Controller 4"),
+        (4, "OSC Controller 1"),
+        (5, "OSC Controller 2"),
+        (6, "OSC Controller 3"),
+        (7, "OSC Controller 4"),
+    ] {
+        side = side.push(dialog::check(
+            label,
+            slot_hidden(bit),
+            Message::ChannelLayoutHideSlot(sel, bit, !slot_hidden(bit)),
+            enabled,
+            1.0,
+        ));
+    }
+    side = side.push(dialog::section("Color (Name Field)", 1.0));
+    if enabled {
+        let current = state
+            .channel_colours
+            .get(&normalize_channel(state, sel))
+            .copied()
+            .unwrap_or(0);
+        let colour_pick = pick_list(
+            theme::ASSIGNED_COLOUR_NAMES.to_vec(),
+            Some(theme::ASSIGNED_COLOUR_NAMES[current as usize]),
+            move |name: &str| {
+                let index = theme::ASSIGNED_COLOUR_NAMES
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap_or(0) as u8;
+                Message::ChannelLayoutColour(sel, index)
+            },
+        )
+        .style(theme::pick_list)
+        .text_size(theme::TEXT_MENU);
+        side = side.push(colour_pick);
+    } else {
+        side = side.push(heading("-"));
+    }
+
+    let listing = row![list, iced::widget::rule::vertical(1), side]
+        .spacing(theme::SPACE_LG)
+        .align_y(iced::Alignment::Start);
+    let page_body = column![
+        listing,
+        row![
+            iced::widget::Space::new().width(Length::Fill),
+            make_button("Cancel", Message::ChannelLayoutCancel),
+            make_button("OK", Message::ChannelLayoutOk),
+        ]
+        .spacing(theme::SPACE_MD),
+    ]
+    .spacing(theme::SPACE_XL);
+    let page = container(page_body)
+        .style(theme::tabbed_page)
+        .padding(theme::SPACE_XL)
+        .width(Length::Fill);
+    let tabbed = container(column![strip, page].spacing(0))
+        .style(theme::tabbed_backing)
+        .padding(theme::SPACE_XL)
+        .width(Length::Fill);
+    let body = column![header, tabbed]
+        .spacing(0)
+        .width(Length::Fixed(content_width));
+    arc_centered_dialog(
+        state,
+        body.into(),
+        Message::ChannelLayoutOk,
+        content_width,
     )
 }
 
@@ -21844,6 +22707,7 @@ fn strip_params<'a>(
         name_locked: false,
         renameable: true,
         mackie_remote: controller_marks(state, cid),
+        assigned_colour: assigned_colour_of(state, cid),
     };
 
     // A device switch can leave one stale id in the frame while the next
@@ -27869,6 +28733,155 @@ mod tests {
     }
 
     #[test]
+    fn channel_layout_slot_hide_updates_the_mask_and_keeps_reserved_bits() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03ff);
+        assert!(super::channel_visible_to_slot(&state, cid, 0));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 0, true),
+        );
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03fe);
+        assert!(!super::channel_visible_to_slot(&state, cid, 0));
+        assert!(super::channel_visible_to_slot(&state, cid, 1));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 0, false),
+        );
+        // Back at the default, the stored entry is gone.
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03ff);
+        assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_colour_assigns_and_clears() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        assert_eq!(super::assigned_colour_of(&state, cid), None);
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 5));
+        assert_eq!(
+            super::assigned_colour_of(&state, cid),
+            crate::theme::assigned_colour(5)
+        );
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 0));
+        assert_eq!(super::assigned_colour_of(&state, cid), None);
+        assert!(state.channel_colours.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_cancel_restores_the_open_state() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::OptionsChannelLayout);
+        assert!(state.show_channel_layout);
+        let _ = update(&mut state, Message::ChannelLayoutHideMain(cid, true));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 2, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 3));
+        assert!(state.collapsed.contains(&cid));
+        let _ = update(&mut state, Message::ChannelLayoutCancel);
+        assert!(!state.show_channel_layout);
+        assert!(!state.collapsed.contains(&cid));
+        assert!(state.channel_colours.is_empty());
+        assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_edits_are_saved_with_the_gui_state_at_quit() {
+        // Colours, masks and the collapsed set are GUI appearance state.
+        // A dialog edit marks the workspace dirty; the quit write (and
+        // the once-a-minute autosave) then carries them into the GUI
+        // state file, and a restart restores them from it.
+        let dir = workspace_test_dir("channel-layout-quit-save");
+        let path = dir.join("current-test.tcws");
+        let mut state = new(true, None, None);
+        state.current_workspace_path = Some(path.clone());
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 5));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 1, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutHideMain(cid, true));
+        assert!(state.workspace_dirty);
+        let _ = update(&mut state, Message::SaveNow);
+        let saved = crate::workspaces::load(&path).unwrap();
+        let colour = saved
+            .view
+            .channel_colours
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, v)| *v);
+        assert_eq!(colour, Some(5));
+        let mask = saved
+            .view
+            .channel_visibility
+            .iter()
+            .find(|(c, _)| *c == cid)
+            .map(|(_, v)| *v);
+        assert_eq!(mask, Some(0x03fd));
+        assert!(saved.view.collapsed.contains(&cid));
+
+        let mut restored = new(true, None, None);
+        super::apply_workspace_gui(&mut restored, &saved);
+        assert_eq!(
+            super::assigned_colour_of(&restored, cid),
+            crate::theme::assigned_colour(5)
+        );
+        assert!(!super::channel_visible_to_slot(&restored, cid, 1));
+        assert!(restored.collapsed.contains(&cid));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_main_hidden_channel_leaves_the_controller_lists() {
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideMain(ChannelId::Input(0), true),
+        );
+        let strips = super::controller_row_strips(
+            &state,
+            crate::osc_rme::Bus::Input,
+            false,
+        );
+        assert!(!strips.contains(&ChannelId::Input(0)));
+        assert!(strips.contains(&ChannelId::Input(2)));
+        assert!(!super::channel_visible_to_slot(
+            &state,
+            ChannelId::Input(0),
+            0
+        ));
+    }
+
+    #[test]
+    fn channel_layout_panel_builds_for_every_tab() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OptionsChannelLayout);
+        for tab in 0..3 {
+            let _ = update(&mut state, Message::ChannelLayoutTab(tab));
+            // Construction only: the panel fn must not panic on any tab
+            // (row names, remote text, colour pick list).
+            let _panel = super::channel_layout_panel(&state);
+        }
+        // With a colour assigned and a slot hidden, the pick list and
+        // the side checkboxes read the edited state.
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutColour(ChannelId::Input(0), 5),
+        );
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(ChannelId::Input(0), 0, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutTab(0));
+        let _panel = super::channel_layout_panel(&state);
+    }
+
+    #[test]
     fn mackie_simple_cc_fader_works_without_the_handshake() {
         let mut state = new(true, None, None);
         let _rx = controller_up(&mut state);
@@ -28710,6 +29723,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
@@ -28753,6 +29768,8 @@ mod tests {
                 global_masters: (true, true),
                 hidden_channels: Vec::new(),
                 layout_occupied: [false; 6],
+                snapshot_current: None,
+                layout_names: Default::default(),
             }
         };
         apply_tc_client_update(&mut state, publication(false, false));
@@ -28761,6 +29778,112 @@ mod tests {
         apply_tc_client_update(&mut state, publication(true, true));
         assert!(state.control_room.pfl_replaces_solo);
         assert!(state.control_room.exclusive_solo_pfl);
+    }
+
+    #[test]
+    fn a_double_press_on_a_slot_cell_renames_it_in_place() {
+        let mut state = new(true, None, None);
+        // The first press selects/recalls as before; the second press
+        // on the same cell opens the in-place name field.
+        let _ = update(&mut state, Message::SnapshotClicked(2));
+        assert_eq!(state.slot_name_edit, None);
+        let _ = update(&mut state, Message::SnapshotClicked(2));
+        assert_eq!(
+            state.slot_name_edit,
+            Some((sidebar::SlotKind::Snapshot, 2)),
+            "the second press opens the rename field"
+        );
+        assert_eq!(state.slot_name_buf, "Mix 2");
+        let _ = update(&mut state, Message::SlotNameChanged("Strings".to_string()));
+        let _ = update(&mut state, Message::SlotNameCommit);
+        assert_eq!(state.slot_name_edit, None);
+        assert_eq!(state.snapshot_names[1], "Strings");
+
+        // Layout cells rename the same way.
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        assert_eq!(
+            state.slot_name_edit,
+            Some((sidebar::SlotKind::Layout, 1)),
+            "the second press opens the layout rename field"
+        );
+        let _ = update(&mut state, Message::SlotNameChanged("Overview".to_string()));
+        let _ = update(&mut state, Message::SlotNameCommit);
+        assert_eq!(state.layout_names[0], "Overview");
+    }
+
+    #[test]
+    fn collapsing_a_strip_marks_the_active_layout_dirty() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        assert!(!state.layout_dirty, "a recall starts clean");
+        let _ = update(&mut state, Message::ToggleCollapse(ChannelId::Input(2)));
+        assert!(state.layout_dirty, "collapsing after a recall marks dirty");
+        let _ = update(&mut state, Message::LayoutStore);
+        assert!(!state.layout_dirty, "a store clears the dirty mark");
+    }
+
+    #[test]
+    fn the_meters_row_selects_the_rms_readout() {
+        let mut state = new(true, None, None);
+        assert!(!state.meter_readout_rms, "peak is the default source");
+        let _ = update(&mut state, Message::SetMeterReadoutRms(true));
+        assert!(state.meter_readout_rms);
+        let _ = update(&mut state, Message::SetMeterReadoutRms(false));
+        assert!(!state.meter_readout_rms);
+    }
+
+    #[test]
+    fn the_meters_row_selects_the_post_fx_tap() {
+        let mut state = new(true, None, None);
+        assert!(!state.meter_post_fx, "the standard tap is the default");
+        let _ = update(&mut state, Message::SetMeterPostFx(true));
+        assert!(state.meter_post_fx);
+        let _ = update(&mut state, Message::SetMeterPostFx(false));
+        assert!(!state.meter_post_fx);
+    }
+
+    #[test]
+    fn a_served_snapshot_current_lights_its_slot() {
+        let mut state = new(true, None, None);
+        state.snapshot_dirty = true;
+        let make = |snapshot_current: Option<u8>| crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            global_masters: (true, true),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+            snapshot_current,
+            layout_names: Default::default(),
+        };
+        apply_tc_client_update(&mut state, make(Some(3)));
+        assert_eq!(
+            state.active_snapshot,
+            Some(3),
+            "a recall from any origin lights its slot here"
+        );
+        assert!(!state.snapshot_dirty, "the recalled mix matches the slot");
+
+        // No served selection yet: a locally picked empty slot (a
+        // store target) is not cleared.
+        state.active_snapshot = Some(5);
+        apply_tc_client_update(&mut state, make(None));
+        assert_eq!(state.active_snapshot, Some(5));
     }
 
     #[test]
@@ -28789,6 +29912,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -28980,6 +30105,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert!(state.groups[0].mute_linked, "M1 link adopted");
@@ -31047,6 +32174,8 @@ mod tests {
             global_masters: masters,
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, publication((false, false)));
         assert!(state.mute_master.suspended, "the served enable adopts");

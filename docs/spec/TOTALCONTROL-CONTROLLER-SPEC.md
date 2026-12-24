@@ -41,6 +41,11 @@ in their options, not in their machinery.
 |---|---|---|
 | device | ALSA rawmidi port | A USB MIDI port the user selects: a card and one rawmidi device on it. |
 | controller | device | A human interface that sends messages to TotalControl and receives feedback. |
+| hosting domain | executor + store | The process that runs a controller instance and the store that keeps its configuration. Two domains exist (§2.1). |
+| device domain | TCS | The unit's own MIDI ports and the device-hosted ARC key channel. TCS runs these instances. |
+| host domain | one GUI | The USB MIDI ports of the machine a GUI runs on, and that GUI's OSC listeners. The GUI runs these instances. |
+| controller slot | one of eight slots | One dialog column: MIDI Controller 1..4 or OSC Controller 1..4 (§9.1). A slot is bound to one instance of its domain. |
+| visibility mask | 10-bit mask per channel | Bit n set: the channel is visible to controller slot n. Bit clear: hidden from that controller. The RME leaf is `0x31` (§9.1). |
 | protocol | definition file | The file that describes the messages of one controller model. |
 | instance | one enabled input port | One running controller: a device, a protocol and its engine state. |
 | match | string list | The device description fragments that preselect a protocol. |
@@ -67,6 +72,50 @@ Mackie Control and the ARC USB share everything except their tables:
 
 A controller therefore needs a definition file, not code. The engine runs one
 path for every file.
+
+### 2.1 Hosting domains
+
+Where a controller is connected decides who runs it. There are two
+connection kinds, matching the two machines a TotalControl system can have.
+
+| Connection | Example | Domain | Executor | Configuration store |
+|---|---|---|---|---|
+| The unit's own MIDI ports | Mackie on the unit's DIN ports; a controller on the unit's MIDI ports | device | TCS | TCS settings (the `midi` settings page) |
+| The unit itself, no MIDI | ARC on the unit's remote-control socket (UCX mini-DIN) or ARC USB on a unit USB host port | device | the unit firmware, executed through the device key channel | TCS settings (the `arc` settings page); assignments per unit |
+| A USB MIDI port of the GUI's machine | ARC USB or Mackie on the machine the GUI runs on | host | the GUI on that machine | that GUI's GUI config |
+| The network (OSC) | an OSC app on a phone or tablet | host | the GUI that holds the listener | that GUI's GUI config |
+
+The device domain runs in TCS with or without a GUI. A controller on the
+unit's ports keeps working while no GUI runs.
+The host domain runs only while its GUI runs. A host controller is silent
+while no GUI is connected on its machine.
+This is the reference split: TotalMix FX runs the device domain and its own
+host controllers, and TotalMix Remote runs its own host controllers locally
+and executes no OSC.
+
+OSC is host domain in TotalControl. The listener lives in the GUI, so every
+external surface (host USB MIDI and OSC alike) enters through the one
+GUI-side engine path, and the GUI's own view state (submix selection, bank
+and page) is the state an OSC surface drives.
+OSC therefore needs a running GUI, on the machine the OSC sender addresses.
+This deviates from the earlier server-hosted OSC design (H42): the server
+keeps the device domain only.
+
+One unified controller menu lists both domains and states the domain of
+every entry. A device-domain entry is marked as a unit port. A host-domain
+entry is marked as a local port.
+The reference shows one unmarked list on both machines; each machine's list
+holds only its own ports, without saying so.
+
+A controller slot (§9.1) belongs to one domain. Its configuration follows
+the domain: device-domain slots are stored in TCS, host-domain slots in the
+GUI that runs them.
+
+The settings dialog (§9) presents both domains. Edits to a device-domain
+entry go to TCS over the settings plane and every GUI sees the change.
+Edits to a host-domain entry stay in the editing GUI.
+The engine that runs an instance is the same code in both processes (§8);
+the processes differ only in which ports they open.
 
 ## 3. Controller anatomy
 
@@ -116,8 +165,10 @@ above the engine's is rejected with a clear message.
 | `devices` | integer | How many rawmidi devices the controller uses. |
 | `direction` | string | `duplex` or `input`. |
 
-The port block declares where the controller lives. Which ports are enabled
-is instance state, stored in TCS settings (§10), not in the file.
+The port block declares where the controller lives. It selects the hosting
+domain (§2.1): `device` sources run in TCS, `card` sources run in the GUI
+on whose machine the card sits. Which ports are enabled is instance
+state, stored per §10, not in the file.
 
 ### 4.3 Control entry
 
@@ -472,7 +523,9 @@ are shared by every instance of one protocol.
 
 ## 9. Settings dialog
 
-`Options > MIDI and OSC` holds the MIDI part. The rows, in order:
+`Options > MIDI and OSC` holds the MIDI part. The controller listbox
+lists device-domain ports and local ports in one list (§2.1). Every entry
+names its domain. The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
@@ -490,11 +543,106 @@ port. The device, protocol and option choices stay stored while it is off.
 Every change applies at once. An option with `requires` is grayed out while
 the requirement is off.
 
+### 9.1 Channel Layout dialog (channel visibility)
+
+The Channel Layout dialog shows and hides channels. It decides, per
+channel, the main Mixer/Matrix visibility and the visibility for every
+controller slot.
+
+![TotalMix FX Channel Layout dialog](channel-layout-dialog.png)
+
+The reference dialog (TotalMix FX 2.1, Fireface UC, captured on the desk
+VM) has this layout:
+
+| Element | Content |
+|---|---|
+| Title | `Channel Layout: <unit>` |
+| Family tabs | Inputs, Playbacks, Outputs |
+| List columns | Channel; Name (User); In Use; Remote Controller; Hide; Color |
+| Remote Controller cell | The slots the channel is visible to, as `M1, O1, …` (M = MIDI slot, O = OSC slot), or `-` |
+| Hide cell | The main hide state of the row's channel, or `-` when shown |
+| Right panel heading | `Hide Channel in` |
+| Right panel checkboxes | Mixer/Matrix; MIDI Controller 1..4; OSC Controller 1..4 |
+| Colour control | `Color (Name Field)` listbox; entries `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink`; `(various)` when the selected channels carry different colours |
+| Actions | OK, Cancel |
+
+The checkboxes act on the selected channel. A checked box hides the channel
+in that domain. The list reflects the result at once.
+
+The main column hides the channel in the Mixer and in the Matrix view. A
+main-hidden channel collapses in the strip row, and no controller sees it.
+In TotalControl the main hide state is the GUI's collapsed presentation:
+the dialog toggles it locally in the editing GUI. Storing a layout slot
+bridges the collapsed set into the served hide state (`0x0030`) in
+TCS-state, and recalling a layout applies the served hide state in the
+requesting GUI only.
+In TotalMix Remote the main column is display-only: that dialog never
+writes the main hide state.
+
+The eight controller columns hide the channel from one controller slot.
+Slot n reads bit n of the channel's visibility mask. MIDI Controller 1..4
+are bits 0..3. OSC Controller 1..4 are bits 4..7. Bits 8 and 9 carry no
+column and stay set.
+The reference leaf is `0x31`: a 10-bit mask per channel, default all bits
+set. It is never served on the Remote wire. A TotalMix Remote keeps its
+own local copy for its local controllers and ignores incoming records for
+it.
+
+Storage in TotalControl today:
+
+| Mask part | Store |
+|---|---|
+| Main hide state | the editing GUI's workspace view (collapsed presentation); bridged into TCS-state at layout store |
+| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view |
+
+The slot bits are GUI-local presentation state and are not part of a
+layout preset: a recall in another GUI does not change this GUI's
+controller visibility. Storing device-domain slot bits in TCS-state is
+an open item (§13).
+
+The engine applies the main hide state when it builds a controller's
+channel list: a main-hidden channel is in no controller's list, and
+navigation, banks and windows count visible channels only. Feedback
+uses the same list: a hidden channel receives no feedback. The slot
+bits bind to an instance when the slot is assigned (§13); until then no
+instance reads them.
+
+The Colour control assigns the colour of the channel strip.
+The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
+`green`, `yellow` and `pink`.
+A strip with an assigned colour renders in that colour end to end:
+the card takes the colour as its background tint and the channel name
+takes the colour.
+`white (default)` renders the strip in the default appearance.
+The assigned colour is presentation state of the GUI that paints the
+strip. It is stored per channel and family in that GUI's workspace
+view. It is not a served mixer property and it is not part of a layout
+preset or a snapshot.
+
+The brown name field of a channel under Mackie control is a separate,
+dynamic marking. The GUI paints the name field of every channel in the
+active surface window in the remote tint while the surface controls it.
+The marking is computed from the window membership. It is not stored,
+not served and not the assigned colour.
+With no surface window, the assigned colour shows.
+
+In TotalControl the dialog opens from the Options menu as `Channel Layout`,
+below `MIDI and OSC`. It is one dialog with the three family tabs. The
+controller columns of a slot whose instance is not enabled are shown but
+inert: no instance reads them until the slot is bound (§9, §2.1).
+Edits apply at once and persist per the table above.
+OK closes the dialog. Cancel closes it and restores the main hide state,
+the slot bits and the assigned colours to their state at open time.
+
 ## 10. Persistence
 
 | Data | Where | Why |
 |---|---|---|
-| Enable, log switch, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | settings TCS writes |
+| Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
+| Host-domain ports (USB cards of the GUI's machine): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the host domain runs in the GUI (§2.1) |
+| OSC listeners: enable, dialect, ports, feedback destination | that GUI's GUI config | OSC is host domain (§2.1) |
+| Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
+| Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
 
 TCS settings key the device by card id and rawmidi index, the option
@@ -502,6 +650,8 @@ values by protocol `id` and option `key`, and the assignments by protocol
 `id` and control `id`. The unit's own ports use the stable key `device:<i>`,
 so the enable state survives a unit switch; a separate USB card uses
 `<card_id>:<i>`.
+`device:<i>` counts the unit card's ports only, in rawmidi order.
+It never counts a USB card. `<card_id>:<i>` counts that card's ports only.
 
 | Field | Shape |
 |---|---|
@@ -550,6 +700,11 @@ action, a new state or a new behaviour.
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
+| open | Precedence of the Mackie remote tint over an assigned name-field colour when a channel with an assigned colour sits in a surface window. Deciding observation: assign a colour to a channel, move a Mackie window onto it, observe the name field |
+| open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
+| open | Implementation defect at the shared key law: the GUI writes `device:<i>` with its rawmidi index while the TCS resolver indexes `device:<i>` into the combined USB and unit list, so a second USB MIDI card can bind the wrong unit port. Fix at the resolver and the writer, per the counting law in §10 |
+| open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
+| open | Binding controller instances to the abstract slots (§9.1): the dialog stores the slot bits GUI-locally and no instance reads them until a slot assignment exists. Device-domain slot bits in TCS-state follow the binding |
 
 ## 14. Code map
 

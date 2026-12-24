@@ -515,25 +515,51 @@ fn bus_levels(
     slot: BusSlot,
     stereo: bool,
 ) -> (f32, f32, Option<bool>, Option<(f32, f32, Option<bool>)>) {
+    // The one tap selection for the drawn bars: the Post FX switch,
+    // published on the bus, reads the post-effects arrays where the
+    // backend carries them.  Playback has one tap either way.
+    let post = snapshot.post_fx && snapshot.post_fx_available;
     let (levels, peaks, ovr, index) = match slot {
-        BusSlot::Input(i) => (
-            &snapshot.inputs,
-            &snapshot.input_peaks,
-            snapshot.input_ovr.as_ref(),
-            i,
-        ),
+        BusSlot::Input(i) => {
+            if post {
+                (
+                    &snapshot.inputs_post,
+                    &snapshot.input_peaks_post,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.inputs,
+                    &snapshot.input_peaks,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
         BusSlot::Playback(i) => (
             &snapshot.playbacks,
             &snapshot.playback_peaks,
             snapshot.playback_ovr.as_ref(),
             i,
         ),
-        BusSlot::Output(i) => (
-            &snapshot.outputs,
-            &snapshot.output_peaks,
-            snapshot.output_ovr.as_ref(),
-            i,
-        ),
+        BusSlot::Output(i) => {
+            if post {
+                (
+                    &snapshot.outputs_post,
+                    &snapshot.output_peaks_post,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.outputs,
+                    &snapshot.output_peaks,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
     };
     let level = |i: usize| levels.get(i).copied().unwrap_or(0.0);
     let peak = |i: usize| peaks.get(i).copied().unwrap_or(0.0);
@@ -593,7 +619,7 @@ fn advance_bus(
     value: f32,
     peak: f32,
     connected: bool,
-    release_db_s: f32,
+    ballistics: MeterBallistics,
     now: Instant,
 ) -> MeterFrame {
     let current = old.value;
@@ -602,11 +628,28 @@ fn advance_bus(
         target
     } else {
         let elapsed = now.duration_since(old.since).as_secs_f32();
-        let fall = 10f32.powf(-release_db_s * elapsed / 20.0);
+        let fall = 10f32.powf(-ballistics.bar_release_db_s * elapsed / 20.0);
         (current * fall).max(target)
     };
-    let peak = peak.max(value);
-    let peak_since = if peak > old.peak { now } else { old.peak_since };
+    // The peak line's hold and fall live here, in the one place every
+    // bus producer's raw peak word passes through: the snapshot carries
+    // the raw peak, the canvas holds it for `peak_hold_s` and then lets
+    // it fall at `peak_release_db_s`, never below the raw peak or the bar.
+    let raw_peak = peak.max(value).max(0.0);
+    let (peak, peak_since) = if raw_peak >= old.peak {
+        (raw_peak, now)
+    } else if now.duration_since(old.peak_since).as_secs_f32() <= ballistics.peak_hold_s {
+        (old.peak, old.peak_since)
+    } else {
+        let elapsed = now.duration_since(old.since).as_secs_f32();
+        let fall = 10f32.powf(-ballistics.peak_release_db_s * elapsed / 20.0);
+        let falling = (old.peak * fall).max(raw_peak);
+        if falling <= raw_peak {
+            (raw_peak, now)
+        } else {
+            (falling, old.peak_since)
+        }
+    };
     MeterFrame {
         prev: value,
         value,
@@ -1064,13 +1107,12 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     entry.ovr = left_ovr;
                     entry.right_ovr = right.and_then(|(_, _, o)| o);
                     let before = entry.left;
-                    let release = snapshot.ballistics.bar_release_db_s;
                     entry.left = advance_bus(
                         entry.left,
                         left,
                         left_peak,
                         snapshot.connected,
-                        release,
+                        snapshot.ballistics,
                         *now,
                     );
                     bus_moving = paint_moved(before.value, entry.left.value)
@@ -1084,7 +1126,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                                     value,
                                     peak,
                                     snapshot.connected,
-                                    release,
+                                    snapshot.ballistics,
                                     *now,
                                 );
                                 bus_moving |= paint_moved(before.value, frame.value)
@@ -1351,8 +1393,13 @@ const OVR_DB: f32 = totalcontrol_link::payload::OVR_PEAK_DB;
 /// not scaled: the peak word is true peak dB.
 const SINE_NORM_LINEAR: f32 = std::f32::consts::SQRT_2;
 
-/// The RMS level the bar draws for a bus (true RMS) level.
-fn displayed_level(level: f32) -> f32 {
+/// The one RMS display law: a bus level (true RMS linear amplitude)
+/// becomes the level every RMS display derives from — the VU bar and
+/// the strips' numeric readout in RMS mode alike. TotalMix draws both
+/// from the sine-normalised RMS word, so both read a full-scale sine
+/// at 0 dB; neither re-derives the normalisation on its own. The peak
+/// display level needs no conversion: it is the raw peak word.
+pub(crate) fn rms_display_level(level: f32) -> f32 {
     (level.clamp(0.0, 2.0) * SINE_NORM_LINEAR).clamp(0.0, 2.0)
 }
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
@@ -1561,7 +1608,7 @@ fn draw_meter_bar(
         // `draw_meter_chrome`.
         return;
     }
-    let l = displayed_level(level);
+    let l = rms_display_level(level);
     let fill_w = r.width;
     let clip_h = CLIP_H * scale;
 
@@ -2038,13 +2085,12 @@ impl<Message> canvas::Program<Message> for VuMeter {
                     entry.ovr = ovr;
                     entry.right_ovr = right_ovr;
                     let before = entry.left;
-                    let release = snapshot.ballistics.bar_release_db_s;
                     entry.left = advance_bus(
                         entry.left,
                         left,
                         peak,
                         snapshot.connected,
-                        release,
+                        snapshot.ballistics,
                         *now,
                     );
                     let mut moving = paint_moved(before.value, entry.left.value)
@@ -2059,7 +2105,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
                                     value,
                                     rpeak,
                                     snapshot.connected,
-                                    release,
+                                    snapshot.ballistics,
                                     *now,
                                 );
                                 moving |= paint_moved(rbefore.value, frame.value)
@@ -2729,13 +2775,13 @@ mod tests {
     fn the_rms_bar_is_sine_normalised_like_totalmix() {
         // A full-scale sine (true RMS -3.01 dB) reads 0 dB on the bar.
         let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
-        assert!((displayed_level(sine_rms) - 1.0).abs() < 1e-4);
+        assert!((rms_display_level(sine_rms) - 1.0).abs() < 1e-4);
         // Programme at true RMS -1.6 dB (the desk tone) reads +1.4 dB:
         // inside the red section above 0 dB, as in TotalMix.
         let desk = 10f32.powf(-1.6 / 20.0);
-        let shown_db = 20.0 * displayed_level(desk).log10();
+        let shown_db = 20.0 * rms_display_level(desk).log10();
         assert!((shown_db - 1.4).abs() < 0.05, "desk tone bar read {shown_db} dB");
-        assert_eq!(displayed_level(0.0), 0.0);
+        assert_eq!(rms_display_level(0.0), 0.0);
     }
 
     #[test]
@@ -2774,7 +2820,17 @@ mod tests {
         let mut now = start;
         while now.duration_since(start).as_secs_f32() < secs {
             now += Duration::from_millis(frame_ms);
-            frame = advance_bus(frame, to, to, true, release, now);
+            frame = advance_bus(
+                frame,
+                to,
+                to,
+                true,
+                MeterBallistics {
+                    bar_release_db_s: release,
+                    ..MeterBallistics::TOTALMIX_UCX
+                },
+                now,
+            );
         }
         (frame.shown(now), now.duration_since(start).as_secs_f32())
     }
@@ -2831,20 +2887,42 @@ mod tests {
             since: start,
         };
         let rate = MeterBallistics::default().bar_release_db_s;
-        let next = advance_bus(
-            old,
-            1.0,
-            1.0,
-            false,
-            rate,
-            start + Duration::from_millis(50),
-        );
+        let next = advance_bus(old, 1.0, 1.0, false, MeterBallistics::default(), start + Duration::from_millis(50));
         let expected = 10f32.powf(-rate * 0.05 / 20.0);
         assert!(
             (next.value - expected).abs() < 1e-4,
             "disconnected meter should release {rate} dB/s: {} vs {expected}",
             next.value
         );
+    }
+
+    #[test]
+    fn the_bus_peak_line_holds_then_falls_at_the_device_rate() {
+        // The snapshot carries the raw peak word; the canvas owns the
+        // hold (2 s) and the fall (10 dB/s on the UCX ballistics), so
+        // silence after a peak keeps the line up, then lets it down.
+        let b = MeterBallistics::TOTALMIX_UCX;
+        let start = Instant::now();
+        let mut frame = MeterFrame {
+            prev: 1.0,
+            value: 1.0,
+            peak: 1.0,
+            peak_since: start,
+            since: start,
+        };
+        // Raw peak gone: the line holds through the first two seconds.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(1000));
+        assert_eq!(frame.peak, 1.0, "the line holds");
+        // Still held just inside the hold window.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(1900));
+        assert_eq!(frame.peak, 1.0, "the line still holds");
+        // One second past the hold it has fallen 10 dB.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(3000));
+        let db = 20.0 * frame.peak.log10();
+        assert!((db + 10.0).abs() < 1.5, "peak line at {db:.1} dB, want about -10");
+        // A fresh raw peak above the line takes over at once.
+        frame = advance_bus(frame, 0.0, 0.8, true, b, start + Duration::from_millis(3100));
+        assert_eq!(frame.peak, 0.8, "a new peak replaces the falling line");
     }
 
     #[test]

@@ -57,10 +57,30 @@ pub struct WorkspaceView {
     pub free_targets_are_elements: bool,
     pub quick_channel: ChannelId,
     pub show_original_names: bool,
+    /// The numeric strength readout follows RMS instead of peak.
+    /// GUI presentation state, saved with the workspace.
+    #[serde(default)]
+    pub meter_readout_rms: bool,
+    /// Meters read the post-effects tap instead of the standard tap.
+    /// GUI presentation state, saved with the workspace.
+    #[serde(default)]
+    pub meter_post_fx: bool,
     pub matrix_mono: bool,
     pub active_snapshot: Option<usize>,
     pub active_layout: Option<usize>,
     pub collapsed: HashSet<ChannelId>,
+    /// Assigned strip colours (Channel Layout dialog, index into
+    /// `theme::ASSIGNED_COLOUR_NAMES`), as channel/value pairs. GUI-local
+    /// presentation state, absent for the default appearance.
+    #[serde(default)]
+    pub channel_colours: Vec<(ChannelId, u8)>,
+    /// Per-channel controller visibility masks (Channel Layout dialog),
+    /// as channel/value pairs: bit n set means the channel is visible
+    /// to controller slot n; bits 0..3 are MIDI Controller 1..4, bits
+    /// 4..7 OSC Controller 1..4, bits 8..9 carry no column and stay
+    /// set. Absent means the default all-visible mask.
+    #[serde(default)]
+    pub channel_visibility: Vec<(ChannelId, u16)>,
     /// Open channel panels and flyouts.
     pub flyouts: Vec<(ChannelId, FlyoutKind)>,
     /// Focused strip and the anchor of the current multi-selection.
@@ -104,10 +124,14 @@ impl Default for WorkspaceView {
             free_targets_are_elements: false,
             quick_channel: ChannelId::Input(0),
             show_original_names: false,
+            meter_readout_rms: false,
+            meter_post_fx: false,
             matrix_mono: false,
             active_snapshot: None,
             active_layout: None,
             collapsed: HashSet::new(),
+            channel_colours: Vec::new(),
+            channel_visibility: Vec::new(),
             flyouts: Vec::new(),
             focus_channel: None,
             select_anchor: None,
@@ -155,6 +179,9 @@ pub struct Workspace {
     pub solo_master: MasterSet,
     /// The six Mixer Layout slots.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
+    /// User-visible layout slot names.  Defaults to `Layout n` when
+    /// empty.
+    pub layout_names: [String; 6],
     pub labels: Vec<(ChannelId, String)>,
     pub view: WorkspaceView,
     pub control_room: ControlRoomSettings,
@@ -195,6 +222,7 @@ impl Default for Workspace {
             mute_master: MasterSet::default(),
             solo_master: MasterSet::default(),
             layouts: Default::default(),
+            layout_names: Default::default(),
             labels: Vec::new(),
             view: WorkspaceView::default(),
             control_room: ControlRoomSettings::default(),

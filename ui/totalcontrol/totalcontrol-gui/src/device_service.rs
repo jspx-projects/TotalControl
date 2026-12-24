@@ -1450,12 +1450,29 @@ pub struct MeterSnapshot {
     pub inputs: [f32; 18],
     pub playbacks: [f32; 18],
     pub outputs: [f32; 18],
-    /// Peak-hold values for the same channels, held and then falling as
-    /// `ballistics` says while the service polls at the device rate.  A canvas may only draw 30 frames a second; these catch
-    /// transients that fall between those frames.
+    /// Raw peak words for the same channels. The canvas holds and
+    /// falls them as `ballistics` says (`advance_bus`); the numeric
+    /// readout prints them raw. No producer holds its own copy.
     pub input_peaks: [f32; 18],
     pub playback_peaks: [f32; 18],
     pub output_peaks: [f32; 18],
+    /// Post-effects tap RMS words (inputs, outputs) and peak words,
+    /// same channel order as the standard arrays.  Playback has one
+    /// tap, so it has no post copy.  Zero unless `post_fx_available`.
+    pub inputs_post: [f32; 18],
+    pub outputs_post: [f32; 18],
+    pub input_peaks_post: [f32; 18],
+    pub output_peaks_post: [f32; 18],
+    /// Whether the backend supplies a post-effects meter tap (the
+    /// Options `post fx` switch).  Set by a producer that fills the
+    /// post arrays; the tick reads the post arrays only when the
+    /// user's switch is on and this is set.
+    pub post_fx_available: bool,
+    /// The user's Post FX meter switch, published on the bus by the
+    /// app (the `vu_release_db_s` pattern).  The canvas bar law
+    /// (`bus_levels`) draws the post arrays while this is set and
+    /// `post_fx_available` holds.  Producers never write it.
+    pub post_fx: bool,
     /// Device-backed input OVR flags: the analog low-word event or the digital
     /// over tag.  `None` means the backend has no input OVR word; the fader
     /// falls back to its peak threshold.
@@ -1528,6 +1545,10 @@ fn meter_activity(m: &MeterSnapshot) -> bool {
         || hot(&m.input_peaks)
         || hot(&m.playback_peaks)
         || hot(&m.output_peaks)
+        || hot(&m.inputs_post)
+        || hot(&m.outputs_post)
+        || hot(&m.input_peaks_post)
+        || hot(&m.output_peaks_post)
         || hot(&m.fx)
 }
 
@@ -1752,7 +1773,6 @@ fn run(
     let mut last_counters = Instant::now() - Duration::from_secs(1);
     let mut last_rate = Instant::now() - Duration::from_secs(1);
     let mut last_sync = Instant::now() - Duration::from_secs(1);
-    let mut peak_at = [[(Instant::now(), 0.0); 18]; 3];
 
     loop {
         if inbox.stopped() {
@@ -1857,6 +1877,27 @@ fn run(
             } else {
                 vec![0.0; 18]
             };
+            let inputs_post = if connected {
+                device.device_input_meters_post()
+            } else {
+                None
+            };
+            let outputs_post = if connected {
+                device.device_output_meters_post()
+            } else {
+                None
+            };
+            let input_peaks_post = if connected {
+                device.input_peaks_post()
+            } else {
+                None
+            };
+            let output_peaks_post = if connected {
+                device.device_output_peaks_post()
+            } else {
+                None
+            };
+            let post_fx_available = connected && device.post_fx_available();
             let fx = if connected {
                 device.fx_meters().unwrap_or([0.0, 0.0])
             } else {
@@ -1895,16 +1936,33 @@ fn run(
             merge_over(m.playbacks.iter_mut(), over_flags_pb.as_deref());
             merge_over(m.outputs.iter_mut(), over_flags_out.as_deref());
             m.ballistics = effective_ballistics(device.meter_ballistics(), m.vu_release_db_s);
-            let b = m.ballistics;
-            hold_peaks(&mut m.input_peaks, &input_peaks, &mut peak_at[0], b, now);
-            hold_peaks(
-                &mut m.playback_peaks,
-                &playback_peaks,
-                &mut peak_at[1],
-                b,
-                now,
-            );
-            hold_peaks(&mut m.output_peaks, &output_peaks, &mut peak_at[2], b, now);
+            // The snapshot carries the raw peak words. The peak line's
+            // hold and fall live in the canvas (`advance_bus`), the one
+            // place every producer's peaks pass through; the numeric
+            // readout prints the raw peak word from here.
+            for (slot, value) in m.input_peaks.iter_mut().zip(&input_peaks) {
+                *slot = value.max(0.0);
+            }
+            for (slot, value) in m.playback_peaks.iter_mut().zip(&playback_peaks) {
+                *slot = value.max(0.0);
+            }
+            for (slot, value) in m.output_peaks.iter_mut().zip(&output_peaks) {
+                *slot = value.max(0.0);
+            }
+            // Post-effects tap copies; zeroed when the backend has none.
+            m.post_fx_available = post_fx_available;
+            let fill_post = |dst: &mut [f32; 18], src: &Option<Vec<f32>>| {
+                for (slot, value) in dst.iter_mut().zip(src.iter().flatten()) {
+                    *slot = value.max(0.0);
+                }
+                if src.is_none() {
+                    dst.fill(0.0);
+                }
+            };
+            fill_post(&mut m.inputs_post, &inputs_post);
+            fill_post(&mut m.outputs_post, &outputs_post);
+            fill_post(&mut m.input_peaks_post, &input_peaks_post);
+            fill_post(&mut m.output_peaks_post, &output_peaks_post);
             m.input_ovr = input_ovr.map(|flags| {
                 let mut out = [false; 18];
                 for (i, flag) in out.iter_mut().enumerate() {
@@ -2032,37 +2090,6 @@ pub(crate) fn effective_ballistics(
     }
 }
 
-/// Hold each channel's peak for the device's hold time, then fall at its
-/// peak release.  The service sees every device packet, so a transient
-/// shorter than a canvas frame still reaches the needle.
-///
-/// `held` keeps when each peak was caught and its level then.  The fall is
-/// computed from that level, not from the last published one: this runs on
-/// every ~8 ms poll, and decaying the published value by the whole time
-/// since the hold compounded to about 600 dB in the first second.
-pub(crate) fn hold_peaks(
-    peaks: &mut [f32; 18],
-    fresh: &[f32],
-    held: &mut [(Instant, f32); 18],
-    ballistics: MeterBallistics,
-    now: Instant,
-) {
-    for (i, slot) in peaks.iter_mut().enumerate() {
-        let value = fresh.get(i).copied().unwrap_or(0.0).max(0.0);
-        if value >= *slot {
-            *slot = value;
-            held[i] = (now, value);
-        } else {
-            let (since, level) = held[i];
-            let past = now.duration_since(since).as_secs_f32() - ballistics.peak_hold_s;
-            if past > 0.0 {
-                let fall = 10f32.powf(-ballistics.peak_release_db_s * past / 20.0);
-                *slot = (level * fall).max(value);
-            }
-        }
-    }
-}
-
 fn apply(device: &mut DeviceHandle, command: Command, inbox: &CommandInbox) {
     match command {
         Command::SetVolume(channel, output, value) => {
@@ -2088,8 +2115,8 @@ fn apply(device: &mut DeviceHandle, command: Command, inbox: &CommandInbox) {
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_ballistics, hold_peaks, mirror_matrix_blocks, Command, CommandInbox,
-        DeviceService, MeterBallistics, Mirror, COMMAND_CAP,
+        effective_ballistics, mirror_matrix_blocks, Command, CommandInbox, DeviceService,
+        MeterBallistics, Mirror, COMMAND_CAP,
     };
     use crate::app::DeviceHandle;
     use std::sync::Arc;
@@ -2124,28 +2151,12 @@ mod tests {
     }
 
     #[test]
-    fn held_peaks_hold_then_fall_at_the_peak_release() {
-        // The one hold law both meter producers publish through: a
-        // peak caught two seconds ago has held; one second past the
-        // hold it has fallen by the peak release rate (10 dB/s here).
+    fn the_vu_release_choice_moves_only_the_bar_release() {
+        // The peak line's hold and fall are the canvas's law
+        // (`advance_bus`); the VU-release choice published to the
+        // producers moves only the bar release in the ballistics the
+        // snapshot carries to it.
         let ballistics = MeterBallistics::TOTALMIX_UCX;
-        let mut peaks = [0.0f32; 18];
-        let mut held = [(Instant::now(), 0.0f32); 18];
-        let now = Instant::now();
-        hold_peaks(&mut peaks, &[1.0], &mut held, ballistics, now);
-        assert_eq!(peaks[0], 1.0);
-        // Still inside the hold: silence does not drop the line.
-        hold_peaks(&mut peaks, &[0.0], &mut held, ballistics, now + Duration::from_secs(1));
-        assert_eq!(peaks[0], 1.0, "inside the two-second hold");
-        // One second past the hold: 10 dB down from the caught level.
-        hold_peaks(&mut peaks, &[0.0], &mut held, ballistics, now + Duration::from_secs(3));
-        let expected = 10f32.powf(-10.0 / 20.0);
-        assert!(
-            (peaks[0] - expected).abs() < 0.01,
-            "peak after the fall {} , expected {expected}",
-            peaks[0]
-        );
-        // The VU-release choice moves only the bar release.
         let released = effective_ballistics(ballistics, Some(30));
         assert_eq!(released.bar_release_db_s, 30.0);
         assert_eq!(released.peak_hold_s, ballistics.peak_hold_s);
@@ -2631,93 +2642,6 @@ mod tests {
             !super::meter_activity(&m),
             "a latched overload is a static indicator, not ongoing movement"
         );
-    }
-
-    #[test]
-    fn a_held_peak_falls_ten_db_per_second_at_the_service_poll_rate() {
-        // The service calls `hold_peaks` on every ~8 ms poll; the fall
-        // after the hold must not depend on how often it is called.
-        let ucx = MeterBallistics::TOTALMIX_UCX;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.8], &mut at, ucx, start);
-        let mut now = start;
-        while now.duration_since(start) < Duration::from_millis(3000) {
-            now += Duration::from_millis(8);
-            super::hold_peaks(&mut peaks, &[0.0], &mut at, ucx, now);
-        }
-        let fell = now.duration_since(start).as_secs_f32() - 2.0;
-        let db = 20.0 * (peaks[0] / 0.8).log10();
-        assert!(
-            (db + 10.0 * fell).abs() < 0.2,
-            "{db:.2} dB {fell:.3} s after the hold, want {:.2}",
-            -10.0 * fell
-        );
-    }
-
-    #[test]
-    fn the_uc_peak_line_holds_two_seconds_then_falls_fifteen_db_per_second() {
-        // TotalMix FX with the UC: a 10 ms burst at -6 dBFS holds its
-        // line 2.0 s, then the line falls 15 dB/s.
-        let uc = MeterBallistics::TOTALMIX_UC;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.5], &mut at, uc, start);
-        let mut now = start;
-        while now.duration_since(start) < Duration::from_millis(3000) {
-            now += Duration::from_millis(8);
-            super::hold_peaks(&mut peaks, &[0.0], &mut at, uc, now);
-        }
-        let fell = now.duration_since(start).as_secs_f32() - 2.0;
-        let db = 20.0 * (peaks[0] / 0.5).log10();
-        assert!(
-            (db + 15.0 * fell).abs() < 0.2,
-            "{db:.2} dB {fell:.3} s after the hold, TotalMix falls {:.2}",
-            -15.0 * fell
-        );
-    }
-
-    #[test]
-    fn peak_hold_keeps_a_transient_and_then_falls() {
-        let ucx = MeterBallistics::TOTALMIX_UCX;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.8], &mut at, ucx, start);
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // The bar may be at zero between frames; the peak is still held.
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(900),
-        );
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // Still held at 1.9 s: the default TotalMix hold is two seconds.
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(1900),
-        );
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // After the two-second hold it falls at 10 dB/s (a factor
-        // 10^(−1/2) per second against the 20 dB ruler).
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(2900),
-        );
-        assert!((peaks[0] - 0.8 * 0.1f32.powf(0.45)).abs() < 1e-4);
     }
 
     #[test]

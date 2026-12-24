@@ -86,6 +86,11 @@ struct Shared {
     hidden_channels: Vec<ChannelId>,
     /// Layout slots with any served mask bit (0x0033) set.
     layout_occupied: [bool; 6],
+    /// Served current snapshot slot (block-3 0x0000), one-based;
+    /// `None` until a snapshot is stored or recalled on the server.
+    snapshot_current: Option<u8>,
+    /// The six layout slot names from the served block-5 buffers.
+    layout_names: [String; 6],
 }
 
 pub enum Outbound {
@@ -95,6 +100,7 @@ pub enum Outbound {
     DialogAccept(u64),
     DialogAnswer { id: u64, choice: String },
     RenameSnapshot { slot: usize, name: String },
+    RenameLayout { slot: usize, name: String },
 }
 
 pub struct TcClientUpdate {
@@ -118,6 +124,10 @@ pub struct TcClientUpdate {
     pub global_masters: (bool, bool),
     pub hidden_channels: Vec<ChannelId>,
     pub layout_occupied: [bool; 6],
+    /// Served current snapshot slot (block-3 0x0000), one-based.
+    pub snapshot_current: Option<u8>,
+    /// The six layout slot names from the served block-5 buffers.
+    pub layout_names: [String; 6],
 }
 
 pub struct TcClientHandle {
@@ -158,6 +168,12 @@ impl TcClientHandle {
         let _ = self
             .action_tx
             .send(Outbound::RenameSnapshot { slot, name: name.to_string() });
+    }
+
+    pub fn rename_layout(&self, slot: usize, name: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::RenameLayout { slot, name: name.to_string() });
     }
 
     /// Take a completed scene export document, if one arrived.
@@ -203,6 +219,8 @@ impl TcClientHandle {
             global_masters: shared.global_masters,
             hidden_channels: shared.hidden_channels.clone(),
             layout_occupied: shared.layout_occupied,
+            snapshot_current: shared.snapshot_current,
+            layout_names: shared.layout_names.clone(),
         })
     }
 }
@@ -429,6 +447,8 @@ pub fn client(target: &str) -> TcClientInit {
         global_masters: (true, true),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
+        snapshot_current: None,
+        layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
@@ -531,7 +551,10 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
     let mut global_masters = (true, true);
     let mut hidden_channels: Vec<ChannelId> = Vec::new();
-    let mut layout_occupied = [false; 6];
+    // Slot occupancy rides the engine-status plane (server slot
+    // presence): a stored layout that hides no channel sets no
+    // 0x0033 mask bit, so the records alone cannot carry it.
+    let mut snapshot_current: Option<u8> = None;
     fn push_member(
         groups: &mut [Vec<ChannelId>; 4],
         slot: usize,
@@ -550,6 +573,10 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         if block == 3 {
             let prop = u16::from_le_bytes([key[0], key[1]]);
             match prop {
+                0x0000 => {
+                    let slot = v.round() as i64;
+                    snapshot_current = (1..=8).contains(&slot).then_some(slot as u8);
+                }
                 0x0001 => global_masters.0 = v != 0.0,
                 0x0002 => global_masters.1 = v != 0.0,
                 0x0003..=0x0006 => {
@@ -619,14 +646,6 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
                         hidden_channels.push(cid);
                     }
                 }
-                0x0033 => {
-                    let bits = v as i32 as u32;
-                    for slot in 0..6 {
-                        if bits & (1u32 << slot) != 0 {
-                            layout_occupied[slot] = true;
-                        }
-                    }
-                }
                 _ => {}
             }
         }
@@ -640,7 +659,8 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.free_group = free_group;
     shared.global_masters = global_masters;
     shared.hidden_channels = hidden_channels;
-    shared.layout_occupied = layout_occupied;
+    shared.snapshot_current = snapshot_current;
+    shared.layout_names = layout_names(records);
     shared.snapshot_names = names;
     shared.generation += 1;
     update_notify().notify_one();
@@ -655,37 +675,49 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     update_notify().notify_one();
 }
 
+/// One block-5 slot name from its eight served chunks at `base`.
+fn slot_name(
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    base: u16,
+    slot: usize,
+) -> String {
+    let mut buf = [0u8; 32];
+    for chunk in 0..8 {
+        let property = base + slot as u16 + (chunk as u16) * 0x100;
+        if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
+            buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+        }
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(32);
+    String::from_utf8_lossy(&buf[..end]).trim_end().to_string()
+}
+
 /// The eight snapshot slot names from the served block-5 name buffers.
 fn snapshot_names(
     records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
 ) -> [String; 8] {
-    std::array::from_fn(|slot| {
-        let mut buf = [0u8; 32];
-        for chunk in 0..8 {
-            let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
-            if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
-                buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
-            }
-        }
-        let end = buf.iter().position(|b| *b == 0).unwrap_or(32);
-        String::from_utf8_lossy(&buf[..end]).trim_end().to_string()
-    })
+    std::array::from_fn(|slot| slot_name(records, 0x0014, slot))
 }
 
-fn rename_snapshot_records(
+/// The six layout slot names from the served block-5 name buffers.
+fn layout_names(
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+) -> [String; 6] {
+    std::array::from_fn(|slot| slot_name(records, 0x2014, slot))
+}
+
+fn rename_slot_name_records(
     session: &Session,
     records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    base: u16,
     slot: usize,
     name: &str,
     writes: &mut WriteState,
 ) {
-    if slot >= 8 {
-        return;
-    }
     // Current 32-byte buffer from served records; replace prefix+terminator.
     let mut buf = [0u8; 32];
     for chunk in 0..8 {
-        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        let property = base + slot as u16 + (chunk as u16) * 0x100;
         if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
             buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
         }
@@ -698,7 +730,7 @@ fn rename_snapshot_records(
     }
     let mut chunk_records = Vec::with_capacity(8);
     for chunk in 0..8 {
-        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        let property = base + slot as u16 + (chunk as u16) * 0x100;
         let mut value = [0u8; 4];
         value.copy_from_slice(&buf[chunk * 4..chunk * 4 + 4]);
         chunk_records.push(totalcontrol_link::payload::block5_record(property, value));
@@ -752,7 +784,6 @@ fn write_meters(
     bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>,
     frame: &totalcontrol_link::payload::MeterFrame,
     order: &totalcontrol_link::addressing::DisplayOrder,
-    peak_at: &mut [[(Instant, f32); 18]; 3],
     ballistics_base: crate::widgets::fader::MeterBallistics,
 ) {
     use totalcontrol_link::payload::meter_over;
@@ -787,6 +818,37 @@ fn write_meters(
             fresh_peaks[2][internal] = peak(36 + i);
         }
     }
+    // Post-effects tap channels, same layout as `channels`, when the
+    // server's backend carries one.  Published alongside the standard
+    // arrays; the tick selects between them under the one `post fx`
+    // switch, so both producers fill both sets.
+    let post_peak = |i: usize| {
+        frame
+            .post_channels
+            .get(i)
+            .map(|c| db_to_linear(c.peak_db))
+            .unwrap_or(0.0)
+    };
+    let post_rms = |i: usize| {
+        frame
+            .post_channels
+            .get(i)
+            .map(|c| db_to_linear(c.rms_db))
+            .unwrap_or(0.0)
+    };
+    snap.post_fx_available = !frame.post_channels.is_empty();
+    let mut fresh_post_peaks = [[0.0f32; 18]; 2];
+    for i in 0..18 {
+        snap.inputs_post[i] = post_rms(i);
+        fresh_post_peaks[0][i] = post_peak(i);
+        let internal = order.internal_channel(i);
+        if internal < 18 {
+            snap.outputs_post[internal] = post_rms(36 + i);
+            fresh_post_peaks[1][internal] = post_peak(36 + i);
+        }
+    }
+    snap.input_peaks_post = fresh_post_peaks[0];
+    snap.output_peaks_post = fresh_post_peaks[1];
     if let Some(fx) = frame.channels.get(54) {
         snap.fx[0] = db_to_linear(fx.rms_db);
         snap.fx_overload[0] = over(54);
@@ -796,17 +858,18 @@ fn write_meters(
         snap.fx_overload[1] = over(55);
     }
     // One ballistics law for both producers: the served model's
-    // measured rates with the user's VU-release choice applied, and
-    // the same peak hold the device service runs (hold, then fall).
+    // measured rates with the user's VU-release choice applied. The
+    // snapshot carries the raw peak word; the canvas holds and falls
+    // it (`advance_bus`), the one place the peak line's law lives.
     let ballistics = crate::device_service::effective_ballistics(
         ballistics_base,
         snap.vu_release_db_s,
     );
     snap.ballistics = ballistics;
     let now = Instant::now();
-    crate::device_service::hold_peaks(&mut snap.input_peaks, &fresh_peaks[0], &mut peak_at[0], ballistics, now);
-    crate::device_service::hold_peaks(&mut snap.playback_peaks, &fresh_peaks[1], &mut peak_at[1], ballistics, now);
-    crate::device_service::hold_peaks(&mut snap.output_peaks, &fresh_peaks[2], &mut peak_at[2], ballistics, now);
+    snap.input_peaks = fresh_peaks[0];
+    snap.playback_peaks = fresh_peaks[1];
+    snap.output_peaks = fresh_peaks[2];
     snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
     snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
     snap.output_ovr = Some(std::array::from_fn(|internal| over(36 + order.display_channel(internal))));
@@ -861,7 +924,6 @@ fn session_loop(
     let mut last_rx = Instant::now();
     let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
     let meter_ballistics = ballistics_for_model(&model);
-    let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
     let mut publish_dirty = false;
     let mut last_publish = Instant::now() - Duration::from_millis(16);
     loop {
@@ -874,7 +936,6 @@ fn session_loop(
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
             session = reconnect(&path, &shared);
-            peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
             adopt_hello(&shared, &session.hello_ack.clone(), &model);
             last_rx = Instant::now();
             last_ping = Instant::now();
@@ -899,7 +960,14 @@ fn session_loop(
                     let _ = session.send_dialog_answer(id, &choice);
                 }
                 Outbound::RenameSnapshot { slot, name } => {
-                    rename_snapshot_records(&session, &records, slot, &name, &mut writes);
+                    if slot < 8 {
+                        rename_slot_name_records(&session, &records, 0x0014, slot, &name, &mut writes);
+                    }
+                }
+                Outbound::RenameLayout { slot, name } => {
+                    if slot < 6 {
+                        rename_slot_name_records(&session, &records, 0x2014, slot, &name, &mut writes);
+                    }
                 }
             }
         }
@@ -938,7 +1006,7 @@ fn session_loop(
                 handle_ack(&mut records, &shared, &model, &mut writes, &ack);
             }
             Ok(ClientEvent::Meters(frame)) => {
-                write_meters(&meters, &frame, &meter_order, &mut peak_at, meter_ballistics)
+                write_meters(&meters, &frame, &meter_order, meter_ballistics)
             }
             Ok(ClientEvent::SettingsResult(result)) => {
                 if result.ok {
@@ -1004,7 +1072,21 @@ fn session_loop(
                         meters.lock().unwrap().counters = Some(counters);
                     }
                 }
+                // Layout slot occupancy is server slot presence,
+                // carried on the status plane because a stored layout
+                // that hides nothing sets no served mask bit.
+                let occupied = status
+                    .get("layout_occupied")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        std::array::from_fn(|i| {
+                            arr.get(i).and_then(|v| v.as_bool()).unwrap_or(false)
+                        })
+                    });
                 let mut shared = shared.lock().unwrap();
+                if let Some(occupied) = occupied {
+                    shared.layout_occupied = occupied;
+                }
                 shared.engine = Some(status);
                 shared.generation += 1;
                 update_notify().notify_one();
@@ -1490,14 +1572,12 @@ mod tests {
         channels[55].rms_db = -20.0;
         channels[55].peak_db = -20.0;
         channels[55].over = true;
-        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
+        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels, post_channels: Vec::new() };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
         write_meters(
             &bus,
             &frame,
             &order,
-            &mut peak_at,
             crate::widgets::fader::MeterBallistics::TOTALMIX_UCX,
         );
         let snap = bus.lock().unwrap();
@@ -1520,10 +1600,10 @@ mod tests {
     }
 
     #[test]
-    fn client_peaks_hold_instead_of_falling_with_the_level() {
-        // The device service holds peaks for two seconds; client mode
-        // goes through the same hold, so a peak followed immediately
-        // by silence still draws the peak line.
+    fn client_publishes_the_raw_peak_word() {
+        // The snapshot carries the frame's raw peak: a peak followed by
+        // silence publishes the silence. The canvas owns the peak
+        // line's hold and fall from there (`advance_bus`).
         let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
         let silent = |peak_db: f32| {
             let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
@@ -1534,16 +1614,63 @@ mod tests {
             }
             channels[0].peak_db = peak_db;
             channels[0].rms_db = peak_db;
-            totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels }
+            totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels, post_channels: Vec::new() }
         };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
         let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
-        write_meters(&bus, &silent(0.0), &order, &mut peak_at, ballistics);
-        write_meters(&bus, &silent(-200.0), &order, &mut peak_at, ballistics);
+        write_meters(&bus, &silent(0.0), &order, ballistics);
+        {
+            let snap = bus.lock().unwrap();
+            assert_eq!(snap.input_peaks[0], 1.0, "the peak word at full scale");
+            assert!(snap.active, "a live level holds the bus active");
+        }
+        write_meters(&bus, &silent(-200.0), &order, ballistics);
         let snap = bus.lock().unwrap();
-        assert_eq!(snap.input_peaks[0], 1.0, "peak holds through the silence");
-        assert!(snap.active, "a held peak keeps the bus live");
+        assert!(snap.input_peaks[0] < 0.001, "silence publishes silence, got {}", snap.input_peaks[0]);
+    }
+
+    #[test]
+    fn client_publishes_the_post_fx_tap_alongside_the_standard() {
+        let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+        let silent = |post: bool| {
+            let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
+                (0..56).map(|_| totalcontrol_link::payload::MeterChannel::default()).collect();
+            for c in &mut channels {
+                c.rms_db = -200.0;
+                c.peak_db = -200.0;
+            }
+            channels[0].rms_db = -20.0;
+            channels[0].peak_db = -20.0;
+            let post_channels = if post { channels.clone() } else { Vec::new() };
+            let mut frame = totalcontrol_link::payload::MeterFrame {
+                epoch: 1,
+                seq: 1,
+                channels,
+                post_channels,
+            };
+            if post {
+                frame.post_channels[0].rms_db = -6.0;
+                frame.post_channels[0].peak_db = -1.0;
+                frame.post_channels[36].rms_db = -12.0;
+            }
+            frame
+        };
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
+        write_meters(&bus, &silent(true), &order, ballistics);
+        {
+            let snap = bus.lock().unwrap();
+            assert!(snap.post_fx_available, "a frame with post channels offers the tap");
+            assert!((snap.inputs[0] - 0.1).abs() < 0.001, "standard input stays standard");
+            assert!((snap.inputs_post[0] - 0.5012).abs() < 0.001, "post input is the post tap");
+            assert!((snap.input_peaks_post[0] - 0.8913).abs() < 0.001, "post peak word");
+            // Frame post output 0 is display AN 1 left: internal 2.
+            assert!((snap.outputs_post[2] - 0.2512).abs() < 0.001, "post output remapped");
+        }
+        write_meters(&bus, &silent(false), &order, ballistics);
+        let snap = bus.lock().unwrap();
+        assert!(!snap.post_fx_available, "a frame without post channels hides the tap");
+        assert_eq!(snap.inputs_post[0], 0.0, "the post arrays clear");
     }
 
     #[test]

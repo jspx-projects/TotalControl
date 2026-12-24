@@ -501,9 +501,14 @@ the choice is stored per device. The option area renders the definition's
 `options` array in file order: checkboxes, radio pairs, listboxes, headings
 and buttons, with group headings and `requires` gray-out. An assignment
 picker offers the definition's action choices; actions the model does not
-carry are marked unavailable. Toggling a control applies immediately. The
-enable switch, device choices, option values and assignments are host
-settings (STATE-SPEC §7.1). The engine, the definition format and the
+carry are marked unavailable. Toggling a control applies immediately.
+Every listbox entry names its hosting domain
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1):
+a unit port is a device-domain entry and a port of this GUI's machine is a
+host-domain entry.
+Device-domain choices are TCS settings (STATE-SPEC §7.1).
+Host-domain choices and the whole OSC part are this GUI's GUI config (§6).
+The engine, the definition format and the
 Mackie mapping are in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) and
 [`midi-controllers/MACKIE_MIDI.md`](midi-controllers/MACKIE_MIDI.md).
@@ -581,6 +586,30 @@ That switch gates only the generic controller instances of §1.4.
 An ARC USB on the host USB port has its own `Enable` in §1.4.
 Keys arriving through the served unit execute regardless of both switches.
 
+#### 1.4.2 Channel Layout dialog
+
+`Options > Channel Layout` opens the channel-layout dialog.
+It shows and hides channels per family and per controller slot.
+The model, the columns and the storage laws are in
+[`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §9.1.
+
+| Element | Content |
+|---|---|
+| Family tabs | Inputs, Playbacks, Outputs |
+| List columns | Channel; Name (User); Remote Controller; Hide; Color |
+| Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
+| Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink` |
+| Actions | OK, Cancel |
+
+Edits apply at once to the selected channel while the dialog is open.
+OK closes the dialog and keeps the edits.
+Cancel closes the dialog and restores the state at open time.
+The assigned colour renders the whole strip in that colour: the card
+takes the colour as its background tint and the channel name (T1, §2.8.2)
+takes the colour.
+The colour and the slot bits live in this GUI's workspace view.
+A channel in the active surface window shows its name in the remote tint
+while the surface controls it (§2.8.2).
 
 ### 1.5 Quick view
 
@@ -764,7 +793,7 @@ There are two sizing families, one per surface:
 
 | Surface | Standard control height at scale 1 |
 |---|---|
-| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 18 px |
+| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 19 px |
 | Settings slideout (buttons and dropdowns) | 24 px |
 
 Standard controls use one width per stack or panel: a single button spans it;
@@ -834,7 +863,9 @@ away.
 A meter-only frame runs at 15 Hz (67 ms) while a level moves and at 10 Hz
 while a live level is steady.  Drags and slideout animations keep the 33 ms
 interaction tick, so their motion stays as smooth as before.  The tick while the window is hidden is 4 Hz, at rest 10 Hz, and
-the numeric strength readouts refresh at 4 Hz.
+the numeric strength readouts refresh at 5 Hz (every 200 ms), matching
+the host application's numeric renewal: its 50 fps timer renews the
+numeric text every 10 frames.
 
 The meter ballistics are time-based and per device (2.7.1), independent of
 the tick.  Slideout and flyout animations are time-based
@@ -873,6 +904,14 @@ scale enters the red section above 0 dB. The peak line follows the true
 peak word and reaches 0 dB at full scale. There is no separate red guide
 across the meter bar.
 
+The numeric strength readout derives from the same display levels as
+the bar and the peak line, through the one conversion in
+`rms_display_level`: in `rms` mode it prints the sine-normalised RMS
+level the bar draws; in `peak` mode it prints the raw peak word. The
+snapshot carries true RMS and the raw peak word; no producer applies
+its own normalisation or hold. The peak line's hold and fall are the
+canvas's law (`advance_bus`), applied to the raw peak word.
+
 The ballistics follow the host application's meters for the device,
 measured on its own screen:
 
@@ -898,8 +937,21 @@ If the device disconnects, the meters fall to silence with the normal
 release instead of freezing at their last reading.
 
 Input and playback meters are pre-fader and post-trim: the trim changes the
-reading, the send fader and selected submix do not. Hardware output meters
-are post-fader and go to zero when the output is muted. The Fireface UC and
+reading, the send fader and selected submix do not.
+
+Every meter reads one of two device taps. The standard tap is the
+device's pre-effects pages. The Options `post fx` switch (the host
+application's View Options `Post FX`) reads the post-effects pages for
+inputs and outputs instead; playback has one tap and reads the same
+either way. The switch is GUI-local presentation state, shown only when
+the backend carries both taps. A backend with one tap supplies the
+standard tap only, and the switch is not offered. The tap selection is
+one law in the GUI: the drawn bars and the numeric readouts read the
+same tap.
+
+Hardware output meters read the device's output pages: the standard
+tap reads the pre-effects output page and Post FX reads the post-effects
+output page (UCX §13). The Fireface UC and
 UCX take both the RMS bar and the peak line from their hardware meter
 pages. The UC's device output RMS words are post-fader and already include
 the row fader: AN1..AN4 use the flag-page bank and AN5/6 through ADAT7/8
@@ -1140,7 +1192,7 @@ the left channel and the right cell is the right channel; no `L` or `R`
 prefix is printed.  The cell width accommodates `-99.9`.  Values of magnitude
 100 and above omit the fractional part (`100`, `120`, `-150`).  Silence, and
 anything below the unit's -150.5 dBFS floor, reads `-∞`.  The values refresh
-every 0.25 s; the VU bars continue at the meter tick rate.  B2's label is
+every 0.2 s; the VU bars continue at the meter tick rate.  B2's label is
 always centred on the channel width and the arrow sits at the right edge.
 
 #### 2.8.5 Right-hand stack
@@ -2646,9 +2698,10 @@ it never joins or clears the global fader group.
 
 Hovering a strip draws its 1 px silver outline and soft glow, so the click
 target is clear before the click. The channel name takes the primary text
-colour while its strip is hovered. At rest the channel name takes the
-secondary text colour. The outline follows the pointer and is not a
-persistent selection. The meaningful multi-channel selection is the global
+colour while its strip is hovered. At rest the channel name takes a tone
+halfway between the secondary and primary text colours. The outline
+follows the pointer and is not a persistent selection. The meaningful
+multi-channel selection is the global
 fader group, shown by its members' cap colour.
 
 Every click on a hardware output counts, not only the strip's empty surface:
@@ -2961,22 +3014,36 @@ policy also covers it. The startup settings set both groups' policies.
   elements — the device card, panel headers, the brand lockup and the assign
   selector — keep their designed arrangement instead of being treated as one
   label. The three masters use the normal strip-button style at a taller
-  height; the group storage cells use the normal sidebar button height.
+  height. The group storage cells and the groups card's edit and clear
+  buttons use the strip `M` button height and font, and still fill the
+  card width.
 - The sidebar face is the unfocused output strip card colour.
 - The sidebar FX control is a checkmark with the text `Show FX`.
   No DSP-load percentage is shown.
   No load value is decoded from the protocol.
 - The Options panel rows are `rows` (`3`/`2`), `names`
-  (`user`/`orig.`) and `routing` (`submix`/`free`).
+  (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
+  The `meters` row carries two independent toggles, `post fx` and
+  `rms`. Neither excludes the other. Both share the slot-button
+  height. Both choices are GUI-local presentation state.
+  The `rms` toggle selects the source of the strips' numeric strength
+  readout: off reads the peak word; on reads the RMS display level
+  (the sine-normalised RMS word, the same level the bar draws;
+  §2.7.1). The meter bars always follow RMS.
+  The `post fx` toggle, shown only when the backend carries both
+  meter taps, selects the post-effects tap for bars and numeric
+  readouts alike instead of the standard pre-effects tap (§2.7.1).
   Below `routing` the card carries two mode toggles, `excl. solo` and
   `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are
   TCS-state, not view state: a press sends the control-room change and the
   served flag adopts the result, so every client shows the same mode. Each
-  is an on/off toggle lit in the solo colour while its mode is on.
+  toggle lights its own cell in the shared segment track while its mode is
+  on, like the card's other option rows. No button in the card carries an
+  illuminated outline. The two toggles are independent.
 - The Options segmented rows and the two mode toggles share the slot-button
   height (`SLOT_BTN_H`), so every button in the card stands at one height.
 - Sidebar labels use `TEXT_SM`, the Options caption size.
@@ -2990,6 +3057,21 @@ policy also covers it. The startup settings set both groups' policies.
   `Interrupt` or `Isochronous`.
 - The snapshot, group and mixer-layout slot buttons share one
   height: the Mix1 cell height.
+- A second press on a snapshot or mixer-layout slot button renames the
+  slot in place: the cell becomes a text field at the button's height.
+  Enter keeps the typed name. An empty name restores the slot's default
+  label. Escape drops the typed name. The name is written to the same
+  store that serves the slot, so every client renames together.
+- The active snapshot slot follows the served current snapshot: a store
+  or recall from any client lights the same slot in every GUI. A slot
+  picked locally as a store target keeps its selection until a served
+  store or recall replaces it.
+- A mixer-layout slot modified since it was recalled or stored carries
+  the dirty dot. Collapsing or expanding a strip marks the active
+  layout dirty. A store or a recall clears the mark.
+- A stored layout slot reads as stored in every TC GUI, including a
+  layout that hides no channel. Slot occupancy is server slot
+  presence, not a served mask bit.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.
@@ -3014,7 +3096,8 @@ policy also covers it. The startup settings set both groups' policies.
   the device is `displayed / trim`, so the audible level remains the fader
   value.
 - Input and playback meters are post-trim: a constant input tone falls and
-  rises with the trim value. Output meters remain post-fader.
+  rises with the trim value. Output meters read the device output pages
+  (standard tap pre-effects, Post FX tap post-effects).
 - Width is host-side and has no width register: it rewrites the pair's
   matrix cells. Playback stereo/mono, No Trim and Talkback receive are
   host-side and do not produce device writes. On the UCX Mono writes the

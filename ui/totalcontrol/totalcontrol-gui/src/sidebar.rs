@@ -594,7 +594,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 ///   button toggles, which had no on-screen control at all. RME-protocol
 ///   only, so it is absent in Class Compliant mode.
 /// One master cell: a normal strip button, a little taller than the
-/// strip buttons (24 px at scale 1 against their 18 px), filling the
+/// strip buttons (25 px at scale 1 against their 19 px), filling the
 /// column width. The label fills it, so the letter centres in both axes.
 fn master_cell<'a>(
     content: Element<'a, Message>,
@@ -602,7 +602,7 @@ fn master_cell<'a>(
 ) -> iced::widget::Button<'a, Message> {
     button(content)
         .padding(0)
-        .height(24.0 * scale)
+        .height(25.0 * scale)
         .width(Length::Fill)
 }
 
@@ -628,7 +628,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // The normal strip-button presentation, pause marks included.
     let mute_content = centered_master_label(
         "M",
-        theme::TEXT_SM * scale,
+        theme::TEXT_STRIP_BUTTON * scale,
         theme::mute_color(),
         mute_pause,
         true,
@@ -636,7 +636,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let solo_label = if pfl && any_pfl { "F" } else { "S" };
     let solo_content = centered_master_label(
         solo_label,
-        theme::TEXT_SM * scale,
+        theme::TEXT_STRIP_BUTTON * scale,
         theme::solo_color(),
         solo_pause,
         false,
@@ -678,7 +678,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         hint(
             master_cell(
-                centered_label_fixed("F", theme::TEXT_SM * scale),
+                centered_label_fixed("F", theme::TEXT_STRIP_BUTTON * scale),
                 scale,
             )
             .style(theme::master_toggle(
@@ -720,31 +720,23 @@ fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
 /// The FX toggle on its own line under the masters, where TotalMix
 /// keeps it: the Reverb/Echo column slides out between the mixer and
-/// this panel while it is checked. The percentage after the label is
-/// a placeholder (`0%`): no FX load value is decoded yet.
+/// this panel while it is checked. No load percentage is shown: no
+/// FX load value is decoded from the protocol.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
-    row![
-        hint(
-            checkbox(open)
-                .label("Show FX")
-                .text_size(theme::TEXT_SM * scale)
-                .style(theme::checkbox)
-                .on_toggle(|_| Message::ToggleFxPanel),
-            if open {
-                "Hide the Reverb and Echo panel"
-            } else {
-                "Show the Reverb and Echo panel"
-            },
-            scale,
-        ),
-        text("0%")
-            .size(theme::TEXT_SM * scale)
-            .color(theme::text_sec()),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .align_y(iced::Alignment::Center)
-    .into()
+    hint(
+        checkbox(open)
+            .label("Show FX")
+            .text_size(theme::TEXT_SM * scale)
+            .style(theme::checkbox)
+            .on_toggle(|_| Message::ToggleFxPanel),
+        if open {
+            "Hide the Reverb and Echo panel"
+        } else {
+            "Show the Reverb and Echo panel"
+        },
+        scale,
+    )
 }
 
 /// A short tooltip under a sidebar control, in the same chip as the panel
@@ -901,12 +893,30 @@ fn segment_track<'a>(
         .into()
 }
 
+/// Which slot grid a slot-name edit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    Snapshot,
+    Layout,
+}
+
+/// The slot cell currently being renamed in place: its one-based slot,
+/// the edit buffer, and the messages typing and Enter produce.
+pub struct SlotNameEdit<'a> {
+    pub slot: u8,
+    pub buf: &'a str,
+    pub on_input: fn(String) -> Message,
+    pub on_submit: Message,
+}
+
 /// Numbered slots (Snapshots, Mixer Layouts) as a two-column grid of
 /// equal cells, like the slot buttons on a hardware console, instead of a
 /// list of full-width rows: eight rows of "Mix n" were the tallest thing
 /// in the column for the least information. The selected slot is a switch
 /// position, not an "on" state, so it takes `segment_button`'s graphite
-/// thumb, same as every other position in this column.
+/// thumb, same as every other position in this column. A double press on
+/// a cell renames it in place (handled by the caller): the cell becomes
+/// the text field, at the same height as the button it replaces.
 fn slot_grid<'a>(
     count: u8,
     prefix: &'a str,
@@ -915,6 +925,7 @@ fn slot_grid<'a>(
     dirty: bool,
     stored: &[bool],
     on_press: fn(u8) -> Message,
+    edit: Option<SlotNameEdit<'a>>,
     scale: f32,
 ) -> Element<'a, Message> {
     let mut grid = column![].spacing(theme::SPACE_TIGHT * scale);
@@ -959,10 +970,29 @@ fn slot_grid<'a>(
                     .into()
             };
             let tip = if is_stored {
-                format!("Recall {slot_name}")
+                format!("Recall {slot_name} — double-click to rename")
             } else {
-                "Empty: select it, then store".to_string()
+                "Empty: select it, then store — double-click to rename".to_string()
             };
+            if let Some(edit) = &edit {
+                if edit.slot == n {
+                    line = line.push(
+                        container(
+                            iced::widget::text_input("", edit.buf)
+                                .id(crate::app::SLOT_NAME_INPUT_ID)
+                                .on_input(edit.on_input)
+                                .on_submit(edit.on_submit.clone())
+                                .size(theme::TEXT_SM * scale)
+                                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+                                .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .height(SLOT_BTN_H * scale)
+                        .center_y(Length::Fixed(SLOT_BTN_H * scale)),
+                    );
+                    continue;
+                }
+            }
             line = line.push(iced::widget::tooltip(
                 button(container(label).center_x(Length::Fill))
                     .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
@@ -979,6 +1009,21 @@ fn slot_grid<'a>(
         grid = grid.push(line);
     }
     grid.width(Length::Fill).into()
+}
+
+/// The in-place name edit for one slot grid, present only while that
+/// grid's rename is open.  Both grids share the one edit state.
+fn slot_edit<'a>(state: &'a TotalControl, kind: SlotKind) -> Option<SlotNameEdit<'a>> {
+    let (edit_kind, slot) = state.slot_name_edit?;
+    if edit_kind != kind {
+        return None;
+    }
+    Some(SlotNameEdit {
+        slot: slot as u8,
+        buf: &state.slot_name_buf,
+        on_input: Message::SlotNameChanged,
+        on_submit: Message::SlotNameCommit,
+    })
 }
 
 /// The trailing "store" action of the Snapshot and Mixer Layout panels —
@@ -1016,12 +1061,15 @@ fn store_row(
 
 /// TotalMix's Options panel, cut to what this app can actually do:
 /// rows (TotalMix's "2 Row", `Message::SetRowMode`), names user/orig.
-/// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) and
-/// routing submix/free (`Message::SetRoutingMode`) are all real. The
-/// rest of TotalMix's panel was dropped rather than shown as dead
-/// switches: "show: trim" has no counterpart here, "meters: post FX"
-/// is moot without an FX engine and "RMS" needs a numeric level
-/// readout the strips do not have.
+/// (TotalMix's "Show Names", `Message::SetShowOriginalNames`),
+/// routing submix/free (`Message::SetRoutingMode`) and the meters
+/// row's two independent toggles: "post fx" (where the backend
+/// carries a post-effects meter tap, `Message::SetMeterPostFx`) and
+/// "rms" (the numeric strength readout's source,
+/// `Message::SetMeterReadoutRms`). The two toggles are independent:
+/// neither excludes the other. The rest of
+/// TotalMix's panel was dropped rather than shown as dead switches:
+/// "show: trim" has no counterpart here.
 fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -1086,48 +1134,67 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
+    // TotalMix's "Meters" row: two independent toggles, as in
+    // TotalMix's View Options and TotalMix Remote's options card.
+    // "post fx" switches bars and numeric readouts between the
+    // device's pre-effects meter pages (the standard position) and
+    // its post-effects pages; it is shown only when the backend
+    // carries both taps (`post_fx_available`), since other backends
+    // have one tap and nothing to switch.  "rms" switches the
+    // strips' numeric strength readout between the peak word (off,
+    // the standard) and the RMS display level (on: the
+    // sine-normalised RMS word, the bar's own law); the meter bars
+    // always follow RMS either way.  The toggles are independent:
+    // neither excludes the other.  Both are GUI-local presentation
+    // state, like rows/names/routing.
+    // The cells follow the options card's own convention: lit cells
+    // in the shared segment track (`segmented`), with no illuminated
+    // per-button outline.  Each cell's lit state is its own toggle's,
+    // so both cells can be lit at once.
+    let mut meters: Vec<(&str, bool, Option<Message>)> = Vec::new();
+    if state.device.post_fx_available() {
+        meters.push((
+            "post fx",
+            state.meter_post_fx,
+            Some(Message::SetMeterPostFx(!state.meter_post_fx)),
+        ));
+    }
+    meters.push((
+        "rms",
+        state.meter_readout_rms,
+        Some(Message::SetMeterReadoutRms(!state.meter_readout_rms)),
+    ));
+    body = body.push(options_row(Some("meters"), segmented(&meters, scale), scale));
+
     // Solo/PFL mode toggles (TMFX Settings > Mixer). `live` is Live Mode:
     // PFL replaces Solo on the input and playback strips. `excl. solo` is
     // Exclusive Solo/PFL: one Solo or PFL active at a time. Both are
     // TCS-state (block-3 0x0023 / 0x0041), so a press sends the same
     // control-room message the dialog uses and the served state adopts the
     // result for every client.
-    body = body.push(
-        row![
-            hint(
-                button(centered_label_fixed("excl. solo", theme::TEXT_SM * scale))
-                    .width(Length::Fill)
-                    .height(SLOT_BTN_H * scale)
-                    .padding(0)
-                    .style(theme::toggle_button(
-                        state.control_room.exclusive_solo_pfl,
-                        theme::solo_color(),
-                    ))
-                    .on_press(Message::ControlRoomExclusiveSoloPfl(
-                        !state.control_room.exclusive_solo_pfl,
-                    )),
-                "Exclusive Solo/PFL: keep one Solo or PFL active",
-                scale,
+    // The same track convention as the meters row and the other
+    // option rows: each toggle lights its own cell in the shared
+    // segment track, with no illuminated per-button outline.  The
+    // two toggles are independent.
+    body = body.push(segmented(
+        &[
+            (
+                "excl. solo",
+                state.control_room.exclusive_solo_pfl,
+                Some(Message::ControlRoomExclusiveSoloPfl(
+                    !state.control_room.exclusive_solo_pfl,
+                )),
             ),
-            hint(
-                button(centered_label_fixed("live", theme::TEXT_SM * scale))
-                    .width(Length::Fill)
-                    .height(SLOT_BTN_H * scale)
-                    .padding(0)
-                    .style(theme::toggle_button(
-                        state.control_room.pfl_replaces_solo,
-                        theme::solo_color(),
-                    ))
-                    .on_press(Message::ControlRoomPflReplacesSolo(
-                        !state.control_room.pfl_replaces_solo,
-                    )),
-                "Live Mode: PFL replaces Solo on the source strips",
-                scale,
+            (
+                "live",
+                state.control_room.pfl_replaces_solo,
+                Some(Message::ControlRoomPflReplacesSolo(
+                    !state.control_room.pfl_replaces_solo,
+                )),
             ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill),
-    );
+        ],
+        scale,
+    ));
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
@@ -1135,10 +1202,15 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// The shared height of the slot buttons (Mix/Layout cells, group
-/// cells, store/edit/clear actions): the Mix1 cell's natural height,
+/// The shared height of the slot buttons (Mix/Layout cells and
+/// their store/edit/clear actions): the Mix1 cell's natural height,
 /// padding plus text line at scale 1.
 const SLOT_BTN_H: f32 = 25.0;
+
+/// The groups card's buttons take the strip's `M` button proportions:
+/// the strip button height and the strip button font, so a group cell
+/// reads as the same control as the `M`/`S` pair on the strip.
+const GROUP_BTN_H: f32 = totalcontrol_layout::BUTTON_H;
 
 /// The Options segmented cell height: the shared button height minus the
 /// track's top and bottom padding, so a whole segmented row stands at
@@ -1178,6 +1250,7 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         state.snapshot_dirty,
         &state.stored_snapshots,
         Message::SnapshotClicked,
+        slot_edit(state, SlotKind::Snapshot),
         scale,
     ));
     body = body.push(store_row(
@@ -1190,15 +1263,6 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::SnapshotStore,
         scale,
     ));
-    if let Some(n) = state.active_snapshot {
-        body = body.push(
-            iced::widget::text_input("snapshot name", &state.snapshot_names[n - 1])
-                .on_input(Message::SnapshotNameChanged)
-                .size(theme::TEXT_SM * scale)
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                .width(Length::Fill),
-        );
-    }
 
     column![header, body]
         .spacing(theme::SPACE_SM * scale)
@@ -1299,12 +1363,12 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 ..iced::Padding::ZERO
             });
             button(iced::widget::stack![
-                centered_label_wide(label, theme::TEXT_SM * scale),
+                centered_label_wide(label, theme::TEXT_STRIP_BUTTON * scale),
                 underline,
             ])
             .padding(0)
             .width(Length::Fill)
-            .height(SLOT_BTN_H * scale)
+            .height(GROUP_BTN_H * scale)
             .style(theme::toggle_button(lit, colour))
             .on_press(Message::GroupLinkToggle(i, link))
             .into()
@@ -1345,16 +1409,16 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     };
     body = body.push(
         row![
-            button(centered_label_wide(edit_label, theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            button(centered_label_wide(edit_label, theme::TEXT_STRIP_BUTTON * scale))
+                .padding(0)
                 .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
+                .height(GROUP_BTN_H * scale)
                 .style(theme::segment_button(state.group_edit.is_some()))
                 .on_press(Message::GroupEditToggle),
-            button(centered_label_wide("clear", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            button(centered_label_wide("clear", theme::TEXT_STRIP_BUTTON * scale))
+                .padding(0)
                 .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
+                .height(GROUP_BTN_H * scale)
                 .style(theme::segment_button(state.group_clearing))
                 .on_press(Message::GroupClear),
         ]
@@ -1400,17 +1464,21 @@ fn layout_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     body = body.push(slot_grid(
         LAYOUT_COUNT,
         "Layout",
-        None,
+        Some(&state.layout_names),
         state.active_layout,
-        false,
+        state.layout_dirty,
         &layouts_stored,
         Message::LayoutClicked,
+        slot_edit(state, SlotKind::Layout),
         scale,
     ));
     body = body.push(store_row(
         "Layout",
         state.active_layout,
-        None,
+        state
+            .active_layout
+            .and_then(|n| state.layout_names.get(n - 1))
+            .map(String::as_str),
         Message::LayoutStore,
         scale,
     ));

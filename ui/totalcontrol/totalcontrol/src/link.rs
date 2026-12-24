@@ -1041,10 +1041,16 @@ fn run_session(
         }
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
-            let words = backend.lock().unwrap().meters();
+            let mut backend = backend.lock().unwrap();
+            let words = backend.meters();
             let channels = meter_channels(&words);
+            let post_channels = backend
+                .meters_post_fx()
+                .map(|words| meter_channels(&words))
+                .unwrap_or_default();
+            drop(backend);
             meter_seq += 1;
-            let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
+            let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels, post_channels };
             send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -3334,10 +3340,15 @@ fn engine_status_json(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> serde_json::Value {
     let snap = engine.snapshot();
-    let (audio_snapshot, undo_depth, redo_depth) = {
+    let (audio_snapshot, undo_depth, redo_depth, layout_occupied) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
-        (guard.audio_snapshot(), undo_depth, redo_depth)
+        (
+            guard.audio_snapshot(),
+            undo_depth,
+            redo_depth,
+            guard.layout_occupied(),
+        )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
     let (latency_out, latency_in) = engine_latency(&snap, &audio_snapshot);
@@ -3388,6 +3399,10 @@ fn engine_status_json(
         // session-status plane so every client follows the server journal.
         "undo_depth": undo_depth,
         "redo_depth": redo_depth,
+        // Stored layout slots by server slot presence: a stored layout
+        // that hides no channel sets no served mask bit, so slot
+        // presence cannot be derived from the records alone.
+        "layout_occupied": layout_occupied,
     })
 }
 

@@ -121,19 +121,19 @@ zoom exactly once.
 | Row | Height |
 |---|---:|
 | top padding | 4 |
-| name | 13 |
+| name | 14 |
 | gap | 1 |
 | pan | 54 |
 | gap | 1 |
-| M/S or M/CUE buttons | 18 |
+| M/S or M/CUE buttons | 19 |
 | gap | 1 |
-| M1 readouts | 18 |
+| M1 readouts | 19 |
 | gap | 1 |
-| M2: VU, fader and right-hand stack | 205 |
+| M2: VU, fader and right-hand stack | 200 |
 | gap | 1 |
-| B1: dB readout and minimize | 14 |
+| B1: dB readout and minimize | 15 |
 | gap | 1 |
-| B2: submix selector | 18 |
+| B2: submix selector | 19 |
 | **total** | **350** |
 
 The card is 90 px wide.  The content box is 78 px wide, inset 6 px from
@@ -269,20 +269,20 @@ same defaults for editors; a test keeps the two in step.
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `name_h` | 13 | Channel name row height.  The name spans the content box. |
+| `name_h` | 14 | Channel name row height.  The name spans the content box. |
 | `pan_x` | 12 | Left edge of the pan knob area from the content box. |
 | `pan_w` | 54 | Pan knob area width. |
 | `pan_h` | 54 | Pan knob area height. |
 | `button_w` | 38 | Width of one mute/solo button.  Both readouts use it. |
 | `button_gap` | 2 | Gap between the two buttons and between the two readouts. |
-| `button_h` | 18 | Mute/solo button height. |
-| `readout_h` | 18 | M1 readout row height. |
+| `button_h` | 19 | Mute/solo button height. |
+| `readout_h` | 19 | M1 readout row height.  The shipped value equals `button_h`. |
 
 **Middle area**
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `middle_h` | 205 | Middle row height, shared by the VU, the channel fader canvas and the FX fader. |
+| `middle_h` | 200 | Middle row height, shared by the VU, the channel fader canvas and the FX fader. |
 | `vu_x` | 0 | Left edge of the VU from the content box. |
 | `vu_w` | 13 | VU width. |
 | `fader_canvas_w` | 55 | Width of the canvas that holds the graduations, cap and track. |
@@ -303,10 +303,10 @@ same defaults for editors; a test keeps the two in step.
 |---|---:|---|
 | `db_x` | 20 | Left edge of the dB readout from the content box. |
 | `db_w` | 38 | dB readout width. |
-| `db_readout_h` | 14 | B1 row height, shared with the minimize face. |
+| `db_readout_h` | 15 | B1 row height, shared with the minimize face. |
 | `collapse_x` | 59 | Left edge of the minimize glyph from the content box. |
 | `collapse_w` | 19 | Minimize glyph width. |
-| `submix_h` | 18 | B2 submix bar height. |
+| `submix_h` | 19 | B2 submix bar height. |
 
 ### Visual tokens
 
@@ -317,9 +317,9 @@ Pixels at zoom 1.0; every value must be greater than zero.
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `name_size` | 13 | Channel name font size. |
-| `button_text_size` | 11 | Mute/solo and cue label size. |
-| `readout_size` | 10 | M1 readout, dB readout and submix label size. |
+| `name_size` | 14 | Channel name font size. |
+| `button_text_size` | 12 | Mute/solo and cue label size. |
+| `readout_size` | 11 | M1 readout, dB readout and submix label size. |
 | `micro_size` | 8 | VU ruler label size. |
 | `tab_glyph_size` | 13 | Trim, EQ and Dynamics glyph size. |
 | `gear_glyph_size` | 17 | Settings gear glyph size. |

@@ -362,6 +362,14 @@ A meter frame carries, for every input, playback and output channel
 and for the FX send and return buses: the RMS level, the peak level,
 and the OVR flag.
 
+After the standard (pre-effects tap) channels, a meter frame may carry
+a second channel list with the same layout read from the device's
+post-effects taps. The list is absent when the backend has no
+post-effects tap. It is appended after the standard channels, so a
+decoder of the shorter layout reads the standard channels and ignores
+the trailing list. The GUI's Post FX switch selects between the lists;
+the selection is GUI-local and never changes what TCS serves.
+
 A meter frame also carries the epoch and a per-session meter sequence number.
 The sequence increments by one per frame.
 TCS sends the complete frame at the session's subscribed rate.
@@ -420,8 +428,7 @@ TCS settings have these pages:
 |---|---|
 | Audio device | Clock source, references, pitch, optical and S/PDIF options, word clock options |
 | Audio engine | Desired rate, desired quantum, source-rate lock, audio performance |
-| OSC | Enabled, dialect, ports, feedback host |
-| MIDI | Enabled, debug log, per-device input/output/protocol, option values, key assignments |
+| MIDI | Device-domain controllers only: enabled, debug log, per-device input/output/protocol, option values, key assignments |
 | ARC | Enabled, device key, ARC key and encoder assignments (§9.1.5). The ARC USB surface is configured separately from generic MIDI controllers. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
 | Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
@@ -441,6 +448,10 @@ A client that misses a broadcast revision re-reads the page.
 
 Virtual surround outputs are TCS-state, not a settings page.
 The VU release rate is GUI config, not a settings page.
+Host-domain controllers are GUI config, not a settings page.
+That covers the USB MIDI ports of the GUI's own machine and every OSC
+listener ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+The `midi` page carries the device domain only: the unit's own ports.
 
 A scoped session sends no settings traffic.
 TCS refuses settings reads and writes from a scoped session.
@@ -655,7 +666,8 @@ The tab titles are the reference host's tab titles, verbatim.
 The client presents the definition from `Options > ARC & Function Keys`
 ([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1.4.1).
 Emission of the definition is not gated by the `midi` page's enabled value.
-The `midi` page's enabled value gates the generic controller instances only.
+The `midi` page's enabled value gates the device-domain generic controller instances only.
+Host-domain instances are gated by the running GUI's own GUI config.
 Emission is not gated on a unit being served.
 Without a served unit, TCS emits the ungated superset.
 Every superset choice is available offline.
@@ -896,7 +908,8 @@ The following state is local to each TotalControl GUI client. It is never writte
 | Window position, window size and fullscreen state | Local to each GUI. |
 | Two-row / three-row view mode | Local to each GUI. |
 | Slideout state: which panel is open on which strip, expand and collapse of slideouts | Local to each GUI. |
-| Channel minimized/collapsed state per strip; mixer layout slot contents; active layout indicator | Local to each GUI. A layout recall requested in this GUI adopts the served hide state once. |
+| Channel minimized/collapsed state per strip; active layout indicator | Local to each GUI. A layout recall requested in this GUI adopts the served hide state once, in this GUI only. |
+| Mixer layout slot contents and slot names | TCS-state, served to every client. A layout store requested in this GUI first establishes this GUI's collapsed set as the served hide state, then stores the slot on the server. |
 | Submix/free routing-mode presentation, including per-strip free targets | Local to each GUI. Values written through it are mixer state and synchronize. |
 | Selected submix and selected side; Main-display flag | Local to each GUI. |
 | Sidebar state: open/closed, panel-open flags, sidebar zoom, mixer scroll position | Local to each GUI. |
@@ -905,6 +918,7 @@ The following state is local to each TotalControl GUI client. It is never writte
 | FX panel open/closed | Local to each GUI. |
 | Channel template document (`gui-layout.json` geometry, visual tokens, colours and templates) | Local to each machine. It carries no mixer values. |
 | Show-original-names display toggle | Local to each GUI. |
+| Numeric meter readout source (peak/RMS) | Local to each GUI. |
 | Hover, keyboard focus, selection anchor, text-editing and rename-in-progress buffers, drag state, group-edit session, Assign-menu state, Control Room settings dialog open state | Transient per-GUI state. A commit of an edit is mixer state and synchronizes. |
 
 Live meter levels are telemetry in both classes. Meter frames carry no mixer state. Per-GUI VU ballistics and release rate are presentation state.

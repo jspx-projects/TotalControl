@@ -64,7 +64,7 @@
         "name_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 13.0,
+          "default": 14.0,
           "description": "Channel name row height."
         },
         "pan_x": {
@@ -100,19 +100,19 @@
         "button_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 18.0,
+          "default": 19.0,
           "description": "Mute/solo button height."
         },
         "readout_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 18.0,
+          "default": 19.0,
           "description": "M1 readout row height."
         },
         "middle_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 205.0,
+          "default": 200.0,
           "description": "Middle area height, shared by the VU, the channel fader and the FX fader."
         },
         "db_x": {
@@ -130,13 +130,13 @@
         "db_readout_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 14.0,
+          "default": 15.0,
           "description": "B1 row height, shared with the minimize face."
         },
         "submix_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 18.0,
+          "default": 19.0,
           "description": "B2 submix bar height. The bar is flush with the card bottom."
         },
         "vu_x": {
@@ -239,19 +239,19 @@
         "name_size": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 13.0,
+          "default": 14.0,
           "description": "Channel name font size."
         },
         "button_text_size": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 11.0,
+          "default": 12.0,
           "description": "Mute/solo and cue button label size."
         },
         "readout_size": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 10.0,
+          "default": 11.0,
           "description": "M1 readout, dB readout and submix label size."
         },
         "micro_size": {

@@ -615,15 +615,25 @@ it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
 The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
-`names` (`user`/`orig.`) and `routing` (`submix`/`free`), and below them two
+`names` (`user`/`orig.`), `routing` (`submix`/`free`) and the `meters`
+row, and below them two
 mode toggles: `excl. solo` and `live`. `live` switches on Live Mode, where PFL
 replaces Solo on the input and playback strips; `excl. solo` switches on
 Exclusive Solo/PFL, keeping one Solo or PFL active at a time. Both are the same
 settings as the Control Room's Solo/PFL Mode section (see
 [section 10](#10-control-room)) and are shared with every client: a press here
 changes the mode for all connected GUIs and remotes, and a change made anywhere
-else lights the toggle here. Each toggle is lit in the solo colour while its
-mode is on.
+else lights the toggle here. Each toggle lights its own cell in the shared
+segment track while its mode is on, like the card's other option rows.
+The `meters` row
+carries two independent toggles. `rms` chooses what the numeric level
+readout under each fader shows: off (the standard) the peak level, on the
+RMS level as the meter bar draws it. The meter bars always follow RMS.
+Where the unit carries separate meter taps, `post fx` switches every bar
+and readout between the meters before the effects (the standard position)
+and the meters after the effects. Playback meters are the same under
+either position. The two toggles do not exclude each other, and both
+choices are this GUI's own and do not change other clients.
 
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
@@ -1060,8 +1070,19 @@ the fader group's own colour. They are the same size as the sidebar's other
 buttons. A master that is switched off takes a muted version of its colour.
 
 The mute and solo groups build themselves. You do not have to set anything
-up: every channel you mute joins the global mute group, and every channel you
-solo joins the global solo group. All you need to remember is the button.
+up. Every muted channel is in the `M` master's set, and every soloed channel
+is in the `S` master's set. This holds whichever client or control muted or
+soloed the channel: a mute made on the device itself joins the set when
+TotalControl adopts it. All you need to remember is the button.
+
+One rule decides every channel's state. A channel is muted when a
+switched-on named mute group contains it, or when the `M` master is on and
+the channel is selected. The same rule with the solo group and the `S`
+master decides every solo. A channel in a switched-on named group shows
+the group's mark when the channel is not selected, while its group is
+being edited, or when the group is on but the master is off. A selected
+channel that is not muted by either rule shows the pause mark while the
+master is off. Solo follows the same three cases.
 
 `M` is on when TotalControl starts. While no channel is muted its outline is
 dimmed in its blue; while at least one channel is muted its outline and
@@ -2081,17 +2102,28 @@ immediately, and the reverse. Submenus open on the first click.
 
 ### Snapshots
 
-**Snapshots** are eight numbered slots, each with a name. Select a slot and
-edit its name in the field below the Store action. They store a complete mixer
+**Snapshots** are eight numbered slots, each with a name. Press a slot twice
+in quick succession to rename it in place: the slot becomes a text field,
+Enter keeps the name and Escape drops it. An empty name restores the
+default `Mix n` label. They store a complete mixer
 state but not the GUI config, groups or layout. Recall applies the stored mix
-to the device at once. TCS saves TCS-state every minute while it changes and
+to the device at once. The slot recalled or stored last is lit in every
+client, also in a TotalMix Remote. TCS saves TCS-state every minute while it changes and
 again when TCS closes, the unit is lost or units are switched. The GUI config
 is saved separately by the GUI.
 
 ### Layouts
 
-**Layouts** are six slots for the collapsed/expanded strip set. They are part
-of TCS-state, not separate mixer states. The strip layout itself — sizes,
+**Layouts** are six slots for the collapsed/expanded strip set. Storing a
+layout captures this GUI's collapsed set. The slot contents and their names
+are part of TCS-state and are shared with every client, including a
+TotalMix Remote. Press a layout slot twice in quick succession to rename it
+in place, as with snapshots. Collapsing or expanding a strip after a recall
+marks the active layout with the dirty dot; storing clears it. A layout
+recall applies the stored set in the GUI that asked for it; other GUIs keep
+their own collapsed strips. Each GUI therefore keeps its own strip
+presentation while the stored slots stay shared. The slots are not part of
+undo: undo restores the mix, never a layout. The strip layout itself — sizes,
 colours and which controls a channel type shows — is the optional
 `gui-layout.json` presentation file. It applies to the whole installation and
 can carry a section for an individual interface model. The collapsed/expanded
@@ -2836,7 +2868,10 @@ definition, so any Mackie Control compatible surface works (Mackie Control,
 Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
 
 1. Connect the controller. A DIN surface goes into the unit's MIDI breakout
-   ports; a USB surface connects to the computer directly.
+   ports; a USB surface connects to the computer directly. A surface on the
+   unit's own ports runs in TotalControl itself and keeps working while no
+   window is open. A USB surface and OSC run in the window on their own
+   computer, so that computer needs TotalControl GUI running.
 2. In the MIDI part, turn on `Enable`. Pick the controller in the
    `Controller` list — every USB MIDI port and the unit's own ports are
    listed — then check `MIDI In` (and `MIDI Out` for feedback). Each checked
@@ -2900,6 +2935,23 @@ and `Push-off on-or` are the inverted forms: the command starts from
 its on value and switches off while a key is held — `Push-off on-or`
 keeps it off while any of its keys is held. `Load` (function keys)
 loads the snapshot on each press.
+
+**Channel Layout.** `Options > Channel Layout` lists every channel on the
+Inputs, Playbacks and Outputs tabs. The checkboxes on the right decide
+where a selected channel is visible: in the Mixer and Matrix, or for each
+of the MIDI and OSC controllers 1 to 4. The controller checkboxes take
+effect once a controller runs in that slot. A hidden channel keeps
+working — its routing and processing stay active — but its strip
+collapses and it leaves the remote's channel list, and a Mackie surface
+skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
+colours the selected channel's strip: white (the default), grey, orange,
+red, blue, green, yellow or pink. The strip renders in its colour end to
+end — the card takes the colour as its background and the name takes the
+colour. That colour belongs to the window you set it in. OK keeps the
+edits; Cancel restores them as they were when the dialog opened.
+The brown name field is different: it marks the channels a Mackie surface
+currently controls, and it follows the surface's window as you bank
+through the channels.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets

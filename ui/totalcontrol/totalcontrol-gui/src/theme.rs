@@ -124,6 +124,13 @@ pub fn text_sec() -> Color {
     palette().text_sec
 }
 
+/// The channel name at the top of a strip at rest: halfway between the
+/// secondary and primary text tones, so the name reads brighter than the
+/// values around it without taking the full primary tone that hover uses.
+pub fn strip_name() -> Color {
+    blend(text_sec(), text_primary(), 0.5)
+}
+
 pub fn knob_face() -> Color {
     palette().knob_face
 }
@@ -198,6 +205,34 @@ pub const SURFACE_HI: Color = Color::from_rgb8(0x2d, 0x2e, 0x33);
 /// Name tint of a channel under Mackie Control remote control — TotalMix
 /// turns the name field brown for the channels in the remote's window.
 pub const MACKIE_NAME: Color = Color::from_rgb8(0xc4, 0x8a, 0x5a);
+/// The assigned strip colours of the Channel Layout dialog
+/// (CONTROLLER-SPEC §9.1), by index; index 0 is `white (default)` and
+/// renders in the default appearance, so it has no colour here.
+pub const ASSIGNED_COLOUR_NAMES: [&str; 8] = [
+    "white (default)",
+    "grey",
+    "orange",
+    "red",
+    "blue",
+    "green",
+    "yellow",
+    "pink",
+];
+
+/// The colour an index of [`ASSIGNED_COLOUR_NAMES`] paints, or `None`
+/// for the default appearance.
+pub fn assigned_colour(index: u8) -> Option<Color> {
+    Some(match index {
+        1 => Color::from_rgb8(0x8a, 0x8d, 0x93),
+        2 => Color::from_rgb8(0xd9, 0x7a, 0x2b),
+        3 => Color::from_rgb8(0xc4, 0x3a, 0x3a),
+        4 => Color::from_rgb8(0x3a, 0x6d, 0xc4),
+        5 => Color::from_rgb8(0x3f, 0x9e, 0x4d),
+        6 => Color::from_rgb8(0xd9, 0xc4, 0x2b),
+        7 => Color::from_rgb8(0xd9, 0x6d, 0xa8),
+        _ => return None,
+    })
+}
 /// VU well on a normal strip: one shade below `surface()`, not a black cut-out.
 pub const METER_WELL: Color = Color::from_rgb8(0x1e, 0x1f, 0x23);
 /// VU well on an active input/playback strip: one shade below
@@ -269,17 +304,26 @@ pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
 /// size, only used where the fader canvas has no room for anything
 /// bigger.
 pub const TEXT_MICRO: f32 = 8.0;
-/// Tertiary annotations: type tags, dB readouts, the pan L/R/C label,
+/// Tertiary annotations: type tags, the pan L/R/C label,
 /// matrix-view row/column labels.
 pub const TEXT_XS: f32 = 10.0;
-/// Buttons and compact controls: M/S, 48V/PAD, the collapse toggle,
-/// the dB edit input.
+/// Buttons and compact controls: 48V/PAD, the dB edit input, and the
+/// strip's numeric readouts (the M1 strength cells, the dB readout
+/// under the fader and the submix selector label).
 pub const TEXT_SM: f32 = 11.0;
-/// Default body text: channel names, section headers, top-bar labels,
+/// The strip's master-button labels: `M`/`S`/`CUE`/`LINK` on the
+/// strips, the collapse and expand glyphs, the global `M`/`S`/`F`
+/// masters and the groups-card buttons. One definition for every
+/// master button, so they all grow and shrink together.
+pub const TEXT_STRIP_BUTTON: f32 = 12.0;
+/// Default body text: section headers, top-bar labels,
 /// pick lists, and the sidebar's device-chip model name (originally
 /// sized a tier up for emphasis, but that read as too big for the
 /// sidebar's dense 210px column — dropped back down to this tier).
 pub const TEXT_MD: f32 = 13.0;
+/// The channel name at the top of a strip, one point above the body
+/// tier.
+pub const TEXT_STRIP_NAME: f32 = 14.0;
 /// One size for menu items and dialog text, matching the Control Room
 /// Settings dialog.
 pub const TEXT_DIALOG: f32 = 16.0;
@@ -529,6 +573,7 @@ pub fn strip_panel(
     hovered: bool,
     tint: Option<Color>,
     active_surface: bool,
+    assigned: Option<Color>,
 ) -> impl Fn(&iced::Theme) -> container::Style {
     move |theme| {
         let base = panel(theme);
@@ -554,6 +599,18 @@ pub fn strip_panel(
             }
         } else {
             base
+        };
+        // An assigned strip colour (Channel Layout dialog) tints the
+        // whole card end to end, over the active-surface tone: the
+        // reference paints the entire strip in the assigned colour.
+        // The blend stays a little under the name colour's strength so
+        // the card reads as a tint, not a solid block.
+        let base = match assigned {
+            Some(a) => container::Style {
+                background: Some(Background::Color(blend(surface(), a, 0.38))),
+                ..base
+            },
+            None => base,
         };
         if hovered {
             container::Style {

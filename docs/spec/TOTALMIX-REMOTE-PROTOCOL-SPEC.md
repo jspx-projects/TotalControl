@@ -565,6 +565,14 @@ actions are `0x000e` and `0x000f` (§4.12.3).  The Remote applies the served
 hide state to its channel view, so the host and Remote keep the same mixer
 layout.
 
+The application of the served hide state is gated by the client's Sync
+Channel Layouts preference.
+With the preference on (the default), incoming `0x0030` applies to the
+client's view, and incoming `0x0033` expands into the client's local layout
+sub-values.
+With the preference off, both records are skipped, and a layout store or
+recall acts on the client's local sub-values only and sends nothing.
+
 The host owns the Mixer/Matrix hide state.  The Remote's Channel Layout
 dialog edits only the external-controller hide columns (MIDI and OSC
 controllers 1..4); those flags are a separate record set and do not change
@@ -617,7 +625,7 @@ contributions, not mirror copies.
 |---|---|---|
 | 0 | Send level | dB; -64.9 is the lowest routed cell; -65 and below removes the routing; -300 = off; -293.98 = a created split cell with no routing |
 | 1 | Send pan | -1 … 1 |
-| 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
+| 2 | Cell flag bitmask | The group mask of §4.7.1: bit 0 mute global, bits 1..4 mute groups 1..4, bit 6 solo global, bits 7..10 solo groups 1..4, bits 12..15 fader groups 1..4, bit 16 free fader group. Bits 5 and 11 carry no group meaning. |
 
 The level and the pan of one cell are in opposite record groups. A reader
 must search both blocks for both records. Other property bytes exist and are
@@ -1408,11 +1416,32 @@ LoadRecPlaywSnap ("Load Record/Play with Snapshot") is set.  It defaults to
 0, so a default recall leaves those two fields unchanged.  Playback
 channels apply unconditionally.
 
-A Channel Layout store (`0x000e`) captures the current `0x0030` hide state into
-the layout slot and sets the slot's bit in `0x0033` on every member channel.  A
-Channel Layout recall (`0x000f`) writes the stored hide state into `0x0030`.
+A Channel Layout store (`0x000e`) copies the current main values of the hide
+state (`0x0030`) and of the remote-controls leaf (`0x0031`) into the layout
+slot's sub-values, for every channel.  The store sets the slot's bit in
+`0x0033` on every member channel (a member carries a sub-value greater than
+zero).
+A Channel Layout recall (`0x000f`) copies the slot's sub-values of `0x0030`
+and `0x0031` back into the main values.
+A layout slot therefore holds, per channel, one hide value and one
+remote-controls mask.
 Channel Layout state is not part of the mixer undo stack; undo restores the
 mixer, not the channel layout.
+
+The remote-controls mask is ten bits.
+Bits 0..3 are MIDI Controller 1..4.
+Bits 4..7 are OSC Controller 1..4.
+Bit n set means the channel is visible to controller slot n.
+The dialog tests one byte of the mask, bits 0..7.
+Bits 8 and 9 carry no dialog column.
+The assigned name-field colour is not part of the mask and not part of a
+layout slot.
+The dialog carries it as a separate per-channel index on the row:
+0 white (default), 1 grey, 2 orange, 3 red, 4 blue, 5 green, 6 yellow,
+7 pink.
+The brown name field of channels under Mackie control is a third thing:
+the painting application computes it from the surface window membership.
+No served property carries it.
 
 Open item: the record set of the external-controller hide flags (MIDI and
 OSC controllers 1..4).  The Remote's Channel Layout dialog edits those flags;
@@ -2698,8 +2727,8 @@ outside the repository.
 | Heartbeat probe | a set produces `09` immediately and `0b` only after a heartbeat |
 | Snapshot recall trace | one `05` record `08 00 00 50` with the zero-based slot; block 3 `0x0000` becomes the one-based slot; the command is not stored |
 | Snapshot store trace | one `05` record `07 00 00 50` with the zero-based slot; the host captures the current state into the slot |
-| Layout recall trace | one `05` record `0e 00 00 50` with the zero-based layout index; Layout 5 sent 4.0 |
-| Layout store trace | one `05` record `0f 00 00 d0` with the layout index; observed values 1, 2 and 5 |
+| Layout store trace | one `05` record `0e 00 00 50` with the zero-based layout index; Layout 5 sent 4.0 |
+| Layout recall trace | one `05` record `0f 00 00 d0` with the layout index; observed values 1, 2 and 5 |
 | Undo trace | the client undo button sends `00 00 00 d0` with value 0.0 |
 | Reset trace | Clear all submixes `0x0005`=1000; Reset channel names `0x0006`=0; Total Reset `0x0005`=5002 only |
 | Preset trace | user store/recall keys and family offsets; factory apply key and channel/index encoding |

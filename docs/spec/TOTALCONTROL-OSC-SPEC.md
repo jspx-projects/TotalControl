@@ -27,6 +27,14 @@ device and personality TotalControl supports, with the same per-device
 capability clamps as the GUI (gain ranges, controllable inputs, cue
 destinations).
 
+The OSC listener lives in the GUI.
+OSC is a host-domain surface
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+The GUI that holds the listener executes the messages against its own
+mixer view.
+OSC configuration is that GUI's GUI config.
+TCS runs no OSC listener.
+
 ## Contents
 
 - [1. Transport](#1-transport)

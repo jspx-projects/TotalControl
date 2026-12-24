@@ -1508,11 +1508,15 @@ overload flag register.
 
 | Tag | Bank |
 |---|---|
-| `0x11111111` | input A |
-| `0x55555555` | input B |
+| `0x11111111` | input, post-effects |
+| `0x55555555` | input, pre-effects |
 | `0x22222222` | software playback |
-| `0x33333333` | output pre-fader |
-| `0x66666666` | output post-fader |
+| `0x33333333` | output, pre-effects |
+| `0x66666666` | output, post-effects |
+
+The input and output pages form a pre-effects/post-effects pair each.
+The host application's Post FX meter switch selects between them; the
+selection is host-side. Playback has one page.
 
 Scales:
 
@@ -1523,9 +1527,11 @@ power <= 31 = below range
 peak == 0   = below range
 ```
 
-Input meters use the larger of input A and input B. Playback meters use the
-playback page. Hardware-output meters use the post-fader page, reordered from
-DSP order to the Phones-first output order. TotalControl's meters use the peak
+The standard tap uses the pre-effects pages: input `0x55555555` and output
+`0x33333333`. The Post FX tap uses the post-effects pages: input
+`0x11111111` and output `0x66666666`. Playback meters use the playback
+page under either tap. Hardware-output meters are reordered from DSP
+order to the Phones-first output order. TotalControl's meters use the peak
 word; the power word is mean square and reads several dB below the peak for
 music.
 
