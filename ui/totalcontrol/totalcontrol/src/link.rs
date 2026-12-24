@@ -2348,16 +2348,25 @@ pub(crate) fn settings_page_data(
             })
         }
         "midi" => {
-            let s = settings.lock().unwrap();
-            s.extra.get("midi").cloned().unwrap_or_else(|| {
-                serde_json::json!({
-                    "enabled": false,
-                    "show_log": false,
-                    "devices": {},
-                    "values": {},
-                    "assignments": {},
+            let mut page = {
+                let s = settings.lock().unwrap();
+                s.extra.get("midi").cloned().unwrap_or_else(|| {
+                    serde_json::json!({
+                        "enabled": false,
+                        "show_log": false,
+                        "devices": {},
+                        "values": {},
+                        "assignments": {},
+                    })
                 })
-            })
+            };
+            // The served unit's ALSA card id on the TCS host. A GUI
+            // matches its locally discovered ports against this id;
+            // its own mock topology id never names a real card.
+            if let Some(card_id) = crate::settings::served_card_id(backend) {
+                page["card_id"] = serde_json::json!(card_id);
+            }
+            page
         }
         "arc" => {
             let s = settings.lock().unwrap();
