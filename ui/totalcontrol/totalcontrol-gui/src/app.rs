@@ -2788,8 +2788,15 @@ pub enum Message {
     /// will save into.
     SnapshotClicked(u8),
     SnapshotStore,
-    /// Rename the selected snapshot slot.
-    SnapshotNameChanged(String),
+    /// Typing in a slot cell's in-place name field (snapshot or layout;
+    /// a second press on the cell opened it).  Enter commits
+    /// (`SlotNameCommit`).
+    SlotNameChanged(String),
+    /// Enter in a slot name field: keep the typed name everywhere.
+    SlotNameCommit,
+    /// The Options panel's "meters" row: the numeric strength readout
+    /// follows the RMS word (`true`) or the peak word (`false`).
+    SetMeterReadoutRms(bool),
     /// Opens or commits a group-assignment session. Opening one flashes
     /// every storage place; choosing a cell (`GroupLinkToggle`) keeps that
     /// one flashing and seeds its membership; strip clicks then toggle
@@ -2857,6 +2864,9 @@ pub enum Message {
 pub enum EditField {
     Rename,
     Db,
+    /// The slot grid's in-place name field (no strip is involved; the
+    /// `ChannelId` carried beside it is unused).
+    SlotName,
 }
 
 /// How the Mixer lays its three sections out.  TotalMix offers the
@@ -2939,6 +2949,9 @@ pub use totalcontrol_core::audio_path::EngineRateMode;
 pub(crate) const RENAME_INPUT_ID: &str = "strip-rename";
 /// The typed-dB field's widget id, for the same reason.
 pub(crate) const DB_INPUT_ID: &str = "strip-db";
+/// The slot-name field's widget id, for the same reason.  Only one
+/// slot cell edits at a time, so one id serves both grids.
+pub(crate) const SLOT_NAME_INPUT_ID: &str = "slot-name";
 
 // ── App state ────────────────────────────────────────────────────
 
@@ -3427,6 +3440,24 @@ pub struct TotalControl {
     pub pending_layout_recall: bool,
     /// Layout slots the server reports as stored (served masks).
     pub layout_occupied: [bool; 6],
+    /// User-visible names of the six layout slots.  In TC-client mode
+    /// these follow the served block-5 buffers; standalone they are
+    /// workspace state, like the snapshot names.
+    pub layout_names: [String; 6],
+    /// Whether the collapsed set changed since `active_layout` was
+    /// recalled or stored: the sidebar marks the slot, as it does a
+    /// modified snapshot.
+    pub layout_dirty: bool,
+    /// The slot cell being renamed in place (kind, one-based slot):
+    /// a second press on a slot cell opens it.  `slot_name_buf` is
+    /// the typed text; Enter commits, Escape drops it.
+    pub slot_name_edit: Option<(sidebar::SlotKind, usize)>,
+    pub slot_name_buf: String,
+    /// The last slot press, for double-press rename detection.
+    pub last_slot_press: Option<(sidebar::SlotKind, u8, Instant)>,
+    /// The numeric strength readout follows the RMS word when set,
+    /// the peak word otherwise.  GUI-local presentation state.
+    pub meter_readout_rms: bool,
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
@@ -3809,11 +3840,13 @@ const PEAK_RELEASE_END: f32 = 0.06;
 const PEAK_RELEASE_MS: f32 = 260.0;
 
 /// The numeric strength readout layout from meter levels.  The
-/// caller passes raw peak levels: TotalMix's numeric level
-/// follows the peak field, while its bar follows RMS,
-/// so the readout must not ride the RMS ballistics chain.  A
-/// linked pair carries its right-hand value in the left
-/// channel's `[1]` slot; split channels leave it empty.
+/// caller passes raw levels in the readout's selected source:
+/// peak levels by default (TotalMix's numeric level follows the
+/// peak field, while its bar follows RMS, so the readout must not
+/// ride the RMS ballistics chain), or RMS levels when the Options
+/// meters row selects RMS.  A linked pair carries its right-hand
+/// value in the left channel's `[1]` slot; split channels leave
+/// it empty.
 fn strength_from_levels(
     levels: &[f32],
     linked: impl Fn(usize) -> bool,
@@ -4234,6 +4267,12 @@ fn new_with_device_handle(
         active_layout: None,
         pending_layout_recall: false,
         layout_occupied: [false; 6],
+        layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
+        layout_dirty: false,
+        slot_name_edit: None,
+        slot_name_buf: String::new(),
+        last_slot_press: None,
+        meter_readout_rms: false,
         active_snapshot: None,
         stored_snapshots: std::array::from_fn(|i| snapshots[i].is_some()),
         snapshots,
@@ -4928,6 +4967,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
         mute_master: state.mute_master.clone(),
         solo_master: state.solo_master.clone(),
         layouts: state.layouts.clone(),
+        layout_names: state.layout_names.clone(),
         labels: state.labels.iter().map(|(c, l)| (*c, l.clone())).collect(),
         view: WorkspaceView {
             view: state.view,
@@ -4949,6 +4989,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             sel_out_side: state.sel_out_side,
             quick_channel: state.quick_channel,
             show_original_names: state.show_original_names,
+            meter_readout_rms: state.meter_readout_rms,
             matrix_mono: state.matrix_mono,
             active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
@@ -5041,6 +5082,15 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.select_anchor = workspace.view.select_anchor;
     state.focus_channel = workspace.view.focus_channel;
     state.layouts = workspace.layouts.clone();
+    state.layout_names = std::array::from_fn(|i| {
+        workspace
+            .layout_names
+            .get(i)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Layout {}", i + 1))
+    });
+    state.layout_dirty = false;
     state.active_layout = workspace.view.active_layout;
     state.active_snapshot = workspace.view.active_snapshot;
     state.collapsed = workspace
@@ -5116,6 +5166,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .collect();
     state.quick_channel = workspace.view.quick_channel;
     state.show_original_names = workspace.view.show_original_names;
+    state.meter_readout_rms = workspace.view.meter_readout_rms;
     state.matrix_mono = workspace.view.matrix_mono;
     state.control_room = workspace.control_room.clone();
     state.assign = workspace.assign;
@@ -6934,6 +6985,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::RowScrolled(..)
             | Message::ToggleFullscreen(_)
             | Message::SetRowMode(_)
+            | Message::SetMeterReadoutRms(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
@@ -10541,6 +10593,8 @@ fn set_collapsed(state: &mut TotalControl, cid: ChannelId, target: bool) {
     } else {
         state.collapsed.remove(&cid);
     }
+    // The collapsed set no longer matches the recalled/stored layout.
+    state.layout_dirty = true;
 }
 
 /// Opens `(cid, kind)` — adds it to the open set without disturbing any
@@ -10829,6 +10883,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleSidebarPanel(_)
             | Message::ToggleSidebar
             | Message::SetRowMode(_)
+            | Message::SetMeterReadoutRms(_)
             | Message::DimToggle
             | Message::Dim(_)
             | Message::TalkbackChanged(_)
@@ -10862,7 +10917,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SnapshotStore
-            | Message::SnapshotNameChanged(_)
+            | Message::SlotNameChanged(_)
+            | Message::SlotNameCommit
             | Message::GroupEditToggle
             | Message::GroupLinkToggle(..)
             | Message::GroupFlash
@@ -11004,7 +11060,7 @@ fn changes_workspace(message: &Message) -> bool {
         message,
         Message::SnapshotClicked(_)
             | Message::SnapshotStore
-            | Message::SnapshotNameChanged(_)
+            | Message::SlotNameCommit
             | Message::LayoutClicked(_)
             | Message::LayoutStore
             | Message::GroupEditToggle
@@ -11469,6 +11525,21 @@ fn apply_tc_client_update(
         apply_engine_status(state, status);
     }
     state.snapshot_names = update.snapshot_names;
+    state.layout_names = update.layout_names;
+    // The served current snapshot (block-3 0x0000) lights the slot a
+    // recall or store from any origin selected.  A changed selection
+    // means the mix was just recalled or stored on the server, so the
+    // dirty mark clears; an unchanged selection keeps a local dirty.
+    // Only a served selection adopts: `None` (nothing stored or
+    // recalled on the server yet) must not clear a locally selected
+    // slot, which is how an empty slot is picked as a store target.
+    if let Some(served) = update.snapshot_current.filter(|slot| (1..=8).contains(slot)) {
+        let served = served as usize;
+        if state.active_snapshot != Some(served) {
+            state.active_snapshot = Some(served);
+            state.snapshot_dirty = false;
+        }
+    }
     for (page, (revision, data)) in &update.settings {
         // Revision 0 is every page's first state, before its first
         // write. Skip only revisions already applied; the first data
@@ -11607,6 +11678,85 @@ fn apply_tc_client_update(
         }
     }
     geometry_task
+}
+
+/// Whether this slot press completes a double press on the same cell
+/// (the rename gesture), recording the press either way.  The first
+/// press keeps its ordinary meaning (select/recall); the second opens
+/// the in-place name field instead of repeating it.
+fn slot_double_press(state: &mut TotalControl, kind: sidebar::SlotKind, slot: u8) -> bool {
+    let now = Instant::now();
+    let is_double = state
+        .last_slot_press
+        .is_some_and(|(kind_, slot_, at)| kind_ == kind && slot_ == slot && at.elapsed() < Duration::from_millis(400));
+    state.last_slot_press = Some((kind, slot, now));
+    is_double
+}
+
+/// Open the in-place name field on one slot cell, seeded with its
+/// current name.  Opening another cell's field first commits the one
+/// being typed, as `RenameStart` does for strips.
+fn start_slot_rename(
+    state: &mut TotalControl,
+    kind: sidebar::SlotKind,
+    slot: usize,
+) -> Task<Message> {
+    if state
+        .slot_name_edit
+        .is_some_and(|open| open != (kind, slot))
+    {
+        commit_slot_rename(state);
+    }
+    state.slot_name_buf = match kind {
+        sidebar::SlotKind::Snapshot => state
+            .snapshot_names
+            .get(slot - 1)
+            .cloned()
+            .unwrap_or_default(),
+        sidebar::SlotKind::Layout => state
+            .layout_names
+            .get(slot - 1)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    state.slot_name_edit = Some((kind, slot));
+    state.field_opening = true;
+    Task::batch([
+        iced::widget::operation::focus(SLOT_NAME_INPUT_ID),
+        iced::widget::operation::select_all(SLOT_NAME_INPUT_ID),
+    ])
+}
+
+/// Commit the in-place slot rename: the typed name (trimmed; empty
+/// restores the slot's default label) goes to the local name list and,
+/// in TC-client mode, to the server's served name buffer, so every
+/// client renames together.
+fn commit_slot_rename(state: &mut TotalControl) {
+    let Some((kind, slot)) = state.slot_name_edit.take() else {
+        return;
+    };
+    let name = state.slot_name_buf.trim().to_string();
+    state.slot_name_buf.clear();
+    match kind {
+        sidebar::SlotKind::Snapshot => {
+            if let Some(slot_name) = state.snapshot_names.get_mut(slot - 1) {
+                *slot_name = name.clone();
+            }
+            state.workspace_dirty = true;
+            if let Some(link) = &state.tc_client {
+                link.rename_snapshot(slot - 1, &name);
+            }
+        }
+        sidebar::SlotKind::Layout => {
+            if let Some(slot_name) = state.layout_names.get_mut(slot - 1) {
+                *slot_name = name.clone();
+            }
+            state.workspace_dirty = true;
+            if let Some(link) = &state.tc_client {
+                link.rename_layout(slot - 1, &name);
+            }
+        }
+    }
 }
 
 pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
@@ -12053,6 +12203,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     let mix_changed = changes_mix(&message);
     if mix_changed {
         state.snapshot_dirty = true;
+    }
+    // A slot double press renames only when the two presses are
+    // consecutive gestures: any intervening mix or workspace change
+    // (a fader tweak between two recalls) breaks the pair, so the
+    // second press keeps its ordinary recall meaning.
+    if !matches!(
+        message,
+        Message::SnapshotClicked(_) | Message::LayoutClicked(_)
+    ) && (mix_changed || changes_workspace(&message))
+    {
+        state.last_slot_press = None;
     }
     // Capture the live model before a host-originated mix change.  At the
     // end of this update only the fields that actually changed are merged
@@ -12558,7 +12719,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // follows the peak field while its bar follows RMS.
             // A hold stage of our own made the numbers lag the
             // peaks behind it; the device peak word already
-            // carries its short decay.
+            // carries its short decay.  The Options meters row
+            // switches the number to the RMS levels instead; the
+            // bars always follow RMS either way.
             let in_peaks = trim_meter_levels(
                 &state
                     .device
@@ -12591,13 +12754,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         state.strength_outputs.first()
                     );
                 }
-                state.strength_inputs = strength_from_levels(&in_peaks, |pair| {
+                let (in_read, pb_read, out_read) = if state.meter_readout_rms {
+                    (&in_levels, &pb_levels, &out_levels)
+                } else {
+                    (&in_peaks, &pb_peaks, &out_peaks)
+                };
+                state.strength_inputs = strength_from_levels(in_read, |pair| {
                     state.device.input_pair_linked(pair)
                 });
-                state.strength_playbacks = strength_from_levels(&pb_peaks, |pair| {
+                state.strength_playbacks = strength_from_levels(pb_read, |pair| {
                     state.device.playback_linked(pair)
                 });
-                state.strength_outputs = strength_from_levels(&out_peaks, |pair| {
+                state.strength_outputs = strength_from_levels(out_read, |pair| {
                     state.device.output_linked(pair)
                 });
             }
@@ -13080,6 +13248,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.show_midi_osc = false;
             } else if state.show_settings {
                 state.show_settings = false;
+            } else if state.slot_name_edit.is_some() {
+                state.slot_name_edit = None;
+                state.slot_name_buf.clear();
             } else if state.renaming.is_some() {
                 state.renaming = None;
                 state.rename_buf.clear();
@@ -15681,6 +15852,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         .map(move |f| Message::FieldFocus(EditField::Db, cid, f)),
                 );
             }
+            if state.slot_name_edit.is_some() {
+                checks.push(
+                    iced::widget::operation::is_focused(SLOT_NAME_INPUT_ID).map(|f| {
+                        Message::FieldFocus(EditField::SlotName, ChannelId::Input(0), f)
+                    }),
+                );
+            }
             return Task::batch(checks);
         }
         Message::FieldFocus(field, cid, focused) => {
@@ -15691,6 +15869,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     }
                     EditField::Db if state.editing == Some(cid) => {
                         return update(state, Message::EditCommit);
+                    }
+                    EditField::SlotName if state.slot_name_edit.is_some() => {
+                        return update(state, Message::SlotNameCommit);
                     }
                     _ => {}
                 }
@@ -15832,18 +16013,22 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.control_room.exclusive_solo_pfl = on;
             apply_control_room_settings(state);
         }
-        Message::SnapshotNameChanged(name) => {
-            if let Some(n) = state.active_snapshot {
-                if let Some(slot) = state.snapshot_names.get_mut(n - 1) {
-                    *slot = name.clone();
-                    state.workspace_dirty = true;
-                }
-                if let Some(link) = &state.tc_client {
-                    link.rename_snapshot(n - 1, &name);
-                }
-            }
+        Message::SlotNameChanged(name) => {
+            state.slot_name_buf = name;
+        }
+        Message::SlotNameCommit => {
+            commit_slot_rename(state);
+        }
+        Message::SetMeterReadoutRms(rms) => {
+            state.meter_readout_rms = rms;
         }
         Message::SnapshotClicked(n) => {
+            if state.slot_name_edit == Some((sidebar::SlotKind::Snapshot, n as usize)) {
+                return Task::none();
+            }
+            if slot_double_press(state, sidebar::SlotKind::Snapshot, n) {
+                return start_slot_rename(state, sidebar::SlotKind::Snapshot, n as usize);
+            }
             if state.tc_client.is_some() {
                 state.active_snapshot = Some(n as usize);
                 state.snapshot_dirty = false;
@@ -15988,6 +16173,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
+            if state.slot_name_edit == Some((sidebar::SlotKind::Layout, n as usize)) {
+                return Task::none();
+            }
+            if slot_double_press(state, sidebar::SlotKind::Layout, n) {
+                return start_slot_rename(state, sidebar::SlotKind::Layout, n as usize);
+            }
+            state.layout_dirty = false;
             if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
                 state.pending_layout_recall = true;
@@ -16024,12 +16216,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         "layout_store",
                         serde_json::json!({ "slot": n - 1, "hidden": hidden }),
                     );
+                    state.layout_dirty = false;
                 }
                 return Task::none();
             }
             if let Some(n) = state.active_layout {
                 state.layouts[(n - 1) as usize] = Some(state.collapsed.clone());
                 state.workspace_dirty = true;
+                state.layout_dirty = false;
             }
         }
     }
@@ -28710,6 +28904,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
@@ -28753,6 +28949,8 @@ mod tests {
                 global_masters: (true, true),
                 hidden_channels: Vec::new(),
                 layout_occupied: [false; 6],
+                snapshot_current: None,
+                layout_names: Default::default(),
             }
         };
         apply_tc_client_update(&mut state, publication(false, false));
@@ -28761,6 +28959,102 @@ mod tests {
         apply_tc_client_update(&mut state, publication(true, true));
         assert!(state.control_room.pfl_replaces_solo);
         assert!(state.control_room.exclusive_solo_pfl);
+    }
+
+    #[test]
+    fn a_double_press_on_a_slot_cell_renames_it_in_place() {
+        let mut state = new(true, None, None);
+        // The first press selects/recalls as before; the second press
+        // on the same cell opens the in-place name field.
+        let _ = update(&mut state, Message::SnapshotClicked(2));
+        assert_eq!(state.slot_name_edit, None);
+        let _ = update(&mut state, Message::SnapshotClicked(2));
+        assert_eq!(
+            state.slot_name_edit,
+            Some((sidebar::SlotKind::Snapshot, 2)),
+            "the second press opens the rename field"
+        );
+        assert_eq!(state.slot_name_buf, "Mix 2");
+        let _ = update(&mut state, Message::SlotNameChanged("Strings".to_string()));
+        let _ = update(&mut state, Message::SlotNameCommit);
+        assert_eq!(state.slot_name_edit, None);
+        assert_eq!(state.snapshot_names[1], "Strings");
+
+        // Layout cells rename the same way.
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        assert_eq!(
+            state.slot_name_edit,
+            Some((sidebar::SlotKind::Layout, 1)),
+            "the second press opens the layout rename field"
+        );
+        let _ = update(&mut state, Message::SlotNameChanged("Overview".to_string()));
+        let _ = update(&mut state, Message::SlotNameCommit);
+        assert_eq!(state.layout_names[0], "Overview");
+    }
+
+    #[test]
+    fn collapsing_a_strip_marks_the_active_layout_dirty() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::LayoutClicked(1));
+        assert!(!state.layout_dirty, "a recall starts clean");
+        let _ = update(&mut state, Message::ToggleCollapse(ChannelId::Input(2)));
+        assert!(state.layout_dirty, "collapsing after a recall marks dirty");
+        let _ = update(&mut state, Message::LayoutStore);
+        assert!(!state.layout_dirty, "a store clears the dirty mark");
+    }
+
+    #[test]
+    fn the_meters_row_selects_the_rms_readout() {
+        let mut state = new(true, None, None);
+        assert!(!state.meter_readout_rms, "peak is the default source");
+        let _ = update(&mut state, Message::SetMeterReadoutRms(true));
+        assert!(state.meter_readout_rms);
+        let _ = update(&mut state, Message::SetMeterReadoutRms(false));
+        assert!(!state.meter_readout_rms);
+    }
+
+    #[test]
+    fn a_served_snapshot_current_lights_its_slot() {
+        let mut state = new(true, None, None);
+        state.snapshot_dirty = true;
+        let make = |snapshot_current: Option<u8>| crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            global_masters: (true, true),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+            snapshot_current,
+            layout_names: Default::default(),
+        };
+        apply_tc_client_update(&mut state, make(Some(3)));
+        assert_eq!(
+            state.active_snapshot,
+            Some(3),
+            "a recall from any origin lights its slot here"
+        );
+        assert!(!state.snapshot_dirty, "the recalled mix matches the slot");
+
+        // No served selection yet: a locally picked empty slot (a
+        // store target) is not cleared.
+        state.active_snapshot = Some(5);
+        apply_tc_client_update(&mut state, make(None));
+        assert_eq!(state.active_snapshot, Some(5));
     }
 
     #[test]
@@ -28789,6 +29083,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -28980,6 +29276,8 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, update);
         assert!(state.groups[0].mute_linked, "M1 link adopted");
@@ -31047,6 +31345,8 @@ mod tests {
             global_masters: masters,
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
+            snapshot_current: None,
+            layout_names: Default::default(),
         };
         apply_tc_client_update(&mut state, publication((false, false)));
         assert!(state.mute_master.suspended, "the served enable adopts");

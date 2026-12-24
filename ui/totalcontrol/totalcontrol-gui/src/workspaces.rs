@@ -57,6 +57,10 @@ pub struct WorkspaceView {
     pub free_targets_are_elements: bool,
     pub quick_channel: ChannelId,
     pub show_original_names: bool,
+    /// The numeric strength readout follows RMS instead of peak.
+    /// GUI presentation state, saved with the workspace.
+    #[serde(default)]
+    pub meter_readout_rms: bool,
     pub matrix_mono: bool,
     pub active_snapshot: Option<usize>,
     pub active_layout: Option<usize>,
@@ -104,6 +108,7 @@ impl Default for WorkspaceView {
             free_targets_are_elements: false,
             quick_channel: ChannelId::Input(0),
             show_original_names: false,
+            meter_readout_rms: false,
             matrix_mono: false,
             active_snapshot: None,
             active_layout: None,
@@ -155,6 +160,9 @@ pub struct Workspace {
     pub solo_master: MasterSet,
     /// The six Mixer Layout slots.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
+    /// User-visible layout slot names.  Defaults to `Layout n` when
+    /// empty.
+    pub layout_names: [String; 6],
     pub labels: Vec<(ChannelId, String)>,
     pub view: WorkspaceView,
     pub control_room: ControlRoomSettings,
@@ -195,6 +203,7 @@ impl Default for Workspace {
             mute_master: MasterSet::default(),
             solo_master: MasterSet::default(),
             layouts: Default::default(),
+            layout_names: Default::default(),
             labels: Vec::new(),
             view: WorkspaceView::default(),
             control_room: ControlRoomSettings::default(),
