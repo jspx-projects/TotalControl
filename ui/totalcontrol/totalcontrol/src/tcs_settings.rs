@@ -114,6 +114,13 @@ pub struct Settings {
     /// an explicit `--http`/`--udp` command-line address wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_port: Option<u16>,
+    /// Whether the Remote server accepts connections.  Default on.
+    #[serde(default = "default_true")]
+    pub remote_enabled: bool,
+    /// Whether Remote connections must authenticate as a listed user.
+    /// Default on.  While on, an empty user list accepts no Remote.
+    #[serde(default = "default_true")]
+    pub user_management_enabled: bool,
     /// Host engine preferences shared by every unit.
     #[serde(default)]
     pub engine: EngineSettings,
@@ -139,6 +146,10 @@ fn default_ovr_samples() -> u32 {
     3
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn schema() -> u32 {
     SCHEMA
 }
@@ -150,6 +161,8 @@ impl Default for Settings {
             units: BTreeMap::new(),
             selected_unit: None,
             remote_port: None,
+            remote_enabled: true,
+            user_management_enabled: true,
             engine: EngineSettings::default(),
             ovr_samples: default_ovr_samples(),
             extra: Map::new(),
@@ -279,6 +292,24 @@ impl Settings {
     /// Store the Remote listener port.  `None` clears it.
     pub fn set_remote_port(&mut self, port: Option<u16>) {
         self.remote_port = port.filter(|port| *port != 0);
+    }
+
+    /// Whether the Remote server accepts connections.
+    pub fn remote_enabled(&self) -> bool {
+        self.remote_enabled
+    }
+
+    pub fn set_remote_enabled(&mut self, enabled: bool) {
+        self.remote_enabled = enabled;
+    }
+
+    /// Whether Remote connections must authenticate as a listed user.
+    pub fn user_management_enabled(&self) -> bool {
+        self.user_management_enabled
+    }
+
+    pub fn set_user_management_enabled(&mut self, enabled: bool) {
+        self.user_management_enabled = enabled;
     }
 
     /// One-time fill-absent import from the retired `host-settings.json`.
@@ -621,6 +652,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_flags_default_on_and_round_trip() {
+        let temp = TempEnv::new("remote-flags");
+        std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
+        std::fs::write(temp.path(), r#"{"schema":1}"#).unwrap();
+        let absent = Settings::load_from(&temp.path());
+        assert!(absent.remote_enabled());
+        assert!(absent.user_management_enabled());
+        let mut settings = Settings::default();
+        settings.set_remote_enabled(false);
+        settings.set_user_management_enabled(false);
+        settings.save_to(&temp.path()).expect("save");
+        let loaded = Settings::load_from(&temp.path());
+        assert!(!loaded.remote_enabled());
+        assert!(!loaded.user_management_enabled());
+    }
+
+    #[test]
     fn an_extra_remote_port_migrates_to_the_typed_field() {
         let temp = TempEnv::new("remote-port");
         std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
@@ -862,11 +910,18 @@ impl Settings {
         Ok(())
     }
 
-    /// The public user list for display: name and rights, no secrets.
+    /// The public user list for display: name, rights and whether a
+    /// password is set.  Never a token or a hash.
     pub fn public_users(&self) -> Vec<serde_json::Value> {
         self.users()
             .iter()
-            .map(|u| serde_json::json!({ "name": u.name, "rights": u.rights.to_json() }))
+            .map(|u| {
+                serde_json::json!({
+                    "name": u.name,
+                    "rights": u.rights.to_json(),
+                    "has_token": !u.token_hash.is_empty() || u.passkey != 0,
+                })
+            })
             .collect()
     }
 }

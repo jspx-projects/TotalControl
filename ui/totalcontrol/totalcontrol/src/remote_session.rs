@@ -576,6 +576,16 @@ impl RemoteSessions {
         self.clear();
     }
 
+    /// Drop every Remote state session and UDP entry.
+    ///
+    /// Native link sessions and the shared change log stay intact.
+    /// A dropped Remote client must fetch state again before its sets
+    /// are accepted.
+    pub fn drop_remote_sessions(&mut self) {
+        self.state = std::array::from_fn(|_| None);
+        self.udp = std::array::from_fn(|_| None);
+    }
+
     fn clear(&mut self) {
         self.state = std::array::from_fn(|_| None);
         self.udp = std::array::from_fn(|_| None);

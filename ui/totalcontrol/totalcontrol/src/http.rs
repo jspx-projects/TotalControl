@@ -477,12 +477,20 @@ fn handle(
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
             }
-            // User authentication (REMOTE-PROTOCOL-SPEC §3.2): when
-            // users are configured the ?t=all suffix must be a valid
-            // user token.  No users configured keeps the open behavior.
+            // User authentication (REMOTE-PROTOCOL-SPEC §3.2): with user
+            // management on, the ?t=all suffix must be a valid user
+            // token; an empty user list then accepts no Remote.  With
+            // user management off, every fetch carries full rights.
             let rights = {
-                let users = settings.lock().unwrap().users();
-                if users.is_empty() {
+                let settings_guard = settings.lock().unwrap();
+                if !settings_guard.remote_enabled() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-length: 18\r\n\r\nError:UnknownUser\0",
+                    );
+                    return;
+                }
+                let users = settings_guard.users();
+                if !settings_guard.user_management_enabled() {
                     crate::tcs_settings::Rights::Full
                 } else {
                     let suffix = path.split("?t=all").nth(1).unwrap_or("");
@@ -855,6 +863,8 @@ mod tests {
         });
 
         let (stream, _) = listener.accept().expect("accept");
+        let mut fetch_settings = crate::tcs_settings::Settings::default();
+        fetch_settings.set_user_management_enabled(false);
         handle(
             stream,
             backend,
@@ -864,7 +874,7 @@ mod tests {
             Arc::clone(&barrier),
             Arc::new(Mutex::new(ControlRegistry::new())),
             Arc::new(AtomicBool::new(true)),
-            Arc::new(Mutex::new(crate::tcs_settings::Settings::default())),
+            Arc::new(Mutex::new(fetch_settings)),
         );
 
         let response = client.join().unwrap();
@@ -966,6 +976,74 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0], bodies[1]);
         assert!(!bodies[0].is_empty());
+    }
+
+    #[test]
+    fn remote_gate_laws() {
+        fn fetch(settings: crate::tcs_settings::Settings) -> Vec<u8> {
+            let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+                crate::backend::BlobBackend::empty(),
+            )));
+            let device = Arc::new(RwLock::new(Device {
+                name: "Fireface UCX (1)".into(),
+                id: 1,
+            }));
+            let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+            let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+            let address = listener.local_addr().expect("listener address");
+            let client = thread::spawn(move || {
+                let mut stream = TcpStream::connect(address).expect("connect");
+                stream
+                    .write_all(b"GET totalmix/Fireface-UCX-(1)?t=all HTTP/1.1\r\n\r\n")
+                    .expect("request");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).expect("header");
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head);
+                let length: usize = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-length: "))
+                    .expect("length")
+                    .trim()
+                    .parse()
+                    .expect("length value");
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("body");
+                body
+            });
+            let (stream, _) = listener.accept().expect("accept");
+            handle(
+                stream,
+                backend,
+                device,
+                remote,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
+                Arc::new(Mutex::new(ControlRegistry::new())),
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(Mutex::new(settings)),
+            );
+            client.join().unwrap()
+        }
+
+        let unknown = b"Error:UnknownUser\0".to_vec();
+        // Management on with an empty user list accepts no Remote.
+        assert_eq!(
+            fetch(crate::tcs_settings::Settings::default()),
+            unknown
+        );
+        // Management off accepts every fetch.
+        let mut open = crate::tcs_settings::Settings::default();
+        open.set_user_management_enabled(false);
+        assert_ne!(fetch(open), unknown);
+        // Server off refuses even with management off.
+        let mut off = crate::tcs_settings::Settings::default();
+        off.set_user_management_enabled(false);
+        off.set_remote_enabled(false);
+        assert_eq!(fetch(off), unknown);
     }
 
     #[test]
