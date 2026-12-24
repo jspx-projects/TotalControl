@@ -3022,19 +3022,20 @@ policy also covers it. The startup settings set both groups' policies.
   No DSP-load percentage is shown.
   No load value is decoded from the protocol.
 - The Options panel rows are `rows` (`3`/`2`), `names`
-  (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`
-  (`peak`/`rms`).
+  (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
-  The `meters` row selects the source of the strips' numeric strength
-  readout: the peak word or the RMS display level (the sine-normalised
-  RMS word, the same level the bar draws; §2.7.1). The meter bars always
-  follow RMS. The choice is GUI-local presentation state.
-  Below the `meters` row, when the backend carries both meter taps, a
-  `post fx` toggle selects the post-effects tap for bars and numeric
-  readouts alike (§2.7.1). It shares the slot-button height. The choice
-  is GUI-local presentation state.
+  The `meters` row carries two independent toggles, `post fx` and
+  `rms`. Neither excludes the other. Both share the slot-button
+  height. Both choices are GUI-local presentation state.
+  The `rms` toggle selects the source of the strips' numeric strength
+  readout: off reads the peak word; on reads the RMS display level
+  (the sine-normalised RMS word, the same level the bar draws;
+  §2.7.1). The meter bars always follow RMS.
+  The `post fx` toggle, shown only when the backend carries both
+  meter taps, selects the post-effects tap for bars and numeric
+  readouts alike instead of the standard pre-effects tap (§2.7.1).
   Below `routing` the card carries two mode toggles, `excl. solo` and
   `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are

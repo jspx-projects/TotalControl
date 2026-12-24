@@ -615,8 +615,8 @@ it shows the device card, Undo/Redo, the global masters, Mono Mode,
 snapshots and groups instead.
 
 The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
-`names` (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`
-(`peak`/`rms`), and below them two
+`names` (`user`/`orig.`), `routing` (`submix`/`free`) and the `meters`
+row, and below them two
 mode toggles: `excl. solo` and `live`. `live` switches on Live Mode, where PFL
 replaces Solo on the input and playback strips; `excl. solo` switches on
 Exclusive Solo/PFL, keeping one Solo or PFL active at a time. Both are the same
@@ -625,13 +625,14 @@ settings as the Control Room's Solo/PFL Mode section (see
 changes the mode for all connected GUIs and remotes, and a change made anywhere
 else lights the toggle here. Each toggle carries the same selected surface as
 the sidebar's other switch buttons while its mode is on. The `meters` row
-chooses what the numeric level readout under each fader shows: the peak level
-or the RMS level as the meter bar draws it. The meter bars always follow
-RMS. The choice is this GUI's own and does not change other clients. Where
-the unit carries separate meter taps, a `post fx` toggle under the row
-switches every bar and readout between the meters before the effects
-(the standard position) and the meters after the effects. Playback meters
-are the same under either position. The toggle is likewise this GUI's own.
+carries two independent toggles. `rms` chooses what the numeric level
+readout under each fader shows: off (the standard) the peak level, on the
+RMS level as the meter bar draws it. The meter bars always follow RMS.
+Where the unit carries separate meter taps, `post fx` switches every bar
+and readout between the meters before the effects (the standard position)
+and the meters after the effects. Playback meters are the same under
+either position. The two toggles do not exclude each other, and both
+choices are this GUI's own and do not change other clients.
 
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.

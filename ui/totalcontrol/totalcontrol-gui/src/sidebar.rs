@@ -1062,11 +1062,12 @@ fn store_row(
 /// TotalMix's Options panel, cut to what this app can actually do:
 /// rows (TotalMix's "2 Row", `Message::SetRowMode`), names user/orig.
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`),
-/// routing submix/free (`Message::SetRoutingMode`) and meters
-/// peak/rms (the numeric strength readout's source,
-/// `Message::SetMeterReadoutRms`) and, where the backend carries a
-/// post-effects meter tap, "post fx" (`Message::SetMeterPostFx`) are
-/// all real. The rest of
+/// routing submix/free (`Message::SetRoutingMode`) and the meters
+/// row's two independent toggles: "post fx" (where the backend
+/// carries a post-effects meter tap, `Message::SetMeterPostFx`) and
+/// "rms" (the numeric strength readout's source,
+/// `Message::SetMeterReadoutRms`). The two toggles are independent:
+/// neither excludes the other. The rest of
 /// TotalMix's panel was dropped rather than shown as dead switches:
 /// "show: trim" has no counterpart here.
 fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
@@ -1133,46 +1134,45 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
-    // TotalMix's "Meters" choice: the strips' numeric strength
-    // readout follows the peak word or the RMS display level (the
-    // sine-normalised RMS word, the bar's own law).  The meter bars
-    // always follow RMS, as in TotalMix.  GUI-local presentation
+    // TotalMix's "Meters" row: two independent toggles, as in
+    // TotalMix's View Options and TotalMix Remote's options card.
+    // "post fx" switches bars and numeric readouts between the
+    // device's pre-effects meter pages (the standard position) and
+    // its post-effects pages; it is shown only when the backend
+    // carries both taps (`post_fx_available`), since other backends
+    // have one tap and nothing to switch.  "rms" switches the
+    // strips' numeric strength readout between the peak word (off,
+    // the standard) and the RMS display level (on: the
+    // sine-normalised RMS word, the bar's own law); the meter bars
+    // always follow RMS either way.  The toggles are independent:
+    // neither excludes the other.  Both are GUI-local presentation
     // state, like rows/names/routing.
-    body = body.push(options_row(
-        Some("meters"),
-        segmented_row(
-            "peak",
-            "rms",
-            !state.meter_readout_rms,
-            Some(Message::SetMeterReadoutRms(false)),
-            Some(Message::SetMeterReadoutRms(true)),
-            scale,
-        ),
-        scale,
-    ));
-
-    // TotalMix's neighbouring "Post FX" meter switch: bars and
-    // numeric readouts read the device's post-effects meter pages
-    // instead of the standard pre-effects pages.  Shown only when
-    // the backend carries both taps (`post_fx_available`); other
-    // backends have one tap and nothing to switch.  GUI-local
-    // presentation state, like the meters row above.
+    let mut meters = row![]
+        .spacing(theme::SPACE_TIGHT * scale)
+        .width(Length::Fill);
     if state.device.post_fx_available() {
-        body = body.push(options_row(
-            None,
-            hint(
-                button(centered_label_fixed("post fx", theme::TEXT_SM * scale))
-                    .width(Length::Fill)
-                    .height(SLOT_BTN_H * scale)
-                    .padding(0)
-                    .style(theme::segment_button(state.meter_post_fx))
-                    .on_press(Message::SetMeterPostFx(!state.meter_post_fx)),
-                "Meters after the effects instead of before them",
-                scale,
-            ),
+        meters = meters.push(hint(
+            button(centered_label_fixed("post fx", theme::TEXT_SM * scale))
+                .width(Length::Fill)
+                .height(SLOT_BTN_H * scale)
+                .padding(0)
+                .style(theme::segment_button(state.meter_post_fx))
+                .on_press(Message::SetMeterPostFx(!state.meter_post_fx)),
+            "Meters after the effects instead of before them",
             scale,
         ));
     }
+    meters = meters.push(hint(
+        button(centered_label_fixed("rms", theme::TEXT_SM * scale))
+            .width(Length::Fill)
+            .height(SLOT_BTN_H * scale)
+            .padding(0)
+            .style(theme::segment_button(state.meter_readout_rms))
+            .on_press(Message::SetMeterReadoutRms(!state.meter_readout_rms)),
+        "Numeric readouts show RMS instead of peak",
+        scale,
+    ));
+    body = body.push(options_row(Some("meters"), meters.into(), scale));
 
     // Solo/PFL mode toggles (TMFX Settings > Mixer). `live` is Live Mode:
     // PFL replaces Solo on the input and playback strips. `excl. solo` is
