@@ -295,7 +295,7 @@ not hard-coded in the dialog.
 
 | Key | Label | Form | Default | Behaviour |
 |---|---|---|---|---|
-| `protocol` | Enable Mackie protocol | checkbox | on | Accept the full Mackie protocol, and the surface buttons of §8. When off, only the simple CC commands of §9 work, and the surface LED, fader, ring, LCD and loopback feedback stops. |
+| `protocol` | Full Mackie protocol | checkbox | on | Accept the full Mackie protocol, and the surface buttons of §8. When off, only the simple CC commands of §9 work, and the surface LED, fader, ring, LCD and loopback feedback stops. |
 | `submix_linked` | Submix linked | checkbox | on | The remote follows the submix selected in the mixer. `maps_to` `submix_linked`. |
 
 ### 12.2 Surface

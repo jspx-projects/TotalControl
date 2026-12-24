@@ -26,7 +26,7 @@
     },
     {
       "key": "protocol",
-      "label": "Enable Mackie protocol",
+      "label": "Full Mackie protocol",
       "form": "checkbox",
       "group": "mapping",
       "default": true,

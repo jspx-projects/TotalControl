@@ -278,12 +278,15 @@ that same height. The standard height is 350 px at scale 1.0.
 ### 1.1 Options menu
 
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
-`Audio Config`, `TotalControl`, `MIDI and OSC`, `ARC & Function Keys`,
-`Control Room` and `Reset Mix`.
+`Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
+`ARC & Function Keys`, `Control Room` and `Reset Mix`.
 `Audio Config` opens the device Audio Configuration panel immediately left of the CONTROLS sidebar and is
 disabled without a connected device. `TotalControl` opens the
-application settings dialog. `MIDI and OSC` opens the remote-control
-dialog (§1.4). `ARC & Function Keys` opens the ARC assignment dialog
+application settings dialog. `MIDI` opens the MIDI settings page (§1.4).
+`OSC` opens the OSC settings page (§1.4).
+`Remote` opens the Remote settings page (§1.4.3).
+`Channel Layout` opens the Channel Layout dialog (§1.4.2).
+`ARC & Function Keys` opens the ARC assignment dialog
 (§1.4.1). `Control Room` opens the Control Room settings
 panel above the Control Room when the active backend has a mapped Control Room
 path; it is currently present for the UCX and omitted for the UC and
@@ -461,97 +464,97 @@ button carry tooltips; the section has no help text. The choice is GUI config
 (STATE-SPEC §6.1). The OVR full-scale sample count is a TCS setting, not a
 GUI preference.
 
-### 1.4 MIDI and OSC dialog
+### 1.4 MIDI and OSC settings pages
 
-`Options > MIDI and OSC` opens the remote-control dialog, with the
-same scrim, anchoring and blocking behaviour as the app settings (§1.3). Its title is
-`MIDI and OSC`; inside, `MIDI` and `OSC` are the two level-1 section titles.
-It follows the settings-dialog behaviour of §1.1: changes apply as they are
-made, the only footer action is `Close`, and a part that is not enabled is
-grayed out. The dialog carries controls and short labels only; the
-explanations live in the manual, Appendix C. Option rows use the wider
-dialog spacing.
+`Options > MIDI` opens the MIDI settings page.
+`Options > OSC` opens the OSC settings page.
+The menu items stand in the order `MIDI`, `OSC`, `Remote`.
+Each page follows the settings-dialog behaviour of §1.1: changes apply as they are made, the only footer action is `Close`, and a part that is not enabled is grayed out.
+The pages carry controls and short labels only; the explanations live in the manual, Appendix C.
+Option rows use the wider dialog spacing.
 
-The MIDI part:
+The MIDI page carries a master block and two sections.
+The master block has no section heading.
+It carries `Enable MIDI` and `Show MIDI debug log`.
+The first heading carries no extra space above it (§16.11, level 3).
+
+The MIDI controller section carries the controller selection.
+Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 
 | Control | Form |
 |---|---|
-| Enable | checkbox, master switch of the MIDI part |
+| Enable MIDI | checkbox, master switch of the MIDI part |
 | Show MIDI debug log | checkbox |
-| Help line | "Use a MIDI controller to control the mixer." |
 | Controller | listbox: one entry per USB MIDI port and per port of the open unit |
 | MIDI In / MIDI Out | two checkboxes for the selected controller |
-| Protocol | listbox: one entry per loaded definition |
-| Protocol file | read-only line: file name, version and resolved path |
-| Options | the option presentation of the selected definition |
-| Key assignment | one action picker per assignable control, when the definition carries an assignment table |
+| Protocol | listbox: the Mackie Control definition |
 
-While the MIDI part is disabled, every control below `Enable` is grayed
-out. The controller listbox shows every USB MIDI port and the open unit's
-own ports, named `Card Name — MIDI 1`; cards without MIDI ports never
-appear. The best candidates come first: devices whose name matches a
-definition, then the unit's own ports, then the remaining USB MIDI
-devices. Nothing is hidden, so an unknown controller stays selectable.
-Each checked MIDI In port runs one
-controller instance with its own protocol; its feedback goes to the same
-port's MIDI Out when that is checked. Several instances run at once. The
-protocol listbox preselects by the rules of
-[`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3;
-the choice is stored per device. The option area renders the definition's
-`options` array in file order: checkboxes, radio pairs, listboxes, headings
-and buttons, with group headings and `requires` gray-out. An assignment
-picker offers the definition's action choices; actions the model does not
-carry are marked unavailable. Toggling a control applies immediately.
-Every listbox entry names its hosting domain
-([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1):
-a unit port is a device-domain entry and a USB port is a host-domain entry.
-The menu always lists the full port set: the unit's ports and the TCS
-host's USB MIDI, plus this GUI's own-host USB MIDI when its TCS is remote
-or absent. Ownership is invisible. The GUI presents and edits every entry.
+While the MIDI part is disabled, every control below `Enable MIDI` is grayed out for the MIDI controller and Controller options sections.
+The controller listbox shows every USB MIDI port and the open unit's own ports, named `Card Name — MIDI 1`; cards without MIDI ports never appear.
+The best candidates come first: devices whose name matches a definition, then the unit's own ports, then the remaining USB MIDI devices.
+Nothing is hidden, so an unknown controller stays selectable.
+The RME ARC USB never appears in the list.
+The MIDI page carries no ARC controls.
+The ARC USB surface has its own assignment dialog (§1.4.1).
+The protocol listbox carries only the Mackie Control definition for now.
+The ARC definition never appears in the protocol listbox.
+TCS serves the served unit's ALSA card id on the `midi` settings page ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9).
+The GUI matches its discovered unit ports against the served card id.
+With `Enable MIDI` on, each checked MIDI In port runs one controller instance with its own protocol; its feedback goes to the same port's MIDI Out when that is checked.
+Several instances run at once.
+The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
+Every listbox entry names its hosting domain ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1): a unit port is a device-domain entry and a USB port is a host-domain entry.
+The menu always lists the full port set: the unit's ports and the TCS host's USB MIDI, plus this GUI's own-host USB MIDI when its TCS is remote or absent.
+Ownership is invisible.
+The GUI presents and edits every entry.
 Device-domain and TCS-host choices are TCS settings (STATE-SPEC §7.1).
 A remote or standalone GUI's own-host choices are this GUI's GUI config (§6).
-The engine, the definition format and the
-Mackie mapping are in
-[`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) and
-[`midi-controllers/MACKIE_MIDI.md`](midi-controllers/MACKIE_MIDI.md).
 
-The OSC part:
+The Controller options section carries the selected definition's presentation.
+Its heading carries a tooltip naming the definition file: `Defined in <filename>`.
+The section carries the definition's `options` array in file order: checkboxes, radio pairs, listboxes, headings and buttons, with group headings and `requires` gray-out.
+Group headings inside the section are subsection headings (§16.11, level 3).
+The Key assignment table stands in the same section: one action picker per assignable control, when the definition carries an assignment table.
+An assignment picker offers the definition's action choices; actions the model does not carry are marked unavailable.
+Toggling a control applies immediately.
+An unavailable definition shows its reason as an information-only line in the MIDI controller section.
+The engine, the definition format and the Mackie mapping are in [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) and [`midi-controllers/MACKIE_MIDI.md`](midi-controllers/MACKIE_MIDI.md).
+
+The OSC page has one section.
+It carries no section heading.
 
 | Control | Form |
 |---|---|
-| Enable | checkbox |
+| Enable OSC | checkbox |
 | Show OSC debug log | checkbox |
 | Protocol | `OSC 1.96` / `Global` radio buttons |
-| This host | read-only line: the TCS host's IP address and host name |
+| Our IP | read-only line: the TCS host's IP address and host name |
 | Input port | text field, default 7001 |
 | Output port | text field, default 9001 |
 | Remote controller IP | text field, default 127.0.0.1 |
 
-The OSC listener runs in TCS, not in this GUI. The OSC part edits TCS
-settings over the settings plane. Every GUI presents the same OSC
-configuration. OSC works with no GUI open. The `This host` line names
-the TCS host — the address to point the controller at.
+The OSC listener runs in TCS, not in this GUI.
+The OSC page edits TCS settings over the settings plane.
+Every GUI presents the same OSC configuration.
+OSC works with no GUI open.
+The `Our IP` line names the TCS host.
+TCS serves the value on the `osc` settings page.
+A GUI never computes its own address for this line.
+The port numbers stand in their own fields, so the `Our IP` value carries no port suffix.
+A controller points at the `Our IP` address and the Input port.
+A Remote client points at the same `Our IP` address and the Remote page's Port (§1.4.3).
 
-While the OSC part is disabled, every control below `Enable` is grayed
-out. The port and address fields apply as soon as their content is valid
-(a port of at least 1024, a parseable IP address); there is no Apply
-button. Feedback goes to the remote controller IP; while that address is
-loopback the receive socket stays on loopback, and any other address binds
-it on all interfaces so the controller can reach the TCS host. The switch,
-protocol, ports and remote address are persisted in TCS settings. The
-command line `--osc`, `--osc-mode`, `--osc-port` and `--osc-send-port`
-remain a development override.
+While the OSC part is disabled, every control below `Enable OSC` is grayed out.
+The port and address fields apply as soon as their content is valid (a port of at least 1024, a parseable IP address); there is no Apply button.
+Feedback goes to the remote controller IP; while that address is loopback the receive socket stays on loopback, and any other address binds it on all interfaces so the controller can reach the TCS host.
+The switch, protocol, ports and remote address are persisted in TCS settings.
+The command line `--osc`, `--osc-mode`, `--osc-port` and `--osc-send-port` remain a development override.
 
-The ARC part sits between the MIDI and OSC parts. It carries an `Enable`
-checkbox and a `Device key` text field for the ARC USB surface.
-The ARC surface is configured separately from the generic MIDI
-controllers (**MIDI** part above): its enablement and device choice are
-the `arc` settings page in TCS, not entries in the controller listbox.
-A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and
-stored in that GUI's GUI config
-([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
-The ARC key and encoder assignments are not in this dialog.
-They are edited in the ARC & Function Keys dialog (§1.4.1).
+The ARC USB surface is configured separately from the generic MIDI controllers.
+Its enablement and device choice are the `arc` settings page in TCS, not entries in the controller listbox.
+A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and stored in that GUI's GUI config ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+`Enable ARC` and `Device key` stand at the top of the `ARC USB Settings` tab (§1.4.1).
+The ARC key and encoder assignments are edited in the same dialog (§1.4.1).
 
 #### 1.4.1 ARC & Function Keys dialog
 
@@ -589,11 +592,12 @@ The dialog renders from the `arc` settings page's menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
 Element look and grey-out follow §16.11.
 The `SysEx only` checkbox is greyed.
-The dialog carries no `Enable` switch and no device choice.
-Enablement and device choice stay in the MIDI and OSC dialog (§1.4).
-The MIDI part's `Enable` switch does not gate this dialog.
+The `ARC USB Settings` tab carries `Enable ARC` and `Device key` above its assignment columns.
+`Enable ARC` is the switch of the host-USB ARC surface.
+`Device key` names the ARC device for that surface.
+The `Device key` field is editable only while `Enable ARC` is on.
+The MIDI part's `Enable MIDI` switch does not gate this dialog.
 That switch gates only the generic controller instances of §1.4.
-An ARC USB on the host USB port has its own `Enable` in §1.4.
 Keys arriving through the served unit execute regardless of both switches.
 
 #### 1.4.2 Channel Layout dialog
@@ -626,12 +630,12 @@ while the surface controls it (§2.8.2).
 #### 1.4.3 Remote settings page
 
 `Options > Remote` opens the Remote settings page.
-The menu item stands below `MIDI and OSC`.
-The Remote settings are not part of the MIDI and OSC dialog.
+The menu item stands below `OSC`.
+The Remote settings are not part of the MIDI or OSC page.
 One Remote configuration in TCS serves the TC GUI link clients and TM Remote clients.
 
 The page carries two sections.
-The Config section carries `Enable Remote Server`, `Endpoint`, `Port` and `Clients`.
+The Config section carries `Enable Remote Server`, `Our IP`, `Port` and `Clients`.
 The User management section carries `Enable User Management`, the users table and the user edit row.
 A slight space stands between `Enable User Management` and the users table.
 A space stands between the users table and the user edit row.
@@ -641,7 +645,7 @@ No section heading repeats the dialog title.
 |---|---|
 | Enable Remote Server | checkbox, default on |
 | Enable User Management | checkbox, default on |
-| Endpoint | read-only line: the listening endpoint |
+| Our IP | read-only line: the TCS host's IP address and host name, with no port suffix |
 | Port | text field: the stored Remote port |
 | Clients | read-only line: the connected Remote client addresses |
 | Users table | Name, Password, Rights and Submix columns |
@@ -649,7 +653,9 @@ No section heading repeats the dialog title.
 
 The port binds at the next TCS start.
 A running listener keeps its port.
-The Endpoint and Clients readouts are information-only fields.
+TCS serves `Our IP` on the `remote_clients` settings page.
+A Remote client enters that address and the Port value in its device list.
+The Our IP and Clients readouts are information-only fields.
 They stand dimmed in the secondary text colour.
 
 With user management off, every Remote fetch carries full rights.
@@ -3350,9 +3356,9 @@ All settings tabs use one label column and one control column. Text uses the
 16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
 each tab copies. An editable row's caption and value use the primary text
 colour; a report-only row uses the secondary colour. The tabs follow the
-corresponding TotalControl surfaces: the OSC tab carries the OSC surface
-settings from the MIDI and OSC dialog, the MIDI tab carries that dialog's
-controller part, and the Startup tab carries the TCS startup rows.
+corresponding TotalControl surfaces: the OSC tab carries the OSC page
+settings, the MIDI tab carries that page's controller part, and the
+Startup tab carries the TCS startup rows.
 
 A settings page that carries a menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1) renders
@@ -3485,6 +3491,15 @@ A change to a template value changes every settings dialog.
   A section title that repeats the label of the section's only setting
   renders no heading.
   The setting label alone says it.
+  A section title may carry a short tooltip.
+  The tooltip carries the few words the title alone does not say.
+  A subsection heading inside a section carries a little extra space above it.
+  The subsection space is smaller than the section space.
+  The first subsection heading in a section carries no extra space above it.
+  Settings dialog spacing comes from global variables in the theme.
+  `DIALOG_SECTION_GAP` is the space above a section heading after the first.
+  `DIALOG_SUBSECTION_GAP` is the space above a subsection heading after the first.
+  `DIALOG_ROW_GAP` is the space between rows inside a section.
 - Level 4, setting: one row of stack cells.
   A user-editable or user-selectable field stands in the primary text colour.
   An information-only field stands in the secondary text colour.

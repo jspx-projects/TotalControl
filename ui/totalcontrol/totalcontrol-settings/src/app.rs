@@ -1275,8 +1275,12 @@ fn remote_page(state: &State) -> Element<'_, Message> {
     // Report only: the GUI Remote section is the editor.  This tab
     // never writes the port or the user list.
     let port_control: Element<'_, Message> = readout(port, scale);
+    let endpoint = match endpoint.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host.to_string(),
+        _ => endpoint,
+    };
     let mut body = column![
-        right_read_row("Endpoint", endpoint, LABEL_W, scale),
+        right_read_row("Our IP", endpoint, LABEL_W, scale),
         row![
             caption("Port", true, LABEL_W, scale),
             Space::new().width(Length::Fill),
@@ -2509,14 +2513,13 @@ fn midi_page(state: &State) -> Element<'_, Message> {
 
     let mut body = column![
         check_row(
-            "Enable",
+            "Enable MIDI",
             on,
             Message::ControllersEnabled(!on),
             true,
             LABEL_W,
             scale,
         ),
-        dialog::help("Use a MIDI controller to control the mixer.", scale),
         row![label("Controller"), device_pick]
             .spacing(theme::SPACE_MD * scale)
             .align_y(iced::Alignment::Center),
@@ -2563,9 +2566,11 @@ fn midi_page(state: &State) -> Element<'_, Message> {
         choice.protocol.clone()
     };
     let protocols = &state.protocols;
+    // The ARC definition never appears as a generic controller protocol.
+    // It runs only through the ARC surface configuration.
     let protocol_options: Vec<String> = protocols
         .iter()
-        .filter(|p| p.map.is_some())
+        .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.name().to_string())
         .collect();
     let selected_name = protocols
@@ -2597,12 +2602,9 @@ fn midi_page(state: &State) -> Element<'_, Message> {
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
             body = body.push(
-                text(format!(
-                    "{} · v{} · {}",
-                    loaded.file_name, map.version, loaded.path
-                ))
-                .color(theme::text_sec())
-                .size(size),
+                text("Controller options")
+                    .color(theme::text_sec())
+                    .size(size),
             );
             body = body.push(controller_options(state, map, &protocol_id, on));
         }
@@ -2634,7 +2636,7 @@ fn preselect_protocol(state: &State, device: &MidiDevice) -> String {
     state
         .protocols
         .iter()
-        .find(|p| p.map.is_some())
+        .find(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.id().to_string())
         .unwrap_or_default()
 }
@@ -2893,7 +2895,7 @@ fn osc_page(state: &State) -> Element<'_, Message> {
 
     column![
         check_row(
-            "Enable",
+            "Enable OSC",
             on,
             Message::OscEnabled(!on),
             true,
@@ -2921,7 +2923,7 @@ fn osc_page(state: &State) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center),
         row![
             Space::new().width(Length::Fixed(label_w * scale)),
-            text(format!("This host: {host_ip} ({host_name})"))
+            text(format!("Our IP: {host_ip} ({host_name})"))
                 .color(theme::text_sec())
                 .size(size),
         ]

@@ -469,6 +469,9 @@ host's USB MIDI (the `midi` page), and the OSC listeners (the `osc` page)
 ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
 A remote or standalone GUI's own-host controllers are that GUI's GUI
 config, edited locally. They are not a settings page.
+The `midi` page also serves `card_id`: the served unit's ALSA card id on the TCS host.
+A GUI uses the served card id to recognise the unit's own MIDI ports in its local discovery.
+A GUI never derives that card id from its own mock topology.
 
 A scoped session sends no settings traffic.
 TCS refuses settings reads and writes from a scoped session.
@@ -854,6 +857,10 @@ A hash-only legacy entry serves an empty token.
 No hash is ever served.
 The served submixes follow TC display order.
 Each served pair stays the stored internal pair index.
+The `osc` and `remote_clients` pages serve `our_ip`: the TCS host's IP address and host name in one string.
+TCS computes the value on the TCS host.
+A client renders it as an information-only readout and never computes its own address for it.
+The value carries no port suffix.
 
 ## 11. Dialog plane
 
