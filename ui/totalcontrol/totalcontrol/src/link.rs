@@ -2279,6 +2279,28 @@ fn merge_arc_assignment(
     }
 }
 
+/// This host's IP address and host name, computed on the TCS host.
+/// Settings pages serve it as `our_ip` so every GUI names the TCS
+/// host the address a client should use, never its own host address
+/// and never the bind string.
+fn served_our_ip() -> String {
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect("8.8.8.8:80")?;
+            socket.local_addr()
+        })
+        .map(|address| address.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".into());
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        ip
+    } else {
+        format!("{ip} ({name})")
+    }
+}
+
 pub(crate) fn settings_page_data(
     page: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -2322,6 +2344,7 @@ pub(crate) fn settings_page_data(
                 "recv_port": get("osc_recv_port", serde_json::json!(7001)),
                 "send_port": get("osc_send_port", serde_json::json!(9001)),
                 "send_host": get("osc_send_host", serde_json::json!("127.0.0.1")),
+                "our_ip": served_our_ip(),
             })
         }
         "midi" => {
@@ -2385,6 +2408,7 @@ pub(crate) fn settings_page_data(
                 .collect();
             serde_json::json!({
                 "remote_host": host,
+                "our_ip": served_our_ip(),
                 "remote_port": port,
                 "stored_remote_port": stored_port,
                 "link_port": 7011,
@@ -2655,6 +2679,13 @@ mod tests {
     use totalcontrol_link::client::{ClientEvent, Session};
     use totalcontrol_link::payload::channel_record;
     use totalcontrol_link::record::f32_value;
+
+    #[test]
+    fn served_our_ip_is_a_parseable_host_ip() {
+        let served = served_our_ip();
+        let ip = served.split_whitespace().next().unwrap_or("");
+        assert!(ip.parse::<std::net::IpAddr>().is_ok(), "our_ip {served:?}");
+    }
 
     #[test]
     fn meter_channels_take_18_per_bank_and_true_rms() {
