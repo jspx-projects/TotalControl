@@ -487,6 +487,11 @@ pub struct StripParams<'a> {
     /// The channel is under Mackie Control remote control: the name shows
     /// in the remote tint, like TotalMix's brown name field.
     pub mackie_remote: bool,
+    /// The strip colour assigned in the Channel Layout dialog: the whole
+    /// card takes it as a background tint and the name takes it, unless
+    /// the channel is under Mackie remote control (CONTROLLER-SPEC §9.1).
+    /// `None` is the default appearance.
+    pub assigned_colour: Option<Color>,
 }
 
 /// A button's own padding-based centering isn't reliable across glyphs of
@@ -1251,6 +1256,8 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
             if p.mackie_remote {
                 theme::MACKIE_NAME
+            } else if let Some(c) = p.assigned_colour {
+                c
             } else if p.hovered {
                 theme::text_primary()
             } else {
@@ -1308,6 +1315,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 p.hovered,
                 p.type_tag.map(|(_, c)| c),
                 p.active_surface,
+                p.assigned_colour,
             ))
             .width(Length::Fixed(w * p.scale))
             .height(Length::Fixed(STRIP_H * p.scale))
@@ -1391,6 +1399,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         p.name_custom,
         if p.mackie_remote {
             theme::MACKIE_NAME
+        } else if let Some(c) = p.assigned_colour {
+            c
         } else if p.hovered {
             theme::text_primary()
         } else {
@@ -1923,6 +1933,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 p.hovered,
                 p.type_tag.map(|(_, c)| c),
                 p.active_surface,
+                p.assigned_colour,
             ))
             .width(Length::Fixed(card.width))
             .height(Length::Fixed(card.height))

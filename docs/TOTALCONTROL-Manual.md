@@ -2933,12 +2933,16 @@ loads the snapshot on each press.
 **Channel Layout.** `Options > Channel Layout` lists every channel on the
 Inputs, Playbacks and Outputs tabs. The checkboxes on the right decide
 where a selected channel is visible: in the Mixer and Matrix, or for each
-of the MIDI and OSC controllers 1 to 4. A hidden channel keeps working —
-its routing and processing stay active — but it leaves the strip row and
-the remote's channel list, and a Mackie surface skips it inside its
-8-channel blocks. The `Color (Name Field)` listbox colours the name field
-of the selected channels: white (the default), grey, orange, red, blue,
-green, yellow or pink. That colour belongs to the window you set it in.
+of the MIDI and OSC controllers 1 to 4. The controller checkboxes take
+effect once a controller runs in that slot. A hidden channel keeps
+working — its routing and processing stay active — but its strip
+collapses and it leaves the remote's channel list, and a Mackie surface
+skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
+colours the selected channel's strip: white (the default), grey, orange,
+red, blue, green, yellow or pink. The strip renders in its colour end to
+end — the card takes the colour as its background and the name takes the
+colour. That colour belongs to the window you set it in. OK keeps the
+edits; Cancel restores them as they were when the dialog opened.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
 through the channels.

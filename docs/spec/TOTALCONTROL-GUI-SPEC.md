@@ -596,17 +596,19 @@ The model, the columns and the storage laws are in
 | Element | Content |
 |---|---|
 | Family tabs | Inputs, Playbacks, Outputs |
-| List columns | Channel; Name (User); In Use; Remote Controller; Hide; Color |
+| List columns | Channel; Name (User); Remote Controller; Hide; Color |
 | Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
-| Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink`; `(various)` for a mixed selection |
+| Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink` |
 | Actions | OK, Cancel |
 
-Edits apply to the selected channels while the dialog is open.
+Edits apply at once to the selected channel while the dialog is open.
 OK closes the dialog and keeps the edits.
 Cancel closes the dialog and restores the state at open time.
-The assigned name-field colour paints the channel name (T1, §2.8.2).
-The colour is this GUI's GUI config.
-A channel in the active surface window shows the remote tint instead
+The assigned colour renders the whole strip in that colour: the card
+takes the colour as its background tint and the channel name (T1, §2.8.2)
+takes the colour.
+The colour and the slot bits live in this GUI's workspace view.
+A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
 ### 1.5 Quick view

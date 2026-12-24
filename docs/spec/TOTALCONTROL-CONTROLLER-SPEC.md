@@ -570,10 +570,12 @@ The checkboxes act on the selected channel. A checked box hides the channel
 in that domain. The list reflects the result at once.
 
 The main column hides the channel in the Mixer and in the Matrix view. A
-main-hidden channel is not shown as a strip, and no controller sees it.
-The host owns the main hide state: in TotalControl it is the served hide
-state (`0x0030`), stored in TCS-state. A TotalControl GUI edits it directly;
-every client then shows the same channel list.
+main-hidden channel collapses in the strip row, and no controller sees it.
+In TotalControl the main hide state is the GUI's collapsed presentation:
+the dialog toggles it locally in the editing GUI. Storing a layout slot
+bridges the collapsed set into the served hide state (`0x0030`) in
+TCS-state, and recalling a layout applies the served hide state in the
+requesting GUI only.
 In TotalMix Remote the main column is display-only: that dialog never
 writes the main hide state.
 
@@ -586,32 +588,36 @@ set. It is never served on the Remote wire. A TotalMix Remote keeps its
 own local copy for its local controllers and ignores incoming records for
 it.
 
-Storage follows the hosting domain (§2.1):
+Storage in TotalControl today:
 
 | Mask part | Store |
 |---|---|
-| Main hide state | TCS-state (shared by every client) |
-| Device-domain slot bits | TCS-state |
-| Host-domain slot bits | the GUI config of the GUI that runs the slot |
+| Main hide state | the editing GUI's workspace view (collapsed presentation); bridged into TCS-state at layout store |
+| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view |
 
-A layout preset copies the main hide state and the device-domain slot bits
-into the slot. Host-domain slot bits are GUI-local presentation state and
-are not part of a shared layout preset: a recall in another GUI does not
-change this GUI's controller visibility.
+The slot bits are GUI-local presentation state and are not part of a
+layout preset: a recall in another GUI does not change this GUI's
+controller visibility. Storing device-domain slot bits in TCS-state is
+an open item (§13).
 
-The engine applies the mask when it builds a controller's channel list. A
-channel whose bit for the instance's slot is clear is not in the list.
-Navigation, banks and windows count visible channels only. A main-hidden
-channel is in no controller's list.
-Feedback uses the same list: a hidden channel receives no feedback.
+The engine applies the main hide state when it builds a controller's
+channel list: a main-hidden channel is in no controller's list, and
+navigation, banks and windows count visible channels only. Feedback
+uses the same list: a hidden channel receives no feedback. The slot
+bits bind to an instance when the slot is assigned (§13); until then no
+instance reads them.
 
-The Colour control assigns the colour of the channel's name field.
+The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
 `green`, `yellow` and `pink`.
+A strip with an assigned colour renders in that colour end to end:
+the card takes the colour as its background tint and the channel name
+takes the colour.
+`white (default)` renders the strip in the default appearance.
 The assigned colour is presentation state of the GUI that paints the
-strip. It is stored per channel and family in that GUI's GUI config.
-It is not a served mixer property and it is not part of a layout preset
-or a snapshot.
+strip. It is stored per channel and family in that GUI's workspace
+view. It is not a served mixer property and it is not part of a layout
+preset or a snapshot.
 
 The brown name field of a channel under Mackie control is a separate,
 dynamic marking. The GUI paints the name field of every channel in the
@@ -620,14 +626,13 @@ The marking is computed from the window membership. It is not stored,
 not served and not the assigned colour.
 With no surface window, the assigned colour shows.
 
-In TotalControl the dialog opens from the Options menu as `Channel Layout`.
-It is one dialog with the three family tabs. The controller columns of a
-slot whose instance is not enabled are shown but inert: no instance reads
-them until the slot is bound (§9, §2.1).
+In TotalControl the dialog opens from the Options menu as `Channel Layout`,
+below `MIDI and OSC`. It is one dialog with the three family tabs. The
+controller columns of a slot whose instance is not enabled are shown but
+inert: no instance reads them until the slot is bound (§9, §2.1).
 Edits apply at once and persist per the table above.
-OK closes the dialog. Cancel closes it without applying the edits made
-since it opened; the main hide edits are served writes, so Cancel restores
-the main hide state at open time before closing.
+OK closes the dialog. Cancel closes it and restores the main hide state,
+the slot bits and the assigned colours to their state at open time.
 
 ## 10. Persistence
 
@@ -636,9 +641,8 @@ the main hide state at open time before closing.
 | Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
 | Host-domain ports (USB cards of the GUI's machine): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the host domain runs in the GUI (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | that GUI's GUI config | OSC is host domain (§2.1) |
-| Visibility mask, device-domain slot bits | TCS-state | shared by every client (§9.1) |
-| Visibility mask, host-domain slot bits | that GUI's GUI config | GUI-local presentation state (§9.1) |
-| Assigned name-field colour, per channel and family | that GUI's GUI config | presentation state (§9.1) |
+| Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
+| Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
 
 TCS settings key the device by card id and rawmidi index, the option
@@ -700,6 +704,7 @@ action, a new state or a new behaviour.
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | Implementation defect at the shared key law: the GUI writes `device:<i>` with its rawmidi index while the TCS resolver indexes `device:<i>` into the combined USB and unit list, so a second USB MIDI card can bind the wrong unit port. Fix at the resolver and the writer, per the counting law in §10 |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
+| open | Binding controller instances to the abstract slots (§9.1): the dialog stores the slot bits GUI-locally and no instance reads them until a slot assignment exists. Device-domain slot bits in TCS-state follow the binding |
 
 ## 14. Code map
 

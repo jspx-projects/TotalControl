@@ -2668,6 +2668,29 @@ pub enum Message {
     /// The ARC & Function Keys dialog: press a menu button by its
     /// value key (`arc_all_off_device` and the like).
     ArcMenuButtonPressed { value_key: String },
+    /// Options menu: open the Channel Layout dialog.
+    OptionsChannelLayout,
+    /// Close the Channel Layout dialog, applying the edits (OK).
+    ToggleChannelLayout,
+    /// The Channel Layout dialog: select a family tab (0 inputs,
+    /// 1 playbacks, 2 outputs).
+    ChannelLayoutTab(usize),
+    /// The Channel Layout dialog: select a channel row.
+    ChannelLayoutSelect(ChannelId),
+    /// The Channel Layout dialog: hide or show a channel in the main
+    /// Mixer/Matrix view (the GUI-local collapsed presentation).
+    ChannelLayoutHideMain(ChannelId, bool),
+    /// The Channel Layout dialog: hide or show a channel for one
+    /// controller slot (bit 0..7 of the visibility mask).
+    ChannelLayoutHideSlot(ChannelId, u8, bool),
+    /// The Channel Layout dialog: assign a strip colour (index into
+    /// `theme::ASSIGNED_COLOUR_NAMES`; 0 clears).
+    ChannelLayoutColour(ChannelId, u8),
+    /// The Channel Layout dialog: confirm the edits and close (OK).
+    ChannelLayoutOk,
+    /// The Channel Layout dialog: restore the state at open and close
+    /// (Cancel).
+    ChannelLayoutCancel,
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
@@ -3090,6 +3113,15 @@ pub struct TotalControl {
     /// the set means collapsed. This is the *target* state; the strip may
     /// still be mid-transition, tracked separately in `collapse_anim`.
     pub collapsed: HashSet<ChannelId>,
+    /// Assigned strip colours (Channel Layout dialog), by channel;
+    /// index into `theme::ASSIGNED_COLOUR_NAMES`, non-default only.
+    /// GUI-local presentation state, saved with the workspace.
+    pub channel_colours: HashMap<ChannelId, u8>,
+    /// Per-channel controller visibility masks (Channel Layout
+    /// dialog), non-default entries only; see
+    /// `CHANNEL_VISIBILITY_DEFAULT`. GUI-local, saved with the
+    /// workspace.
+    pub channel_visibility: HashMap<ChannelId, u16>,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
     /// settled (see `Message::CollapseTick`), which also lets the extra
@@ -3331,6 +3363,20 @@ pub struct TotalControl {
     /// The next menu change to write to the settings plane, built by
     /// the change handler and sent after the update match.
     pub arc_pending_change: Option<serde_json::Value>,
+    /// The Channel Layout dialog (Options menu) is open.
+    pub show_channel_layout: bool,
+    /// The family tab of the Channel Layout dialog (0 inputs,
+    /// 1 playbacks, 2 outputs). Kept across closes this session.
+    pub channel_layout_tab: usize,
+    /// The channel the Channel Layout dialog edits.
+    pub channel_layout_selected: Option<ChannelId>,
+    /// The collapsed set, colours and visibility masks at the moment
+    /// the Channel Layout dialog opened; Cancel restores them.
+    pub channel_layout_snapshot: Option<(
+        HashSet<ChannelId>,
+        HashMap<ChannelId, u8>,
+        HashMap<ChannelId, u16>,
+    )>,
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
@@ -4138,6 +4184,8 @@ fn new_with_device_handle(
         fx_meters: [MeterAnim::new(), MeterAnim::new()],
         fx_overload: [false, false],
         collapsed: HashSet::new(),
+        channel_colours: HashMap::new(),
+        channel_visibility: HashMap::new(),
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         flyout_anim: HashMap::new(),
@@ -4212,6 +4260,10 @@ fn new_with_device_handle(
         arc_tab: 0,
         arc_page: serde_json::json!({}),
         arc_pending_change: None,
+        show_channel_layout: false,
+        channel_layout_tab: 0,
+        channel_layout_selected: None,
+        channel_layout_snapshot: None,
         window_focused: true,
         show_device_panel: false,
         talkback_on: false,
@@ -4994,6 +5046,8 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
             collapsed: state.collapsed.clone(),
+            channel_colours: state.channel_colours.clone(),
+            channel_visibility: state.channel_visibility.clone(),
             flyouts: state
                 .flyout_open
                 .iter()
@@ -5100,6 +5154,27 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .copied()
         .map(|channel| normalize_channel(state, channel))
         .filter(|&channel| channel_exists(state, channel))
+        .collect();
+    state.channel_colours = workspace
+        .view
+        .channel_colours
+        .iter()
+        .map(|(channel, index)| (normalize_channel(state, *channel), (*index).min(7)))
+        .filter(|(channel, index)| *index != 0 && channel_exists(state, *channel))
+        .collect();
+    state.channel_visibility = workspace
+        .view
+        .channel_visibility
+        .iter()
+        .map(|(channel, mask)| {
+            (
+                normalize_channel(state, *channel),
+                (*mask & 0x03ff) | 0x0300,
+            )
+        })
+        .filter(|(channel, mask)| {
+            *mask != CHANNEL_VISIBILITY_DEFAULT && channel_exists(state, *channel)
+        })
         .collect();
     state.collapse_anim.clear();
     state.flyout_open = workspace
@@ -6987,6 +7062,10 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetRowMode(_)
             | Message::SetMeterReadoutRms(_)
             | Message::ToggleCollapse(_)
+            | Message::ChannelLayoutHideMain(..)
+            | Message::ChannelLayoutHideSlot(..)
+            | Message::ChannelLayoutColour(..)
+            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
@@ -10187,6 +10266,96 @@ fn controller_counts(state: &TotalControl) -> [usize; 3] {
     ]
 }
 
+/// The default per-channel controller visibility mask (Channel Layout
+/// dialog): every slot visible. Bits 0..3 are MIDI Controller 1..4,
+/// bits 4..7 are OSC Controller 1..4; bits 8 and 9 carry no column and
+/// stay set (CONTROLLER-SPEC §9.1).
+pub const CHANNEL_VISIBILITY_DEFAULT: u16 = 0x03ff;
+
+/// The visibility mask of `cid` (its pair representative's), or the
+/// default all-visible mask when no entry is stored.
+fn channel_visibility_mask(state: &TotalControl, cid: ChannelId) -> u16 {
+    state
+        .channel_visibility
+        .get(&normalize_channel(state, cid))
+        .copied()
+        .unwrap_or(CHANNEL_VISIBILITY_DEFAULT)
+}
+
+/// Whether `cid` is visible to controller slot `slot` (0..7): a
+/// main-hidden channel is visible to no controller, and a slot whose
+/// bit is clear is hidden from that slot (CONTROLLER-SPEC §9.1). No
+/// instance reads the slot bits until slot binding lands; the columns
+/// are shown but inert until then.
+fn channel_visible_to_slot(state: &TotalControl, cid: ChannelId, slot: u8) -> bool {
+    !state.collapsed.contains(&normalize_channel(state, cid))
+        && channel_visibility_mask(state, cid) & (1u16 << slot) != 0
+}
+
+/// The assigned strip colour of `cid`'s strip, or `None` for the
+/// default appearance.
+fn assigned_colour_of(state: &TotalControl, cid: ChannelId) -> Option<iced::Color> {
+    let index = state
+        .channel_colours
+        .get(&normalize_channel(state, cid))
+        .copied()
+        .unwrap_or(0);
+    theme::assigned_colour(index)
+}
+
+/// The channels of one family tab of the Channel Layout dialog
+/// (0 inputs, 1 playbacks, 2 outputs), every channel in order.
+fn channel_layout_channels(state: &TotalControl, tab: usize) -> Vec<ChannelId> {
+    let count = match tab {
+        1 => state.device.playbacks().len(),
+        2 => state.device.outputs().len(),
+        _ => state.device.inputs().len(),
+    };
+    (0..count)
+        .map(|i| match tab {
+            1 => ChannelId::Playback(i),
+            2 => ChannelId::Output(i),
+            _ => ChannelId::Input(i),
+        })
+        .filter(|&cid| channel_exists(state, cid))
+        .collect()
+}
+
+/// The slots a visibility mask shows the channel to, as `M1, O1, …`,
+/// or `-` when it shows to none (the reference dialog's Remote
+/// Controller cell).
+fn channel_layout_remote_text(mask: u16) -> String {
+    let mut slots: Vec<String> = Vec::new();
+    for bit in 0..8u16 {
+        if mask & (1u16 << bit) != 0 {
+            let kind = if bit < 4 { 'M' } else { 'O' };
+            slots.push(format!("{kind}{}", bit % 4 + 1));
+        }
+    }
+    if slots.is_empty() {
+        "-".to_string()
+    } else {
+        slots.join(", ")
+    }
+}
+
+/// Restore the collapsed set, colours and masks captured when the
+/// Channel Layout dialog opened, and close it (Cancel, and Escape).
+fn channel_layout_cancel(state: &mut TotalControl) {
+    if let Some((collapsed, colours, visibility)) = state.channel_layout_snapshot.take() {
+        let current = state.collapsed.clone();
+        for &cid in current.difference(&collapsed).collect::<Vec<_>>() {
+            set_collapsed(state, cid, false);
+        }
+        for &cid in collapsed.difference(&current).collect::<Vec<_>>() {
+            set_collapsed(state, cid, true);
+        }
+        state.channel_colours = colours;
+        state.channel_visibility = visibility;
+    }
+    state.show_channel_layout = false;
+}
+
 /// The row as a strip list: a linked pair is one strip (its left channel)
 /// unless "Map Stereo to 2 Mono Channels" is on.
 fn controller_row_strips(
@@ -10209,7 +10378,11 @@ fn controller_row_strips(
             Bus::Playback => ChannelId::Playback(idx),
             Bus::Output => ChannelId::Output(idx),
         };
-        strips.push(cid);
+        // A main-hidden channel is in no controller's list
+        // (CONTROLLER-SPEC §9.1).
+        if !state.collapsed.contains(&cid) {
+            strips.push(cid);
+        }
         if !stereo_to_mono && pair_linked(state, cid) && idx + 1 < count {
             idx += 2;
         } else {
@@ -10835,6 +11008,15 @@ fn is_undoable(message: &Message) -> bool {
             | Message::AssignOutput(..)
             | Message::AssignCueTarget(_)
             | Message::ToggleCollapse(_)
+            | Message::OptionsChannelLayout
+            | Message::ToggleChannelLayout
+            | Message::ChannelLayoutTab(_)
+            | Message::ChannelLayoutSelect(_)
+            | Message::ChannelLayoutHideMain(..)
+            | Message::ChannelLayoutHideSlot(..)
+            | Message::ChannelLayoutColour(..)
+            | Message::ChannelLayoutOk
+            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::CloseFlyout
             | Message::CollapseTick
@@ -11797,6 +11979,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 | Message::ToggleMidiOsc
                 | Message::OptionsArcFunctionKeys
                 | Message::ToggleArcFunctionKeys
+                | Message::OptionsChannelLayout
+                | Message::ToggleChannelLayout
                 | Message::OptionsAudio
         )
     {
@@ -13242,6 +13426,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.control_room_settings_open = false;
             } else if state.show_device_panel {
                 state.show_device_panel = false;
+            } else if state.show_channel_layout {
+                channel_layout_cancel(state);
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
             } else if state.show_midi_osc {
@@ -14787,6 +14973,76 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.show_arc_function_keys = !state.show_arc_function_keys;
         }
         Message::ArcTabSelected(tab) => state.arc_tab = tab,
+        Message::OptionsChannelLayout => {
+            state.options_menu = OptionsMenu::Closed;
+            suspend_mixer_input(state);
+            state.channel_layout_snapshot = Some((
+                state.collapsed.clone(),
+                state.channel_colours.clone(),
+                state.channel_visibility.clone(),
+            ));
+            let channels = channel_layout_channels(state, state.channel_layout_tab);
+            if !state
+                .channel_layout_selected
+                .is_some_and(|cid| channels.contains(&cid))
+            {
+                state.channel_layout_selected = channels.first().copied();
+            }
+            state.show_channel_layout = true;
+        }
+        Message::ToggleChannelLayout => {
+            if !state.show_channel_layout {
+                suspend_mixer_input(state);
+                state.channel_layout_snapshot = Some((
+                    state.collapsed.clone(),
+                    state.channel_colours.clone(),
+                    state.channel_visibility.clone(),
+                ));
+                state.show_channel_layout = true;
+            } else {
+                state.channel_layout_snapshot = None;
+                state.show_channel_layout = false;
+            }
+        }
+        Message::ChannelLayoutTab(tab) => {
+            state.channel_layout_tab = tab;
+            state.channel_layout_selected =
+                channel_layout_channels(state, tab).first().copied();
+        }
+        Message::ChannelLayoutSelect(cid) => state.channel_layout_selected = Some(cid),
+        Message::ChannelLayoutHideMain(cid, hidden) => {
+            let cid = normalize_channel(state, cid);
+            set_collapsed(state, cid, hidden);
+        }
+        Message::ChannelLayoutHideSlot(cid, slot, hidden) => {
+            let cid = normalize_channel(state, cid);
+            let mut mask = channel_visibility_mask(state, cid);
+            if hidden {
+                mask &= !(1u16 << slot);
+            } else {
+                mask |= 1u16 << slot;
+            }
+            // Bits 8 and 9 carry no column and stay set.
+            mask |= 0x0300;
+            if mask == CHANNEL_VISIBILITY_DEFAULT {
+                state.channel_visibility.remove(&cid);
+            } else {
+                state.channel_visibility.insert(cid, mask);
+            }
+        }
+        Message::ChannelLayoutColour(cid, index) => {
+            let cid = normalize_channel(state, cid);
+            if index == 0 {
+                state.channel_colours.remove(&cid);
+            } else {
+                state.channel_colours.insert(cid, index.min(7));
+            }
+        }
+        Message::ChannelLayoutOk => {
+            state.channel_layout_snapshot = None;
+            state.show_channel_layout = false;
+        }
+        Message::ChannelLayoutCancel => channel_layout_cancel(state),
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
@@ -17025,6 +17281,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.show_channel_layout {
+        base = stack(vec![base, channel_layout_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.show_about {
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
@@ -17731,6 +17993,11 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                 ))
                 .push(item("TotalControl".into(), Message::OptionsSettings, true))
                 .push(item("MIDI and OSC".into(), Message::OptionsMidiOsc, true))
+                .push(item(
+                    "Channel Layout".into(),
+                    Message::OptionsChannelLayout,
+                    true,
+                ))
                 .push(item(
                     "ARC & Function Keys".into(),
                     Message::OptionsArcFunctionKeys,
@@ -19249,6 +19516,202 @@ fn arc_centered_dialog<'a>(
                 }),
         )
         .on_press(close),
+    )
+}
+
+/// The Channel Layout dialog (Options > Channel Layout): per channel,
+/// the main Mixer/Matrix visibility, the eight controller-slot
+/// visibilities and the assigned strip colour (CONTROLLER-SPEC §9.1).
+/// Framed like the ARC & Function Keys dialog: header band, family
+/// tab strip, tabbed page on the backing, actions at the bottom right
+/// inside the page. Edits apply at once; Cancel (and Escape) restores
+/// the state captured when the dialog opened.
+fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
+    use crate::widgets::dialog;
+    let header = dialog::header("Channel Layout", theme::TEXT_MENU);
+    let list_w = 380.0;
+    let right_w = 210.0;
+    let content_width = list_w + right_w + theme::SPACE_LG + 4.0 * theme::SPACE_XL;
+    let make_button = |label: &'static str, message: Message| -> Element<'static, Message> {
+        iced::widget::button(arc_menu_label(label))
+            .padding([theme::SPACE_SM, theme::SPACE_LG])
+            .style(theme::menu_button)
+            .on_press(message)
+            .into()
+    };
+
+    let mut strip = row![].spacing(2).width(Length::Fill);
+    for (index, title) in ["Inputs", "Playbacks", "Outputs"].iter().enumerate() {
+        let mut button = iced::widget::button(arc_menu_label(*title))
+            .padding([theme::SPACE_LG, theme::SPACE_XL])
+            .style(theme::settings_tab(state.channel_layout_tab == index));
+        if state.channel_layout_tab != index {
+            button = button.on_press(Message::ChannelLayoutTab(index));
+        }
+        strip = strip.push(button);
+    }
+    strip = strip.push(iced::widget::Space::new().width(Length::Fill));
+
+    let heading = |label: &str| {
+        text(label.to_string())
+            .size(theme::TEXT_MENU)
+            .color(theme::text_sec())
+    };
+    let channels = channel_layout_channels(state, state.channel_layout_tab);
+    let mut rows = column![].spacing(2);
+    for &cid in &channels {
+        let index = match cid {
+            ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
+        };
+        let name = user_label(state, cid)
+            .map(str::to_string)
+            .unwrap_or_else(|| quick_channel_title(state, cid));
+        let mask = channel_visibility_mask(state, cid);
+        let hidden = state.collapsed.contains(&normalize_channel(state, cid));
+        let swatch = match assigned_colour_of(state, cid) {
+            Some(colour) => text("●").size(theme::TEXT_MENU).color(colour),
+            None => text("-").size(theme::TEXT_MENU).color(theme::text_sec()),
+        };
+        let selected = state.channel_layout_selected == Some(cid);
+        let mut button = iced::widget::button(
+            row![
+                text(format!("{}", index + 1))
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(52.0)),
+                text(name)
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fill),
+                text(channel_layout_remote_text(mask))
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(118.0)),
+                text(if hidden { "Hide" } else { "-" })
+                    .size(theme::TEXT_MENU)
+                    .width(Length::Fixed(40.0)),
+                swatch.width(Length::Fixed(36.0)),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([theme::SPACE_SM, theme::SPACE_MD])
+        .style(theme::settings_tab(selected));
+        if !selected {
+            button = button.on_press(Message::ChannelLayoutSelect(cid));
+        }
+        rows = rows.push(button);
+    }
+    if channels.is_empty() {
+        rows = rows.push(heading("No channels"));
+    }
+    let list = column![
+        row![
+            heading("Channel").width(Length::Fixed(52.0)),
+            heading("Name (User)").width(Length::Fill),
+            heading("Remote Controller").width(Length::Fixed(118.0)),
+            heading("Hide").width(Length::Fixed(40.0)),
+            heading("Color").width(Length::Fixed(36.0)),
+        ]
+        .spacing(theme::SPACE_SM),
+        scrollable(rows)
+            .height(Length::Fixed(288.0))
+            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            .style(theme::scrollable),
+    ]
+    .spacing(theme::SPACE_MD)
+    .width(Length::Fixed(list_w));
+
+    let selected = state.channel_layout_selected;
+    let enabled = selected.is_some();
+    let sel = selected.unwrap_or(ChannelId::Input(0));
+    let main_hidden =
+        enabled && state.collapsed.contains(&normalize_channel(state, sel));
+    let mask = if enabled {
+        channel_visibility_mask(state, sel)
+    } else {
+        CHANNEL_VISIBILITY_DEFAULT
+    };
+    let slot_hidden = |bit: u8| mask & (1u16 << bit) == 0;
+    let mut side = column![dialog::section("Hide Channel in", 1.0)]
+        .spacing(theme::SPACE_MD)
+        .width(Length::Fixed(right_w));
+    side = side.push(dialog::check(
+        "Mixer/Matrix",
+        main_hidden,
+        Message::ChannelLayoutHideMain(sel, !main_hidden),
+        enabled,
+        1.0,
+    ));
+    for (bit, label) in [
+        (0u8, "MIDI Controller 1"),
+        (1, "MIDI Controller 2"),
+        (2, "MIDI Controller 3"),
+        (3, "MIDI Controller 4"),
+        (4, "OSC Controller 1"),
+        (5, "OSC Controller 2"),
+        (6, "OSC Controller 3"),
+        (7, "OSC Controller 4"),
+    ] {
+        side = side.push(dialog::check(
+            label,
+            slot_hidden(bit),
+            Message::ChannelLayoutHideSlot(sel, bit, !slot_hidden(bit)),
+            enabled,
+            1.0,
+        ));
+    }
+    side = side.push(dialog::section("Color (Name Field)", 1.0));
+    if enabled {
+        let current = state
+            .channel_colours
+            .get(&normalize_channel(state, sel))
+            .copied()
+            .unwrap_or(0);
+        let colour_pick = pick_list(
+            theme::ASSIGNED_COLOUR_NAMES.to_vec(),
+            Some(theme::ASSIGNED_COLOUR_NAMES[current as usize]),
+            move |name: &str| {
+                let index = theme::ASSIGNED_COLOUR_NAMES
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap_or(0) as u8;
+                Message::ChannelLayoutColour(sel, index)
+            },
+        )
+        .style(theme::pick_list)
+        .text_size(theme::TEXT_MENU);
+        side = side.push(colour_pick);
+    } else {
+        side = side.push(heading("-"));
+    }
+
+    let listing = row![list, iced::widget::rule::vertical(1), side]
+        .spacing(theme::SPACE_LG)
+        .align_y(iced::Alignment::Start);
+    let page_body = column![
+        listing,
+        row![
+            iced::widget::Space::new().width(Length::Fill),
+            make_button("Cancel", Message::ChannelLayoutCancel),
+            make_button("OK", Message::ChannelLayoutOk),
+        ]
+        .spacing(theme::SPACE_MD),
+    ]
+    .spacing(theme::SPACE_XL);
+    let page = container(page_body)
+        .style(theme::tabbed_page)
+        .padding(theme::SPACE_XL)
+        .width(Length::Fill);
+    let tabbed = container(column![strip, page].spacing(0))
+        .style(theme::tabbed_backing)
+        .padding(theme::SPACE_XL)
+        .width(Length::Fill);
+    let body = column![header, tabbed]
+        .spacing(0)
+        .width(Length::Fixed(content_width));
+    arc_centered_dialog(
+        state,
+        body.into(),
+        Message::ChannelLayoutOk,
+        content_width,
     )
 }
 
@@ -22038,6 +22501,7 @@ fn strip_params<'a>(
         name_locked: false,
         renameable: true,
         mackie_remote: controller_marks(state, cid),
+        assigned_colour: assigned_colour_of(state, cid),
     };
 
     // A device switch can leave one stale id in the frame while the next
@@ -28060,6 +28524,108 @@ mod tests {
         let window = super::controller_window_for(&state, 0);
         assert_eq!(window[0], Some(ChannelId::Input(0)));
         assert_eq!(window[1], Some(ChannelId::Input(2)));
+    }
+
+    #[test]
+    fn channel_layout_slot_hide_updates_the_mask_and_keeps_reserved_bits() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03ff);
+        assert!(super::channel_visible_to_slot(&state, cid, 0));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 0, true),
+        );
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03fe);
+        assert!(!super::channel_visible_to_slot(&state, cid, 0));
+        assert!(super::channel_visible_to_slot(&state, cid, 1));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 0, false),
+        );
+        // Back at the default, the stored entry is gone.
+        assert_eq!(super::channel_visibility_mask(&state, cid), 0x03ff);
+        assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_colour_assigns_and_clears() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        assert_eq!(super::assigned_colour_of(&state, cid), None);
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 5));
+        assert_eq!(
+            super::assigned_colour_of(&state, cid),
+            crate::theme::assigned_colour(5)
+        );
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 0));
+        assert_eq!(super::assigned_colour_of(&state, cid), None);
+        assert!(state.channel_colours.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_cancel_restores_the_open_state() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::OptionsChannelLayout);
+        assert!(state.show_channel_layout);
+        let _ = update(&mut state, Message::ChannelLayoutHideMain(cid, true));
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(cid, 2, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutColour(cid, 3));
+        assert!(state.collapsed.contains(&cid));
+        let _ = update(&mut state, Message::ChannelLayoutCancel);
+        assert!(!state.show_channel_layout);
+        assert!(!state.collapsed.contains(&cid));
+        assert!(state.channel_colours.is_empty());
+        assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn a_main_hidden_channel_leaves_the_controller_lists() {
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideMain(ChannelId::Input(0), true),
+        );
+        let strips = super::controller_row_strips(
+            &state,
+            crate::osc_rme::Bus::Input,
+            false,
+        );
+        assert!(!strips.contains(&ChannelId::Input(0)));
+        assert!(strips.contains(&ChannelId::Input(2)));
+        assert!(!super::channel_visible_to_slot(
+            &state,
+            ChannelId::Input(0),
+            0
+        ));
+    }
+
+    #[test]
+    fn channel_layout_panel_builds_for_every_tab() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OptionsChannelLayout);
+        for tab in 0..3 {
+            let _ = update(&mut state, Message::ChannelLayoutTab(tab));
+            // Construction only: the panel fn must not panic on any tab
+            // (row names, remote text, colour pick list).
+            let _panel = super::channel_layout_panel(&state);
+        }
+        // With a colour assigned and a slot hidden, the pick list and
+        // the side checkboxes read the edited state.
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutColour(ChannelId::Input(0), 5),
+        );
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(ChannelId::Input(0), 0, true),
+        );
+        let _ = update(&mut state, Message::ChannelLayoutTab(0));
+        let _panel = super::channel_layout_panel(&state);
     }
 
     #[test]
