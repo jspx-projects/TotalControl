@@ -243,6 +243,7 @@ impl Model {
             model: Some(model.clone()),
             serial: Some(serial.clone()),
             port: self.selection.port,
+            keep_in_tray: self.selection.keep_in_tray,
         };
         self.state = RunState::Starting(model.clone());
         std::thread::spawn(move || {

@@ -737,6 +737,38 @@ fn respond(
             }
             _ => json!({"ok": false, "error": "unknown operation"}),
         }
+    } else if matches!(op, Some("page_get") | Some("page_set")) {
+        // The settings application's OSC, MIDI and startup pages.  The
+        // page logic is shared with the link plane (`link.rs`); the
+        // startup page names the served unit, so it needs one.
+        let page = request.get("page").and_then(Value::as_str).unwrap_or("");
+        if !matches!(page, "osc" | "midi" | "startup") {
+            json!({"ok": false, "error": format!("unknown settings page {page}")})
+        } else if page == "startup" && !present.load(Ordering::SeqCst) {
+            json!({"ok": false, "error": "no unit is served"})
+        } else if op == Some("page_get") {
+            json!({
+                "ok": true,
+                "page": page,
+                "value": crate::link::settings_page_data(
+                    page, backend, settings, remote, endpoint, None,
+                ),
+            })
+        } else {
+            let change = request.get("change").cloned().unwrap_or(Value::Null);
+            match crate::link::apply_settings_page(
+                page, &change, backend, settings, remote, endpoint,
+            ) {
+                Ok(()) => json!({
+                    "ok": true,
+                    "page": page,
+                    "value": crate::link::settings_page_data(
+                        page, backend, settings, remote, endpoint, None,
+                    ),
+                }),
+                Err(error) => json!({"ok": false, "error": error}),
+            }
+        }
     } else if op == Some("engine") {
         let change = request.get("change").cloned().unwrap_or(Value::Null);
         match apply_engine_change(backend, settings, &change) {

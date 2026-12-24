@@ -86,6 +86,12 @@ struct Config {
     id: u32,
     http: String,
     udp: String,
+    /// Whether `--http` was given; an explicit address beats the stored
+    /// Remote port.
+    http_explicit: bool,
+    /// Whether `--udp` was given; an explicit address beats the stored
+    /// Remote port.
+    udp_explicit: bool,
     meters: Option<PathBuf>,
     reply_port: Option<u16>,
     extra: Option<PathBuf>,
@@ -118,6 +124,8 @@ impl Config {
             id: 1,
             http: "0.0.0.0:7009".to_string(),
             udp: "0.0.0.0:7009".to_string(),
+            http_explicit: false,
+            udp_explicit: false,
             meters: None,
             reply_port: None,
             extra: None,
@@ -148,8 +156,14 @@ impl Config {
                 "--state" => config.state = Some(PathBuf::from(value()?)),
                 "--device" => config.device = Some(value()?),
                 "--id" => config.id = value()?.parse().map_err(|_| "bad --id")?,
-                "--http" => config.http = value()?,
-                "--udp" => config.udp = value()?,
+                "--http" => {
+                    config.http = value()?;
+                    config.http_explicit = true;
+                }
+                "--udp" => {
+                    config.udp = value()?;
+                    config.udp_explicit = true;
+                }
                 "--meters" => config.meters = Some(PathBuf::from(value()?)),
                 "--reply-port" => {
                     config.reply_port = Some(value()?.parse().map_err(|_| "bad --reply-port")?)
@@ -1704,6 +1718,20 @@ fn switch_unit(
         device.id = new_device_id();
         info!("switched to {} as id {}", device.name, device.id);
     }
+    // The unit now being served becomes the stored selected unit, so the
+    // next start serves it again.  A mock switch has no presence and
+    // records nothing.
+    if let Some(unit) = presence.lock().ok().and_then(|slot| slot.clone()) {
+        if let Ok(mut state) = settings.lock() {
+            state.set_selected_unit(
+                unit.identity.model.name(),
+                Some(&unit.identity.serial),
+            );
+            if let Err(error) = state.save() {
+                warn!("cannot save the selected unit: {error}");
+            }
+        }
+    }
     // The incoming unit's stored ARC assignments configure its executor
     // before the unit is advertised.
     totalcontrol::link::push_arc_assignments(backend, settings);
@@ -2535,6 +2563,14 @@ fn model_arg(model: totalcontrol_core::fireface::device::Model) -> &'static str 
     }
 }
 
+/// Replace the port of a `host:port` listener address.
+fn with_listener_port(address: &str, port: u16) -> String {
+    match address.rsplit_once(':') {
+        Some((host, _)) => format!("{host}:{port}"),
+        None => format!("0.0.0.0:{port}"),
+    }
+}
+
 /// The unit named on the command line, when it names a concrete model.
 fn requested_identity(
     config: &Config,
@@ -2552,12 +2588,14 @@ fn requested_identity(
 
 /// Select one unit from the present units.
 ///
-/// The last served identity wins, then the unit selected in the tray, then
-/// the only present unit.  A host with several unselected units waits for a
-/// user choice.
+/// Priority: the last served identity in this process, then the unit
+/// named on the command line, then the unit stored in TCS settings, then
+/// the tray's last-requested hint, then the only present unit.  A host
+/// with several unselected units waits for a user choice.
 fn choose_candidate(
     last_identity: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
     requested: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
+    stored: Option<&totalcontrol::tcs_settings::SelectedUnit>,
 ) -> Option<Candidate> {
     let found: Vec<Candidate> = totalcontrol_core::fireface::device::Fireface::enumerate()
         .into_iter()
@@ -2578,6 +2616,17 @@ fn choose_candidate(
         if let Some(candidate) = found.iter().find(|candidate| {
             candidate.model == requested.model
                 && (requested.serial.is_empty() || candidate.serial == requested.serial)
+        }) {
+            return Some(candidate.clone());
+        }
+    }
+    if let Some(stored) = stored {
+        if let Some(candidate) = found.iter().find(|candidate| {
+            candidate.model.name() == stored.model
+                && stored
+                    .serial
+                    .as_deref()
+                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial)
         }) {
             return Some(candidate.clone());
         }
@@ -2666,6 +2715,7 @@ fn spawn_supervisor(
     switch: totalcontrol::settings::SwitchFn,
     served_mock: Arc<AtomicBool>,
     units: Arc<totalcontrol::link::UnitsSlot>,
+    settings: Arc<Mutex<TcsSettings>>,
 ) {
     thread::spawn(move || {
         let mut last_identity = presence
@@ -2769,7 +2819,12 @@ fn spawn_supervisor(
             if Instant::now() < retry_at {
                 continue;
             }
-            let Some(candidate) = choose_candidate(last_identity.as_ref(), requested.as_ref())
+            let stored = settings
+                .lock()
+                .ok()
+                .and_then(|state| state.selected_unit().cloned());
+            let Some(candidate) =
+                choose_candidate(last_identity.as_ref(), requested.as_ref(), stored.as_ref())
             else {
                 retry_at = Instant::now() + Duration::from_secs(1);
                 continue;
@@ -2813,7 +2868,7 @@ fn boot_epoch_base() -> u64 {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let config = match Config::parse(env::args().skip(1)) {
+    let mut config = match Config::parse(env::args().skip(1)) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("{error}\n\n{USAGE}");
@@ -2841,6 +2896,39 @@ fn main() {
     let requested = requested_identity(&config);
     let mismatch = Arc::new(MismatchSlot::new());
     let tcs_settings = Arc::new(Mutex::new(TcsSettings::load()));
+    // One-time fill-absent import from the retired host-settings.json
+    // migration input.  The import runs inside the document's marker, so
+    // it never overwrites a value TCS holds.
+    if let Some(legacy_path) = totalcontrol_core::workspace::host_settings_path() {
+        if let Ok(text) = std::fs::read_to_string(&legacy_path) {
+            if let Ok(legacy) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Ok(mut settings) = tcs_settings.lock() {
+                    if settings.import_host_settings_once(&legacy) {
+                        if let Err(error) = settings.save() {
+                            warn!("cannot save the imported host settings: {error}");
+                        } else {
+                            info!(
+                                "imported {} into TCS settings",
+                                legacy_path.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The stored Remote port binds both listeners unless the command
+    // line named an explicit address.
+    if let Ok(settings) = tcs_settings.lock() {
+        if let Some(port) = settings.remote_port() {
+            if !config.http_explicit {
+                config.http = with_listener_port(&config.http, port);
+            }
+            if !config.udp_explicit {
+                config.udp = with_listener_port(&config.udp, port);
+            }
+        }
+    }
     if let Ok(settings) = tcs_settings.lock() {
         if let Some(quantum) = settings.desired_quantum() {
             let _ = pw_clock::set_default_quantum(quantum);
@@ -3084,6 +3172,7 @@ fn main() {
             Arc::clone(&switch),
             Arc::clone(&served_mock),
             Arc::clone(&units),
+            Arc::clone(&tcs_settings),
         );
     }
 

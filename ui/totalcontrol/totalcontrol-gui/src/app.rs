@@ -3437,6 +3437,9 @@ pub struct TotalControl {
     /// each with its own protocol. Option values are shared per protocol;
     /// navigation, feedback state and the worker queue are per instance.
     pub controller_settings: crate::host_settings::ControllerSettings,
+    /// Consecutive full-scale samples that trigger OVR.  TCS owns
+    /// the stored value; the live copy follows the startup page.
+    pub ovr_samples: u8,
     pub controller_protocols: Vec<crate::controllers::load::LoadedProtocol>,
     pub controller_devices: Vec<crate::controllers::discover::MidiDevice>,
     /// The device the settings dialog configures, by index into
@@ -3665,14 +3668,10 @@ pub struct TotalControl {
     /// The strip whose name is being edited, and the text typed so far.
     pub renaming: Option<ChannelId>,
     pub rename_buf: String,
-    /// Where `host-settings.json` is written. Set by `main` only, so tests
-    /// (which build state through `new`) never touch the user's config.
-    pub host_settings_path: Option<std::path::PathBuf>,
-    /// The loaded host settings document.
+    /// The session unit cache.  Operational settings live in TCS
+    /// settings; this cache only remembers which unit is active and
+    /// where its current workspace file is.
     pub host_settings: crate::host_settings::HostSettings,
-    /// A host setting changed since the last write; flushed on `Tick` and
-    /// on window close (`SaveNow`).
-    pub host_dirty: bool,
     /// The Matrix cell under the pointer (see `Message::MatrixHover`).
     pub matrix_hover: Option<(ChannelId, usize)>,
     /// Matrix Mono Mode: on = a crosspoint edit writes one mono cell;
@@ -4245,9 +4244,6 @@ fn new_with_device_handle(
     } else {
         Some(device.target())
     };
-    let persist_target = device_target
-        .as_ref()
-        .is_some_and(|target| target.serial.is_some());
     // Mock generates its own playback levels; the UCX has the driver's
     // IF5 OUT peaks.  The other real backends still need the PipeWire
     // sink monitor (see `pw_meter`).
@@ -4345,7 +4341,7 @@ fn new_with_device_handle(
         last_sink_running: false,
         last_card_rate: None,
         tray_active: false,
-        keep_in_tray: true,
+        keep_in_tray: totalcontrol_core::tray_config::load().keep_in_tray.unwrap_or(true),
         audio_performance: false,
         audio_perf_us: 0,
         audio_perf: Default::default(),
@@ -4380,6 +4376,7 @@ fn new_with_device_handle(
         osc_log: VecDeque::new(),
         show_osc_log: false,
         controller_settings: crate::host_settings::ControllerSettings::default(),
+        ovr_samples: crate::host_settings::OVR_SAMPLES_DEFAULT,
         controller_protocols,
         controller_devices,
         controller_selected_device: 0,
@@ -4477,10 +4474,7 @@ fn new_with_device_handle(
         show_original_names: false,
         renaming: None,
         rename_buf: String::new(),
-        host_settings_path: None,
         host_settings: Default::default(),
-        // Persist a resolved hardware serial even on a first launch.
-        host_dirty: persist_target,
         matrix_hover: None,
         matrix_mono: false,
         undo_gesture: None,
@@ -4720,7 +4714,7 @@ pub(crate) fn attach_device_service(state: &mut TotalControl) {
     let device = std::mem::replace(&mut state.device, placeholder);
     let mut service = crate::device_service::DeviceService::spawn(
         device,
-        state.host_settings.ovr_sample_count(),
+        state.ovr_samples,
     );
     let updates = service.take_updates();
     let snapshot = service.snapshot();
@@ -4963,126 +4957,6 @@ fn refresh_controller_devices(state: &mut TotalControl) {
             })
             .unwrap_or(0)
     };
-}
-
-/// The host settings document for the live state.  Workspace fields,
-/// including the window and GUI layout, are not copied here.
-pub fn host_settings_of(state: &TotalControl) -> crate::host_settings::HostSettings {
-    let mut settings = state.host_settings.clone();
-    if let Some(key) = state.current_unit_key.as_deref() {
-        let serial = state
-            .device_target
-            .as_ref()
-            .and_then(|target| target.serial.as_deref());
-        settings.upsert_unit(key, state.device.canonical_model(), serial);
-        if let Some(path) = state.current_workspace_path.clone() {
-            settings.set_current_workspace(key, path);
-        }
-        if let Some(unit) = settings.units.get_mut(key) {
-            unit.sync_direction = Some(state.sync_direction);
-            unit.always_init_device = state.always_init_device;
-        }
-    }
-    settings.workspace_last_dir = state.workspace_last_dir.clone();
-    // Only a choice to leave the default is worth writing down.
-    settings.keep_in_tray = (!state.keep_in_tray).then_some(false);
-    settings.audio_performance = state.audio_performance;
-    settings.audio_perf_max_sleep_us = state.audio_perf_us;
-    settings.engine_force_rate = Some(state.engine_force_rate);
-    settings.engine_rate_mode = Some(state.engine_rate_mode);
-    settings.osc_enabled = state.osc_enabled;
-    settings.arc_enabled = state.arc_enabled;
-    settings.arc_device_key = state.arc_device_text.clone();
-    settings.osc_mode = state.osc_dialect;
-    settings.osc_recv_port = state.osc_recv_port;
-    settings.osc_send_port = state.osc_send_port;
-    settings.osc_send_host = state.osc_send_host;
-    settings.controllers = state.controller_settings.clone();
-    settings
-}
-
-/// Restores the global and active unit's operational settings.  Values are
-/// clamped to the same bounds the live controls use, so a hand-edited file
-/// cannot open the app in a state the UI could never reach.
-pub fn apply_host_settings(state: &mut TotalControl, settings: crate::host_settings::HostSettings) {
-    state.workspace_last_dir = settings.workspace_last_dir.clone();
-    state.keep_in_tray = settings.keep_in_tray.unwrap_or(true);
-    state.audio_performance = settings.audio_performance;
-    state.audio_perf_us = if crate::audio_perf::LATENCY_CHOICES
-        .contains(&settings.audio_perf_max_sleep_us)
-    {
-        settings.audio_perf_max_sleep_us
-    } else {
-        0
-    };
-    state.engine_force_rate = settings.engine_force_rate.unwrap_or(0);
-    state.engine_rate_mode = settings
-        .engine_rate_mode
-        .unwrap_or(if state.engine_force_rate > 0 {
-            EngineRateMode::Fixed
-        } else {
-            EngineRateMode::Auto
-        });
-    if !state.osc_cli {
-        state.osc_recv_port = if settings.osc_recv_port == 0 {
-            7001
-        } else {
-            settings.osc_recv_port
-        };
-        state.osc_send_port = if settings.osc_send_port == 0 {
-            9001
-        } else {
-            settings.osc_send_port
-        };
-        state.osc_send_host = settings.osc_send_host;
-        state.osc_enabled = settings.osc_enabled;
-        state.arc_enabled = settings.arc_enabled;
-        state.arc_device_text = settings.arc_device_key.clone();
-        state.osc_dialect = settings.osc_mode;
-        rebuild_osc_config(state);
-    }
-    state.controller_settings = settings.controllers.clone();
-    state.show_controller_log = state.controller_settings.show_log;
-    refresh_controller_devices(state);
-    rebuild_controller_workers(state);
-    let opened_key = current_unit_key(state);
-    // The opened unit wins over the saved active unit.  A fallback unit
-    // (the remembered unit is absent) keeps the remembered unit as the
-    // active preference, so it is chosen again when it returns.  An
-    // explicit simulation has no unit at all.
-    let key = if state.explicit_mock {
-        None
-    } else {
-        opened_key.or_else(|| settings.active_unit.clone())
-    };
-    if let Some(key) = key.as_deref() {
-        state.current_unit_key = Some(key.to_string());
-        let unit = settings.units.get(key);
-        state.always_init_device = unit.is_some_and(|u| u.always_init_device);
-        state.sync_direction = if state.device.needs_scene_restore() {
-            SyncDirection::GuiToDevice
-        } else if state.device.device_state_is_authoritative() {
-            SyncDirection::DeviceToGui
-        } else {
-            unit.and_then(|u| u.sync_direction)
-                .unwrap_or(SyncDirection::DeviceToGui)
-        };
-    } else {
-        state.current_unit_key = None;
-        state.always_init_device = false;
-        state.sync_direction = if state.device.needs_scene_restore() {
-            SyncDirection::GuiToDevice
-        } else if state.device.device_state_is_authoritative() {
-            SyncDirection::DeviceToGui
-        } else {
-            SyncDirection::DeviceToGui
-        };
-    }
-    state.device.sync_settings_to_device();
-    state.host_settings = settings;
-    if let Some(service) = state.device_service.as_ref() {
-        service.set_ovr_samples(state.host_settings.ovr_sample_count());
-    }
 }
 
 /// Publish the "VU fallback" bar release choice on the shared meter bus.
@@ -5580,7 +5454,6 @@ fn apply_workspace_state(
     state.workspace_dirty = false;
     state.workspace_menu = WorkspaceMenu::Closed;
     state.snapshot_dirty = false;
-    state.host_dirty = true;
     enforce_control_room_stereo(state);
     apply_control_room_assignments(state).map_err(|e| e.to_string())?;
     apply_workspace_external_input(state, workspace)?;
@@ -5903,7 +5776,6 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
                 .and_then(|target| target.serial.as_deref()),
         );
         state.host_settings.set_current_workspace(key, path.clone());
-        state.host_dirty = true;
         apply_unit_settings(state, key);
     }
     state.startup_workspace_scene = None;
@@ -6031,7 +5903,6 @@ fn workspace_dialog_dir(state: &TotalControl) -> PathBuf {
 fn remember_workspace_dir(state: &mut TotalControl, path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         state.workspace_last_dir = Some(parent.to_path_buf());
-        state.host_dirty = true;
     }
 }
 
@@ -6074,7 +5945,6 @@ fn save_workspace_to(state: &mut TotalControl, path: PathBuf) -> Result<(), Stri
     }
     state.workspace_dirty = false;
     state.last_workspace_save = Instant::now();
-    state.host_dirty = true;
     remember_workspace_dir(state, &path);
     state.notice = Some((
         format!("Saved workspace {}", path.display()),
@@ -6151,8 +6021,6 @@ fn control_room_cue_pair(state: &TotalControl) -> Option<usize> {
 /// device-side effects (active Dim amount, Speaker B link, runtime state).
 /// Settings apply as they are made (GUI spec §1.1); there is no draft.
 fn apply_control_room_settings(state: &mut TotalControl) {
-    state.host_dirty = true;
-    flush_host_settings(state);
     // Config values push on every change (TC clients stay exactly in
     // sync), including while the associated action is off.
     if let Err(e) = state
@@ -6512,7 +6380,6 @@ fn resolve_current_workspace(state: &mut TotalControl) -> (Option<String>, PathB
     state
         .host_settings
         .set_current_workspace(&key, path.clone());
-    state.host_dirty = true;
     (Some(key), path)
 }
 
@@ -7196,30 +7063,7 @@ pub fn restore_engine(state: &mut TotalControl) {
     }
 }
 
-/// Writes the host settings if something changed (and a path is set).
-fn flush_host_settings(state: &mut TotalControl) {
-    if !state.host_dirty {
-        return;
-    }
-    state.host_dirty = false;
-    if let Some(path) = state.host_settings_path.clone() {
-        let settings = host_settings_of(state);
-        if let Err(e) = crate::host_settings::HostSettings::save(&path, &settings) {
-            log::warn!("Failed to save host settings: {e}");
-        } else {
-            state.host_settings = settings;
-        }
-    }
-}
-
-/// Write the host settings now; used once at startup after migration and
-/// by the lifecycle save paths.
-pub fn save_host_settings_now(state: &mut TotalControl) {
-    state.host_dirty = true;
-    flush_host_settings(state);
-}
-
-/// Whether `message` changes something `host_settings_of` persists.
+/// Whether `message` changes workspace presentation state.
 fn changes_prefs(message: &Message) -> bool {
     matches!(
         message,
@@ -7251,44 +7095,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetSurround51(_)
             | Message::SetSurround71(_)
             | Message::SetVuRelease(_)
-            | Message::SetOvrSamples(_)
-    )
-}
-
-/// Whether `message` changes a host setting rather than workspace state.
-fn changes_host_settings(message: &Message) -> bool {
-    matches!(
-        message,
-        Message::SetKeepInTray(_)
-            | Message::SetAudioPerformance(_)
-            | Message::SetAudioPerfMaxSleep(_)
-            | Message::SetAutostart(_)
-            | Message::SetSyncDirection(_)
-            | Message::SetAlwaysInitDevice(_)
-            | Message::EngineRate(_)
-            | Message::EngineQuantum(_)
-            | Message::SelectDevice(_)
-            | Message::WorkspaceSave
-            | Message::WorkspaceSaveAs
-            | Message::SetOscEnabled(_)
-            | Message::SetOscMode(_)
-            | Message::OscRecvPortChanged(_)
-            | Message::OscSendPortChanged(_)
-            | Message::OscSendHostChanged(_)
-            | Message::SetControllersEnabled(_)
-            | Message::SelectControllerDevice(_)
-            | Message::SetControllerIn(..)
-            | Message::SetControllerOut(..)
-            | Message::SetControllerProtocol(..)
-            | Message::SetControllerOption { .. }
-            | Message::SetControllerAssignment { .. }
-            | Message::ResetControllerKeys(_)
-            | Message::WorkspaceOpen
-            | Message::WorkspaceFactory
-            | Message::LoadSurroundWorkspace(_)
-            | Message::MismatchUseTotalcontrol
-            | Message::MismatchUseDevice
-            | Message::MismatchAlwaysTotalcontrol
             | Message::SetOvrSamples(_)
     )
 }
@@ -12116,8 +11922,7 @@ fn apply_tc_client_update(
                     _ => {}
                 }
                 if let Some(ovr) = data.get("ovr_samples").and_then(|v| v.as_u64()) {
-                    state.host_settings.ovr_full_scale_samples =
-                        (ovr.min(15) as u8).clamp(
+                    state.ovr_samples = (ovr.min(15) as u8).clamp(
                             crate::host_settings::OVR_SAMPLES_MIN,
                             crate::host_settings::OVR_SAMPLES_MAX,
                         );
@@ -12613,7 +12418,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .or_default()
                 .input = false;
             rebuild_controller_workers(state);
-            state.host_dirty = true;
             log::warn!(
                 "controller: MIDI loopback detected on instance {}, disabled",
                 inst + 1
@@ -12778,9 +12582,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // into the saved host scene; an earlier front-panel change is present
     // in both captures and is therefore not persisted.
     let host_before = mix_changed.then(|| state.device.capture_scene());
-    if changes_host_settings(&message) {
-        state.host_dirty = true;
-    }
     if is_undoable(&message) {
         // A continuous edit opens one undo step for the whole gesture.
         let now = Instant::now();
@@ -12980,8 +12781,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     dim: state.device.settings().dim,
                 });
             }
-            flush_host_settings(state);
-            // Workspace autosave: a dirty live workspace is written at most
+                    // Workspace autosave: a dirty live workspace is written at most
             // once per minute.  The tick keeps running while the window is
             // hidden in the tray.
             if state.workspace_dirty
@@ -13065,7 +12865,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     };
                     if let Some(fresh) = fresh {
                         log::info!("Device connected: {}", fresh.target().label());
-                        state.host_dirty = true;
                         replace_device_handle_direct(state, fresh);
                         clear_meters(state);
                         state.device_target = Some(state.device.target());
@@ -13454,7 +13253,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 return Task::batch([saved, iced::exit()]);
             }
         },
-        Message::SetKeepInTray(on) => state.keep_in_tray = on,
+        Message::SetKeepInTray(on) => {
+            state.keep_in_tray = on;
+            let mut tray = totalcontrol_core::tray_config::load();
+            tray.keep_in_tray = Some(on);
+            if let Err(error) = totalcontrol_core::tray_config::save(&tray) {
+                log::warn!("cannot save the tray preference: {error}");
+            }
+        }
         Message::SetAudioPerformance(on) => {
             state.audio_performance = on;
             let want = on && state.card_stream.is_some();
@@ -13527,12 +13333,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             state.always_init_device = true;
-            state.host_dirty = true;
             state.sync_direction = SyncDirection::GuiToDevice;
         }
         Message::SetAlwaysInitDevice(on) => {
             state.always_init_device = on;
-            state.host_dirty = true;
         }
         // Immediate save on close, tray hide, quit and disconnect; the
         // periodic write would lose the last minute of changes.
@@ -13546,9 +13350,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.talkback_on = false;
             }
             // Closing writes the window size, which no resize step does.
-            state.host_dirty = true;
-            flush_host_settings(state);
-            // Forced: a quit must not lose the last change to the
+                    // Forced: a quit must not lose the last change to the
             // autosave's dirty check.
             if let Err(error) = write_current_workspace(state, true) {
                 log::warn!("Could not save the current workspace: {error}");
@@ -14288,7 +14090,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.labels.insert(cid, name);
             }
-            state.host_dirty = true;
         }
         Message::RmeDynamicsField {
             channel,
@@ -14321,7 +14122,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Err(e) = state.device.set_speaker_b_linked(on) {
                 fail(state, "set_speaker_b_linked", &e);
             }
-            state.host_dirty = true;
         }
         Message::Sensitivity(idx, plus4) => {
             let s = if plus4 {
@@ -15251,20 +15051,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if !on {
                 state.show_osc_log = false;
             }
-            state.host_dirty = true;
             rebuild_osc_config(state);
         }
         Message::SetArcEnabled(on) => {
             state.arc_enabled = on;
-            state.host_dirty = true;
         }
         Message::SetArcDevice(text) => {
             state.arc_device_text = text;
-            state.host_dirty = true;
         }
         Message::SetOscMode(mode) => {
             state.osc_dialect = mode;
-            state.host_dirty = true;
             rebuild_osc_config(state);
         }
         Message::OscRecvPortChanged(text) => {
@@ -15272,7 +15068,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Ok(port) = state.osc_recv_text.trim().parse::<u16>() {
                 if port >= 1024 {
                     state.osc_recv_port = port;
-                    state.host_dirty = true;
                     rebuild_osc_config(state);
                 }
             }
@@ -15282,7 +15077,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Ok(port) = state.osc_send_text.trim().parse::<u16>() {
                 if port >= 1024 {
                     state.osc_send_port = port;
-                    state.host_dirty = true;
                     rebuild_osc_config(state);
                 }
             }
@@ -15291,7 +15085,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.osc_send_host_text = text;
             if let Ok(host) = state.osc_send_host_text.trim().parse::<std::net::IpAddr>() {
                 state.osc_send_host = host;
-                state.host_dirty = true;
                 rebuild_osc_config(state);
             }
         }
@@ -15301,7 +15094,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.show_controller_log = false;
                 state.controller_settings.show_log = false;
             }
-            state.host_dirty = true;
             rebuild_controller_workers(state);
         }
         Message::SelectControllerDevice(index) => {
@@ -15320,7 +15112,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 if choice.protocol.is_empty() {
                     choice.protocol = preselected;
                 }
-                state.host_dirty = true;
                 rebuild_controller_workers(state);
             }
         }
@@ -15333,7 +15124,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .entry(key)
                     .or_default()
                     .output = on;
-                state.host_dirty = true;
                 rebuild_controller_workers(state);
             }
         }
@@ -15346,7 +15136,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .entry(key)
                     .or_default()
                     .protocol = protocol;
-                state.host_dirty = true;
                 rebuild_controller_workers(state);
             }
         }
@@ -15357,7 +15146,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .entry(protocol.clone())
                 .or_default()
                 .insert(key.clone(), value);
-            state.host_dirty = true;
             // LCD options change the whole display: force a full rewrite.
             if key == "full_lcd" || key == "send_names" {
                 for inst in &mut state.controller_instances {
@@ -15387,18 +15175,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .entry(protocol)
                 .or_default()
                 .insert(control, action);
-            state.host_dirty = true;
             notify_controllers(state);
         }
         Message::ResetControllerKeys(protocol) => {
             state.controller_settings.assignments.remove(&protocol);
-            state.host_dirty = true;
             notify_controllers(state);
         }
         Message::ToggleControllerLog => {
             state.show_controller_log = !state.show_controller_log;
             state.controller_settings.show_log = state.show_controller_log;
-            state.host_dirty = true;
         }
         Message::ClearControllerLog => state.controller_log.clear(),
         Message::OptionsMidiOsc => {
@@ -15501,7 +15286,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
-            state.host_dirty = true;
         }
         Message::ArcMenuButtonPressed { value_key } => {
             // SAVE/LOAD are GUI-local JSON actions; they never reach
@@ -15561,7 +15345,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                                 }
                             }
                             state.arc_pending_change = Some(change);
-                            state.host_dirty = true;
                         }
                         None => {
                             state.notice = Some((
@@ -15575,7 +15358,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.arc_pending_change =
                     Some(serde_json::json!({ value_key: true }));
-                state.host_dirty = true;
             }
         }
         Message::ControllerReady(inst, tx) => {
@@ -15901,7 +15683,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::CloseOptions => state.options_menu = OptionsMenu::Closed,
         Message::SetSurround51(on) => {
             state.surround_51 = on;
-            state.host_dirty = true;
             if state.tc_client.is_some() {
                 tc_action(state, "set_surround", serde_json::json!({ "which": 51, "on": on }));
             } else {
@@ -15910,7 +15691,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SetSurround71(on) => {
             state.surround_71 = on;
-            state.host_dirty = true;
             if state.tc_client.is_some() {
                 tc_action(state, "set_surround", serde_json::json!({ "which": 71, "on": on }));
             } else {
@@ -15930,13 +15710,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_vu_release(state);
         }
         Message::SetOvrSamples(samples) => {
-            state.host_settings.ovr_full_scale_samples = samples.clamp(
+            state.ovr_samples = samples.clamp(
                 crate::host_settings::OVR_SAMPLES_MIN,
                 crate::host_settings::OVR_SAMPLES_MAX,
             );
-            state.host_dirty = true;
             if let Some(service) = state.device_service.as_ref() {
-                service.set_ovr_samples(state.host_settings.ovr_sample_count());
+                service.set_ovr_samples(state.ovr_samples);
             }
         }
         Message::ToggleAbout => {
@@ -17029,7 +16808,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         "startup",
                         serde_json::json!({
                             "policy": policy,
-                            "ovr_samples": state.host_settings.ovr_sample_count(),
+                            "ovr_samples": state.ovr_samples,
                             "audio_performance": state.audio_performance,
                             "audio_perf_max_sleep_us": state.audio_perf_us,
                         }),
@@ -20423,7 +20202,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         ..=crate::host_settings::OVR_SAMPLES_MAX)
         .map(|n| n.to_string())
         .collect();
-    let ovr_selected = state.host_settings.ovr_sample_count().to_string();
+    let ovr_selected = state.ovr_samples.to_string();
     let vu = column![
         section("VU METERS"),
         row![
@@ -28817,17 +28596,16 @@ fn quick_view(
 mod tests {
     use super::{
         any_channel_muted, any_channel_soloed,
-        apply_control_room_assignments, apply_host_settings, apply_tc_client_update,
+        apply_control_room_assignments, apply_tc_client_update,
         apply_pending_resize, apply_startup_sync, apply_workspace, apply_workspace_gui,
         attach_device_service, capture_workspace, channel_is_muted, channel_is_pfl,
         channel_is_soloed,
-        changes_host_settings, changes_workspace, channel_parity, channel_trim,
+        changes_workspace, channel_parity, channel_trim,
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
         engine_sched_policy, frames_ms, fx_slot, global_feedback,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
-        host_settings_of,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
         note_observed_rate_switch, track_engine_run, arm_engine_run_reapply,
         safe_default_quantum, minimum_quantum, quantum_allowed, reconcile_device_pitch,
@@ -30893,28 +30671,10 @@ mod tests {
         assert_eq!(state.rate_switch_base, Some(base));
     }
 
+    /// Every workspace setting must mark the workspace dirty, and no
+    /// settings message enters the undo stack.
     #[test]
-    fn every_persisted_setting_marks_its_document_dirty() {
-        let host = [
-            Message::SetControllersEnabled(true),
-            Message::SelectControllerDevice(0),
-            Message::SetControllerIn(0, true),
-            Message::SetControllerOut(0, true),
-            Message::SetControllerProtocol(0, "midi".into()),
-            Message::ResetControllerKeys("midi".into()),
-            Message::WorkspaceOpen,
-            Message::WorkspaceFactory,
-            Message::LoadSurroundWorkspace(crate::workspaces::SurroundLayout::Direct51),
-            Message::MismatchUseTotalcontrol,
-            Message::MismatchUseDevice,
-            Message::MismatchAlwaysTotalcontrol,
-        ];
-        for message in host {
-            assert!(
-                changes_host_settings(&message),
-                "host setting does not mark the host file dirty: {message:?}"
-            );
-        }
+    fn every_workspace_setting_marks_the_workspace_dirty() {
         let workspace = [
             Message::ControlRoomTalkbackInput(None),
             Message::ControlRoomTalkbackDim(1.0),
@@ -30942,16 +30702,12 @@ mod tests {
     }
 
     #[test]
-    fn audio_performance_options_are_host_settings_not_undo_steps() {
+    fn audio_performance_options_are_not_undo_steps() {
         for message in [
             Message::SetAudioPerformance(true),
             Message::SetAudioPerfMaxSleep(10),
             Message::SetAudioPerfMaxSleep(0),
         ] {
-            assert!(
-                changes_host_settings(&message),
-                "the option must mark the host settings dirty: {message:?}"
-            );
             assert!(
                 !is_undoable(&message),
                 "the option is a host setting, not a mixer edit: {message:?}"
@@ -30960,30 +30716,24 @@ mod tests {
     }
 
     #[test]
-    fn ovr_samples_is_a_clamped_host_setting() {
+    fn ovr_samples_is_a_clamped_live_setting() {
         let message = Message::SetOvrSamples(7);
-        assert!(changes_host_settings(&message));
         assert!(!is_undoable(&message));
         let mut state = new(true, None, None);
         let _ = update(&mut state, message);
-        assert_eq!(state.host_settings.ovr_sample_count(), 7);
+        assert_eq!(state.ovr_samples, 7);
         let _ = update(&mut state, Message::SetOvrSamples(99));
         assert_eq!(
-            state.host_settings.ovr_sample_count(),
+            state.ovr_samples,
             crate::host_settings::OVR_SAMPLES_MAX
         );
     }
 
     #[test]
-    fn audio_performance_is_opt_in_and_persisted() {
+    fn audio_performance_is_opt_in() {
         let mut state = new(true, None, None);
         assert!(!state.audio_performance);
-        assert!(!host_settings_of(&state).audio_performance);
         let _ = update(&mut state, Message::SetAudioPerformance(true));
-        assert!(state.audio_performance);
-        let settings = host_settings_of(&state);
-        assert!(settings.audio_performance);
-        apply_host_settings(&mut state, settings);
         assert!(state.audio_performance);
         assert!(!is_undoable(&Message::SetAudioPerformance(true)));
     }
@@ -31015,15 +30765,12 @@ mod tests {
     }
 
     #[test]
-    fn keep_in_tray_defaults_on_and_only_an_opt_out_is_saved() {
+    fn keep_in_tray_is_live_state_not_an_undo_step() {
         let mut state = new(true, None, None);
-        assert_eq!(host_settings_of(&state).keep_in_tray, None);
-        let _ = update(&mut state, Message::SetKeepInTray(false));
-        let prefs = host_settings_of(&state);
-        assert_eq!(prefs.keep_in_tray, Some(false));
-        apply_host_settings(&mut state, prefs);
+        state.keep_in_tray = false;
         assert!(!state.keep_in_tray);
         assert!(!is_undoable(&Message::SetKeepInTray(true)));
+        assert!(!is_undoable(&Message::SetKeepInTray(false)));
     }
 
     #[test]
@@ -33688,7 +33435,6 @@ mod tests {
         assert_eq!(state.window_size, Some((1500.0, 900.0)));
         assert_eq!(capture_workspace(&state).window_size, Some((1500.0, 900.0)));
         let _ = update(&mut state, Message::SaveNow);
-        assert!(!state.host_dirty, "flushed at close");
     }
 
     #[test]
@@ -33770,19 +33516,15 @@ mod tests {
     }
 
     #[test]
-    fn layout_changes_mark_the_workspace_dirty_and_mix_changes_do_not_touch_host_settings() {
+    fn layout_changes_mark_the_workspace_dirty() {
         let mut state = new(true, None, None);
         state.workspace_dirty = false;
         let _ = update(&mut state, Message::Mute(ChannelId::Input(0), true));
-        assert!(!state.host_dirty);
         assert!(state.workspace_dirty, "a mix change is workspace state");
         state.workspace_dirty = false;
         let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
         assert!(state.workspace_dirty);
-        assert!(!state.host_dirty, "row mode is not a host setting");
-        // No `host_settings_path` in tests, so the flush writes nothing.
         let _ = update(&mut state, Message::Tick);
-        assert!(!state.host_dirty);
     }
 
     #[test]
@@ -33835,7 +33577,6 @@ mod tests {
         }
         assert!(state.undo_stack.is_empty());
         assert!(!state.snapshot_dirty);
-        assert!(!state.host_dirty);
     }
 
     #[test]
@@ -34017,7 +33758,6 @@ mod tests {
         let _ = update(&mut state, Message::EngineQuantum(128));
         let e = state.engine.unwrap();
         assert_eq!((e.effective_rate(), e.effective_quantum()), (96_000, 128));
-        assert!(state.host_dirty, "the choice is remembered");
         assert!(state.undo_stack.is_empty(), "not part of the mix");
         // Back to PipeWire's own values.
         let _ = update(&mut state, Message::EngineQuantum(0));
@@ -34030,13 +33770,10 @@ mod tests {
         // was forced on the real PipeWire at the next real launch.  The
         // quantum is workspace state now, not a host setting.
         let mut state = new(true, None, None);
-        apply_host_settings(&mut state, crate::host_settings::HostSettings::default());
         super::restore_engine(&mut state);
         let _ = update(&mut state, Message::EngineQuantum(128));
         assert_eq!(state.engine.unwrap().effective_quantum(), 128, "simulated");
         assert_eq!(state.engine_force_quantum, 0, "runtime choice untouched");
-        let json = serde_json::to_string(&host_settings_of(&state)).unwrap();
-        assert!(!json.contains("engine_force_quantum"));
     }
 
     #[test]
@@ -35005,7 +34742,7 @@ mod tests {
     }
 
     #[test]
-    fn global_osc_mode_is_persisted() {
+    fn global_osc_mode_is_live_state() {
         let mut state = new(true, None, None);
         let _ = update(
             &mut state,
@@ -35013,7 +34750,7 @@ mod tests {
         );
         assert_eq!(state.osc_dialect, crate::osc::OscDialect::Global);
         assert_eq!(
-            host_settings_of(&state).osc_mode,
+            state.osc_dialect,
             crate::osc::OscDialect::Global
         );
         state.osc_enabled = true;
@@ -35289,8 +35026,8 @@ mod tests {
         let workspace = capture_workspace(&state);
         assert_eq!(state.engine_force_rate, 96_000, "the fixed choice is kept");
         assert_eq!(
-            host_settings_of(&state).engine_rate_mode,
-            Some(EngineRateMode::Auto)
+            state.engine_rate_mode,
+            EngineRateMode::Auto
         );
     }
 
@@ -35855,13 +35592,13 @@ mod tests {
     }
 
     #[test]
-    fn the_legacy_rate_mode_is_kept_but_is_not_ui_state() {
+    fn the_legacy_rate_mode_is_not_ui_state() {
         let mut state = new(true, None, None);
         state.workspace_dirty = false;
         state.engine_rate_mode = EngineRateMode::Fixed;
         assert_eq!(
-            host_settings_of(&state).engine_rate_mode,
-            Some(EngineRateMode::Fixed)
+            state.engine_rate_mode,
+            EngineRateMode::Fixed
         );
         assert!(state.undo_stack.is_empty(), "the mode is not a mix edit");
         assert!(!state.workspace_dirty, "the mode is not a workspace edit");
@@ -35903,29 +35640,6 @@ mod tests {
         // Nominal is safe in any scheduling state: it lands immediately.
         assert_eq!(state.pitch_clock_applied, Some(0.0));
         assert!(state.pitch_after_reprepare.is_none());
-    }
-
-    #[test]
-    fn an_older_preference_file_infers_the_rate_mode() {
-        let mut fixed = new(true, None, None);
-        apply_host_settings(
-            &mut fixed,
-            crate::host_settings::HostSettings {
-                engine_force_rate: Some(96_000),
-                ..Default::default()
-            },
-        );
-        assert_eq!(fixed.engine_rate_mode, EngineRateMode::Fixed);
-
-        let mut automatic = new(true, None, None);
-        apply_host_settings(
-            &mut automatic,
-            crate::host_settings::HostSettings {
-                engine_force_rate: Some(0),
-                ..Default::default()
-            },
-        );
-        assert_eq!(automatic.engine_rate_mode, EngineRateMode::Auto);
     }
 
     #[test]

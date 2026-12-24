@@ -1,9 +1,11 @@
-//! The settings document TotalControl edits.
+//! The settings these dialogs edit.
 //!
-//! The four dialogs read and write the same `host-settings.json` the mixer
-//! uses, so a change made here is what the next mixer start reads.  Fields
-//! this crate does not model are carried through untouched, because the
-//! document is shared with other parts of the suite.
+//! TCS settings are authoritative.  The dialogs read and write the OSC,
+//! MIDI and startup pages through the daemon socket (`td.rs`); this
+//! module only shapes the values.  A `host-settings.json` file is still
+//! read once as a display seed when no daemon answers, because TCS
+//! imports it at its first start after the store split.  Nothing here
+//! writes that file.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -257,81 +259,89 @@ impl Settings {
         unit.as_object_mut().expect("made an object")
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let path = path().ok_or_else(|| "no configuration directory".to_string())?;
-        self.save_to(&path)
+    /// The OSC page change for the current values.
+    pub fn osc_change(&self) -> Value {
+        serde_json::json!({
+            "enabled": self.osc_enabled,
+            "mode": match self.osc_mode {
+                OscDialect::Classic => "classic",
+                OscDialect::Global => "global",
+            },
+            "recv_port": self.osc_recv_port,
+            "send_port": self.osc_send_port,
+            "send_host": self.osc_send_host.to_string(),
+        })
     }
 
-    /// Write the fields this dialog owns back into the document, leaving
-    /// every other key as the file has it now.
-    ///
-    /// A file that exists but does not parse is never overwritten.  The
-    /// dialogs are temporary and must not silently discard the rest of the
-    /// shared settings document.
-    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
-        let mut document: Map<String, Value> = match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(Value::Object(map)) => map,
-                Ok(_) => {
-                    return Err(format!(
-                        "{} is not a JSON object; refusing to overwrite it",
-                        path.display()
-                    ))
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "{} is not valid JSON; refusing to overwrite it: {error}",
-                        path.display()
-                    ))
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(error) => {
-                return Err(format!(
-                    "cannot read {}: {error}; refusing to overwrite it",
-                    path.display()
-                ))
+    /// Adopt one OSC page as TCS reports it.
+    pub fn apply_osc_page(&mut self, page: &Value) {
+        if let Some(value) = page.get("enabled").and_then(Value::as_bool) {
+            self.osc_enabled = value;
+        }
+        if let Some(mode) = page.get("mode").and_then(Value::as_str) {
+            self.osc_mode = if mode == "global" {
+                OscDialect::Global
+            } else {
+                OscDialect::Classic
+            };
+        }
+        if let Some(port) = page.get("recv_port").and_then(Value::as_u64) {
+            self.osc_recv_port = port as u16;
+            self.recv_text = self.osc_recv_port.to_string();
+        }
+        if let Some(port) = page.get("send_port").and_then(Value::as_u64) {
+            self.osc_send_port = port as u16;
+            self.send_text = self.osc_send_port.to_string();
+        }
+        if let Some(host) = page.get("send_host").and_then(Value::as_str) {
+            if let Ok(host) = host.parse() {
+                self.osc_send_host = host;
+                self.host_text = self.osc_send_host.to_string();
             }
-        };
-        document.insert("schema".into(), Value::from(self.schema));
-        document.insert("osc_enabled".into(), Value::from(self.osc_enabled));
-        document.insert(
-            "osc_mode".into(),
-            serde_json::to_value(self.osc_mode).map_err(|error| error.to_string())?,
-        );
-        document.insert("osc_recv_port".into(), Value::from(self.osc_recv_port));
-        document.insert("osc_send_port".into(), Value::from(self.osc_send_port));
-        document.insert(
-            "osc_send_host".into(),
-            Value::from(self.osc_send_host.to_string()),
-        );
-        document.insert(
-            "controllers".into(),
-            serde_json::to_value(&self.controllers).map_err(|error| error.to_string())?,
-        );
-        if let Some(active) = &self.active_unit {
-            document.insert("active_unit".into(), Value::from(active.clone()));
         }
-        if !self.units.is_empty() {
-            document.insert(
-                "units".into(),
-                serde_json::to_value(&self.units).map_err(|error| error.to_string())?,
-            );
+    }
+
+    /// The MIDI page change for the current controller settings.
+    pub fn midi_change(&self) -> Value {
+        serde_json::to_value(&self.controllers).unwrap_or(Value::Null)
+    }
+
+    /// Adopt one MIDI page as TCS reports it.
+    pub fn apply_midi_page(&mut self, page: &Value) {
+        if let Ok(controllers) = serde_json::from_value::<ControllerSettings>(page.clone()) {
+            self.controllers = controllers;
         }
-        document.insert(
-            "audio_performance".into(),
-            Value::from(self.audio_performance),
-        );
-        document.insert(
-            "audio_perf_max_sleep_us".into(),
-            Value::from(self.audio_perf_max_sleep_us),
-        );
-        for (key, value) in &self.extra {
-            document.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+
+    /// The startup page change for one unit.  The persisted policy is
+    /// `totalcontrol` when either legacy answer asks TCS to write its
+    /// state without asking.
+    pub fn startup_change(&self, key: &str) -> Value {
+        let totalcontrol = self.always_init_device(key)
+            || self.sync_direction(key) == SyncDirection::GuiToDevice;
+        serde_json::json!({
+            "policy": if totalcontrol { "totalcontrol" } else { "ask" },
+            "audio_performance": self.audio_performance,
+            "audio_perf_max_sleep_us": self.audio_perf_max_sleep_us,
+        })
+    }
+
+    /// Adopt one startup page as TCS reports it for one unit.
+    pub fn apply_startup_page(&mut self, key: &str, page: &Value) {
+        if let Some(policy) = page.get("policy").and_then(Value::as_str) {
+            let direction = if policy == "totalcontrol" {
+                SyncDirection::GuiToDevice
+            } else {
+                SyncDirection::DeviceToGui
+            };
+            self.set_sync_direction(key, direction);
         }
-        let text = serde_json::to_string_pretty(&Value::Object(document))
-            .map_err(|error| error.to_string())?;
-        totalcontrol_core::workspace::write_atomic(path, &text).map_err(|error| error.to_string())
+        if let Some(value) = page.get("audio_performance").and_then(Value::as_bool) {
+            self.audio_performance = value;
+        }
+        if let Some(value) = page.get("audio_perf_max_sleep_us").and_then(Value::as_i64) {
+            self.audio_perf_max_sleep_us = value as i32;
+        }
     }
 }
 
@@ -340,34 +350,21 @@ mod tests {
     use super::{ControllerSettings, OscDialect, Settings};
     use serde_json::json;
 
-    /// A document written by another part of the suite keeps every key this
-    /// crate does not model, and the dialog's own keys land as typed.
     #[test]
-    fn unknown_keys_survive_a_save() {
-        let path = std::env::temp_dir().join(format!(
-            "totaldaemon-settings-test-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            r#"{"schema":1,"active_unit":"u","units":{"u":{"model":"Fireface UCX"}},
-                "osc_enabled":false,"osc_mode":"classic","osc_recv_port":7001,
-                "osc_send_port":9001,"osc_send_host":"127.0.0.1"}"#,
-        )
-        .expect("write fixture");
-        let mut settings = Settings::load_from(&path);
-        settings.osc_enabled = true;
-        settings.osc_mode = OscDialect::Global;
-        settings.osc_recv_port = 7100;
-        settings.save_to(&path).expect("save");
-        let text = std::fs::read_to_string(&path).expect("read back");
-        let document: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
-        assert_eq!(document["osc_enabled"], json!(true));
-        assert_eq!(document["osc_mode"], json!("global"));
-        assert_eq!(document["osc_recv_port"], json!(7100));
-        assert_eq!(document["active_unit"], json!("u"));
-        assert_eq!(document["units"]["u"]["model"], json!("Fireface UCX"));
-        let _ = std::fs::remove_file(&path);
+    fn an_osc_page_round_trips_through_the_change() {
+        let mut settings = Settings::default();
+        settings.apply_osc_page(&json!({
+            "enabled": true, "mode": "global", "recv_port": 7100,
+            "send_port": 9100, "send_host": "127.0.0.2"
+        }));
+        assert!(settings.osc_enabled);
+        assert_eq!(settings.osc_mode, OscDialect::Global);
+        assert_eq!(settings.osc_recv_port, 7100);
+        assert_eq!(settings.recv_text, "7100");
+        assert_eq!(settings.osc_send_port, 9100);
+        assert_eq!(settings.osc_send_host.to_string(), "127.0.0.2");
+        assert_eq!(settings.osc_change()["mode"], json!("global"));
+        assert_eq!(settings.osc_change()["recv_port"], json!(7100));
     }
 
     #[test]
@@ -401,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_document_is_not_overwritten() {
+    fn a_malformed_document_loads_defaults() {
         let path = std::env::temp_dir().join(format!(
             "totaldaemon-settings-bad-{}.json",
             std::process::id()
@@ -409,47 +406,29 @@ mod tests {
         let original = "{ not json";
         std::fs::write(&path, original).expect("write fixture");
         let settings = Settings::load_from(&path);
-        let error = settings.save_to(&path).expect_err("must refuse");
-        assert!(error.contains("refusing to overwrite"), "{error}");
+        assert_eq!(settings.osc_recv_port, 7001);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
-    fn the_totalcontrol_rows_keep_every_other_unit_key() {
-        let path = std::env::temp_dir().join(format!(
-            "totaldaemon-settings-totalcontrol-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            r#"{"schema":1,"active_unit":"u","osc_enabled":false,
-                "osc_mode":"classic","osc_recv_port":7001,
-                "osc_send_port":9001,"osc_send_host":"127.0.0.1",
-                "audio_performance":false,"audio_perf_max_sleep_us":0,
-                "units":{"u":{"model":"Fireface UCX","serial":"x",
-                  "current_workspace":"/tmp/current.tcws","future_key":7}}}"#,
-        )
-        .expect("write fixture");
-        let mut settings = Settings::load_from(&path);
+    fn the_startup_change_carries_the_policy_and_audio_rows() {
+        let mut settings = Settings::default();
         settings.ensure_unit("u", "Fireface UCX", Some("x"));
         settings.set_sync_direction("u", super::SyncDirection::GuiToDevice);
-        settings.set_always_init_device("u", true);
         settings.audio_performance = true;
         settings.audio_perf_max_sleep_us = 10;
-        settings.save_to(&path).expect("save");
-        let document: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("valid JSON");
-        assert_eq!(document["units"]["u"]["sync_direction"], json!("GuiToDevice"));
-        assert_eq!(document["units"]["u"]["always_init_device"], json!(true));
-        assert_eq!(document["units"]["u"]["future_key"], json!(7));
+        let change = settings.startup_change("u");
+        assert_eq!(change["policy"], json!("totalcontrol"));
+        assert_eq!(change["audio_performance"], json!(true));
+        assert_eq!(change["audio_perf_max_sleep_us"], json!(10));
+        settings.set_sync_direction("u", super::SyncDirection::DeviceToGui);
+        settings.apply_startup_page("u", &change);
         assert_eq!(
-            document["units"]["u"]["current_workspace"],
-            json!("/tmp/current.tcws")
+            settings.sync_direction("u"),
+            super::SyncDirection::GuiToDevice
         );
-        assert_eq!(document["audio_performance"], json!(true));
-        assert_eq!(document["audio_perf_max_sleep_us"], json!(10));
-        let _ = std::fs::remove_file(&path);
+        assert!(settings.audio_performance);
     }
 
     #[test]
@@ -464,31 +443,17 @@ mod tests {
     }
 
     #[test]
-    fn unknown_controller_keys_survive_a_save() {
-        let path = std::env::temp_dir().join(format!(
-            "totaldaemon-settings-controller-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            r#"{"schema":1,"osc_enabled":false,"osc_mode":"classic",
-                "osc_recv_port":7001,"osc_send_port":9001,
-                "osc_send_host":"127.0.0.1",
-                "controllers":{"enabled":true,"future_key":42,
-                  "devices":{"device:0":{"input":true,"output":false,
-                    "protocol":"mackie_control","future_device_key":"keep"}}}}"#,
-        )
-        .expect("write fixture");
-        let mut settings = Settings::load_from(&path);
-        settings.osc_enabled = true;
-        settings.save_to(&path).expect("save");
-        let document: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("valid JSON");
-        assert_eq!(document["controllers"]["future_key"], json!(42));
-        assert_eq!(
-            document["controllers"]["devices"]["device:0"]["future_device_key"],
-            json!("keep")
-        );
-        let _ = std::fs::remove_file(&path);
+    fn unknown_controller_keys_survive_a_midi_page() {
+        let mut settings = Settings::default();
+        settings.apply_midi_page(&json!({
+            "enabled": true, "future_key": 42,
+            "devices": {"device:0": {"input": true, "output": false,
+                "protocol": "mackie_control", "future_device_key": "keep"}},
+            "values": {}, "assignments": {}
+        }));
+        assert!(settings.controllers.enabled);
+        let change = settings.midi_change();
+        assert_eq!(change["future_key"], json!(42));
+        assert_eq!(change["devices"]["device:0"]["future_device_key"], json!("keep"));
     }
 }
