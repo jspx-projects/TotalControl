@@ -278,12 +278,15 @@ that same height. The standard height is 350 px at scale 1.0.
 ### 1.1 Options menu
 
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
-`Audio Config`, `TotalControl`, `MIDI and OSC`, `ARC & Function Keys`,
-`Control Room` and `Reset Mix`.
+`Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
+`ARC & Function Keys`, `Control Room` and `Reset Mix`.
 `Audio Config` opens the device Audio Configuration panel immediately left of the CONTROLS sidebar and is
 disabled without a connected device. `TotalControl` opens the
-application settings dialog. `MIDI and OSC` opens the remote-control
-dialog (§1.4). `ARC & Function Keys` opens the ARC assignment dialog
+application settings dialog. `MIDI` opens the MIDI settings page (§1.4).
+`OSC` opens the OSC settings page (§1.4).
+`Remote` opens the Remote settings page (§1.4.3).
+`Channel Layout` opens the Channel Layout dialog (§1.4.2).
+`ARC & Function Keys` opens the ARC assignment dialog
 (§1.4.1). `Control Room` opens the Control Room settings
 panel above the Control Room when the active backend has a mapped Control Room
 path; it is currently present for the UCX and omitted for the UC and
@@ -470,7 +473,7 @@ Each page follows the settings-dialog behaviour of §1.1: changes apply as they 
 The pages carry controls and short labels only; the explanations live in the manual, Appendix C.
 Option rows use the wider dialog spacing.
 
-The MIDI page carries three sections.
+The MIDI page carries a master block and two sections.
 The master block has no section heading.
 It carries `Enable MIDI` and `Show MIDI debug log`.
 The first heading carries no extra space above it (§16.11, level 3).
@@ -484,14 +487,19 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 | Show MIDI debug log | checkbox |
 | Controller | listbox: one entry per USB MIDI port and per port of the open unit |
 | MIDI In / MIDI Out | two checkboxes for the selected controller |
-| Protocol | listbox: one entry per loaded definition |
+| Protocol | listbox: the Mackie Control definition |
 
 While the MIDI part is disabled, every control below `Enable MIDI` is grayed out for the MIDI controller and Controller options sections.
 The controller listbox shows every USB MIDI port and the open unit's own ports, named `Card Name — MIDI 1`; cards without MIDI ports never appear.
 The best candidates come first: devices whose name matches a definition, then the unit's own ports, then the remaining USB MIDI devices.
 Nothing is hidden, so an unknown controller stays selectable.
 The RME ARC USB never appears in the list.
-It has its own ARC section on this page and its own assignment dialog (§1.4.1).
+The MIDI page carries no ARC controls.
+The ARC USB surface has its own assignment dialog (§1.4.1).
+The protocol listbox carries only the Mackie Control definition for now.
+The ARC definition never appears in the protocol listbox.
+TCS serves the served unit's ALSA card id on the `midi` settings page ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9).
+The GUI matches its discovered unit ports against the served card id.
 With `Enable MIDI` on, each checked MIDI In port runs one controller instance with its own protocol; its feedback goes to the same port's MIDI Out when that is checked.
 Several instances run at once.
 The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
@@ -542,13 +550,11 @@ Feedback goes to the remote controller IP; while that address is loopback the re
 The switch, protocol, ports and remote address are persisted in TCS settings.
 The command line `--osc`, `--osc-mode`, `--osc-port` and `--osc-send-port` remain a development override.
 
-The ARC section stands on the MIDI page below the Controller options section.
-It carries an `Enable ARC` checkbox and a `Device key` text field for the ARC USB surface.
-Its heading carries the tooltip `The ARC USB control surface, configured separately from generic MIDI controllers.`.
-The ARC surface is configured separately from the generic MIDI controllers (**MIDI controller** section above): its enablement and device choice are the `arc` settings page in TCS, not entries in the controller listbox.
+The ARC USB surface is configured separately from the generic MIDI controllers.
+Its enablement and device choice are the `arc` settings page in TCS, not entries in the controller listbox.
 A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and stored in that GUI's GUI config ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
-The ARC key and encoder assignments are not in this dialog.
-They are edited in the ARC & Function Keys dialog (§1.4.1).
+`Enable ARC` and `Device key` stand at the top of the `ARC USB Settings` tab (§1.4.1).
+The ARC key and encoder assignments are edited in the same dialog (§1.4.1).
 
 #### 1.4.1 ARC & Function Keys dialog
 
@@ -586,11 +592,12 @@ The dialog renders from the `arc` settings page's menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
 Element look and grey-out follow §16.11.
 The `SysEx only` checkbox is greyed.
-The dialog carries no `Enable` switch and no device choice.
-Enablement and device choice stay on the MIDI settings page (§1.4).
+The `ARC USB Settings` tab carries `Enable ARC` and `Device key` above its assignment columns.
+`Enable ARC` is the switch of the host-USB ARC surface.
+`Device key` names the ARC device for that surface.
+The `Device key` field is editable only while `Enable ARC` is on.
 The MIDI part's `Enable MIDI` switch does not gate this dialog.
 That switch gates only the generic controller instances of §1.4.
-An ARC USB on the host USB port has its own `Enable ARC` on the MIDI settings page (§1.4).
 Keys arriving through the served unit execute regardless of both switches.
 
 #### 1.4.2 Channel Layout dialog

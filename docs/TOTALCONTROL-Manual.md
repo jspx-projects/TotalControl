@@ -2965,8 +2965,9 @@ Input/Playback Row`, `Disable MIDI in background`, `Send level messages`
 and `Peak hold`. Leave `MIDI Out` unchecked when no feedback is needed.
 `Show MIDI debug log` opens the traffic panel.
 
-The RME ARC USB is supported as a remote. Plug it in; it is configured
-in the `ARC` section of the MIDI page, not in the `Controller` list.
+The RME ARC USB is supported as a remote. Plug it in; it is enabled on
+the `ARC USB Settings` tab of `Options > ARC & Function Keys`, not in the
+`Controller` list of the MIDI page.
 Its 15 keys
 and the footswitch trigger Control Room actions, the encoder adjusts the
 volume of its target (Main Out or a phones mix), and the key LEDs follow
@@ -2986,7 +2987,8 @@ too, including its usage setting.
 `Options > ARC & Function Keys` opens the assignment dialog. It has two
 tabs, styled like the settings window tabs: `ARC and Function Keys` for
 the keys arriving through the served unit, and `ARC USB Settings` for an
-ARC USB. Each key row picks a command and a mode. Beside the
+ARC USB. The `ARC USB Settings` tab carries `Enable ARC` and the
+`Device key` field at its top. Each key row picks a command and a mode. Beside the
 `Default Encoder Function` listbox, `All Off` clears the ARC USB rows and
 `Default` restores them; on the first tab, `Default` restores the Remote
 Controller rows and the encoder function. `SAVE` and `LOAD` in the
