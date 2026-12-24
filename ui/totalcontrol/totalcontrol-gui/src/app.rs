@@ -1476,9 +1476,96 @@ impl DeviceHandle {
     pub fn device_output_peaks(&self) -> Option<Vec<f32>> {
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
-            return d.output_peaks_internal(true);
+            return d.output_peaks_internal(false);
         }
         None
+    }
+
+    /// Post-effects tap availability: the backend carries separate
+    /// pre-effects and post-effects meter pages, so the Options
+    /// `post fx` switch applies.  Every backend answers for itself;
+    /// the GUI law only reads this capability.
+    pub fn post_fx_available(&self) -> bool {
+        match self {
+            DeviceHandle::Mirror(d) => d.meters().post_fx_available,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.has_post_fx_tap(),
+            _ => false,
+        }
+    }
+
+    /// Post-effects input RMS words, same order as
+    /// [`Self::device_input_meters`].  `None` without a post tap.
+    pub fn device_input_meters_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().inputs_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.input_post_meters(),
+            _ => None,
+        }
+    }
+
+    /// Post-effects input peak words.  `None` without a post tap.
+    pub fn input_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().input_peaks_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.input_post_peaks(),
+            _ => None,
+        }
+    }
+
+    /// Post-effects hardware-output RMS words, internal order.
+    /// `None` without a post tap.
+    pub fn device_output_meters_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().outputs_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.output_meters_internal(true),
+            _ => None,
+        }
+    }
+
+    /// Post-effects hardware-output peak words, internal order.
+    /// `None` without a post tap.
+    pub fn device_output_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().output_peaks_post.to_vec())
+            }
+            DeviceHandle::Mirror(_) => None,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.output_peaks_internal(true),
+            _ => None,
+        }
+    }
+
+    /// Post-effects peak words from the shared meter bus (TC client).
+    pub fn bus_input_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().input_peaks_post.to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn bus_output_peaks_post(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) if d.meters().post_fx_available => {
+                Some(d.meters().output_peaks_post.to_vec())
+            }
+            _ => None,
+        }
     }
 
     pub fn fx_peaks(&self) -> Option<[f32; 2]> {
@@ -1549,7 +1636,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mirror(d) => Some(d.meters().outputs.to_vec()),
             #[cfg(feature = "alsa")]
-            DeviceHandle::Fireface(d) => d.output_meters_internal(true),
+            DeviceHandle::Fireface(d) => d.output_meters_internal(false),
             #[cfg(feature = "alsa")]
             DeviceHandle::BabyfaceClassic(d) => Some(d.output_meters()),
             _ => None,
@@ -2820,6 +2907,7 @@ pub enum Message {
     /// The Options panel's "meters" row: the numeric strength readout
     /// follows the RMS word (`true`) or the peak word (`false`).
     SetMeterReadoutRms(bool),
+    SetMeterPostFx(bool),
     /// Opens or commits a group-assignment session. Opening one flashes
     /// every storage place; choosing a cell (`GroupLinkToggle`) keeps that
     /// one flashing and seeds its membership; strip clicks then toggle
@@ -3504,6 +3592,11 @@ pub struct TotalControl {
     /// The numeric strength readout follows the RMS word when set,
     /// the peak word otherwise.  GUI-local presentation state.
     pub meter_readout_rms: bool,
+    /// The Post FX meter tap: bars and numeric readouts read the
+    /// device's post-effects meter pages instead of the standard
+    /// pre-effects pages, where the backend carries both.  GUI-local
+    /// presentation state, like `meter_readout_rms`.
+    pub meter_post_fx: bool,
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
@@ -4326,6 +4419,7 @@ fn new_with_device_handle(
         slot_name_buf: String::new(),
         last_slot_press: None,
         meter_readout_rms: false,
+        meter_post_fx: false,
         active_snapshot: None,
         stored_snapshots: std::array::from_fn(|i| snapshots[i].is_some()),
         snapshots,
@@ -4597,6 +4691,7 @@ pub(crate) fn attach_device_service(state: &mut TotalControl) {
     state.device_updates = updates;
     state.device_service = Some(service);
     apply_vu_release(state);
+    apply_meter_post_fx(state);
 }
 
 /// Rebuild the effective OSC config from the settings switch and ports.
@@ -4953,6 +5048,17 @@ pub fn apply_host_settings(state: &mut TotalControl, settings: crate::host_setti
 /// Publish the "VU fallback" bar release choice on the shared meter bus.
 /// The service applies it to the ballistics' bar release; `None` keeps the
 /// device's measured rate.  The peak hold and peak release are unaffected.
+/// Publish the Post FX meter switch on the shared meter bus.  The
+/// canvas bar law (`bus_levels`) reads the post-effects arrays while
+/// it is set; the tick reads the same state for the numeric readouts.
+fn apply_meter_post_fx(state: &TotalControl) {
+    if let Some(bus) = &state.meter_bus {
+        if let Ok(mut m) = bus.lock() {
+            m.post_fx = state.meter_post_fx;
+        }
+    }
+}
+
 fn apply_vu_release(state: &TotalControl) {
     if let Some(bus) = &state.meter_bus {
         if let Ok(mut m) = bus.lock() {
@@ -5053,6 +5159,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             quick_channel: state.quick_channel,
             show_original_names: state.show_original_names,
             meter_readout_rms: state.meter_readout_rms,
+            meter_post_fx: state.meter_post_fx,
             matrix_mono: state.matrix_mono,
             active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
@@ -5269,6 +5376,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.quick_channel = workspace.view.quick_channel;
     state.show_original_names = workspace.view.show_original_names;
     state.meter_readout_rms = workspace.view.meter_readout_rms;
+    state.meter_post_fx = workspace.view.meter_post_fx;
     state.matrix_mono = workspace.view.matrix_mono;
     state.control_room = workspace.control_room.clone();
     state.assign = workspace.assign;
@@ -5281,6 +5389,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.surround_71 = workspace.surround_71;
     state.vu_release_db_s = workspace.vu_release_db_s;
     apply_vu_release(state);
+    apply_meter_post_fx(state);
     state.window_size = workspace.window_size;
     state.window_position = workspace.view.window_position;
     state.fullscreen = workspace.view.fullscreen;
@@ -7088,6 +7197,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFullscreen(_)
             | Message::SetRowMode(_)
             | Message::SetMeterReadoutRms(_)
+            | Message::SetMeterPostFx(_)
             | Message::ToggleCollapse(_)
             | Message::ChannelLayoutHideMain(..)
             | Message::ChannelLayoutHideSlot(..)
@@ -11093,6 +11203,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleSidebar
             | Message::SetRowMode(_)
             | Message::SetMeterReadoutRms(_)
+            | Message::SetMeterPostFx(_)
             | Message::DimToggle
             | Message::Dim(_)
             | Message::TalkbackChanged(_)
@@ -12859,11 +12970,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             let input_trims: Vec<f32> = state.device.inputs().iter().map(|c| c.trim).collect();
+            // The one Post FX tap selection: when the switch is on and
+            // the backend carries a post-effects tap, every meter level
+            // below (bars and numeric readouts alike) reads the post
+            // arrays; playback has one tap and never changes.
+            let post_fx = state.meter_post_fx && state.device.post_fx_available();
             let raw_input = if state.connected {
-                state
-                    .device
-                    .device_input_meters()
-                    .unwrap_or_else(|| state.device.input_meters())
+                if post_fx {
+                    state
+                        .device
+                        .device_input_meters_post()
+                        .unwrap_or_else(|| state.device.input_meters())
+                } else {
+                    state
+                        .device
+                        .device_input_meters()
+                        .unwrap_or_else(|| state.device.input_meters())
+                }
             } else {
                 vec![0.0; state.device.inputs().len()]
             };
@@ -12878,10 +13001,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let (pb_levels, device_output) = if state.connected {
                 if let Some(pb) = state.device.device_playback_peaks() {
                     state.playback_tap_channels = state.device.playbacks().len();
-                    (pb, state.device.device_output_peaks())
+                    let out = if post_fx {
+                        state.device.device_output_peaks_post()
+                    } else {
+                        state.device.device_output_peaks()
+                    };
+                    (pb, out)
                 } else if let Some(pb) = state.device.device_playback_meters() {
                     state.playback_tap_channels = state.device.playbacks().len();
-                    (pb, state.device.device_output_meters())
+                    let out = if post_fx {
+                        state.device.device_output_meters_post()
+                    } else {
+                        state.device.device_output_meters()
+                    };
+                    (pb, out)
                 } else {
                     let (tap_levels, tap_channels) = state.playback_tap.drain();
                     state.playback_tap_channels = tap_channels;
@@ -12890,7 +13023,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     } else {
                         tap_levels.to_vec()
                     };
-                    (pb, state.device.device_output_meters())
+                    let out = if post_fx {
+                        state.device.device_output_meters_post()
+                    } else {
+                        state.device.device_output_meters()
+                    };
+                    (pb, out)
                 }
             } else {
                 (
@@ -12923,7 +13061,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             state.fx_overload = state.device.fx_overload().unwrap_or([false, false]);
             // The numerical strength fields read the tick's snapshot.  The
-            // guard is shorter than the 250 ms metered tick so no tick is
+            // guard matches the metered tick (both 200 ms) so no tick is
             // skipped; the tick is their clock, not a second timer.
             // Numeric readouts print the raw peak levels, sampled
             // on this tick at the metered rate: TotalMix's number
@@ -12932,14 +13070,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // RMS display level instead — the same sine-normalised
             // level the bar draws, from the one law in
             // `rms_display_level`; the bars always follow RMS
-            // either way.
-            let in_peaks = trim_meter_levels(
-                &state
+            // either way.  Under Post FX every source above (and the
+            // peak words here) reads the post-effects tap.
+            let in_peaks_source = if post_fx {
+                state
+                    .device
+                    .bus_input_peaks_post()
+                    .or_else(|| state.device.input_peaks_post())
+                    .unwrap_or_else(|| in_levels.clone())
+            } else {
+                state
                     .device
                     .bus_input_peaks()
-                    .unwrap_or_else(|| in_levels.clone()),
-                &input_trims,
-            );
+                    .unwrap_or_else(|| in_levels.clone())
+            };
+            let in_peaks = trim_meter_levels(&in_peaks_source, &input_trims);
             let pb_peaks = trim_meter_levels(
                 &state
                     .device
@@ -12947,10 +13092,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .unwrap_or_else(|| pb_levels.clone()),
                 &playback_trims,
             );
-            let out_peaks = state
-                .device
-                .bus_output_peaks()
-                .unwrap_or_else(|| out_levels.clone());
+            let out_peaks = if post_fx {
+                state
+                    .device
+                    .bus_output_peaks_post()
+                    .unwrap_or_else(|| out_levels.clone())
+            } else {
+                state
+                    .device
+                    .bus_output_peaks()
+                    .unwrap_or_else(|| out_levels.clone())
+            };
             if state.strength_at.elapsed() >= Duration::from_millis(STRENGTH_READOUT_GUARD_MS) {
                 state.strength_at = Instant::now();
                 if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
@@ -16326,6 +16478,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetMeterReadoutRms(rms) => {
             state.meter_readout_rms = rms;
         }
+        Message::SetMeterPostFx(post) => {
+            state.meter_post_fx = post;
+            apply_meter_post_fx(state);
+        }
         Message::SnapshotClicked(n) => {
             if state.slot_name_edit == Some((sidebar::SlotKind::Snapshot, n as usize)) {
                 return Task::none();
@@ -16895,8 +17051,10 @@ const TICK_HIDDEN: Duration = Duration::from_millis(250);
 /// back to a faster tick at once.
 const TICK_IDLE: Duration = Duration::from_millis(100);
 /// The metered idle tick: one clock that drives the M1 readouts and the
-/// periodic housekeeping, so they cannot beat against each other.
-const TICK_READOUT: Duration = Duration::from_millis(250);
+/// periodic housekeeping, so they cannot beat against each other.  200 ms
+/// matches TotalMix FX's numeric-readout renewal: its 50 fps timer renews
+/// the numeric text every 10 frames (5 Hz).
+const TICK_READOUT: Duration = Duration::from_millis(200);
 /// How long after the last change the tick stays fast: longer than the
 /// meters' release, so a fading peak is drawn to the end.
 const ACTIVE_FOR: Duration = Duration::from_millis(1500);
@@ -29673,6 +29831,16 @@ mod tests {
         assert!(state.meter_readout_rms);
         let _ = update(&mut state, Message::SetMeterReadoutRms(false));
         assert!(!state.meter_readout_rms);
+    }
+
+    #[test]
+    fn the_meters_row_selects_the_post_fx_tap() {
+        let mut state = new(true, None, None);
+        assert!(!state.meter_post_fx, "the standard tap is the default");
+        let _ = update(&mut state, Message::SetMeterPostFx(true));
+        assert!(state.meter_post_fx);
+        let _ = update(&mut state, Message::SetMeterPostFx(false));
+        assert!(!state.meter_post_fx);
     }
 
     #[test]

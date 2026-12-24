@@ -291,16 +291,16 @@ impl ControlTransport for HwdepTransport {
 /// keeps the latest value of each.
 #[derive(Clone, Debug, Default)]
 struct MeterBank {
-    inputs_a: [u64; 18],
-    inputs_b: [u64; 18],
+    inputs_post: [u64; 18],
+    inputs_pre: [u64; 18],
     playback: [u64; 18],
-    pre_fader: [u64; 18],
-    post_fader: [u64; 18],
-    inputs_a_peak: [u32; 18],
-    inputs_b_peak: [u32; 18],
+    pre_effects: [u64; 18],
+    post_effects: [u64; 18],
+    inputs_post_peak: [u32; 18],
+    inputs_pre_peak: [u32; 18],
     playback_peak: [u32; 18],
-    pre_fader_peak: [u32; 18],
-    post_fader_peak: [u32; 18],
+    pre_effects_peak: [u32; 18],
+    post_effects_peak: [u32; 18],
     fx_in: u64,
     fx_out: u64,
     fx_peak_in: u32,
@@ -310,29 +310,29 @@ struct MeterBank {
 impl MeterBank {
     fn apply(&mut self, p: &MeterPacket) {
         match p.kind {
-            MeterKind::InputsA => {
-                self.inputs_a.copy_from_slice(&p.power[..18]);
-                self.inputs_a_peak.copy_from_slice(&p.peak);
+            MeterKind::InputsPostEffects => {
+                self.inputs_post.copy_from_slice(&p.power[..18]);
+                self.inputs_post_peak.copy_from_slice(&p.peak);
             }
-            MeterKind::InputsB => {
-                self.inputs_b.copy_from_slice(&p.power[..18]);
-                self.inputs_b_peak.copy_from_slice(&p.peak);
+            MeterKind::InputsPreEffects => {
+                self.inputs_pre.copy_from_slice(&p.power[..18]);
+                self.inputs_pre_peak.copy_from_slice(&p.peak);
             }
             MeterKind::Playback => {
                 self.playback.copy_from_slice(&p.power[..18]);
                 self.playback_peak.copy_from_slice(&p.peak);
             }
-            MeterKind::OutputsPreFader => {
-                self.pre_fader.copy_from_slice(&p.power[..18]);
-                self.pre_fader_peak.copy_from_slice(&p.peak);
+            MeterKind::OutputsPreEffects => {
+                self.pre_effects.copy_from_slice(&p.power[..18]);
+                self.pre_effects_peak.copy_from_slice(&p.peak);
                 self.fx_in = p.fx_power[0];
                 self.fx_out = p.fx_power[1];
                 self.fx_peak_in = p.fx_peak[0];
                 self.fx_peak_out = p.fx_peak[1];
             }
-            MeterKind::OutputsPostFader => {
-                self.post_fader.copy_from_slice(&p.power[..18]);
-                self.post_fader_peak.copy_from_slice(&p.peak);
+            MeterKind::OutputsPostEffects => {
+                self.post_effects.copy_from_slice(&p.power[..18]);
+                self.post_effects_peak.copy_from_slice(&p.peak);
                 self.fx_in = p.fx_power[0];
                 self.fx_out = p.fx_power[1];
                 self.fx_peak_in = p.fx_peak[0];
@@ -355,23 +355,25 @@ impl MeterBank {
         db_to_linear(protocol::peak_dbfs(p))
     }
 
+    /// The standard input tap: the pre-effects page (tag `0x55555555`).
     fn input(&self, i: usize) -> f32 {
-        let p = self
-            .inputs_a
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .max(self.inputs_b.get(i).copied().unwrap_or(0));
+        let p = self.inputs_pre.get(i).copied().unwrap_or(0);
         db_to_linear(protocol::power_dbfs(p))
     }
 
     fn input_peak(&self, i: usize) -> f32 {
-        let p = self
-            .inputs_a_peak
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .max(self.inputs_b_peak.get(i).copied().unwrap_or(0));
+        let p = self.inputs_pre_peak.get(i).copied().unwrap_or(0);
+        db_to_linear(protocol::peak_dbfs(p))
+    }
+
+    /// The Post FX input tap: the post-effects page (tag `0x11111111`).
+    fn input_post(&self, i: usize) -> f32 {
+        let p = self.inputs_post.get(i).copied().unwrap_or(0);
+        db_to_linear(protocol::power_dbfs(p))
+    }
+
+    fn input_post_peak(&self, i: usize) -> f32 {
+        let p = self.inputs_post_peak.get(i).copied().unwrap_or(0);
         db_to_linear(protocol::peak_dbfs(p))
     }
 
@@ -389,18 +391,18 @@ impl MeterBank {
 
     fn output(&self, i: usize, post: bool) -> f32 {
         let p = if post {
-            self.post_fader.get(i).copied().unwrap_or(0)
+            self.post_effects.get(i).copied().unwrap_or(0)
         } else {
-            self.pre_fader.get(i).copied().unwrap_or(0)
+            self.pre_effects.get(i).copied().unwrap_or(0)
         };
         db_to_linear(protocol::power_dbfs(p))
     }
 
     fn output_peak(&self, i: usize, post: bool) -> f32 {
         let p = if post {
-            self.post_fader_peak.get(i).copied().unwrap_or(0)
+            self.post_effects_peak.get(i).copied().unwrap_or(0)
         } else {
-            self.pre_fader_peak.get(i).copied().unwrap_or(0)
+            self.pre_effects_peak.get(i).copied().unwrap_or(0)
         };
         db_to_linear(protocol::peak_dbfs(p))
     }
@@ -5231,6 +5233,37 @@ impl Fireface {
                     .map(|i| self.uc_meters.input_peak(i))
                     .collect(),
             ),
+        }
+    }
+
+    /// Whether this unit's meter stream carries separate pre-effects and
+    /// post-effects pages (the UCX five-page rotation).
+    pub fn has_post_fx_tap(&self) -> bool {
+        matches!(self.model, Model::Ucx)
+    }
+
+    /// Post-effects input power words (UCX input-A page).  `None` when the
+    /// backend carries no separate post-effects tap.
+    pub fn input_post_meters(&self) -> Option<Vec<f32>> {
+        match self.model {
+            Model::Ucx => Some(
+                (0..self.inputs.len())
+                    .map(|i| self.meters.input_post(i))
+                    .collect(),
+            ),
+            Model::Uc => None,
+        }
+    }
+
+    /// Post-effects input peak words, same order as [`Self::input_post_meters`].
+    pub fn input_post_peaks(&self) -> Option<Vec<f32>> {
+        match self.model {
+            Model::Ucx => Some(
+                (0..self.inputs.len())
+                    .map(|i| self.meters.input_post_peak(i))
+                    .collect(),
+            ),
+            Model::Uc => None,
         }
     }
 
@@ -10582,6 +10615,25 @@ impl RmeDevice for Fireface {
         // the peak word, so the UC RMS comes from `input_rms_meters()`.
         let rms = self.input_rms_meters().or_else(|| self.meters())?;
         let peak = self.input_peaks()?;
+        let over = self.input_ovr();
+        Some(
+            rms.iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (*rms, peak, over)
+                })
+                .collect(),
+        )
+    }
+
+    fn input_meter_readings_post(&self) -> Option<Vec<MeterReading>> {
+        let rms = self.input_post_meters()?;
+        let peak = self.input_post_peaks()?;
         let over = self.input_ovr();
         Some(
             rms.iter()
@@ -16561,6 +16613,32 @@ mod tests {
         bank.apply(&p);
         assert!(bank.playback(0) > 0.0);
         assert_eq!(bank.output(0, false), 0.0);
+    }
+
+    #[test]
+    fn meter_bank_taps_are_the_pre_and_post_effects_pages() {
+        // Distinct power per page: the standard tap reads the
+        // pre-effects pages, the Post FX tap the post-effects pages.
+        let packet = |tag: u32, power: u64, peak: u32| {
+            let mut b = [0u8; 244];
+            b[0..8].copy_from_slice(&power.to_le_bytes());
+            b[160..164].copy_from_slice(&peak.to_le_bytes());
+            b[240..244].copy_from_slice(&tag.to_le_bytes());
+            MeterPacket::parse(&b).unwrap()
+        };
+        let mut bank = MeterBank::default();
+        bank.apply(&packet(0x5555_5555, 512 * 10_000, 10_000)); // input pre
+        bank.apply(&packet(0x1111_1111, 512 * 40_000, 40_000)); // input post
+        bank.apply(&packet(0x3333_3333, 512 * 20_000, 20_000)); // output pre
+        bank.apply(&packet(0x6666_6666, 512 * 80_000, 80_000)); // output post
+        assert_eq!(bank.input(0), db_to_linear(protocol::power_dbfs(512 * 10_000)));
+        assert_eq!(bank.input_post(0), db_to_linear(protocol::power_dbfs(512 * 40_000)));
+        assert_eq!(bank.input_peak(0), db_to_linear(protocol::peak_dbfs(10_000)));
+        assert_eq!(bank.input_post_peak(0), db_to_linear(protocol::peak_dbfs(40_000)));
+        assert_eq!(bank.output(0, false), db_to_linear(protocol::power_dbfs(512 * 20_000)));
+        assert_eq!(bank.output(0, true), db_to_linear(protocol::power_dbfs(512 * 80_000)));
+        assert_eq!(bank.output_peak(0, false), db_to_linear(protocol::peak_dbfs(20_000)));
+        assert_eq!(bank.output_peak(0, true), db_to_linear(protocol::peak_dbfs(80_000)));
     }
 
     // State-word rate decode (UC spec §9.1 / UCX spec §11.7). The bytes are

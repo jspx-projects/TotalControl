@@ -1041,10 +1041,16 @@ fn run_session(
         }
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
-            let words = backend.lock().unwrap().meters();
+            let mut backend = backend.lock().unwrap();
+            let words = backend.meters();
             let channels = meter_channels(&words);
+            let post_channels = backend
+                .meters_post_fx()
+                .map(|words| meter_channels(&words))
+                .unwrap_or_default();
+            drop(backend);
             meter_seq += 1;
-            let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
+            let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels, post_channels };
             send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;
         }
         std::thread::sleep(Duration::from_millis(5));

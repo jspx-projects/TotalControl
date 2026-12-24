@@ -371,6 +371,13 @@ pub trait Backend: Send {
     /// The current meter words, one per slot.
     fn meters(&mut self) -> [u32; meter::SLOTS];
 
+    /// The current meter words from the device's post-effects taps,
+    /// same layout as [`Self::meters`] (playback unchanged).  `None`
+    /// when the backend has no post-effects tap.
+    fn meters_post_fx(&mut self) -> Option<[u32; meter::SLOTS]> {
+        None
+    }
+
     /// Records that changed on the device since the previous poll.
     ///
     /// Device-originated changes (the front panel, another controller) do

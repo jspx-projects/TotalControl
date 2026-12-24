@@ -1064,10 +1064,11 @@ fn store_row(
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`),
 /// routing submix/free (`Message::SetRoutingMode`) and meters
 /// peak/rms (the numeric strength readout's source,
-/// `Message::SetMeterReadoutRms`) are all real. The rest of
+/// `Message::SetMeterReadoutRms`) and, where the backend carries a
+/// post-effects meter tap, "post fx" (`Message::SetMeterPostFx`) are
+/// all real. The rest of
 /// TotalMix's panel was dropped rather than shown as dead switches:
-/// "show: trim" has no counterpart here and "meters: post FX" is
-/// moot without an FX meter tap.
+/// "show: trim" has no counterpart here.
 fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -1149,6 +1150,29 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         scale,
     ));
+
+    // TotalMix's neighbouring "Post FX" meter switch: bars and
+    // numeric readouts read the device's post-effects meter pages
+    // instead of the standard pre-effects pages.  Shown only when
+    // the backend carries both taps (`post_fx_available`); other
+    // backends have one tap and nothing to switch.  GUI-local
+    // presentation state, like the meters row above.
+    if state.device.post_fx_available() {
+        body = body.push(options_row(
+            None,
+            hint(
+                button(centered_label_fixed("post fx", theme::TEXT_SM * scale))
+                    .width(Length::Fill)
+                    .height(SLOT_BTN_H * scale)
+                    .padding(0)
+                    .style(theme::segment_button(state.meter_post_fx))
+                    .on_press(Message::SetMeterPostFx(!state.meter_post_fx)),
+                "Meters after the effects instead of before them",
+                scale,
+            ),
+            scale,
+        ));
+    }
 
     // Solo/PFL mode toggles (TMFX Settings > Mixer). `live` is Live Mode:
     // PFL replaces Solo on the input and playback strips. `excl. solo` is

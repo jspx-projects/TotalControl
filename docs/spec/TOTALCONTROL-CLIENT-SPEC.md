@@ -362,6 +362,14 @@ A meter frame carries, for every input, playback and output channel
 and for the FX send and return buses: the RMS level, the peak level,
 and the OVR flag.
 
+After the standard (pre-effects tap) channels, a meter frame may carry
+a second channel list with the same layout read from the device's
+post-effects taps. The list is absent when the backend has no
+post-effects tap. It is appended after the standard channels, so a
+decoder of the shorter layout reads the standard channels and ignores
+the trailing list. The GUI's Post FX switch selects between the lists;
+the selection is GUI-local and never changes what TCS serves.
+
 A meter frame also carries the epoch and a per-session meter sequence number.
 The sequence increments by one per frame.
 TCS sends the complete frame at the session's subscribed rate.

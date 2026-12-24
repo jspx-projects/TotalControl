@@ -67,24 +67,28 @@ impl Source {
     }
 }
 
-/// A decoded UCX meter packet kind.
+/// A decoded UCX meter packet kind.  The input and output pages come in
+/// pre-effects and post-effects pairs (TotalMix FX's Post FX meter tap):
+/// input A (`0x11111111`) and output (`0x66666666`) are the post-effects
+/// pages; input B (`0x55555555`) and output (`0x33333333`) are the
+/// pre-effects pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeterKind {
-    InputsA,
-    InputsB,
+    InputsPostEffects,
+    InputsPreEffects,
     Playback,
-    OutputsPreFader,
-    OutputsPostFader,
+    OutputsPreEffects,
+    OutputsPostEffects,
 }
 
 impl MeterKind {
     pub fn from_tag(tag: u32) -> Option<Self> {
         Some(match tag {
-            0x1111_1111 => MeterKind::InputsA,
-            0x5555_5555 => MeterKind::InputsB,
+            0x1111_1111 => MeterKind::InputsPostEffects,
+            0x5555_5555 => MeterKind::InputsPreEffects,
             0x2222_2222 => MeterKind::Playback,
-            0x3333_3333 => MeterKind::OutputsPreFader,
-            0x6666_6666 => MeterKind::OutputsPostFader,
+            0x3333_3333 => MeterKind::OutputsPreEffects,
+            0x6666_6666 => MeterKind::OutputsPostEffects,
             _ => return None,
         })
     }
@@ -1157,7 +1161,7 @@ mod tests {
         b[236..240].copy_from_slice(&(16u32 * 30).to_le_bytes());
         b[240..244].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let p = MeterPacket::parse(&b).unwrap();
-        assert_eq!(p.kind, MeterKind::InputsA);
+        assert_eq!(p.kind, MeterKind::InputsPostEffects);
         assert_eq!(p.power[0], 512 * 10_000);
         assert_eq!(p.peak[0], 1600);
         assert_eq!(p.fx_power, [512 * 1_600, 512 * 900]);

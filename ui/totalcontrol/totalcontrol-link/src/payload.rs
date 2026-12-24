@@ -365,23 +365,50 @@ pub fn meter_over(peak_db: f32, device_over: bool) -> bool {
 /// Meter frame payload: epoch, sequence, count, then per channel
 /// RMS f32, peak f32, over u8.  Channel order is inputs, playbacks,
 /// outputs, then the two FX buses (CLIENT-SPEC §7).
+///
+/// After the standard channels the frame may carry a second channel
+/// list, `post_channels`: the same order read from the device's
+/// post-effects meter taps (the GUI's Post FX meter switch).  It is
+/// appended as a u16 count plus records and is absent when the device
+/// has no post-effects tap.  Decoders of the older layout stop after
+/// the standard channels and ignore the trailing records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeterFrame {
     pub epoch: u64,
     pub seq: u64,
     pub channels: Vec<MeterChannel>,
+    /// Post-effects tap channels, same order as `channels`.  Empty
+    /// when the backend supplies no post-effects tap.
+    pub post_channels: Vec<MeterChannel>,
+}
+
+fn push_channel(out: &mut Vec<u8>, ch: &MeterChannel) {
+    out.extend_from_slice(&ch.rms_db.to_le_bytes());
+    out.extend_from_slice(&ch.peak_db.to_le_bytes());
+    out.push(ch.over as u8);
+}
+
+fn read_channel(payload: &[u8], at: usize) -> Option<MeterChannel> {
+    Some(MeterChannel {
+        rms_db: f32::from_le_bytes(payload.get(at..at + 4)?.try_into().ok()?),
+        peak_db: f32::from_le_bytes(payload.get(at + 4..at + 8)?.try_into().ok()?),
+        over: payload.get(at + 8).copied()? != 0,
+    })
 }
 
 impl MeterFrame {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(18 + self.channels.len() * 9);
+        let mut out =
+            Vec::with_capacity(20 + (self.channels.len() + self.post_channels.len()) * 9);
         out.extend_from_slice(&self.epoch.to_le_bytes());
         out.extend_from_slice(&self.seq.to_le_bytes());
         out.extend_from_slice(&(self.channels.len() as u16).to_le_bytes());
         for ch in &self.channels {
-            out.extend_from_slice(&ch.rms_db.to_le_bytes());
-            out.extend_from_slice(&ch.peak_db.to_le_bytes());
-            out.push(ch.over as u8);
+            push_channel(&mut out, ch);
+        }
+        out.extend_from_slice(&(self.post_channels.len() as u16).to_le_bytes());
+        for ch in &self.post_channels {
+            push_channel(&mut out, ch);
         }
         out
     }
@@ -398,14 +425,20 @@ impl MeterFrame {
         }
         let mut channels = Vec::with_capacity(count);
         for i in 0..count {
-            let at = 18 + i * 9;
-            channels.push(MeterChannel {
-                rms_db: f32::from_le_bytes(payload[at..at + 4].try_into().ok()?),
-                peak_db: f32::from_le_bytes(payload[at + 4..at + 8].try_into().ok()?),
-                over: payload[at + 8] != 0,
-            });
+            channels.push(read_channel(payload, 18 + i * 9)?);
         }
-        Some(MeterFrame { epoch, seq, channels })
+        let mut post_channels = Vec::new();
+        let post_at = 18 + count * 9;
+        // A frame without the trailing count (older layout) ends here.
+        if payload.len() >= post_at + 2 {
+            let post_count = u16::from_le_bytes([payload[post_at], payload[post_at + 1]]) as usize;
+            if payload.len() >= post_at + 2 + post_count * 9 {
+                for i in 0..post_count {
+                    post_channels.push(read_channel(payload, post_at + 2 + i * 9)?);
+                }
+            }
+        }
+        Some(MeterFrame { epoch, seq, channels, post_channels })
     }
 }
 
@@ -456,9 +489,30 @@ mod tests {
                 MeterChannel { rms_db: -6.0, peak_db: -1.0, over: true },
                 MeterChannel::default(),
             ],
+            post_channels: vec![MeterChannel { rms_db: -3.0, peak_db: -0.5, over: false }],
         };
         assert_eq!(MeterFrame::decode(&frame.encode()), Some(frame));
         assert_eq!(MeterFrame::decode(&[0u8; 10]), None);
+    }
+
+    #[test]
+    fn meter_frame_old_layout_decodes_with_no_post_channels() {
+        // The pre-extension layout ends after the standard channels.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&9u64.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(-6.0f32).to_le_bytes());
+        bytes.extend_from_slice(&(-1.0f32).to_le_bytes());
+        bytes.push(1);
+        let frame = MeterFrame::decode(&bytes).expect("old layout decodes");
+        assert_eq!(frame.channels.len(), 1);
+        assert!(frame.post_channels.is_empty());
+        // Re-encoding appends the (empty) post count; decoding keeps
+        // the standard channels untouched.
+        let again = MeterFrame::decode(&frame.encode()).expect("re-encoded decodes");
+        assert_eq!(again.channels, frame.channels);
+        assert!(again.post_channels.is_empty());
     }
 }
 

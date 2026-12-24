@@ -10117,14 +10117,32 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn meters(&mut self) -> [u32; meter::SLOTS] {
+        self.meter_words(false).unwrap_or([0u32; meter::SLOTS])
+    }
+
+    fn meters_post_fx(&mut self) -> Option<[u32; meter::SLOTS]> {
+        self.meter_words(true)
+    }
+}
+
+impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Meter words for one tap.  The standard tap (`post == false`) is
+    /// the pre-effects input page and the pre-effects output page; the
+    /// Post FX tap (`post == true`) is the post-effects pair.  Playback
+    /// has one tap and is the same either way.  `None` only for the
+    /// Post FX tap on a backend with no post-effects input page.
+    fn meter_words(&mut self, post: bool) -> Option<[u32; meter::SLOTS]> {
         let _ = self.device.poll_events();
         let mut words = [0u32; meter::SLOTS];
 
-        let inputs = self
-            .device
-            .input_meter_readings()
-            .or_else(|| self.device.meters().map(single_reading))
-            .unwrap_or_default();
+        let inputs = if post {
+            self.device.input_meter_readings_post()?
+        } else {
+            self.device
+                .input_meter_readings()
+                .or_else(|| self.device.meters().map(single_reading))
+                .unwrap_or_default()
+        };
         for (slot, (rms, peak, over)) in inputs.iter().take(meter::BANK_SLOTS).enumerate() {
             words[slot] = meter::word(linear_to_db(*rms), linear_to_db(*peak), reading_over(*peak, *over));
         }
@@ -10141,12 +10159,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
         let outputs = self
             .device
-            .output_meter_readings(true)
-            .or_else(|| self.device.output_meters(true).map(single_reading))
+            .output_meter_readings(post)
+            .or_else(|| self.device.output_meters(post).map(single_reading))
             .unwrap_or_default();
         fill_output_meters(&mut words, &outputs);
 
-        words
+        Some(words)
     }
 }
 

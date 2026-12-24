@@ -818,6 +818,37 @@ fn write_meters(
             fresh_peaks[2][internal] = peak(36 + i);
         }
     }
+    // Post-effects tap channels, same layout as `channels`, when the
+    // server's backend carries one.  Published alongside the standard
+    // arrays; the tick selects between them under the one `post fx`
+    // switch, so both producers fill both sets.
+    let post_peak = |i: usize| {
+        frame
+            .post_channels
+            .get(i)
+            .map(|c| db_to_linear(c.peak_db))
+            .unwrap_or(0.0)
+    };
+    let post_rms = |i: usize| {
+        frame
+            .post_channels
+            .get(i)
+            .map(|c| db_to_linear(c.rms_db))
+            .unwrap_or(0.0)
+    };
+    snap.post_fx_available = !frame.post_channels.is_empty();
+    let mut fresh_post_peaks = [[0.0f32; 18]; 2];
+    for i in 0..18 {
+        snap.inputs_post[i] = post_rms(i);
+        fresh_post_peaks[0][i] = post_peak(i);
+        let internal = order.internal_channel(i);
+        if internal < 18 {
+            snap.outputs_post[internal] = post_rms(36 + i);
+            fresh_post_peaks[1][internal] = post_peak(36 + i);
+        }
+    }
+    snap.input_peaks_post = fresh_post_peaks[0];
+    snap.output_peaks_post = fresh_post_peaks[1];
     if let Some(fx) = frame.channels.get(54) {
         snap.fx[0] = db_to_linear(fx.rms_db);
         snap.fx_overload[0] = over(54);
@@ -1541,7 +1572,7 @@ mod tests {
         channels[55].rms_db = -20.0;
         channels[55].peak_db = -20.0;
         channels[55].over = true;
-        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
+        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels, post_channels: Vec::new() };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
         write_meters(
             &bus,
@@ -1583,7 +1614,7 @@ mod tests {
             }
             channels[0].peak_db = peak_db;
             channels[0].rms_db = peak_db;
-            totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels }
+            totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels, post_channels: Vec::new() }
         };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
         let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
@@ -1596,6 +1627,50 @@ mod tests {
         write_meters(&bus, &silent(-200.0), &order, ballistics);
         let snap = bus.lock().unwrap();
         assert!(snap.input_peaks[0] < 0.001, "silence publishes silence, got {}", snap.input_peaks[0]);
+    }
+
+    #[test]
+    fn client_publishes_the_post_fx_tap_alongside_the_standard() {
+        let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+        let silent = |post: bool| {
+            let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
+                (0..56).map(|_| totalcontrol_link::payload::MeterChannel::default()).collect();
+            for c in &mut channels {
+                c.rms_db = -200.0;
+                c.peak_db = -200.0;
+            }
+            channels[0].rms_db = -20.0;
+            channels[0].peak_db = -20.0;
+            let post_channels = if post { channels.clone() } else { Vec::new() };
+            let mut frame = totalcontrol_link::payload::MeterFrame {
+                epoch: 1,
+                seq: 1,
+                channels,
+                post_channels,
+            };
+            if post {
+                frame.post_channels[0].rms_db = -6.0;
+                frame.post_channels[0].peak_db = -1.0;
+                frame.post_channels[36].rms_db = -12.0;
+            }
+            frame
+        };
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
+        write_meters(&bus, &silent(true), &order, ballistics);
+        {
+            let snap = bus.lock().unwrap();
+            assert!(snap.post_fx_available, "a frame with post channels offers the tap");
+            assert!((snap.inputs[0] - 0.1).abs() < 0.001, "standard input stays standard");
+            assert!((snap.inputs_post[0] - 0.5012).abs() < 0.001, "post input is the post tap");
+            assert!((snap.input_peaks_post[0] - 0.8913).abs() < 0.001, "post peak word");
+            // Frame post output 0 is display AN 1 left: internal 2.
+            assert!((snap.outputs_post[2] - 0.2512).abs() < 0.001, "post output remapped");
+        }
+        write_meters(&bus, &silent(false), &order, ballistics);
+        let snap = bus.lock().unwrap();
+        assert!(!snap.post_fx_available, "a frame without post channels hides the tap");
+        assert_eq!(snap.inputs_post[0], 0.0, "the post arrays clear");
     }
 
     #[test]

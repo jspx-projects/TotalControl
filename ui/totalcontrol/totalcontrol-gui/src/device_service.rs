@@ -1456,6 +1456,23 @@ pub struct MeterSnapshot {
     pub input_peaks: [f32; 18],
     pub playback_peaks: [f32; 18],
     pub output_peaks: [f32; 18],
+    /// Post-effects tap RMS words (inputs, outputs) and peak words,
+    /// same channel order as the standard arrays.  Playback has one
+    /// tap, so it has no post copy.  Zero unless `post_fx_available`.
+    pub inputs_post: [f32; 18],
+    pub outputs_post: [f32; 18],
+    pub input_peaks_post: [f32; 18],
+    pub output_peaks_post: [f32; 18],
+    /// Whether the backend supplies a post-effects meter tap (the
+    /// Options `post fx` switch).  Set by a producer that fills the
+    /// post arrays; the tick reads the post arrays only when the
+    /// user's switch is on and this is set.
+    pub post_fx_available: bool,
+    /// The user's Post FX meter switch, published on the bus by the
+    /// app (the `vu_release_db_s` pattern).  The canvas bar law
+    /// (`bus_levels`) draws the post arrays while this is set and
+    /// `post_fx_available` holds.  Producers never write it.
+    pub post_fx: bool,
     /// Device-backed input OVR flags: the analog low-word event or the digital
     /// over tag.  `None` means the backend has no input OVR word; the fader
     /// falls back to its peak threshold.
@@ -1528,6 +1545,10 @@ fn meter_activity(m: &MeterSnapshot) -> bool {
         || hot(&m.input_peaks)
         || hot(&m.playback_peaks)
         || hot(&m.output_peaks)
+        || hot(&m.inputs_post)
+        || hot(&m.outputs_post)
+        || hot(&m.input_peaks_post)
+        || hot(&m.output_peaks_post)
         || hot(&m.fx)
 }
 
@@ -1856,6 +1877,27 @@ fn run(
             } else {
                 vec![0.0; 18]
             };
+            let inputs_post = if connected {
+                device.device_input_meters_post()
+            } else {
+                None
+            };
+            let outputs_post = if connected {
+                device.device_output_meters_post()
+            } else {
+                None
+            };
+            let input_peaks_post = if connected {
+                device.input_peaks_post()
+            } else {
+                None
+            };
+            let output_peaks_post = if connected {
+                device.device_output_peaks_post()
+            } else {
+                None
+            };
+            let post_fx_available = connected && device.post_fx_available();
             let fx = if connected {
                 device.fx_meters().unwrap_or([0.0, 0.0])
             } else {
@@ -1907,6 +1949,20 @@ fn run(
             for (slot, value) in m.output_peaks.iter_mut().zip(&output_peaks) {
                 *slot = value.max(0.0);
             }
+            // Post-effects tap copies; zeroed when the backend has none.
+            m.post_fx_available = post_fx_available;
+            let fill_post = |dst: &mut [f32; 18], src: &Option<Vec<f32>>| {
+                for (slot, value) in dst.iter_mut().zip(src.iter().flatten()) {
+                    *slot = value.max(0.0);
+                }
+                if src.is_none() {
+                    dst.fill(0.0);
+                }
+            };
+            fill_post(&mut m.inputs_post, &inputs_post);
+            fill_post(&mut m.outputs_post, &outputs_post);
+            fill_post(&mut m.input_peaks_post, &input_peaks_post);
+            fill_post(&mut m.output_peaks_post, &output_peaks_post);
             m.input_ovr = input_ovr.map(|flags| {
                 let mut out = [false; 18];
                 for (i, flag) in out.iter_mut().enumerate() {

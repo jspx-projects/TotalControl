@@ -2593,6 +2593,14 @@ pub trait RmeDevice {
         None
     }
 
+    /// Post-effects input meter readings: true RMS, peak and over, one per
+    /// hardware input, from the backend's post-effects tap.  `None` when
+    /// the backend has no separate post-effects tap; the Post FX meter
+    /// switch is then not offered.
+    fn input_meter_readings_post(&self) -> Option<Vec<MeterReading>> {
+        None
+    }
+
     /// Output meter readings, one per hardware output channel.
     fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
         let _ = post;

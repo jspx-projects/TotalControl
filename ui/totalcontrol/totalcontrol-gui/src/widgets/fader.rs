@@ -515,25 +515,51 @@ fn bus_levels(
     slot: BusSlot,
     stereo: bool,
 ) -> (f32, f32, Option<bool>, Option<(f32, f32, Option<bool>)>) {
+    // The one tap selection for the drawn bars: the Post FX switch,
+    // published on the bus, reads the post-effects arrays where the
+    // backend carries them.  Playback has one tap either way.
+    let post = snapshot.post_fx && snapshot.post_fx_available;
     let (levels, peaks, ovr, index) = match slot {
-        BusSlot::Input(i) => (
-            &snapshot.inputs,
-            &snapshot.input_peaks,
-            snapshot.input_ovr.as_ref(),
-            i,
-        ),
+        BusSlot::Input(i) => {
+            if post {
+                (
+                    &snapshot.inputs_post,
+                    &snapshot.input_peaks_post,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.inputs,
+                    &snapshot.input_peaks,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
         BusSlot::Playback(i) => (
             &snapshot.playbacks,
             &snapshot.playback_peaks,
             snapshot.playback_ovr.as_ref(),
             i,
         ),
-        BusSlot::Output(i) => (
-            &snapshot.outputs,
-            &snapshot.output_peaks,
-            snapshot.output_ovr.as_ref(),
-            i,
-        ),
+        BusSlot::Output(i) => {
+            if post {
+                (
+                    &snapshot.outputs_post,
+                    &snapshot.output_peaks_post,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.outputs,
+                    &snapshot.output_peaks,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
     };
     let level = |i: usize| levels.get(i).copied().unwrap_or(0.0);
     let peak = |i: usize| peaks.get(i).copied().unwrap_or(0.0);

@@ -863,7 +863,9 @@ away.
 A meter-only frame runs at 15 Hz (67 ms) while a level moves and at 10 Hz
 while a live level is steady.  Drags and slideout animations keep the 33 ms
 interaction tick, so their motion stays as smooth as before.  The tick while the window is hidden is 4 Hz, at rest 10 Hz, and
-the numeric strength readouts refresh at 4 Hz.
+the numeric strength readouts refresh at 5 Hz (every 200 ms), matching
+the host application's numeric renewal: its 50 fps timer renews the
+numeric text every 10 frames.
 
 The meter ballistics are time-based and per device (2.7.1), independent of
 the tick.  Slideout and flyout animations are time-based
@@ -935,14 +937,21 @@ If the device disconnects, the meters fall to silence with the normal
 release instead of freezing at their last reading.
 
 Input and playback meters are pre-fader and post-trim: the trim changes the
-reading, the send fader and selected submix do not. The meter words are
-the device's pre-effects words: TotalControl has no Post FX meter switch.
-The host application's View Options `Post FX` switches all level meters
-before or after the effects; adopting it needs a decoded post-effects
-meter tap per backend.
+reading, the send fader and selected submix do not.
 
-Hardware output meters
-are post-fader and go to zero when the output is muted. The Fireface UC and
+Every meter reads one of two device taps. The standard tap is the
+device's pre-effects pages. The Options `post fx` switch (the host
+application's View Options `Post FX`) reads the post-effects pages for
+inputs and outputs instead; playback has one tap and reads the same
+either way. The switch is GUI-local presentation state, shown only when
+the backend carries both taps. A backend with one tap supplies the
+standard tap only, and the switch is not offered. The tap selection is
+one law in the GUI: the drawn bars and the numeric readouts read the
+same tap.
+
+Hardware output meters read the device's output pages: the standard
+tap reads the pre-effects output page and Post FX reads the post-effects
+output page (UCX §13). The Fireface UC and
 UCX take both the RMS bar and the peak line from their hardware meter
 pages. The UC's device output RMS words are post-fader and already include
 the row fader: AN1..AN4 use the flag-page bank and AN5/6 through ADAT7/8
@@ -1183,7 +1192,7 @@ the left channel and the right cell is the right channel; no `L` or `R`
 prefix is printed.  The cell width accommodates `-99.9`.  Values of magnitude
 100 and above omit the fractional part (`100`, `120`, `-150`).  Silence, and
 anything below the unit's -150.5 dBFS floor, reads `-∞`.  The values refresh
-every 0.25 s; the VU bars continue at the meter tick rate.  B2's label is
+every 0.2 s; the VU bars continue at the meter tick rate.  B2's label is
 always centred on the channel width and the arrow sits at the right edge.
 
 #### 2.8.5 Right-hand stack
@@ -3022,6 +3031,10 @@ policy also covers it. The startup settings set both groups' policies.
   readout: the peak word or the RMS display level (the sine-normalised
   RMS word, the same level the bar draws; §2.7.1). The meter bars always
   follow RMS. The choice is GUI-local presentation state.
+  Below the `meters` row, when the backend carries both meter taps, a
+  `post fx` toggle selects the post-effects tap for bars and numeric
+  readouts alike (§2.7.1). It shares the slot-button height. The choice
+  is GUI-local presentation state.
   Below `routing` the card carries two mode toggles, `excl. solo` and
   `live`. `live` is Live Mode (`PFL replaces Solo`); `excl. solo` is
   `Exclusive Solo/PFL`, both as in the Control Room settings. They are
@@ -3081,7 +3094,8 @@ policy also covers it. The startup settings set both groups' policies.
   the device is `displayed / trim`, so the audible level remains the fader
   value.
 - Input and playback meters are post-trim: a constant input tone falls and
-  rises with the trim value. Output meters remain post-fader.
+  rises with the trim value. Output meters read the device output pages
+  (standard tap pre-effects, Post FX tap post-effects).
 - Width is host-side and has no width register: it rewrites the pair's
   matrix cells. Playback stereo/mono, No Trim and Talkback receive are
   host-side and do not produce device writes. On the UCX Mono writes the

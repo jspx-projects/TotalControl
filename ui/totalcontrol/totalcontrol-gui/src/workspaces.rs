@@ -61,6 +61,10 @@ pub struct WorkspaceView {
     /// GUI presentation state, saved with the workspace.
     #[serde(default)]
     pub meter_readout_rms: bool,
+    /// Meters read the post-effects tap instead of the standard tap.
+    /// GUI presentation state, saved with the workspace.
+    #[serde(default)]
+    pub meter_post_fx: bool,
     pub matrix_mono: bool,
     pub active_snapshot: Option<usize>,
     pub active_layout: Option<usize>,
@@ -121,6 +125,7 @@ impl Default for WorkspaceView {
             quick_channel: ChannelId::Input(0),
             show_original_names: false,
             meter_readout_rms: false,
+            meter_post_fx: false,
             matrix_mono: false,
             active_snapshot: None,
             active_layout: None,

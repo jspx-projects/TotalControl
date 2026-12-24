@@ -172,7 +172,62 @@
  *   94-per-bank frame is 1152 bytes (~34 KiB/s).
  *
  * ---------------------------------------------------------------------------
- * 7. Reference implementation
+ * 7. TotalMix FX binary decode: the RMS and Post FX meter switches
+ * ---------------------------------------------------------------------------
+ *
+ * Evidence: the macOS TotalMix FX disassembly (TotalmixFX.asm, bench/ref).
+ * Both switches are host-side selections between values the device already
+ * publishes. Neither writes a device register.
+ *
+ * Registry keys LevelFX (view element 7) and LevelRMS (view element 9) are
+ * saved and read by CChannelHandler::SaveViewInfos / ReadViewInfos, so both
+ * are workspace view state of the host application, not device state.
+ *
+ * RMS (LevelRMS): CChannelHandler::ProcTimer runs at _gFramesPerSecond = 50.
+ * It passes mode 2 to CChannel::UpdateLevel when LevelRMS is on, else mode 1.
+ * UpdateLevel prints the LEVELDATA RMS field (+8) in mode 2 and the peak
+ * field (+4) in mode 1. The meter bars always draw the RMS field, so the
+ * switch changes only the numeric readout's source. ProcTimer renews the
+ * numeric text when its frame counter reaches _gFramesPerSecond / 5, that
+ * is every 10 frames at 50 fps: 5 Hz, 0.2 s. (An earlier 4 Hz / 0.25 s
+ * figure in our documents was wrong against this decode.)
+ *
+ * Post FX (LevelFX): ProcTimer calls CDevSettings::GetLevelData(dev, buf,
+ * cl, r8) with cl = NOT LevelFX and r8 = LevelFX, when the device feature
+ * word carries bit 0x04 or 0x40; without either bit cl = 1 and r8 = 1.
+ * With feature bit 0x04 set (UCX feature word 0x3d; the UFX II class carries
+ * 0x8000bd, both with bit 0x04), GetLevelData selects the raw bank per
+ * channel class:
+ *
+ *   class       LevelFX on (cl=0)   LevelFX off (cl=1)
+ *   inputs      raw 0               raw 3
+ *   playback    raw 1               raw 1
+ *   outputs     raw 4               raw 2   (r8 selects: 1 -> 4, 0 -> 2)
+ *
+ * Without bit 0x04 it falls back to the class index itself (0, 1, 2).
+ *
+ * CCardIOUCXo::ReadStatus maps the meter packet tag at offset 240 to the
+ * raw bank, one ~248-byte transfer per bank:
+ *
+ *   0x11111111 -> raw 0     0x22222222 -> raw 1     0x33333333 -> raw 2
+ *   0x55555555 -> raw 3     0x66666666 -> raw 4
+ *
+ * Combined with the packet layout (FIREFFACE-UCX-PROTOCOL-SPEC.md section
+ * 13), the standard tap is input 0x55555555 with output 0x33333333, and the
+ * Post FX tap is input 0x11111111 with output 0x66666666: the former per
+ * class are the pre-effects pages, the latter the post-effects pages.
+ * Playback has one page either way. Our earlier "input meters use the
+ * larger of the two input pages" law and the "output pre/post-fader" page
+ * names do not survive this decode; the pages are the effects taps.
+ *
+ * Confirmation state: the selection law above is decoded from the host
+ * binary. Desk confirmation of which page responds to an input EQ boost
+ * and to an output fader/mute change is still open (docs/work/TODO.md E17);
+ * the implementation keeps the bank choice in one place per backend so a
+ * wrong polarity swaps at one site.
+ *
+ * ---------------------------------------------------------------------------
+ * 8. Reference implementation
  * ---------------------------------------------------------------------------
  */
 
