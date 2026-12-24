@@ -30,6 +30,14 @@ impl MidiDevice {
         format!("{}:{}", self.card_id, self.midi)
     }
 
+    /// Whether this device is the RME ARC USB: card id `ARC`, the port match
+    /// of the shipped RME_ARC_USB_MIDI definition. The ARC USB runs through
+    /// the ARC surface configuration, never through the generic controller
+    /// list.
+    pub fn is_arc_usb(&self) -> bool {
+        self.card_id == "ARC"
+    }
+
     pub fn port(&self) -> crate::mackie::MidiPort {
         crate::mackie::MidiPort { card: self.card, device: self.midi }
     }
@@ -80,7 +88,7 @@ pub fn all_devices() -> Vec<MidiDevice> {
 pub fn controller_devices(unit_card_id: &str) -> Vec<MidiDevice> {
     all_devices()
         .into_iter()
-        .filter(|d| d.is_usb || d.card_id == unit_card_id)
+        .filter(|d| (d.is_usb || d.card_id == unit_card_id) && !d.is_arc_usb())
         .collect()
 }
 
@@ -146,6 +154,7 @@ mod tests {
             description: "ARC - ARC USB".into(),
             is_usb: true,
         };
+        assert!(d.is_arc_usb());
         assert_eq!(d.display(), "ARC USB — MIDI 1");
         assert_eq!(d.key(), "ARC:0");
     }

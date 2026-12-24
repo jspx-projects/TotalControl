@@ -1719,6 +1719,12 @@ pub fn spawn(
                 HashMap::new();
             if midi_cfg.enabled {
                 for (key, choice) in &midi_cfg.devices {
+                    // The RME ARC USB (card `ARC`) runs through the ARC
+                    // surface configuration below, never through a generic
+                    // controller instance. Skip a legacy stored choice.
+                    if key.split(':').next() == Some("ARC") {
+                        continue;
+                    }
                     if !choice.input && !choice.output {
                         continue;
                     }
