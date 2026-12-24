@@ -2566,9 +2566,11 @@ fn midi_page(state: &State) -> Element<'_, Message> {
         choice.protocol.clone()
     };
     let protocols = &state.protocols;
+    // The ARC definition never appears as a generic controller protocol.
+    // It runs only through the ARC surface configuration.
     let protocol_options: Vec<String> = protocols
         .iter()
-        .filter(|p| p.map.is_some())
+        .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.name().to_string())
         .collect();
     let selected_name = protocols
@@ -2634,7 +2636,7 @@ fn preselect_protocol(state: &State, device: &MidiDevice) -> String {
     state
         .protocols
         .iter()
-        .find(|p| p.map.is_some())
+        .find(|p| p.map.is_some() && p.id() != "rme_arc_usb")
         .map(|p| p.id().to_string())
         .unwrap_or_default()
 }
