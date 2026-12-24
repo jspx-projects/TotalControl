@@ -788,7 +788,7 @@ kind is a design change with specification evidence, not a table entry.
 | USB resource layer | `kernel/` |
 | Device service | `totalcontrol-gui/src/device_service.rs` |
 | Application state and update loop | `totalcontrol-gui/src/app.rs` |
-| OSC bridge | `totalcontrol-gui/src/osc.rs`, `osc_rme.rs` |
-| MIDI controller engine | `totalcontrol-gui/src/controllers/`, `midi.rs`; definitions in `data/midi-controllers/` |
+| OSC service (TCS) | `totalcontrol/src/osc.rs`, `osc_rme.rs`, `osc_global.rs`; spawned by `surfaces.rs` |
+| MIDI controller engine | `totalcontrol-gui/src/controllers/`, `midi.rs`; definitions in `data/midi-controllers/`. Hosting domains: CONTROLLER-SPEC §2.1 |
 | GUI widgets | `totalcontrol-gui/src/widgets/` |
 | Developer tools | `docs/DEVELOPMENT-TOOLS.md` |

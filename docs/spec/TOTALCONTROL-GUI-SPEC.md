@@ -504,10 +504,12 @@ picker offers the definition's action choices; actions the model does not
 carry are marked unavailable. Toggling a control applies immediately.
 Every listbox entry names its hosting domain
 ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1):
-a unit port is a device-domain entry and a port of this GUI's machine is a
-host-domain entry.
-Device-domain choices are TCS settings (STATE-SPEC §7.1).
-Host-domain choices and the whole OSC part are this GUI's GUI config (§6).
+a unit port is a device-domain entry and a USB port is a host-domain entry.
+The menu always lists the full port set: the unit's ports and the TCS
+host's USB MIDI, plus this GUI's own-host USB MIDI when its TCS is remote
+or absent. Ownership is invisible. The GUI presents and edits every entry.
+Device-domain and TCS-host choices are TCS settings (STATE-SPEC §7.1).
+A remote or standalone GUI's own-host choices are this GUI's GUI config (§6).
 The engine, the definition format and the
 Mackie mapping are in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) and
@@ -520,26 +522,34 @@ The OSC part:
 | Enable | checkbox |
 | Show OSC debug log | checkbox |
 | Protocol | `OSC 1.96` / `Global` radio buttons |
-| This host | read-only line: IP address and host name |
+| This host | read-only line: the TCS host's IP address and host name |
 | Input port | text field, default 7001 |
 | Output port | text field, default 9001 |
 | Remote controller IP | text field, default 127.0.0.1 |
+
+The OSC listener runs in TCS, not in this GUI. The OSC part edits TCS
+settings over the settings plane. Every GUI presents the same OSC
+configuration. OSC works with no GUI open. The `This host` line names
+the TCS host — the address to point the controller at.
 
 While the OSC part is disabled, every control below `Enable` is grayed
 out. The port and address fields apply as soon as their content is valid
 (a port of at least 1024, a parseable IP address); there is no Apply
 button. Feedback goes to the remote controller IP; while that address is
 loopback the receive socket stays on loopback, and any other address binds
-it on all interfaces so the controller can reach us. The switch, protocol,
-ports and remote address are persisted. The command line `--osc`,
-`--osc-mode`, `--osc-port` and `--osc-send-port` remain a development
-override.
+it on all interfaces so the controller can reach the TCS host. The switch,
+protocol, ports and remote address are persisted in TCS settings. The
+command line `--osc`, `--osc-mode`, `--osc-port` and `--osc-send-port`
+remain a development override.
 
 The ARC part sits between the MIDI and OSC parts. It carries an `Enable`
 checkbox and a `Device key` text field for the ARC USB surface.
 The ARC surface is configured separately from the generic MIDI
 controllers (**MIDI** part above): its enablement and device choice are
 the `arc` settings page in TCS, not entries in the controller listbox.
+A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and
+stored in that GUI's GUI config
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
 The ARC key and encoder assignments are not in this dialog.
 They are edited in the ARC & Function Keys dialog (§1.4.1).
 
@@ -1010,9 +1020,10 @@ The layout definition has a global default and optional per-device
 overrides.  One set of dimensions, visual tokens, colours and templates
 applies to every strip of a unit; a per-device override may replace parts of
 that set for one model or device family.  The definition is installation
-configuration, not TCS-state or GUI config: TCS-state stores the active layout
-preset, and the GUI config stores the channel visibility/collapse state, not
-the geometry, colours or templates.
+configuration, not TCS-state or GUI config. TCS-state stores the layout
+preset contents and names. The GUI config stores the active layout
+reference and the channel visibility/collapse state, not the geometry,
+colours or templates.
 
 Device capabilities are authoritative.  A template may contain only elements
 the connection can use: a unit without the FX bus, EQ or Dynamics uses a
