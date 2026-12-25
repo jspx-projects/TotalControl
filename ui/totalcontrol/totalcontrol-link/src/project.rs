@@ -46,18 +46,11 @@ fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder)
     if let Some((scene, order)) = cache.lock().unwrap().get(&key) {
         return (scene.clone(), crate::addressing::DisplayOrder::from_pairs(order.clone()));
     }
-    let upper = model.to_ascii_uppercase();
-    // Known served models only.  An unknown model projects onto an
-    // empty scene instead of silently taking another model's topology.
-    let mock = if upper.contains("UCX") {
-        Some(MockDevice::open_ucx())
-    } else if upper.starts_with("BABYFACE-CLASSIC") {
-        Some(MockDevice::open_babyface_classic())
-    } else if upper.contains("FIREFFACE UC") {
-        Some(MockDevice::open_uc())
-    } else {
-        None
-    };
+    // Known served models only, resolved exactly through the
+    // profile table (generic-audit B4/U5). An unknown model
+    // projects onto an empty scene instead of silently taking
+    // another model's topology.
+    let mock = MockDevice::open_for_model(model);
     let (scene, order) = match mock {
         Some(Ok(device)) => {
             let order = device.output_display_order();
@@ -653,7 +646,18 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             // The stored per-block balance index: the DSP block on UCX,
             // the sequential block elsewhere. Readers fall back to it
             // at level zero, where no volume ratio exists.
-            let balance_block = if scene.model.to_ascii_uppercase().contains("UCX") {
+            // Exact profile identity (generic-audit U5): a substring
+            // test also matched "Fireface UCX II", which is not the
+            // UCX (IF0/IF5) profile this DSP-block law belongs to.
+            let is_ucx_profile = totalcontrol_core::profiles::by_model_name(&scene.model)
+                .is_some_and(|p| {
+                    matches!(
+                        p.id,
+                        totalcontrol_core::profile::ProfileId::UcxIf0
+                            | totalcontrol_core::profile::ProfileId::UcxIf5
+                    )
+                });
+            let balance_block = if is_ucx_profile {
                 totalcontrol_core::fireface::protocol::ucx::output_pair_dsp(internal_dest)
                     .unwrap_or(internal_dest * 2)
             } else {

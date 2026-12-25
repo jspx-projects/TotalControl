@@ -640,11 +640,10 @@ pub trait RmeDevice {
     /// and clock are *not* on that list; they work on both personalities.
     ///
     /// False on the class-compliant personality, where stock
-    /// `snd-usb-audio` exposes routing, preamps and clock and nothing else
-    /// (see `ControlGrammar` in the `babyface` module): the ALSA backend
-    /// answers from the grammar it detected at open, every other backend
-    /// drives the full set, and the UIs use this to stop offering controls
-    /// that cannot work.
+    /// `snd-usb-audio` exposes routing, preamps and clock and nothing else:
+    /// the ALSA backend answers from the control grammar it detected at
+    /// open, every other backend drives the full set, and the UIs use
+    /// this to stop offering controls that cannot work.
     fn protocol_features(&self) -> bool {
         true
     }
@@ -1636,7 +1635,9 @@ pub trait RmeDevice {
     /// the backend has no separate cue target.
     fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
         let _ = pair;
-        Ok(())
+        Err(Error::InvalidChannel(
+            "cue target is not supported on this backend".into(),
+        ))
     }
 
     /// PFL replaces Solo for input channels.  The input is routed
@@ -1686,7 +1687,9 @@ pub trait RmeDevice {
     /// Select PFL mode and whether only one input may listen at a time.
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
         let _ = (pfl, exclusive);
-        Ok(())
+        Err(Error::InvalidChannel(
+            "PFL mode is not supported on this backend".into(),
+        ))
     }
 
     /// Current Control-room Talkback state.

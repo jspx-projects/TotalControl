@@ -1289,6 +1289,14 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// The three link cells keep the full-strength fill: a linked group is
 /// the one thing in this panel that changes what the mixer does, so it
 /// stays the loudest state the sidebar has.
+/// Whether a group storage cell takes a press. An existing group
+/// toggles; an empty place takes a press only inside an edit or
+/// clear session, where choosing it is meaningful. An empty place
+/// in idle mode is no dead control (E19 F7, the F-master law).
+pub(crate) fn group_cell_pressable(edit_open: bool, clearing: bool, exists: bool) -> bool {
+    exists || edit_open || clearing
+}
+
 fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "groups",
@@ -1381,7 +1389,10 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(GROUP_BTN_H * scale)
             .style(theme::toggle_button(lit, colour))
-            .on_press(Message::GroupLinkToggle(i, link))
+            .on_press_maybe(
+                group_cell_pressable(state.group_edit.is_some(), state.group_clearing, exists)
+                    .then_some(Message::GroupLinkToggle(i, link)),
+            )
             .into()
         };
         body = body.push(

@@ -2745,16 +2745,18 @@ fn spawn_supervisor(
                             model: unit.identity.model.name().to_string(),
                             serial: unit.identity.serial.clone(),
                             mock: false,
+                            incompatible: false,
                         }
                     })
                 };
                 let mut present_list: Vec<totalcontrol_link::payload::DeviceIdentity> =
-                    totalcontrol_core::fireface::device::Fireface::enumerate()
+                    totalcontrol_core::fireface::device::Fireface::enumerate_all()
                         .into_iter()
                         .map(|info| totalcontrol_link::payload::DeviceIdentity {
                             model: info.model.name().to_string(),
                             serial: info.serial.clone(),
                             mock: false,
+                            incompatible: !info.abi_compatible(),
                         })
                         .collect();
                 present_list.push(totalcontrol::link::mock_identity());

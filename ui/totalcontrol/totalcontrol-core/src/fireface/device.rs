@@ -2732,7 +2732,7 @@ impl Fireface {
         // so the replacement stays in effect when the engineer switches
         // between them.  Phones and the other outputs keep their submixes.
         self.execute_external_steps(
-            &totalcontrol_protocol::UCX_EXTERNAL_ON.steps,
+            &totalcontrol_protocol::UCXUFX_EXTERNAL_ON.steps,
             source,
             gain_db,
             &pairs,
@@ -4858,11 +4858,11 @@ impl Fireface {
             // and re-engage below with the new config, instead of
             // dropping a dim/source change made while Talkback is on.
             let stored = self.talkback_config;
-            self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, &stored)?;
+            self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_OFF.steps, &stored)?;
             self.talkback_active = false;
         }
         if !on {
-            self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, config)?;
+            self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_OFF.steps, config)?;
             self.talkback_active = false;
             return Ok(());
         }
@@ -4879,12 +4879,12 @@ impl Fireface {
         if source >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("talkback input {source}")));
         }
-        self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_ON.steps, config)
+        self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_ON.steps, config)
     }
 
     /// Execute a talkback sequence's steps (UCX class). Guards and the
     /// no-burst cases live in `set_talkback_with`; this runs only the
-    /// burst assembly and restore steps of `UCX_TALKBACK_ON`/`OFF`.
+    /// burst assembly and restore steps of `UCXUFX_TALKBACK_ON`/`OFF`.
     fn execute_talkback_steps(
         &mut self,
         steps: &[totalcontrol_protocol::Step],
@@ -6871,7 +6871,7 @@ impl Fireface {
         let Some((_, target, fx)) = self.cue_state.take() else {
             return Ok(());
         };
-        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_OFF.steps, 0, target, &fx)
+        self.execute_cue_steps(&totalcontrol_protocol::UCXUFX_CUE_OFF.steps, 0, target, &fx)
     }
 
     /// Execute a cue sequence's steps (UCX class). Guards live in
@@ -6958,7 +6958,7 @@ impl Fireface {
             return Ok(());
         };
         self.execute_external_steps(
-            &totalcontrol_protocol::UCX_EXTERNAL_OFF.steps,
+            &totalcontrol_protocol::UCXUFX_EXTERNAL_OFF.steps,
             0,
             0.0,
             &pairs,
@@ -8139,9 +8139,9 @@ impl RmeDevice for Fireface {
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         if !self.is_uc() {
             let steps = if linked {
-                totalcontrol_protocol::UCX_INPUT_LINK_ON.steps
+                totalcontrol_protocol::UCXUFX_INPUT_LINK_ON.steps
             } else {
-                totalcontrol_protocol::UCX_INPUT_LINK_OFF.steps
+                totalcontrol_protocol::UCXUFX_INPUT_LINK_OFF.steps
             };
             return self.execute_input_link_steps(steps, pair, linked);
         }
@@ -8221,9 +8221,9 @@ impl RmeDevice for Fireface {
         if !self.is_uc() {
             // UCX link transitions run as protocol-table sequences.
             let steps = if linked {
-                totalcontrol_protocol::UCX_LINK_ON.steps
+                totalcontrol_protocol::UCXUFX_LINK_ON.steps
             } else {
-                totalcontrol_protocol::UCX_LINK_OFF.steps
+                totalcontrol_protocol::UCXUFX_LINK_OFF.steps
             };
             return self.execute_output_link_steps(
                 steps,
@@ -9057,7 +9057,7 @@ impl RmeDevice for Fireface {
             return Ok(());
         }
         self.execute_assignment_steps(
-            &totalcontrol_protocol::UCX_MAIN_ASSIGN.steps,
+            &totalcontrol_protocol::UCXUFX_MAIN_ASSIGN.steps,
             pair,
             previous,
         )
@@ -9097,7 +9097,7 @@ impl RmeDevice for Fireface {
             return Ok(());
         }
         self.execute_assignment_steps(
-            &totalcontrol_protocol::UCX_MAINB_ASSIGN.steps,
+            &totalcontrol_protocol::UCXUFX_MAINB_ASSIGN.steps,
             pair,
             previous,
         )
@@ -9435,7 +9435,7 @@ impl RmeDevice for Fireface {
             }
             return Ok(());
         }
-        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_ON.steps, channel, target, &[])
+        self.execute_cue_steps(&totalcontrol_protocol::UCXUFX_CUE_ON.steps, channel, target, &[])
     }
 
     fn cue(&self) -> Option<usize> {
@@ -10128,7 +10128,7 @@ impl RmeDevice for Fireface {
         }
         let normalized = if self.model == Model::Ucx {
             let mut scene = scene.clone();
-            scene.normalize_ucx_pairs();
+            scene.normalize_linked_pairs();
             Some(scene)
         } else {
             None

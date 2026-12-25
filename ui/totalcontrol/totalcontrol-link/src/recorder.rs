@@ -87,15 +87,22 @@ fn cell_flags(
 
 impl Recorder {
     pub fn new(model: &str) -> Recorder {
-        let upper = model.to_ascii_uppercase();
-        let inner = if upper.contains("UCX") {
-            MockDevice::open_ucx()
-        } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-            MockDevice::open_babyface_classic()
-        } else {
-            MockDevice::open_uc()
-        }
-        .unwrap_or_else(|_| MockDevice::open_ucx().expect("mock UCX opens"));
+        // Exact profile dispatch (generic-audit B4): the inner mock
+        // supplies topology for the recorded setters. An unknown
+        // model has no honest topology here; fall back to the UCX
+        // mock explicitly and say so, rather than substring-matching
+        // a neighbour model (e.g. UCX II contains "UCX").
+        let inner = match MockDevice::open_for_model(model) {
+            Some(Ok(device)) => device,
+            Some(Err(e)) => {
+                eprintln!("recorder: mock for {model:?} failed ({e}); using UCX topology");
+                MockDevice::open_ucx().expect("mock UCX opens")
+            }
+            None => {
+                eprintln!("recorder: no profile for model {model:?}; using UCX topology");
+                MockDevice::open_ucx().expect("mock UCX opens")
+            }
+        };
         Recorder {
             inner,
             records: Vec::new(),

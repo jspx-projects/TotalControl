@@ -237,7 +237,7 @@ impl Scene {
         serde_json::from_str(json)
     }
 
-    /// Make a UCX scene match the pair-wide rules of the unit.
+    /// Make a scene match the pair-wide rules of the unit.
     ///
     /// A linked input pair has one low cut/EQ/dynamics block, one FX send
     /// and one preamp/reference group; a write to either side changes both.
@@ -245,7 +245,7 @@ impl Scene {
     /// applies to output EQ, dynamics and FX return.  Normalise the scene
     /// to the left side so the model and the device agree before any write
     /// or comparison.
-    pub fn normalize_ucx_pairs(&mut self) {
+    pub fn normalize_linked_pairs(&mut self) {
         for pair in 0..self.inputs.len() / 2 {
             if !self
                 .settings

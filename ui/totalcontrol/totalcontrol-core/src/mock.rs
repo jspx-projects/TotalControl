@@ -261,6 +261,15 @@ impl MockDevice {
         Self::open_with(&MULTIFACE_DANTE_PROFILE)
     }
 
+    /// Open the simulation for a canonical model name, resolved
+    /// through the profile table ([`crate::profiles::by_model_name`]).
+    /// `None` when no profile carries that name — callers decide
+    /// their own unknown-model law instead of silently taking
+    /// another model's topology (generic-audit B4).
+    pub fn open_for_model(model: &str) -> Option<Result<Self, Error>> {
+        crate::profiles::by_model_name(model).map(Self::open_with)
+    }
+
     pub(crate) fn open_with(
         profile: &'static crate::profile::DeviceProfile,
     ) -> Result<Self, Error> {

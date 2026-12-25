@@ -208,7 +208,7 @@ impl UcxDump {
 
         // Compare against the same pair-normalised model that the apply
         // path writes, using the link state the unit just established.
-        scene.normalize_ucx_pairs();
+        scene.normalize_linked_pairs();
         let input_links: Vec<bool> = (0..scene.inputs.len().min(18))
             .map(|idx| {
                 scene

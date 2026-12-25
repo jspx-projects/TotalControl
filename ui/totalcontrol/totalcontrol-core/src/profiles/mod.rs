@@ -83,10 +83,39 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
     }
 }
 
+/// The profile whose canonical `model_name` is `name`, exactly.
+/// A trailing `" (mock)"` (the simulation's own name suffix) is
+/// stripped first, so a mock device's canonical name resolves to
+/// its profile. This is the one canonical-name dispatch: callers
+/// must not substring-match model names (generic-audit B4/U5) —
+/// `"Fireface UCX II"` contains `"UCX"` but is not the UCX profile.
+pub fn by_model_name(name: &str) -> Option<&'static DeviceProfile> {
+    let name = name.strip_suffix(" (mock)").unwrap_or(name);
+    ALL.iter().find(|p| p.model_name == name).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::profile::{Operation, ReadPolicy};
+
+    #[test]
+    fn by_model_name_is_exact_not_substring() {
+        // Generic-audit B4: substring dispatch sent UCX II to the
+        // UCX profile. Exact lookup must not.
+        let ucx_ii = by_model_name("Fireface UCX II").expect("UCX II profile");
+        assert_eq!(ucx_ii.id, crate::profile::ProfileId::UcxIi);
+        assert_eq!(
+            by_model_name("Fireface UCX").expect("UCX profile").id,
+            crate::profile::ProfileId::UcxIf0
+        );
+        assert_eq!(
+            by_model_name("Fireface UCX (mock)").expect("mock UCX profile").id,
+            crate::profile::ProfileId::UcxIf0
+        );
+        assert!(by_model_name("Fireface UFX IV").is_none());
+        assert!(by_model_name("").is_none());
+    }
 
     #[test]
     fn table_has_one_entry_per_id() {

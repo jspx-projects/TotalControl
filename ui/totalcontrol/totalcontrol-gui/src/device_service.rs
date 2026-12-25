@@ -2272,7 +2272,7 @@ mod tests {
         // (`advance_bus`); the VU-release choice published to the
         // producers moves only the bar release in the ballistics the
         // snapshot carries to it.
-        let ballistics = MeterBallistics::TOTALMIX_UCX;
+        let ballistics = MeterBallistics::TOTALMIX_REFERENCE;
         let released = effective_ballistics(ballistics, Some(30), None, true);
         assert_eq!(released.bar_release_db_s, 30.0);
         assert_eq!(released.peak_hold_s, ballistics.peak_hold_s);
@@ -2638,7 +2638,7 @@ mod tests {
             wait_for(|| ucx.meters().at.is_some()),
             "the UCX meter snapshot is written"
         );
-        assert_eq!(ucx.meters().ballistics, MeterBallistics::TOTALMIX_UCX);
+        assert_eq!(ucx.meters().ballistics, MeterBallistics::TOTALMIX_REFERENCE);
         ucx.stop();
     }
 

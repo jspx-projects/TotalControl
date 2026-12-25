@@ -2189,7 +2189,7 @@ impl DeviceHandle {
         if self.is_uc_model() {
             MeterBallistics::TOTALMIX_UC
         } else {
-            MeterBallistics::TOTALMIX_UCX
+            MeterBallistics::TOTALMIX_REFERENCE
         }
     }
 
@@ -7405,15 +7405,11 @@ fn factory_scene(model: &str) -> Option<Scene> {
     if let Some(scene) = cache.get(model) {
         return scene.clone();
     }
-    let upper = model.to_ascii_uppercase();
-    let mock = if upper.contains("UCX") {
-        MockDevice::open_ucx()
-    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-        MockDevice::open_babyface_classic()
-    } else {
-        MockDevice::open_uc()
-    };
-    let scene = mock.ok().map(|device| device.capture_scene());
+    // Exact profile dispatch (generic-audit B4): an unknown model
+    // has no factory scene here, instead of another model's.
+    let scene = MockDevice::open_for_model(model)
+        .and_then(Result::ok)
+        .map(|device| device.capture_scene());
     cache.insert(model.to_string(), scene.clone());
     scene
 }
@@ -8628,6 +8624,24 @@ fn group_members_at_dest(
         }
     }
     members
+}
+
+/// Commit an open group-edit session's chosen place and take the
+/// session: the pending membership lands and the place re-engages.
+/// This is the one commit law for every path that leaves a session
+/// by committing — `end edit`, a place-switch, and arming clear
+/// (E19 F8). Escape is the discard path and restores instead.
+fn commit_group_edit(state: &mut TotalControl, edit: GroupEdit) {
+    if let Some((group, link)) = edit.target {
+        apply_group_edit(
+            state,
+            group,
+            link,
+            edit.pending,
+            true,
+            Some(edit.dest as i32),
+        );
+    }
 }
 
 fn apply_group_edit(
@@ -17281,16 +17295,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
-                if let Some((group, link)) = edit.target {
-                    apply_group_edit(
-                        state,
-                        group,
-                        link,
-                        edit.pending,
-                        true,
-                        Some(edit.dest as i32),
-                    );
-                }
+                commit_group_edit(state, edit);
             }
             None => {
                 log::debug!("groups: begin edit");
@@ -17308,16 +17313,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(edit) = state.group_edit.clone() {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
-                if let Some((group, previous)) = edit.target {
-                    apply_group_edit(
-                        state,
-                        group,
-                        previous,
-                        edit.pending,
-                        true,
-                        Some(edit.dest as i32),
-                    );
-                }
+                commit_group_edit(state, edit.clone());
                 let dest = submix_wire_dest(state);
                 let seeded = group_members_at_dest(state, idx, link, dest);
                 let before_linked = state
@@ -17384,9 +17380,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GroupClear => {
             // Arm clear mode: the next storage-place click clears that
-            // one group (pressing clear again disarms).
+            // one group (pressing clear again disarms). An open edit
+            // session commits first, by the one commit law — clear
+            // never silently discards a session (E19 F8).
+            if let Some(edit) = state.group_edit.take() {
+                commit_group_edit(state, edit);
+            }
             state.group_clearing = !state.group_clearing;
-            state.group_edit = None;
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
@@ -23483,7 +23483,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
             DeviceKind::from_canonical_model(&u.model).unwrap_or(DeviceKind::Fireface)
         },
         serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
-        incompatible: false,
+        incompatible: u.incompatible && !u.mock,
     };
     let mut targets: Vec<DeviceTarget> = if state.tc_client.is_some() {
         let mut t: Vec<DeviceTarget> = state
@@ -23521,14 +23521,26 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     };
     let device_labels: Vec<String> = targets.iter().map(DeviceTarget::menu_label).collect();
     let targets_for_pick = targets.clone();
-    let current_incompatible = current_target.incompatible;
+    // In TC mode the served head is the truth (the persisted local
+    // target is stale); standalone uses the open unit's own flag.
+    let current_incompatible = if state.tc_client.is_some() {
+        targets.first().is_some_and(|t| t.incompatible)
+    } else {
+        current_target.incompatible
+    };
     // The served (or open) unit heads the list, and it is the
     // selected value: the collapsed box shows it, and the opened
-    // list shows it first.
-    let selected_label = device_labels
-        .first()
-        .cloned()
-        .unwrap_or_else(|| current_target.menu_label());
+    // list shows it first. With no unit served, the box says so —
+    // never presenting the first present unit as current (E19 F9).
+    // The pick list renders a selected label absent from its options.
+    let selected_label = if state.tc_client.is_some() && state.tc_served.is_none() {
+        "No device".to_string()
+    } else {
+        device_labels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| current_target.menu_label())
+    };
     let picker = pick_list(device_labels, Some(selected_label), move |label| {
         let target = targets_for_pick
             .iter()
@@ -32388,6 +32400,49 @@ mod tests {
     }
 
     #[test]
+    fn group_clear_commits_the_open_edit_session_before_arming() {
+        // E19 F8: arming clear must not silently discard the open
+        // session. The chosen place commits by the one commit law
+        // (pending lands, the place re-engages), then clear arms.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(1, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(
+            !state.groups[1].mute_linked,
+            "the edited place is suspended mid-session"
+        );
+        let _ = update(&mut state, Message::GroupClear);
+        assert!(state.group_edit.is_none());
+        assert!(state.group_clearing, "clear armed after the commit");
+        assert!(
+            state.groups[1].mute_members.contains(&a),
+            "the pending membership landed"
+        );
+        assert!(
+            state.groups[1].mute_linked,
+            "the committed place re-engages, as at end edit"
+        );
+    }
+
+    #[test]
+    fn an_empty_group_cell_takes_no_press_in_idle_mode_only() {
+        // E19 F7: an empty place is a dead press in idle mode; an
+        // existing group always toggles, and an empty place takes
+        // a press inside edit/clear sessions.
+        use crate::sidebar::group_cell_pressable;
+        assert!(!group_cell_pressable(false, false, false));
+        assert!(group_cell_pressable(false, false, true));
+        assert!(group_cell_pressable(true, false, false));
+        assert!(group_cell_pressable(false, true, false));
+        assert!(group_cell_pressable(true, true, true));
+    }
+
+    #[test]
     fn edit_mute_button_clicks_build_membership_and_labels() {
         let mut state = new(true, None, None);
         let (a, b) = (ChannelId::Input(0), ChannelId::Input(2));
@@ -37996,6 +38051,7 @@ mod tests {
             model: "Fireface-UCX".into(),
             serial: "S1".into(),
             mock: false,
+            incompatible: false,
         };
         let _ = super::restore_served_geometry(&mut state, &served);
         assert_eq!(state.window_size, Some((1500.0, 950.0)));

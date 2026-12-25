@@ -44,7 +44,7 @@ fn ballistics_for_model(model: &str) -> crate::widgets::fader::MeterBallistics {
     if model == "Fireface UC" {
         MeterBallistics::TOTALMIX_UC
     } else {
-        MeterBallistics::TOTALMIX_UCX
+        MeterBallistics::TOTALMIX_REFERENCE
     }
 }
 
@@ -292,41 +292,27 @@ fn instance_id() -> String {
 
 fn mock_handle(model: &str) -> DeviceHandle {
     let canonical = model.strip_suffix(" (mock)").unwrap_or(model);
-    let mock = match canonical {
-        "Fireface UCX" => MockDevice::open_ucx(),
-        "Fireface UC" => MockDevice::open_uc(),
-        "Babyface-classic" => MockDevice::open_babyface_classic(),
-        "Babyface Pro" => MockDevice::open_babyface_pro(),
-        "Babyface Pro FX" => MockDevice::open_babyface_pro_fx(),
-        "Fireface UFX" => MockDevice::open_ufx(),
-        "Fireface UFX II" => MockDevice::open_ufx_ii(),
-        "Fireface UFX III" => MockDevice::open_ufx_iii(),
-        "Fireface UCX II" => MockDevice::open_ucx_ii(),
-        "Fireface UFX+" => MockDevice::open_ufx_plus(),
-        "Fireface 802" => MockDevice::open_fireface_802(),
-        "Fireface UC II" => MockDevice::open_uc_ii(),
-        "MADIface Pro" => MockDevice::open_madiface_pro(),
-        "MADIface USB" => MockDevice::open_madiface_usb(),
-        "Digiface USB" => MockDevice::open_digiface_usb(),
-        "Digiface AES" => MockDevice::open_digiface_aes(),
-        "Digiface Dante" => MockDevice::open_digiface_dante(),
-        "Digiface Ravenna" => MockDevice::open_digiface_ravenna(),
-        "Multiface III" => MockDevice::open_multiface_iii(),
-        "Multiface Dante" => MockDevice::open_multiface_dante(),
-        other => {
-            let upper = other.to_ascii_uppercase();
-            if upper.contains("UCX") {
-                MockDevice::open_ucx()
-            } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-                MockDevice::open_babyface_classic()
-            } else {
-                MockDevice::open_uc()
-            }
+    // Exact profile dispatch (generic-audit B4): one table in core
+    // (`profiles::by_model_name`) replaces the duplicated string
+    // match and its substring fallback. An unknown served model
+    // has no honest topology; keep the env/default mock fallback,
+    // but say so in the log instead of silently taking UC.
+    match MockDevice::open_for_model(canonical) {
+        Some(Ok(m)) => DeviceHandle::Mock(m),
+        Some(Err(e)) => {
+            log::warn!(
+                "tc_client: mock profile for served model {canonical:?} failed ({e}); \
+                 using the default mock topology"
+            );
+            DeviceHandle::open_mock()
         }
-    };
-    match mock {
-        Ok(m) => DeviceHandle::Mock(m),
-        Err(_) => DeviceHandle::open_mock(),
+        None => {
+            log::warn!(
+                "tc_client: no mock profile for served model {canonical:?}; \
+                 using the default mock topology"
+            );
+            DeviceHandle::open_mock()
+        }
     }
 }
 
@@ -486,6 +472,7 @@ pub fn client(target: &str) -> TcClientInit {
             model: "Fireface UCX".to_string(),
             serial: String::new(),
             mock: true,
+            incompatible: false,
         }],
         served: None,
         info: None,
@@ -1678,7 +1665,7 @@ mod tests {
             &bus,
             &frame,
             &order,
-            crate::widgets::fader::MeterBallistics::TOTALMIX_UCX,
+            crate::widgets::fader::MeterBallistics::TOTALMIX_REFERENCE,
         );
         let snap = bus.lock().unwrap();
         assert!((snap.inputs[0] - 0.5012).abs() < 0.001, "input 0 linear");
@@ -1717,7 +1704,7 @@ mod tests {
             totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels, post_channels: Vec::new() }
         };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
+        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_REFERENCE;
         write_meters(&bus, &silent(0.0), &order, ballistics);
         {
             let snap = bus.lock().unwrap();
@@ -1756,7 +1743,7 @@ mod tests {
             frame
         };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
+        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_REFERENCE;
         write_meters(&bus, &silent(true), &order, ballistics);
         {
             let snap = bus.lock().unwrap();
@@ -1781,7 +1768,7 @@ mod tests {
         );
         assert_eq!(
             ballistics_for_model("Fireface UCX"),
-            crate::widgets::fader::MeterBallistics::TOTALMIX_UCX
+            crate::widgets::fader::MeterBallistics::TOTALMIX_REFERENCE
         );
         assert_eq!(hello().meter_hz, CLIENT_METER_HZ);
         assert_eq!(CLIENT_METER_HZ, 30);
@@ -2016,6 +2003,7 @@ mod tests {
                 model: "Fireface UCX".to_string(),
                 serial: String::new(),
                 mock: false,
+                incompatible: false,
             });
         }
         publish(&shared, "Fireface UCX", &records);
