@@ -2809,11 +2809,9 @@ pub enum Message {
     /// The Channel Layout dialog: assign a strip colour (index into
     /// `theme::ASSIGNED_COLOUR_NAMES`; 0 clears).
     ChannelLayoutColour(ChannelId, u8),
-    /// The Channel Layout dialog: confirm the edits and close (OK).
+    /// The Channel Layout dialog: close, keeping the edits. Escape
+    /// closes the same way.
     ChannelLayoutClose,
-    /// The Channel Layout dialog: restore the state at open and close
-    /// (Cancel).
-    ChannelLayoutCancel,
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
@@ -3567,13 +3565,6 @@ pub struct TotalControl {
     pub channel_layout_tab: usize,
     /// The channel the Channel Layout dialog edits.
     pub channel_layout_selected: Option<ChannelId>,
-    /// The collapsed set, colours and visibility masks at the moment
-    /// the Channel Layout dialog opened; Cancel restores them.
-    pub channel_layout_snapshot: Option<(
-        HashSet<ChannelId>,
-        HashMap<ChannelId, u8>,
-        HashMap<ChannelId, u16>,
-    )>,
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
@@ -4548,7 +4539,6 @@ fn new_with_device_handle(
         show_channel_layout: false,
         channel_layout_tab: 0,
         channel_layout_selected: None,
-        channel_layout_snapshot: None,
         window_focused: true,
         show_device_panel: false,
         talkback_on: false,
@@ -7269,7 +7259,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ChannelLayoutHideMain(..)
             | Message::ChannelLayoutHideSlot(..)
             | Message::ChannelLayoutColour(..)
-            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
@@ -10683,26 +10672,6 @@ fn channel_layout_remote_text(mask: u16) -> String {
     }
 }
 
-/// Restore the collapsed set, colours and masks captured when the
-/// Channel Layout dialog opened, and close it (Cancel, and Escape).
-fn channel_layout_cancel(state: &mut TotalControl) {
-    if let Some((collapsed, colours, visibility)) = state.channel_layout_snapshot.take() {
-        let current = state.collapsed.clone();
-        for &cid in current.difference(&collapsed).collect::<Vec<_>>() {
-            set_collapsed(state, cid, false);
-        }
-        for &cid in collapsed.difference(&current).collect::<Vec<_>>() {
-            set_collapsed(state, cid, true);
-        }
-        state.channel_colours = colours;
-        // Masks are GUI-local: restoring the workspace copy is the
-        // whole revert. Nothing was sent to TCS.
-        state.channel_visibility = visibility;
-    }
-    state.show_channel_layout = false;
-    state.open_pick = None;
-}
-
 /// The row as a strip list: a linked pair is one strip (its left channel)
 /// unless "Map Stereo to 2 Mono Channels" is on.
 fn controller_row_strips(
@@ -11363,7 +11332,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ChannelLayoutHideSlot(..)
             | Message::ChannelLayoutColour(..)
             | Message::ChannelLayoutClose
-            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::CloseFlyout
             | Message::CollapseTick
@@ -14015,7 +13983,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else if state.show_device_panel {
                 state.show_device_panel = false;
             } else if state.show_channel_layout {
-                channel_layout_cancel(state);
+                // Escape behaves like Close: the edits stay.
+                state.show_channel_layout = false;
+                state.open_pick = None;
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
             } else if state.show_remote_settings {
@@ -15714,11 +15684,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OptionsChannelLayout => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
-            state.channel_layout_snapshot = Some((
-                state.collapsed.clone(),
-                state.channel_colours.clone(),
-                state.channel_visibility.clone(),
-            ));
             let channels = channel_layout_channels(state, state.channel_layout_tab);
             if !state
                 .channel_layout_selected
@@ -15731,14 +15696,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ToggleChannelLayout => {
             if !state.show_channel_layout {
                 suspend_mixer_input(state);
-                state.channel_layout_snapshot = Some((
-                    state.collapsed.clone(),
-                    state.channel_colours.clone(),
-                    state.channel_visibility.clone(),
-                ));
                 state.show_channel_layout = true;
             } else {
-                state.channel_layout_snapshot = None;
                 state.show_channel_layout = false;
             }
         }
@@ -15780,11 +15739,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.open_pick = None;
         }
         Message::ChannelLayoutClose => {
-            state.channel_layout_snapshot = None;
             state.show_channel_layout = false;
             state.open_pick = None;
         }
-        Message::ChannelLayoutCancel => channel_layout_cancel(state),
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
@@ -17011,15 +16968,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::OpenControlRoomSettings => {
             close_top_menus(state);
-            // The Control Room is a mixer feature: open its settings on the
-            // mixer tab, even when invoked from the Options menu in Matrix.
-            state.view = View::Mixer;
-            state.matrix_hover = None;
             suspend_mixer_input(state);
             state.control_room_settings_open = true;
         }
         Message::CloseControlRoomSettings => {
             state.control_room_settings_open = false;
+            state.open_pick = None;
         }
         Message::ResetControlRoomSettings => {
             state.control_room = ControlRoomSettings::default();
@@ -18269,6 +18223,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     if state.show_channel_layout {
         base = stack(vec![base, channel_layout_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+    if state.control_room_settings_open {
+        base = stack(vec![base, control_room_settings_panel(state)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -20688,9 +20648,8 @@ fn arc_centered_dialog<'a>(
 /// visibilities and the assigned strip colour (CONTROLLER-SPEC §9.1).
 /// Framed like the ARC & Function Keys dialog: header band, family
 /// tab strip, tabbed page on the backing, a single `Close` at the
-/// bottom right inside the page. Edits apply at once; `Close` keeps
-/// them, and Escape restores the state captured when the dialog
-/// opened.
+/// bottom right inside the page. Edits apply at once; `Close` and
+/// Escape both close the dialog keeping the edits.
 fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
@@ -28377,9 +28336,13 @@ fn db_control(
     .align_y(iced::Alignment::Center);
     // The whole row, including its vertical padding, is the wheel
     // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
+    // The row takes its declared width as a fixed width: inside a
+    // definition stack cell a `Fill` width never materialises and
+    // the row is squeezed, clipping the readout.
+    let db_width = 250.0 * f + theme::SPACE_MD * f + 84.0 * f;
     let row = container(row)
         .padding([theme::SPACE_SM * f, 0.0])
-        .width(Length::Fill);
+        .width(Length::Fixed(db_width));
     if ctrl_held {
         row.into()
     } else {
@@ -28387,20 +28350,18 @@ fn db_control(
     }
 }
 
-/// The Control Room settings card, anchored above the Control Room
-/// panel. One definition rendered by the shared dialog renderer
-/// (§16.11) at the dialog text size, in the anchored card the
-/// output row stacks over the Control Room panel. Settings apply
-/// as they are made; `Close` dismisses (§1.1).
+/// The Control Room settings dialog: one definition rendered by
+/// the shared dialog renderer through the standard settings-dialog
+/// shell (§1.3, §16.11), like every other settings dialog. Settings
+/// apply as they are made; `Close`, Escape and a click on the scrim
+/// dismiss it.
 fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog::{self, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
 
     let draft = &state.control_room;
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
-    let edge = theme::DIALOG_EDGE_PAD * f;
-    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
 
     let mono_choices = mono_input_choices(state);
     let ext_choices = stereo_input_choices(state);
@@ -28503,55 +28464,23 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
             ],
         ),
     ];
-    let (body, content_w) = dialog::render_dialog(
+    definition_dialog(
+        state,
+        "Control Room Settings",
         sections,
-        text_size,
-        state.open_pick,
-        window_bottom,
-    );
-
-    let title = text("Control Room Settings")
-        .color(theme::text_primary())
-        .size(text_size + 2.0);
-    let footer = row![
-        button(strip::centered_label_auto("Default", text_size))
-            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
-            .style(theme::ghost_button)
-            .on_press(Message::ResetControlRoomSettings),
-        iced::widget::Space::new().width(Length::Fill),
-        button(strip::centered_label_auto("Close", text_size))
-            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
-            .style(theme::ghost_button)
-            .on_press(Message::CloseControlRoomSettings),
-    ]
-    .spacing(theme::SPACE_MD * f)
-    .align_y(iced::Alignment::Center)
-    .width(Length::Fixed(content_w));
-
-    let available = state
-        .window_size
-        .map(|(_, height)| {
-            (height - (strip::STRIP_H + 2.0 * theme::SPACE_XL) * state.ui_scale).max(220.0)
-        })
-        .unwrap_or(520.0 * state.ui_scale);
-    // The card only: the output row stacks it directly above the Control
-    // Room panel (bottom on the CR's top, right edge on the CR's right),
-    // so the alignment needs no guessed window padding. Settings apply as
-    // they are made; `Close` dismisses (GUI spec §1.1).
-    opaque(
-        container(
-            scrollable(
-                column![title, body, footer]
-                    .spacing(text_size)
-                    .width(Length::Fixed(content_w)),
-            )
-            .height(Length::Shrink)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar())),
-        )
-        .max_height(available)
-        .style(theme::dialog)
-        .padding(edge)
-        .width(Length::Fixed(content_w + 2.0 * edge)),
+        vec![
+            crate::widgets::dialog::action_button(
+                "Default",
+                Message::ResetControlRoomSettings,
+                text_size / 16.0,
+            ),
+            crate::widgets::dialog::action_button(
+                "Close",
+                Message::CloseControlRoomSettings,
+                text_size / 16.0,
+            ),
+        ],
+        Message::CloseControlRoomSettings,
     )
 }
 
@@ -29148,29 +29077,6 @@ fn mixer_view(
                         .align_x(iced::Alignment::End),
                 )
                 .push(assign_menu_layer(state, cr_right_inset))
-                .into();
-        }
-        if state.control_room_settings_open && cr_in_block {
-            // The dialog's bottom keeps its place a small inset below
-            // the Control Room panel's top: the panel is one strip
-            // tall and the block ends at the panel's bottom.
-            block_el = iced::widget::Stack::new()
-                .push(block_el)
-                .push(
-                    container(control_room_settings_panel(state))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(iced::Alignment::End)
-                        .align_y(iced::Alignment::End)
-                        .padding(iced::Padding {
-                            bottom: strip::STRIP_H * scale
-                                - 2.0 * theme::SPACE_SM * scale,
-                            right: cr_right_inset,
-                            left: 0.0,
-                            top: 0.0,
-                        }),
-                )
-                .width(Length::Fixed(fx_block_w))
                 .into();
         }
         Some(block_el)
@@ -29921,7 +29827,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_layout_cancel_restores_the_open_state() {
+    fn channel_layout_escape_keeps_the_edits_like_close() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(0);
         let _ = update(&mut state, Message::OptionsChannelLayout);
@@ -29933,11 +29839,11 @@ mod tests {
         );
         let _ = update(&mut state, Message::ChannelLayoutColour(cid, 3));
         assert!(state.collapsed.contains(&cid));
-        let _ = update(&mut state, Message::ChannelLayoutCancel);
+        let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_channel_layout);
-        assert!(!state.collapsed.contains(&cid));
-        assert!(state.channel_colours.is_empty());
-        assert!(state.channel_visibility.is_empty());
+        assert!(state.collapsed.contains(&cid));
+        assert_eq!(state.channel_colours.get(&cid), Some(&3));
+        assert_ne!(super::channel_visibility_mask(&state, cid), 0x03ff);
     }
 
     #[test]

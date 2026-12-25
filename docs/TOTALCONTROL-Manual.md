@@ -1865,9 +1865,8 @@ are stored in TCS-state and restored when that scene is opened.
 
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
 External Input and Gain, and the Solo/PFL modes are set in the Control Room
-Settings panel. Press `settings`, immediately above `assign`; the panel opens
-directly above the Control Room — its bottom edge meets the Control Room's top
-and its right edge lines up with the Control Room's right — and is not modal.
+Settings panel. Press `settings`, immediately above `assign`; the dialog
+opens centered over the window like the other settings dialogs.
 
 The panel has four sections:
 
@@ -2182,8 +2181,8 @@ that asked. A layout never changes how anything sounds: no fader moves.
 The Channel Layout dialog (Options → Channel Layout) edits channel by
 channel: the `Hide` column for the main screen, and the controller
 columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
-4 — may see the channel). Close keeps the edits. Escape puts
-everything back as it was when the dialog opened.
+4 — may see the channel). Close keeps the edits. Escape closes the
+dialog keeping the edits, just like Close.
 
 Controller visibility belongs to the window that sets it. It is saved
 with that window's own settings on its own computer, whether or not it
@@ -3051,7 +3050,7 @@ colours the selected channel's strip: white (the default), grey, orange,
 red, blue, green, yellow or pink. The strip renders in its colour end to
 end — the card takes the colour as its background and the name takes the
 colour. That colour belongs to the window you set it in. Close keeps
-the edits; Escape restores them as they were when the dialog opened.
+the edits, and Escape closes the dialog keeping them too.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
 through the channels.

@@ -653,13 +653,13 @@ The model, the columns and the storage laws are in
 
 Edits apply at once to the selected channel while the dialog is open.
 Close closes the dialog and keeps the edits.
-Escape closes the dialog and restores the state at open time.
+Escape closes the dialog and keeps the edits.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
 The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
-nowhere. Escape restores the masks captured at open.
+nowhere.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
@@ -2875,14 +2875,12 @@ not the Control Room Main assignment; `PH` always addresses channels 7/8.
 
 ### 11.3 Control Room Settings
 
-`settings` opens a panel titled `Control Room Settings`, anchored above the
-Control Room. Its bottom edge sits on the Control Room's top edge and its
-right edge on the Control Room's right edge; its width is the width of its
-definition at the dialog text size (§16.11), and it is as tall as its content
-needs, rising over the rows above and scrolling only when it exceeds the
-available height. It is not dimmed. It follows the settings-dialog behaviour
-of §1.1: changes apply as they are made, and `Close` or `Escape` dismisses
-it. There is no draft and no `OK`/`Cancel`.
+`settings` opens a dialog titled `Control Room Settings`: a centered modal
+settings dialog like every other settings dialog (§1.3, §16.11). Its width
+is the width of its definition at the dialog text size. It stands over a
+dimmed scrim, and a click on the scrim closes it. Changes apply as they are
+made, and `Close` or `Escape` dismisses it. The footer carries `Default`
+and `Close`. There is no draft and no `OK`/`Cancel`.
 
 | Section | Controls |
 |---|---|
