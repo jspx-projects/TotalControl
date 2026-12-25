@@ -2901,7 +2901,10 @@ is the finest step the controls store.
 
 Changes store the settings in TCS-state for the selected device as they are
 made. The settings are TCS-state, not part of the GUI config, undo stack or
-OSC scene state.
+OSC scene state. While the dialog is open, a publication carrying served
+values older than the last local edit does not overwrite the edited fields.
+A field adopts the served value when the echo of the edit lands, and in
+every case once the edit is no longer fresh.
 `Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are
 TCS-state and can be part of a scene. Active Talkback is momentary and starts
 off when a scene opens; the per-output Talkback receive flags live in

@@ -3608,6 +3608,13 @@ pub struct TotalControl {
     /// Persisted Control Room monitoring settings.
     pub control_room: ControlRoomSettings,
     pub control_room_settings_open: bool,
+    /// The last Control Room edit sent toward the served state, with
+    /// its instant. While the settings dialog is open and the edit is
+    /// fresh, a publication carrying older served values does not
+    /// overwrite the local fields (the pending-echo guard, as for
+    /// group edits); a served value matching the pending edit adopts
+    /// at once, and the guard lapses with freshness.
+    pub cr_echo_pending: Option<(ControlRoomSettings, Instant)>,
     /// The FX column beside the mixer: Reverb and Echo, in TotalMix's own
     /// place for them. Only meaningful when the backend reports `fx`.
     pub show_fx_panel: bool,
@@ -4576,6 +4583,7 @@ fn new_with_device_handle(
         talkback_on: false,
         control_room: ControlRoomSettings::default(),
         control_room_settings_open: false,
+        cr_echo_pending: None,
         show_fx_panel: true,
         fx_anim: None,
         assign: {
@@ -6226,6 +6234,10 @@ fn control_room_cue_pair(state: &TotalControl) -> Option<usize> {
 /// device-side effects (active Dim amount, Speaker B link, runtime state).
 /// Settings apply as they are made (GUI spec §1.1); there is no draft.
 fn apply_control_room_settings(state: &mut TotalControl) {
+    // Register the pending echo before sending: until the served
+    // state reflects this edit, a stale publication must not
+    // overwrite the local fields while the settings dialog is open.
+    state.cr_echo_pending = Some((state.control_room.clone(), Instant::now()));
     // Config values push on every change (TC clients stay exactly in
     // sync), including while the associated action is off.
     if let Err(e) = state
@@ -11898,6 +11910,18 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
 
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
+/// One Control Room field under the pending-echo guard: while the
+/// guard is active, the served value adopts only when it matches the
+/// pending local edit (the echo); until then the local value stands.
+fn cr_adopt<T: Copy + PartialEq>(served: T, pending: Option<T>, local: T, guard: bool) -> T {
+    if guard {
+        if let Some(p) = pending {
+            return if p == served { served } else { local };
+        }
+    }
+    served
+}
+
 fn apply_tc_client_update(
     state: &mut TotalControl,
     update: crate::tc_client::TcClientUpdate,
@@ -11920,19 +11944,39 @@ fn apply_tc_client_update(
         // Control Room without Main.
         ensure_main_assigned(state);
         // Control Room config is served mixer state: adopt it so every
-        // TC GUI holds identical config regardless of origin.
-        let cr = &mut state.control_room;
-        cr.main_dim_db = s.dim_amount_db;
-        cr.recall_db = s.recall_db;
-        cr.talkback_input = s.talk_channel;
-        cr.talkback_dim_db = s.talkback_dim_db;
-        cr.listenback_input = s.listen_channel;
-        cr.listenback_dim_db = s.listenback_dim_db;
-        cr.external_input = s.external_input_channel;
-        cr.external_gain_db = s.external_input_gain_db;
-        cr.speaker_b_linked = s.speaker_b_linked;
-        cr.pfl_replaces_solo = s.pfl_mode;
-        cr.exclusive_solo_pfl = s.pfl_exclusive;
+        // TC GUI holds identical config regardless of origin. While
+        // the settings dialog is open, a fresh local edit whose echo
+        // has not landed yet wins over a stale publication: each
+        // field adopts the served value only when it matches the
+        // pending edit, keeping the local value until then. The
+        // guard lapses with freshness, so served values always win
+        // in the end.
+        let pending = state.cr_echo_pending.clone();
+        let fresh =
+            pending.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+        let guard = fresh && state.control_room_settings_open;
+        macro_rules! pending_field {
+            ($field:ident) => {
+                pending.as_ref().map(|(p, _)| p.$field)
+            };
+        }
+        {
+            let cr = &mut state.control_room;
+            cr.main_dim_db = cr_adopt(s.dim_amount_db, pending_field!(main_dim_db), cr.main_dim_db, guard);
+            cr.recall_db = cr_adopt(s.recall_db, pending_field!(recall_db), cr.recall_db, guard);
+            cr.talkback_input = cr_adopt(s.talk_channel, pending_field!(talkback_input), cr.talkback_input, guard);
+            cr.talkback_dim_db = cr_adopt(s.talkback_dim_db, pending_field!(talkback_dim_db), cr.talkback_dim_db, guard);
+            cr.listenback_input = cr_adopt(s.listen_channel, pending_field!(listenback_input), cr.listenback_input, guard);
+            cr.listenback_dim_db = cr_adopt(s.listenback_dim_db, pending_field!(listenback_dim_db), cr.listenback_dim_db, guard);
+            cr.external_input = cr_adopt(s.external_input_channel, pending_field!(external_input), cr.external_input, guard);
+            cr.external_gain_db = cr_adopt(s.external_input_gain_db, pending_field!(external_gain_db), cr.external_gain_db, guard);
+            cr.speaker_b_linked = cr_adopt(s.speaker_b_linked, pending_field!(speaker_b_linked), cr.speaker_b_linked, guard);
+            cr.pfl_replaces_solo = cr_adopt(s.pfl_mode, pending_field!(pfl_replaces_solo), cr.pfl_replaces_solo, guard);
+            cr.exclusive_solo_pfl = cr_adopt(s.pfl_exclusive, pending_field!(exclusive_solo_pfl), cr.exclusive_solo_pfl, guard);
+        }
+        if !fresh {
+            state.cr_echo_pending = None;
+        }
         // Group memberships and links are served state (masks and
         // flags) for every kind; adopt them so every TC GUI holds the
         // same groups regardless of origin.  The place being edited
@@ -30884,6 +30928,62 @@ mod tests {
         apply_tc_client_update(&mut state, publication(true, true));
         assert!(state.control_room.pfl_replaces_solo);
         assert!(state.control_room.exclusive_solo_pfl);
+    }
+
+    #[test]
+    fn a_stale_publication_does_not_overwrite_a_fresh_control_room_edit_in_the_open_dialog() {
+        // While the Control Room settings dialog is open, a fresh
+        // local edit wins over a publication carrying older served
+        // values (the pending-echo guard). The served value adopts
+        // when the echo lands, and always once the guard lapses.
+        let mut state = new(true, None, None);
+        state.control_room_settings_open = true;
+        let _ = update(&mut state, Message::ControlRoomTalkbackDim(-30.0));
+        assert_eq!(state.control_room.talkback_dim_db, -30.0);
+        let publication = |dim: f32| {
+            let mut scene = totalcontrol_core::Scene::new("Fireface UCX");
+            scene.settings.talkback_dim_db = dim;
+            crate::tc_client::TcClientUpdate {
+                scene,
+                connected: true,
+                notice: None,
+                settings: std::collections::HashMap::new(),
+                engine: None,
+                logs: Vec::new(),
+                dialog: None,
+                snapshot_names: Default::default(),
+                units: Vec::new(),
+                served: None,
+                info: None,
+                endpoint: None,
+                current_submix: None,
+                groups_fader: Default::default(),
+                groups_mute: Default::default(),
+                groups_solo: Default::default(),
+                free_group: (Vec::new(), false),
+                group_masks: Default::default(),
+                global_masters: (true, true),
+                hidden_channels: Vec::new(),
+                channel_trims: Vec::new(),
+                snapshot_dirty: false,
+                layout_current: 0,
+                layout_occupied: [false; 6],
+                snapshot_current: None,
+                layout_names: Default::default(),
+            }
+        };
+        apply_tc_client_update(&mut state, publication(-20.0));
+        assert_eq!(
+            state.control_room.talkback_dim_db, -30.0,
+            "a stale publication must not snap the fresh edit back"
+        );
+        // Backdate the pending echo past the freshness window: the
+        // served value adopts again.
+        let pending = state.control_room.clone();
+        state.cr_echo_pending =
+            Some((pending, Instant::now() - Duration::from_secs(10)));
+        apply_tc_client_update(&mut state, publication(-12.0));
+        assert_eq!(state.control_room.talkback_dim_db, -12.0);
     }
 
     #[test]
