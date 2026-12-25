@@ -476,10 +476,15 @@ impl<'a> DialogSection<'a> {
 struct Stacks {
     label_w: f32,
     main_w: f32,
-    /// The widest listbox in the main stack: every listbox in the
-    /// stack takes this width (§16.11.1).
+    /// The widest listbox in the main stack: every main-stack
+    /// listbox takes this width (§16.11.1). Spanning listboxes
+    /// stand in no single stack and take their own measured width.
     pick_w: f32,
     peer_w: f32,
+    /// The widest listbox in the peer stack: every peer listbox
+    /// takes this width, whatever wider non-listbox peer stands
+    /// in the stack (§16.11.1).
+    peer_pick_w: f32,
     has_label: bool,
     has_main: bool,
     has_peer: bool,
@@ -489,6 +494,27 @@ struct Stacks {
 impl Stacks {
     fn stack_gap(text_size: f32) -> f32 {
         theme::DIALOG_STACK_GAP_EM * text_size
+    }
+
+    /// The width a main-stack listbox takes: the widest listbox in
+    /// the stack. A spanning listbox takes its own measured width.
+    fn pick_build_width(&self, span: bool, own_w: f32) -> f32 {
+        if span {
+            own_w
+        } else {
+            self.pick_w.max(own_w)
+        }
+    }
+
+    /// The width a peer takes: a peer listbox takes the widest
+    /// peer listbox's width; any other peer takes the peer stack
+    /// width.
+    fn peer_build_width(&self, is_pick: bool, own_w: f32) -> f32 {
+        if is_pick {
+            self.peer_pick_w.max(own_w)
+        } else {
+            self.peer_w.max(own_w)
+        }
     }
 }
 
@@ -500,6 +526,7 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
         main_w: 0.0,
         pick_w: 0.0,
         peer_w: 0.0,
+        peer_pick_w: 0.0,
         has_label: false,
         has_main: false,
         has_peer: false,
@@ -526,7 +553,7 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
                         continue;
                     };
                     let primary_w = primary.measured_width(text_size);
-                    if matches!(primary, PrimaryDef::Pick(_)) {
+                    if matches!(primary, PrimaryDef::Pick(_)) && !row.span {
                         stacks.pick_w = stacks.pick_w.max(primary_w);
                     }
                     if row.span {
@@ -557,8 +584,11 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
                         stacks.has_main = true;
                     }
                     if let Some(peer) = &row.peer {
-                        stacks.peer_w =
-                            stacks.peer_w.max(peer.measured_width(text_size));
+                        let peer_w = peer.measured_width(text_size);
+                        stacks.peer_w = stacks.peer_w.max(peer_w);
+                        if matches!(peer, PrimaryDef::Pick(_)) {
+                            stacks.peer_pick_w = stacks.peer_pick_w.max(peer_w);
+                        }
                         stacks.has_peer = true;
                     }
                 }
@@ -600,10 +630,11 @@ fn render_row<'a>(
             };
             let primary_h = primary.height_hint(text_size);
             // Every listbox in the stack takes the widest listbox's
-            // width, clamped to its cell; a wider non-listbox
-            // primary does not stretch it (§16.11.1).
+            // width; a wider non-listbox primary does not stretch
+            // it, and the dialog width does not stretch it
+            // (§16.11.1). A spanning listbox takes its own width.
             let build_w = if matches!(primary, PrimaryDef::Pick(_)) {
-                stacks.pick_w.min(cell_w)
+                stacks.pick_build_width(span, primary_w)
             } else {
                 cell_w
             };
@@ -683,7 +714,13 @@ fn render_row<'a>(
                 };
                 let spacer = (base - group_w).max(0.0) + gap;
                 cells.push(Space_width(spacer));
-                cells.push(peer.build(stacks.peer_w.max(peer_w), text_size, open_pick, window_bottom));
+                let is_pick = matches!(peer, PrimaryDef::Pick(_));
+                cells.push(peer.build(
+                    stacks.peer_build_width(is_pick, peer_w),
+                    text_size,
+                    open_pick,
+                    window_bottom,
+                ));
             }
             let mut r = row![];
             for cell in cells {
@@ -1615,5 +1652,108 @@ mod tests {
             wheel_notches(mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 }),
         );
         assert_eq!(s, 3);
+    }
+
+    fn test_pick(id: u64, choices: &[&str]) -> PrimaryDef<'static> {
+        PrimaryDef::Pick(PickDef {
+            id,
+            choices: choices.iter().map(|c| c.to_string()).collect(),
+            selected: choices[0].to_string(),
+            enabled: true,
+            on_select: Rc::new(move |_| Message::DialogPickToggle(id)),
+        })
+    }
+
+    fn pw(choices: &[&str]) -> f32 {
+        pick_width(
+            &choices.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            14.0,
+        )
+    }
+
+    #[test]
+    fn main_stack_listboxes_take_the_widest_listbox_width_not_the_stack_width() {
+        // A wider non-listbox primary widens the stack and the
+        // dialog, never the listboxes (§16.11.1).
+        let sections = vec![DialogSection::new(
+            "S",
+            vec![
+                DialogItem::Row(RowDef::labelled("A", test_pick(1, &["x"]))),
+                DialogItem::Row(RowDef::labelled(
+                    "B",
+                    PrimaryDef::Elem {
+                        elem: iced::widget::Space::new().into(),
+                        width: 300.0,
+                    },
+                )),
+                DialogItem::Row(RowDef::labelled(
+                    "C",
+                    test_pick(2, &["a much longer entry"]),
+                )),
+            ],
+        )];
+        let stacks = compute_stacks(&sections, 14.0);
+        assert_eq!(stacks.main_w, 300.0);
+        assert_eq!(stacks.pick_w, pw(&["a much longer entry"]));
+        assert_eq!(stacks.pick_build_width(false, pw(&["x"])), stacks.pick_w);
+        assert!(
+            stacks.pick_build_width(false, pw(&["x"])) < stacks.main_w,
+            "the listbox does not scale to the dialog width"
+        );
+    }
+
+    #[test]
+    fn a_spanning_listbox_takes_its_own_width_and_does_not_widen_the_stack_pick() {
+        let sections = vec![DialogSection::new(
+            "S",
+            vec![
+                DialogItem::Row(RowDef::labelled("A", test_pick(1, &["x"]))),
+                DialogItem::Row(
+                    RowDef::labelled("", test_pick(2, &["a much longer spanning entry"]))
+                        .span(),
+                ),
+            ],
+        )];
+        let stacks = compute_stacks(&sections, 14.0);
+        assert_eq!(stacks.pick_w, pw(&["x"]));
+        assert_eq!(
+            stacks.pick_build_width(true, pw(&["a much longer spanning entry"])),
+            pw(&["a much longer spanning entry"])
+        );
+    }
+
+    #[test]
+    fn peer_listboxes_take_the_widest_peer_listbox_width() {
+        // A wider non-listbox peer widens the peer stack, never
+        // the peer listboxes.
+        let sections = vec![DialogSection::new(
+            "S",
+            vec![
+                DialogItem::Row(
+                    RowDef::labelled("A", test_pick(1, &["x"]))
+                        .peer(test_pick(2, &["y"])),
+                ),
+                DialogItem::Row(RowDef::labelled(
+                    "B",
+                    PrimaryDef::Elem {
+                        elem: iced::widget::Space::new().into(),
+                        width: 90.0,
+                    },
+                )
+                .peer(PrimaryDef::Elem {
+                    elem: iced::widget::Space::new().into(),
+                    width: 300.0,
+                })),
+                DialogItem::Row(
+                    RowDef::labelled("C", test_pick(3, &["x"]))
+                        .peer(test_pick(4, &["a longer peer entry"])),
+                ),
+            ],
+        )];
+        let stacks = compute_stacks(&sections, 14.0);
+        assert_eq!(stacks.peer_w, 300.0);
+        assert_eq!(stacks.peer_pick_w, pw(&["a longer peer entry"]));
+        assert_eq!(stacks.peer_build_width(true, pw(&["y"])), stacks.peer_pick_w);
+        assert_eq!(stacks.peer_build_width(false, 300.0), 300.0);
     }
 }

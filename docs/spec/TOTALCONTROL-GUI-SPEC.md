@@ -3638,6 +3638,7 @@ The chrome constant is the left padding plus the handle zone plus the right padd
 The chrome constant is a multiple of the dialog text size.
 `DIALOG_PICK_CHROME_EM` is the chrome constant in theme.
 A listbox carries no minimum width beyond its chrome.
+A spanning listbox takes the width of its longest entry plus the chrome constant.
 The open menu takes the closed listbox width.
 The selected entry is bold.
 The selected entry carries no mark in front of it.
