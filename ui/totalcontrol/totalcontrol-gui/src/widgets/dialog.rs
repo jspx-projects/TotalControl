@@ -1182,7 +1182,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MenuList<'_> {
             let background = if is_selected {
                 Some(theme::ACCENT_DIM)
             } else if hovered == Some(index) {
-                Some(theme::surface())
+                // The menu container face is surface() itself, so the
+                // hover row needs the SURFACE_HI hover tone to read.
+                Some(theme::SURFACE_HI)
             } else {
                 None
             };
