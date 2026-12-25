@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-/// One rawmidi device of a card, identified for persistence by card id and
-/// device index. The card number is resolved at open time and never stored.
+/// One rawmidi device of a card. The card number is resolved at open time
+/// and never stored; the persistence key is [`persistence_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MidiDevice {
     pub card_id: String,
@@ -25,11 +25,6 @@ impl MidiDevice {
         format!("{name} — MIDI {}", self.midi + 1)
     }
 
-    /// The persistence key: card id and rawmidi index.
-    pub fn key(&self) -> String {
-        format!("{}:{}", self.card_id, self.midi)
-    }
-
     /// Whether this device is the RME ARC USB: card id `ARC`, the port match
     /// of the shipped RME_ARC_USB_MIDI definition. The ARC USB runs through
     /// the ARC surface configuration, never through the generic controller
@@ -40,6 +35,24 @@ impl MidiDevice {
 
     pub fn port(&self) -> crate::mackie::MidiPort {
         crate::mackie::MidiPort { card: self.card, device: self.midi }
+    }
+}
+
+/// The persistence key of one device in a discovered list
+/// (CONTROLLER-SPEC §10 counting law): `device:<i>` for the unit card,
+/// `<card_id>:<i>` for any other card. Each `<i>` is the device's ordinal
+/// among its own card's ports in the list, in rawmidi order. A USB card
+/// never shifts a unit port's key, and a gap in rawmidi numbering never
+/// shifts a later port's key on the same card.
+pub fn persistence_key(devices: &[MidiDevice], device: &MidiDevice, unit_card_id: &str) -> String {
+    let ordinal = devices
+        .iter()
+        .filter(|d| d.card_id == device.card_id && d.midi < device.midi)
+        .count();
+    if device.card_id == unit_card_id {
+        format!("device:{ordinal}")
+    } else {
+        format!("{}:{ordinal}", device.card_id)
     }
 }
 
@@ -156,7 +169,30 @@ mod tests {
         };
         assert!(d.is_arc_usb());
         assert_eq!(d.display(), "ARC USB — MIDI 1");
-        assert_eq!(d.key(), "ARC:0");
+        assert_eq!(persistence_key(&[d.clone()], &d, "FirefaceUCX"), "ARC:0");
+    }
+
+    #[test]
+    fn persistence_keys_count_each_card_separately() {
+        let dev = |card_id: &str, card: u32, midi: u32| MidiDevice {
+            card_id: card_id.into(),
+            card,
+            midi,
+            description: "x".into(),
+            is_usb: true,
+        };
+        // A USB card enumerated before the unit, and a gap in the unit's
+        // rawmidi numbering (no midi 2): the unit's third port is still
+        // `device:2`, and the USB port keeps its own card's key.
+        let devices = vec![
+            dev("OtherCard", 5, 0),
+            dev("FirefaceUCX", 2, 0),
+            dev("FirefaceUCX", 2, 1),
+            dev("FirefaceUCX", 2, 3),
+        ];
+        assert_eq!(persistence_key(&devices, &devices[0], "FirefaceUCX"), "OtherCard:0");
+        assert_eq!(persistence_key(&devices, &devices[1], "FirefaceUCX"), "device:0");
+        assert_eq!(persistence_key(&devices, &devices[3], "FirefaceUCX"), "device:2");
     }
 
     #[test]

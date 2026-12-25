@@ -448,9 +448,9 @@ under a USB bus.
 
 A device is identified by card id and rawmidi device index, with a display
 string of the form `Card Name — MIDI 1`, for example `Digiface USB — MIDI 1`
-or `ARC — MIDI 1`. The display strings are generated at open time. The stored
-selection is matched against the card id and the rawmidi index, so enumeration
-order never changes the choice.
+or `ARC — MIDI 1`. The display strings are generated at open time.
+The stored selection keys each card separately (§10).
+Enumeration order across cards never changes a choice.
 
 TCS discovers the unit's own MIDI ports and the USB MIDI ports of its own
 host. A remote or standalone GUI discovers the USB MIDI ports of its own
@@ -712,13 +712,15 @@ the slot bits and the assigned colours to their state at open time.
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
 
-TCS settings key the device by card id and rawmidi index, the option
+TCS settings key each device by its card's counting key, the option
 values by protocol `id` and option `key`, and the assignments by protocol
 `id` and control `id`. The unit's own ports use the stable key `device:<i>`,
 so the enable state survives a unit switch; a separate USB card uses
 `<card_id>:<i>`.
 `device:<i>` counts the unit card's ports only, in rawmidi order.
 It never counts a USB card. `<card_id>:<i>` counts that card's ports only.
+Each `<i>` is the port's ordinal among that card's ports.
+A gap in rawmidi numbering does not change any port's ordinal.
 
 | Field | Shape |
 |---|---|
@@ -769,7 +771,6 @@ action, a new state or a new behaviour.
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
 | open | Precedence of the Mackie remote tint over an assigned name-field colour when a channel with an assigned colour sits in a surface window. Deciding observation: assign a colour to a channel, move a Mackie window onto it, observe the name field |
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
-| open | Implementation defect at the shared key law: the GUI writes `device:<i>` with its rawmidi index while the TCS resolver indexes `device:<i>` into the combined USB and unit list, so a second USB MIDI card can bind the wrong unit port. Fix at the resolver and the writer, per the counting law in §10 |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
 | open | MIDI bridge semantics (§2.1): which port pairs, thru vs merge, feedback direction, and a hardware CC device vs a virtual application port. Deciding evidence: a capture of the reference DIN↔host-CC forwarding |

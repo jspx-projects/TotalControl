@@ -1469,19 +1469,42 @@ struct OscWorker {
 }
 
 fn resolve_port(key: &str, unit_card: &str) -> Option<crate::mackie::MidiPort> {
+    resolve_in_devices(
+        key,
+        unit_card,
+        &crate::controllers::discover::all_devices(),
+    )
+}
+
+/// Resolve a persistence key against one discovered list, per the
+/// CONTROLLER-SPEC §10 counting law: `device:<i>` indexes the unit card's
+/// ports only, and `<card_id>:<i>` indexes that card's ports only, each
+/// in rawmidi order. A USB card never shifts a unit port's index.
+fn resolve_in_devices(
+    key: &str,
+    unit_card: &str,
+    devices: &[crate::controllers::discover::MidiDevice],
+) -> Option<crate::mackie::MidiPort> {
+    fn nth_on_card(
+        devices: &[crate::controllers::discover::MidiDevice],
+        card_id: &str,
+        idx: usize,
+    ) -> Option<crate::mackie::MidiPort> {
+        let mut mine: Vec<&crate::controllers::discover::MidiDevice> = devices
+            .iter()
+            .filter(|d| d.card_id == card_id)
+            .collect();
+        mine.sort_by_key(|d| d.midi);
+        mine.get(idx)
+            .map(|d| crate::mackie::MidiPort { card: d.card, device: d.midi })
+    }
     if let Some(idx) = key.strip_prefix("device:") {
         let idx: usize = idx.parse().ok()?;
-        let devices = crate::controllers::discover::controller_devices(unit_card);
-        let d = devices.get(idx)?;
-        return Some(crate::mackie::MidiPort { card: d.card, device: d.midi });
+        return nth_on_card(devices, unit_card, idx);
     }
     let (card_id, idx) = key.rsplit_once(':')?;
     let idx: usize = idx.parse().ok()?;
-    let mut mine = crate::controllers::discover::all_devices()
-        .into_iter()
-        .filter(|d| d.card_id == card_id);
-    let d = mine.nth(idx)?;
-    Some(crate::mackie::MidiPort { card: d.card, device: d.midi })
+    nth_on_card(devices, card_id, idx)
 }
 
 /// Spawn the surface manager thread (OSC + MIDI hosting in TCS).
@@ -1842,6 +1865,33 @@ mod tests {
     use crate::backend::BlobBackend;
     use rosc::{OscMessage, OscType};
     use std::net::UdpSocket;
+
+    #[test]
+    fn resolve_in_devices_counts_the_unit_card_only() {
+        use crate::controllers::discover::MidiDevice;
+        let dev = |card_id: &str, card: u32, midi: u32, is_usb: bool| MidiDevice {
+            card_id: card_id.into(),
+            card,
+            midi,
+            description: "x".into(),
+            is_usb,
+        };
+        // A USB card first in the list must not take `device:0`; the unit
+        // card's rawmidi gap (no midi 2) makes its third port `device:2`.
+        let devices = vec![
+            dev("OtherCard", 5, 0, true),
+            dev("FirefaceUCX", 2, 0, true),
+            dev("FirefaceUCX", 2, 1, true),
+            dev("FirefaceUCX", 2, 3, true),
+        ];
+        let port = |key: &str| resolve_in_devices(key, "FirefaceUCX", &devices);
+        assert_eq!(port("device:0"), Some(crate::mackie::MidiPort { card: 2, device: 0 }));
+        assert_eq!(port("device:1"), Some(crate::mackie::MidiPort { card: 2, device: 1 }));
+        assert_eq!(port("device:2"), Some(crate::mackie::MidiPort { card: 2, device: 3 }));
+        assert_eq!(port("OtherCard:0"), Some(crate::mackie::MidiPort { card: 5, device: 0 }));
+        assert_eq!(port("device:3"), None);
+        assert_eq!(port("device:x"), None);
+    }
 
     #[test]
     fn osc_classic_mute_applies_and_feedback_returns() {
