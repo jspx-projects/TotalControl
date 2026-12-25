@@ -1104,43 +1104,33 @@ impl DeviceHandle {
     }
 
     pub fn open_mock() -> Self {
-        let device = match std::env::var("TOTALCONTROL_MOCK_MODEL").ok().as_deref() {
-            Some("uc") => MockDevice::open_uc(),
-            Some("classic") | Some("babyface_classic") => {
-                MockDevice::open_babyface_classic()
-            }
-            Some("babyface_pro") => MockDevice::open_babyface_pro(),
-            Some("babyface_pro_fx") => MockDevice::open_babyface_pro_fx(),
-            Some("ufx") => MockDevice::open_ufx(),
-            Some("ufx_ii") => MockDevice::open_ufx_ii(),
-            Some("ufx_iii") => MockDevice::open_ufx_iii(),
-            Some("ucx_ii") => MockDevice::open_ucx_ii(),
-            Some("ufx_plus") => MockDevice::open_ufx_plus(),
-            Some("fireface_802") => MockDevice::open_fireface_802(),
-            Some("uc_ii") => MockDevice::open_uc_ii(),
-            Some("madiface_pro") => MockDevice::open_madiface_pro(),
-            Some("madiface_usb") => MockDevice::open_madiface_usb(),
-            Some("digiface_usb") => MockDevice::open_digiface_usb(),
-            Some("digiface_aes") => MockDevice::open_digiface_aes(),
-            Some("digiface_dante") => MockDevice::open_digiface_dante(),
-            Some("digiface_ravenna") => MockDevice::open_digiface_ravenna(),
-            Some("multiface_iii") => MockDevice::open_multiface_iii(),
-            Some("multiface_dante") => MockDevice::open_multiface_dante(),
-            Some("ucx") | None => MockDevice::open_ucx(),
-            Some(_) => MockDevice::open_ucx(),
-        };
+        // Dynamic table lookup (generic-audit I6/C): the env slug
+        // resolves through the core profile table; there is no second
+        // slug list here. Unset or unknown keeps the UCX default.
+        let device = std::env::var("TOTALCONTROL_MOCK_MODEL")
+            .ok()
+            .as_deref()
+            .and_then(MockDevice::open_for_slug)
+            .unwrap_or_else(|| MockDevice::open_ucx());
         DeviceHandle::Mock(device.expect("mock opens"))
     }
 
     pub fn kind(&self) -> DeviceKind {
         match self {
             DeviceHandle::Mock(d) => {
-                if d.is_uc() {
-                    DeviceKind::MockUc
-                } else if d.is_babyface_classic() {
-                    DeviceKind::MockBabyfaceClassic
-                } else {
-                    DeviceKind::MockUcx
+                // Keyed on the mock's profile row, the one table. Only
+                // three mock kinds exist; every other profile simulates
+                // under the UCX kind (its topology still comes from its
+                // own profile row).
+                match d.profile_id() {
+                    Some(
+                        totalcontrol_core::profile::ProfileId::UcPc
+                        | totalcontrol_core::profile::ProfileId::UcAp,
+                    ) => DeviceKind::MockUc,
+                    Some(totalcontrol_core::profile::ProfileId::BabyfaceClassic) => {
+                        DeviceKind::MockBabyfaceClassic
+                    }
+                    _ => DeviceKind::MockUcx,
                 }
             }
             DeviceHandle::Mirror(d) => d.info().kind,
@@ -1160,15 +1150,12 @@ impl DeviceHandle {
     /// kernel driver's `snd_card_set_id`, not the display name.
     pub fn card_id(&self) -> String {
         match self {
-            DeviceHandle::Mock(d) => {
-                if d.is_uc() {
-                    "FirefaceUC".to_string()
-                } else if d.is_babyface_classic() {
-                    "Babyface".to_string()
-                } else {
-                    "FirefaceUCX".to_string()
-                }
-            }
+            // Derived from the one mock classification in `kind()`.
+            DeviceHandle::Mock(_) => match self.kind() {
+                DeviceKind::MockUc => "FirefaceUC".to_string(),
+                DeviceKind::MockBabyfaceClassic => "Babyface".to_string(),
+                _ => "FirefaceUCX".to_string(),
+            },
             DeviceHandle::Mirror(d) => d.info().card_id.clone(),
             DeviceHandle::Recorder(_) => String::new(),
             DeviceHandle::ControlOnly(d) => d.audio_card_id(),
@@ -1273,13 +1260,7 @@ impl DeviceHandle {
     /// Stable target for the currently open device.
     pub fn target(&self) -> DeviceTarget {
         match self {
-            DeviceHandle::Mock(d) => DeviceTarget::kind_only(if d.is_uc() {
-                DeviceKind::MockUc
-            } else if d.is_babyface_classic() {
-                DeviceKind::MockBabyfaceClassic
-            } else {
-                DeviceKind::MockUcx
-            }),
+            DeviceHandle::Mock(_) => DeviceTarget::kind_only(self.kind()),
             DeviceHandle::Mirror(d) => d.info().target.clone(),
             DeviceHandle::Recorder(_) => DeviceTarget::kind_only(DeviceKind::MockUcx),
             DeviceHandle::ControlOnly(d) => d.target(),
@@ -5154,12 +5135,9 @@ fn refresh_controller_devices(state: &mut TotalControl) {
             .iter()
             .any(|d| d.card_id == state.device.card_id())
     {
-        // Profile data where a specification states the count
-        // (generic-audit I6); the mock default otherwise.
-        let count = totalcontrol_core::profiles::by_model_name(state.device.canonical_model())
-            .and_then(|profile| profile.midi_ports)
-            .map(usize::from)
-            .unwrap_or(crate::mackie::PORTS);
+        // The backend's profile-derived capability (generic-audit I6):
+        // mocks supply their profile row's count dynamically.
+        let count = usize::from(state.device.capabilities().midi_ports);
         for midi in 0..count as u32 {
             state.controller_devices.push(crate::controllers::discover::MidiDevice {
                 card_id: state.device.card_id(),

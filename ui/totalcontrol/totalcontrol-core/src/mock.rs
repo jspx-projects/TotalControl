@@ -270,6 +270,13 @@ impl MockDevice {
         crate::profiles::by_model_name(model).map(Self::open_with)
     }
 
+    /// Open the simulation for a profile slug, resolved through the
+    /// profile table ([`crate::profiles::by_slug`]). `None` when no
+    /// profile carries that slug.
+    pub fn open_for_slug(slug: &str) -> Option<Result<Self, Error>> {
+        crate::profiles::by_slug(slug).map(Self::open_with)
+    }
+
     pub(crate) fn open_with(
         profile: &'static crate::profile::DeviceProfile,
     ) -> Result<Self, Error> {
@@ -279,10 +286,16 @@ impl MockDevice {
         // default: the first two (Mic) inputs start with phantom power
         // on, so the UI has something interesting to show immediately.
         let mut inputs = profile.build_inputs();
-        if profile.model_name.starts_with("Fireface") {
-            // The UC/UCX instrument inputs use the model's pad/level
-            // switches and gain preamp, not the generic sensitivity switch.
-            for input in inputs.iter_mut() {
+        // An instrument input whose preamp carries a pad or a level
+        // switch is controlled by that switch, not by the generic
+        // sensitivity switch. The preamp row is the law's input; no
+        // model name is consulted.
+        for (index, input) in inputs.iter_mut().enumerate() {
+            let switched = profile
+                .preamps
+                .iter()
+                .any(|p| p.input == index && (p.pad || p.level));
+            if switched {
                 input.sensitivity = None;
             }
         }
@@ -360,9 +373,9 @@ impl MockDevice {
                 2..=7 => 2,
                 _ => 1,
             };
-            // The UC strip leaf defaults to 1.0 on every output; the
-            // reference codes above are the UCX-style group defaults.
-            ch.strip_level = if model_name.contains("UCX") {
+            // The strip leaf defaults to 1.0 on every output unless the
+            // profile states that it carries the output reference code.
+            ch.strip_level = if profile.output_strip_level_is_ref_code {
                 ch.ref_level as f32
             } else {
                 1.0
@@ -507,7 +520,10 @@ impl MockDevice {
             self.drained_volumes.iter().map(|(&i, &v)| (i, v)).collect();
         output_volume.sort_unstable_by_key(|(i, _)| *i);
         crate::fireface::device::ReadableState {
-            ucx: !self.is_uc(),
+            // The `ucx` flag names the readable format: a DSP unit's
+            // full-dump format, versus the sparse format this snapshot
+            // carries for a unit without the DSP surface.
+            ucx: self.profile.dsp,
             clock_source: self.settings.clock_source.clone(),
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
@@ -718,7 +734,11 @@ impl RmeDevice for MockDevice {
     }
 
     fn low_cut_supported(&self) -> bool {
-        true
+        self.capabilities().low_cut
+    }
+
+    fn matrix_cells_supported(&self) -> bool {
+        self.capabilities().matrix_cells
     }
 
     // The stored profile capabilities are the mock's answers, like
@@ -782,30 +802,25 @@ impl RmeDevice for MockDevice {
     }
 
     fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] {
-        // The UCX matrix uses the DSP output order (AN1/2 first, Phones
-        // fourth), not the model output array order.  Every other profile
-        // stores the matrix in the same order as its output array.
-        if self.is_ucx() {
-            if let Some(dsp) = self
-                .profile
-                .output_order()
-                .iter()
-                .position(|&internal| internal == pair)
-            {
-                return [dsp * 2, dsp * 2 + 1];
-            }
+        // The matrix block of a pair is its position in the profile's
+        // output order (the DSP/display row), translated back when the
+        // order is the identity. One law for every profile: the order
+        // row supplies the mapping, the pair supplies the index.
+        if let Some(dsp) = self
+            .profile
+            .output_order()
+            .iter()
+            .position(|&internal| internal == pair)
+        {
+            return [dsp * 2, dsp * 2 + 1];
         }
         [pair * 2, pair * 2 + 1]
     }
 
     fn factory_main_out_channel(&self) -> f32 {
-        // Both UCX and UC factory-reset to display channel 6 (verified
-        // against TMFX Total Reset on both models, 2026-12-10).
-        if self.is_ucx() {
-            6.0
-        } else {
-            6.0
-        }
+        // The verified models factory-reset to display channel 6
+        // (TMFX Total Reset, 2026-12-10).
+        6.0
     }
 
     fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
@@ -813,7 +828,15 @@ impl RmeDevice for MockDevice {
     }
 
     fn matrix_uses_display_order(&self) -> bool {
-        self.is_uc()
+        // The matrix columns are already in display order exactly when
+        // the profile's output order is the identity permutation: every
+        // consumer's display translation is then the identity either
+        // way, and a permuted order reports false.
+        self.profile
+            .output_order()
+            .iter()
+            .enumerate()
+            .all(|(display, &internal)| display == internal)
     }
 
     fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -830,10 +853,10 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
-        if self.is_uc() {
-            self.settings.line_in_ref = code;
-        } else {
+        if self.profile.line_in_ref_split {
             self.settings.line_in_ref_58 = code;
+        } else {
+            self.settings.line_in_ref = code;
         }
         Ok(())
     }
@@ -1071,13 +1094,16 @@ impl RmeDevice for MockDevice {
             // A zero-gain override is a removed routing, not a cell at 0 dB.
             return (*gain > 0.0).then_some(*gain);
         }
-        let pair = if self.is_ucx() {
-            // The matrix block is in DSP order; the output array is in
-            // device order.
-            self.output_display_order().get(block / 2).copied()?
-        } else {
-            block / 2
-        };
+        // The matrix block is in DSP order; the output array is in
+        // device order. The profile's output order is the one mapping
+        // (identity for most profiles), inverse to
+        // `matrix_blocks_for_pair`.
+        let pair = self
+            .profile
+            .output_order()
+            .get(block / 2)
+            .copied()
+            .unwrap_or(block / 2);
         let side = block % 2;
         // An unlinked source is mono and its pan into a stereo destination
         // uses the equal-power law; a linked source pair feeds the split
@@ -1095,9 +1121,9 @@ impl RmeDevice for MockDevice {
             (left, right)
         };
         let pan_law = |volume: f32, pan: i8| {
-            if self.is_uc() {
-                // The UC has no output pan table: the cell carries the
-                // equal-power pan.
+            if self.profile.equal_power_pan_only {
+                // No balance pan table on this profile: the cell
+                // carries the equal-power pan.
                 equal_power(volume, pan)
             } else if self.output_linked(pair) {
                 balance(volume, pan)
@@ -2023,14 +2049,15 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
-        let uc = self.is_uc();
+        let every_input = self.profile.ref_level_without_input_level;
         let inp = self
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        // The UC carries a reference-level switch on every input; the
-        // UCX mic inputs carry the level selector this models.
-        if inp.level.is_none() && !uc {
+        // A profile may carry a reference-level switch on every input;
+        // otherwise only inputs with the level selector this models
+        // accept the write.
+        if inp.level.is_none() && !every_input {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
@@ -2167,7 +2194,10 @@ impl RmeDevice for MockDevice {
     fn readable_uc_device_settings(
         &mut self,
     ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
-        if self.is_ucx() {
+        // The sparse readable path exists only on a unit without the
+        // DSP surface; a DSP unit's readable state comes from its full
+        // dump, not from this snapshot.
+        if self.profile.dsp {
             return Ok(None);
         }
         Ok(Some(self.readable_state()))
@@ -2293,6 +2323,112 @@ mod tests {
             !dev.protocol_features(),
             "the class-compliant personality has none of RME's own protocol features"
         );
+    }
+
+    #[test]
+    fn every_profile_mock_conforms_to_its_profile_row() {
+        // One table-driven pass over the whole profile spec table: the
+        // mock built from a row must answer with that row's identity,
+        // counts, capabilities and matrix mapping — no second model
+        // list and no per-model answers in the mock.
+        for profile in crate::profiles::ALL {
+            let label = profile.id.label();
+            let dev = MockDevice::open_with(profile).unwrap();
+            assert_eq!(dev.profile_id(), Some(profile.id), "{label}");
+            assert_eq!(
+                dev.model_name(),
+                format!("{} (mock)", profile.model_name),
+                "{label}"
+            );
+            assert_eq!(dev.inputs().len(), profile.input_count(), "{label}");
+            assert_eq!(
+                dev.playbacks().len(),
+                profile.channels.playback_pairs.len() * 2,
+                "{label}"
+            );
+            assert_eq!(
+                dev.outputs().len(),
+                profile.output_pair_count() * 2,
+                "{label}"
+            );
+            assert_eq!(dev.meters().unwrap().len(), profile.input_count(), "{label}");
+            assert_eq!(
+                dev.playback_meters().len(),
+                profile.output_pair_count() * 2,
+                "{label}"
+            );
+
+            // Capabilities are the profile row's, narrowed only by the
+            // documented class-compliant personality switch: the
+            // protocol answer follows the personality flag, and a
+            // non-protocol personality loses eq/low_cut/loopback/
+            // phase/stereo_split.
+            let caps = dev.capabilities();
+            let mut expected = profile.capabilities();
+            expected.protocol_features = dev.protocol_features();
+            expected.class_compliant = !dev.protocol_features();
+            if !dev.protocol_features() {
+                expected.eq = false;
+                expected.low_cut = false;
+                expected.loopback = false;
+                expected.phase = false;
+                expected.stereo_split = false;
+            }
+            assert_eq!(caps, expected, "{label}");
+            assert_eq!(caps.midi_ports, profile.midi_ports, "{label}");
+            assert_eq!(
+                caps.output_balance_derived, profile.balance_derived,
+                "{label}"
+            );
+
+            // Every supported-method answer agrees with the capability
+            // set served beside it.
+            assert_eq!(dev.low_cut_supported(), caps.low_cut, "{label}");
+            assert_eq!(dev.phase_supported(), caps.phase, "{label}");
+            assert_eq!(dev.loopback_supported(), caps.loopback, "{label}");
+            assert_eq!(
+                dev.stereo_split_supported(),
+                caps.stereo_split,
+                "{label}"
+            );
+            assert_eq!(
+                dev.output_balance_supported(),
+                caps.output_balance,
+                "{label}"
+            );
+            assert_eq!(
+                dev.matrix_cells_supported(),
+                caps.matrix_cells,
+                "{label}"
+            );
+            assert_eq!(dev.class_compliant(), caps.class_compliant, "{label}");
+
+            // The matrix mapping is the profile output order, in both
+            // directions, and the display-order flag is its identity.
+            let order = profile.output_order();
+            for pair in 0..profile.output_pair_count() {
+                let dsp = order.iter().position(|&i| i == pair).unwrap_or(pair);
+                assert_eq!(
+                    dev.matrix_blocks_for_pair(pair),
+                    [dsp * 2, dsp * 2 + 1],
+                    "{label} pair {pair}"
+                );
+            }
+            assert_eq!(
+                dev.matrix_uses_display_order(),
+                order.iter().enumerate().all(|(d, &i)| d == i),
+                "{label}"
+            );
+
+            // The output strip default follows the profile row.
+            for output in dev.outputs() {
+                if profile.output_strip_level_is_ref_code {
+                    assert_eq!(output.strip_level, output.ref_level as f32, "{label}");
+                } else {
+                    assert_eq!(output.strip_level, 1.0, "{label}");
+                }
+            }
+        }
     }
 
     #[test]

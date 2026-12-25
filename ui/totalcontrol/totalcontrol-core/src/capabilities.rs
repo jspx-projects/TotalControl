@@ -56,6 +56,10 @@ pub struct DeviceCapabilities {
     pub input_level: bool,
     /// The backend can drive AutoSet (UCX inputs 1/2).
     pub input_autoset: bool,
+    /// Logical USB-MIDI ports the interface carries (0 = none), from
+    /// the backend's profile row in the profile spec table. Backends
+    /// without a profile report 0.
+    pub midi_ports: u8,
     /// The backend can drive per-channel dynamics / Auto Level.
     pub dynamics: bool,
     /// The backend can drive the global Reverb/Echo block and FX Return.

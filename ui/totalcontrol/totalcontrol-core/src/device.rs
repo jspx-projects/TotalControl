@@ -698,6 +698,10 @@ pub trait RmeDevice {
             output_phase: false,
             output_balance: self.output_balance_supported(),
             output_balance_derived: false,
+            midi_ports: self
+                .profile_id()
+                .map(|id| crate::profiles::profile(id).midi_ports)
+                .unwrap_or(0),
             stereo_split: self.stereo_split_supported(),
             matrix_cells: self.matrix_cells_supported(),
             class_compliant: self.class_compliant(),

@@ -332,6 +332,11 @@ impl DeviceProfile {
             output_phase: has_output(Operation::Phase),
             output_balance: has_output(Operation::Balance),
             output_balance_derived: self.balance_derived,
+            // One source of truth: the core profile table row for this
+            // model (generic-audit I6). No second count lives here.
+            midi_ports: totalcontrol_core::profiles::by_model_name(self.model)
+                .map(|profile| profile.midi_ports)
+                .unwrap_or(0),
             stereo_split: has_input(Operation::Link)
                 || has_playback(Operation::Link)
                 || has_output(Operation::Link),

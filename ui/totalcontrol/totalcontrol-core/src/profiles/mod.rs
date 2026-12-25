@@ -94,6 +94,19 @@ pub fn by_model_name(name: &str) -> Option<&'static DeviceProfile> {
     ALL.iter().find(|p| p.model_name == name).copied()
 }
 
+/// The profile for a slug: a `ProfileId::label()`, plus the historical
+/// simulation spellings (`uc`, `ucx`, `classic`). One dynamic lookup
+/// over the table — callers must not re-implement the slug list.
+pub fn by_slug(slug: &str) -> Option<&'static DeviceProfile> {
+    let slug = match slug {
+        "uc" => "uc_pc",
+        "ucx" => "ucx_if0",
+        "classic" => "babyface_classic",
+        other => other,
+    };
+    ALL.iter().copied().find(|p| p.id.label() == slug)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +131,24 @@ mod tests {
     }
 
     #[test]
+    fn by_slug_resolves_labels_and_historical_aliases() {
+        use crate::profile::ProfileId;
+        assert_eq!(by_slug("uc").expect("uc").id, ProfileId::UcPc);
+        assert_eq!(by_slug("ucx").expect("ucx").id, ProfileId::UcxIf0);
+        assert_eq!(
+            by_slug("classic").expect("classic").id,
+            ProfileId::BabyfaceClassic
+        );
+        assert_eq!(by_slug("ufx_iii").expect("ufx_iii").id, ProfileId::UfxIii);
+        assert_eq!(
+            by_slug("multiface_dante").expect("md").id,
+            ProfileId::MultifaceDante
+        );
+        assert!(by_slug("fireface_ucx").is_none());
+        assert!(by_slug("").is_none());
+    }
+
+    #[test]
     fn balance_derived_is_profile_data_not_model_identity() {
         // Generic-audit I7/B1: the GUI law reads this capability,
         // never a model name. Measured: UC + Babyface-classic derive;
@@ -133,20 +164,28 @@ mod tests {
     }
 
     #[test]
-    fn midi_ports_record_only_spec_verified_counts() {
-        // Generic-audit I6: counts come from the protocol specs (UC
-        // §11.3, UCX §2.5, Babyface-classic §2.1). Profiles without a
-        // stated count stay None instead of a guessed number.
-        assert_eq!(by_model_name("Fireface UC").expect("UC").midi_ports, Some(2));
-        assert_eq!(
-            by_model_name("Fireface UCX").expect("UCX").midi_ports,
-            Some(2)
-        );
-        assert_eq!(
-            by_model_name("Babyface-classic").expect("BF").midi_ports,
-            Some(1)
-        );
-        assert_eq!(by_model_name("Fireface UFX").expect("UFX").midi_ports, None);
+    fn midi_ports_match_the_profile_spec_table() {
+        // Generic-audit I6: every profile states its logical MIDI port
+        // count (0 = none), per the profile table in
+        // TOTALCONTROL-DEVICE-PROFILE-SPEC §2. Exhaustive match: a new
+        // profile must state its count here and in the spec together.
+        use crate::profile::ProfileId::*;
+        fn expected(id: crate::profile::ProfileId) -> u8 {
+            match id {
+                UcPc | UcAp | UcxIf0 | UcxIf5 | Ufx | UfxIi | UfxIii | UcxIi => 2,
+                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | Fireface802 | UcIi => 1,
+                MadifacePro | MadifaceUsb | DigifaceUsb | DigifaceAes | DigifaceDante
+                | DigifaceRavenna | MultifaceIii | MultifaceDante => 0,
+            }
+        }
+        for entry in ALL {
+            assert_eq!(
+                entry.midi_ports,
+                expected(entry.id),
+                "profile {}",
+                entry.id.label()
+            );
+        }
     }
 
     #[test]

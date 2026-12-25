@@ -576,11 +576,23 @@ pub struct DeviceProfile {
     /// the UC and the Babyface-classic fold pan into per-channel
     /// masters; the UCX stores balance in its own register.
     pub balance_derived: bool,
-    /// Logical USB-MIDI ports the interface carries, where a protocol
-    /// specification states the count: UC two, UCX two, Babyface-classic
-    /// one. `None` where no specification states it; consumers fall
-    /// back to their own default rather than a guessed count.
-    pub midi_ports: Option<u8>,
+    /// Line In reference has a separate register for inputs 5–8. When
+    /// false, a `set_line_in_ref_58` write lands on the single line-in
+    /// reference instead.
+    pub line_in_ref_split: bool,
+    /// `set_ref_level` is accepted on inputs that have no input-level
+    /// switch (their reference leaf only).
+    pub ref_level_without_input_level: bool,
+    /// Source pan into a destination always uses the equal-power law;
+    /// there is no balance pan table for a linked destination.
+    pub equal_power_pan_only: bool,
+    /// An output's strip-level leaf carries its output reference code
+    /// as its factory default, instead of the generic strip default.
+    pub output_strip_level_is_ref_code: bool,
+    /// Logical USB-MIDI ports the interface carries, one DIN in/out
+    /// pair each. Every profile states its count (0 = no MIDI ports),
+    /// per the profile table in `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` §2.
+    pub midi_ports: u8,
 }
 
 impl DeviceProfile {
@@ -698,6 +710,7 @@ impl DeviceProfile {
             output_phase: has_output(Operation::Phase),
             output_balance: has_output(Operation::Balance),
             output_balance_derived: self.balance_derived,
+            midi_ports: self.midi_ports,
             stereo_split: has_input(Operation::Link)
                 || has_playback(Operation::Link)
                 || has_output(Operation::Link),
