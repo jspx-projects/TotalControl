@@ -600,19 +600,11 @@ fn pan_text(pan: i8) -> String {
     }
 }
 
-/// The current workspace the GUI and TUI share.  The active unit recorded in
-/// `host-settings.json` names it; without that file the model-level file is
-/// the fallback, matching a unit that has no serial.
+/// The current workspace the TUI shares with the GUI: the
+/// model-level per-unit file.
 fn current_workspace(dev: &DeviceHandle) -> Option<PathBuf> {
     if dev.is_mock() {
         return None;
-    }
-    if let Some(path) = totalcontrol_core::workspace::active_current_path() {
-        if let Some(scene) = totalcontrol_core::workspace::read_scene(&path) {
-            if scene.check_compatible(dev.canonical_model()).is_ok() {
-                return Some(path);
-            }
-        }
     }
     let key = totalcontrol_core::workspace::unit_key(dev.canonical_model(), None);
     let path = totalcontrol_core::workspace::current_path(&key);

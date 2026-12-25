@@ -2,10 +2,8 @@
 //!
 //! TCS settings are authoritative.  The dialogs read and write the OSC,
 //! MIDI and startup pages through the daemon socket (`td.rs`); this
-//! module only shapes the values.  A `host-settings.json` file is still
-//! read once as a display seed when no daemon answers, because TCS
-//! imports it at its first start after the store split.  Nothing here
-//! writes that file.
+//! module only shapes the values.  When no daemon answers, the dialogs
+//! start from defaults.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -118,7 +116,7 @@ impl ControllerSettings {
     }
 }
 
-/// The part of `host-settings.json` these dialogs own.
+/// The settings values these dialogs shape and exchange with TCS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -184,27 +182,7 @@ impl Default for Settings {
     }
 }
 
-/// `$XDG_CONFIG_HOME/totalcontrol/host-settings.json`.
-pub fn path() -> Option<PathBuf> {
-    totalcontrol_core::workspace::host_settings_path()
-}
-
 impl Settings {
-    pub fn load() -> Self {
-        path().map(|path| Self::load_from(&path)).unwrap_or_default()
-    }
-
-    pub fn load_from(path: &std::path::Path) -> Self {
-        let mut settings: Self = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        settings.recv_text = settings.osc_recv_port.to_string();
-        settings.send_text = settings.osc_send_port.to_string();
-        settings.host_text = settings.osc_send_host.to_string();
-        settings
-    }
-
     /// The startup direction stored for one unit.
     pub fn sync_direction(&self, key: &str) -> SyncDirection {
         self.units
@@ -390,25 +368,11 @@ mod tests {
 
     #[test]
     fn a_missing_document_loads_defaults() {
-        let settings = Settings::load_from(std::path::Path::new("/nonexistent/host-settings.json"));
+        let settings = Settings::default();
         assert_eq!(settings.osc_recv_port, 7001);
         assert_eq!(settings.osc_send_port, 9001);
         assert_eq!(settings.recv_text, "7001");
         assert!(!settings.osc_enabled);
-    }
-
-    #[test]
-    fn a_malformed_document_loads_defaults() {
-        let path = std::env::temp_dir().join(format!(
-            "totaldaemon-settings-bad-{}.json",
-            std::process::id()
-        ));
-        let original = "{ not json";
-        std::fs::write(&path, original).expect("write fixture");
-        let settings = Settings::load_from(&path);
-        assert_eq!(settings.osc_recv_port, 7001);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

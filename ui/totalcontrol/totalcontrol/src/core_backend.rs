@@ -665,6 +665,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     snapshots: Vec<Option<Vec<u8>>>,
     /// The one-based slot last recalled; served as block-3 `0x0000`.
     snapshot_current: u32,
+    /// Cache for `snapshot_dirty`: (generation, current slot, payload
+    /// hash, dirty). The projection is rebuilt only when one changes.
+    snapshot_dirty_cache: std::sync::Mutex<Option<(u64, u8, u64, bool)>>,
     /// Load Record/Play with Snapshot for the next snapshot recall
     /// only: a per-recall parameter from the calling GUI, never
     /// persisted state. When set, the recall restores
@@ -1025,6 +1028,77 @@ fn recall_layout_slot(value: f32) -> Option<usize> {
     }
 }
 
+/// The default-recall-scope projection of one sparse mixer document,
+/// for the snapshot dirty comparison: layout leaves, the host trim and
+/// labels are stripped, Record/Play are stripped off non-playback
+/// channels, and per-cell group-membership flag bits are masked out.
+/// Channels left empty are dropped.
+fn snapshot_mixer_projection(mixer: &serde_json::Value, factory_main: Option<f64>) -> serde_json::Value {
+    let mut projection = mixer.clone();
+    if let Some(channels) = projection.get_mut("channels").and_then(|v| v.as_object_mut()) {
+        channels.retain(|key, channel| {
+            if let Some(fields) = channel.get_mut("fields").and_then(|v| v.as_object_mut()) {
+                for field in ["hide_state", "reserved1", "layout_open_close", "channel_trim", "label"] {
+                    fields.remove(field);
+                }
+                if !key.starts_with("playback:") {
+                    fields.remove("record");
+                    fields.remove("auto_set");
+                }
+            }
+            channel
+                .get("fields")
+                .and_then(|v| v.as_object())
+                .map_or(false, |fields| !fields.is_empty())
+        });
+    }
+    // An unset Main assignment (-1) serves as the factory pair, and a
+    // recall settles it there, so normalise -1 to the factory internal
+    // pair on the Main path.  Every other path serves -1 unchanged.
+    if let Some(factory_main) = factory_main {
+        if let Some(paths) = projection
+            .get_mut("monitor")
+            .and_then(|v| v.get_mut("paths"))
+            .and_then(|v| v.as_array_mut())
+        {
+            for path in paths.iter_mut() {
+                let is_main = path.get("kind").and_then(|v| v.as_str()) == Some("main")
+                    && path.get("index").and_then(|v| v.as_u64()) == Some(0);
+                if !is_main {
+                    continue;
+                }
+                if let Some(slot) = path
+                    .get_mut("fields")
+                    .and_then(|v| v.get_mut("monitor_assignment"))
+                    .and_then(|v| v.get_mut("value"))
+                    .and_then(|v| v.get_mut("value"))
+                {
+                    if slot.as_f64() == Some(-1.0) {
+                        *slot = serde_json::Value::from(factory_main);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cells) = projection.get_mut("cells").and_then(|v| v.as_array_mut()) {
+        for cell in cells.iter_mut() {
+            if let Some(flags) = cell.get_mut("flags")
+                .and_then(|v| v.get_mut("value"))
+                .and_then(|v| v.get_mut("value"))
+                .and_then(|v| v.as_u64())
+            {
+                if let Some(slot) = cell.get_mut("flags")
+                    .and_then(|v| v.get_mut("value"))
+                    .and_then(|v| v.get_mut("value"))
+                {
+                    *slot = serde_json::Value::from(flags & !0x1F000u64);
+                }
+            }
+        }
+    }
+    projection
+}
+
 /// Remove the out-of-scope fields from a snapshot payload (a JSON
 /// document): the layout leaves `0x30`/`0x32`, the computed layout
 /// mask `0x33`, and the host-only channel trim, which has no
@@ -1034,6 +1108,10 @@ fn strip_snapshot_scope(bytes: &[u8]) -> Option<Vec<u8>> {
     fn walk(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(map) => {
+                map.remove("hide_state");
+                map.remove("reserved1");
+                map.remove("layout_open_close");
+                map.remove("channel_trim");
                 map.remove("HideState");
                 map.remove("Reserved1");
                 map.remove("LayoutOpenClose");
@@ -1212,6 +1290,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
             snapshot_current: 0,
+            snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
             load_groups_with_snapshot: false,
             action: None,
@@ -5292,7 +5371,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .iter()
             .filter(|(key, _)| {
                 let property = key[0] as u16 | (key[1] as u16) << 8;
-                matches!(property, 0x0030..=0x0033)
+                matches!(property, 0x0030 | 0x0032 | 0x0033)
             })
             .map(|(key, value)| (*key, *value))
             .collect();
@@ -5383,7 +5462,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 restore_carried_channel_fields(&mut self.state, trim_now);
                 self.host_fields.retain(|key, _| {
                     let property = key[0] as u16 | (key[1] as u16) << 8;
-                    !matches!(property, 0x0030..=0x0033)
+                    !matches!(property, 0x0030 | 0x0032 | 0x0033)
                 });
                 self.host_fields.extend(host_fields_now);
                 if !load_groups_with_snapshot {
@@ -8768,6 +8847,47 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.snapshot_current as u8
     }
 
+    fn snapshot_dirty(&self) -> bool {
+        let current = self.snapshot_current;
+        if !(1..=8).contains(&current) {
+            return false;
+        }
+        let slot = (current - 1) as usize;
+        let Some(payload) = self.snapshots[slot].as_ref() else {
+            return false;
+        };
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        payload.hash(&mut hasher);
+        let payload_hash = hasher.finish();
+        let key = (self.generation, current as u8, payload_hash);
+        if let Ok(cache) = self.snapshot_dirty_cache.lock() {
+            if let Some((generation, slot, hash, dirty)) = *cache {
+                if (generation, slot, hash) == key {
+                    return dirty;
+                }
+            }
+        }
+        let dirty = (|| {
+            let current_bytes = self.persist_live_state();
+            let current_mixer = crate::live_state::parse(&current_bytes)
+                .ok()
+                .and_then(|parsed| parsed.mixer)?;
+            let payload_mixer = crate::live_state::parse(payload)
+                .ok()
+                .and_then(|parsed| parsed.mixer)?;
+            let factory_main = self.factory_monitor_output_pair().map(|pair| pair as f64);
+            let current = snapshot_mixer_projection(&crate::live_state::encode_mixer(&current_mixer), factory_main);
+            let stored = snapshot_mixer_projection(&crate::live_state::encode_mixer(&payload_mixer), factory_main);
+            Some(current != stored)
+        })()
+        .unwrap_or(false);
+        if let Ok(mut cache) = self.snapshot_dirty_cache.lock() {
+            *cache = Some((key.0, key.1, key.2, dirty));
+        }
+        dirty
+    }
+
     fn layout_occupied(&self) -> [bool; 6] {
         std::array::from_fn(|slot| self.layouts[slot].is_some())
     }
@@ -9921,6 +10041,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             ));
         }
         for field in &host.host_fields {
+            // 0x31 (GUI visibility mask) is GUI-local state with no TCS
+            // field: never resurrect it from a saved document.
+            if field.property == 0x0031 {
+                continue;
+            }
             let key = crate::state_map::channel_key(
                 field.block,
                 field.channel,
@@ -10001,6 +10126,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.host_fields = host
             .host_fields
             .iter()
+            .filter(|field| field.property != 0x0031)
             .map(|field| {
                 (
                     crate::state_map::channel_key(field.block, field.channel, field.property, 0),
@@ -29824,6 +29950,23 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_dirty_tracks_mixer_changes_under_default_scope() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(!backend.snapshot_dirty(), "no current slot is clean");
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+        assert!(!backend.snapshot_dirty(), "a fresh store is clean");
+        let _ = backend.apply(&[(channel_key(0, 0, 0x0030, 0), f32_value(1.0))]);
+        assert!(!backend.snapshot_dirty(), "a hide change is out of scope");
+        let _ = backend.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        assert!(backend.snapshot_dirty(), "a mute flip is a mix change");
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert!(!backend.snapshot_dirty(), "recalling the slot is clean again");
+    }
+
+    #[test]
     fn a_snapshot_recall_preserves_layout_and_trim_fields() {
         use crate::record::{f32_value, value_f32};
         use crate::serialize::block5_key;
@@ -29865,7 +30008,7 @@ mod tests {
         set_trim(&mut backend, -6.0);
         let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
         let payload = String::from_utf8_lossy(backend.snapshots[0].as_ref().expect("stored"));
-        for key in ["HideState", "LayoutOpenClose", "ChannelTrim"] {
+        for key in ["hide_state", "layout_open_close", "channel_trim"] {
             assert!(
                 !payload.contains(key),
                 "the stored payload carries no {key} field"

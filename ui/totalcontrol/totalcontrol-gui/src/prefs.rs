@@ -1,8 +1,8 @@
 //! The legacy `gui.json` preference format.
 //!
-//! This module is a migration input only.  The current workspace owns the
-//! mixer scene and durable GUI state, and `host-settings.json` owns the
-//! operational values (OSC, engine, tray and the active unit).  The old
+//! This module is a migration input only.  The GUI config (`.tcgui`) owns
+//! durable GUI state, and TCS settings own the operational values (OSC,
+//! engine, Remote, tray and the selected unit).  The old
 //! `gui.json` is read once when no current workspace exists and is then
 //! left untouched as a backup.
 //!

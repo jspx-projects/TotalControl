@@ -264,7 +264,7 @@ pub enum Message {
 
 impl State {
     fn new() -> Self {
-        let settings = Settings::load();
+        let settings = Settings::default();
         let mixer = read_mixer_prefs(&settings, None);
         Self {
             surfaces: HashMap::new(),

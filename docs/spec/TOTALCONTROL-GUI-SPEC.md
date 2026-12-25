@@ -3143,6 +3143,11 @@ policy also covers it. The startup settings set both groups' policies.
   or recall from any client lights the same slot in every GUI. A slot
   picked locally as a store target keeps its selection until a served
   store or recall replaces it.
+- The snapshot dirty dot follows the flag TCS serves on the engine-status
+  plane.
+  An edit from any origin marks every tc-client GUI dirty.
+  A store or a recall that makes the mixer match the slot clears it in
+  every GUI.
 - A mixer-layout slot modified since it was recalled or stored carries
   the dirty dot. Collapsing or expanding a strip marks the active
   layout dirty. A store or a recall clears the mark.

@@ -122,6 +122,8 @@ struct Shared {
     /// Host-only channel trims (status plane): the non-zero trims as
     /// (channel, dB). Absence means trim 0.
     channel_trims: Vec<(ChannelId, f32)>,
+    /// Server-computed snapshot dirty flag (status plane).
+    snapshot_dirty: bool,
     // Remote-controls visibility masks and the snapshot load
     // preferences are GUI-local presentation state. They never
     // ride the status plane: TCS stores neither.
@@ -165,6 +167,8 @@ pub struct TcClientUpdate {
     pub layout_names: [String; 6],
     /// Host-only channel trims (status plane): non-zero (channel, dB).
     pub channel_trims: Vec<(ChannelId, f32)>,
+    /// Server-computed snapshot dirty flag (status plane).
+    pub snapshot_dirty: bool,
 }
 
 pub struct TcClientHandle {
@@ -260,6 +264,7 @@ impl TcClientHandle {
             snapshot_current: shared.snapshot_current,
             layout_names: shared.layout_names.clone(),
             channel_trims: shared.channel_trims.clone(),
+            snapshot_dirty: shared.snapshot_dirty,
         })
     }
 }
@@ -488,6 +493,7 @@ pub fn client(target: &str) -> TcClientInit {
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
         channel_trims: Vec::new(),
+        snapshot_dirty: false,
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1153,7 +1159,11 @@ fn session_loop(
                         })
                         .collect::<Vec<_>>()
                 });
+                let snapshot_dirty = status.get("snapshot_dirty").and_then(|v| v.as_bool());
                 let mut shared = shared.lock().unwrap();
+                if let Some(dirty) = snapshot_dirty {
+                    shared.snapshot_dirty = dirty;
+                }
                 if let Some(occupied) = occupied {
                     shared.layout_occupied = occupied;
                 }

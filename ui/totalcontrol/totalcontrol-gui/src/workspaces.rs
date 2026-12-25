@@ -1,7 +1,7 @@
 //! Named TotalControl workspaces.
 //!
 //! A workspace is the portable host-side configuration: the current mixer
-//! scene, the eight snapshots, channel labels, groups, layouts, view state
+//! scene, the eight snapshots, channel labels, groups, layouts
 //! and Control Room preferences.  It is deliberately separate from the
 //! mixer's auto-saved scene and from the unit's six device-side setups.  A
 //! workspace checks the device model but does not store the serial number.
@@ -15,135 +15,15 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use totalcontrol_core::{ChannelId, Scene};
 
-use crate::app::{MasterSet, RowMode, View, OUTPUT_DESTS};
+use crate::app::{MasterSet, OUTPUT_DESTS};
 use crate::prefs::ControlRoomSettings;
 use crate::sidebar::Group;
-use crate::widgets::strip::FlyoutKind;
 
 pub const EXTENSION: &str = "tcws";
 pub const SCHEMA: u32 = 1;
 
 fn default_schema() -> u32 {
     SCHEMA
-}
-
-fn default_scale() -> f32 {
-    1.0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WorkspaceView {
-    pub view: View,
-    pub row_mode: RowMode,
-    pub sidebar_open: bool,
-    /// Kept for file compatibility. The sidebar width is fixed; a
-    /// stored value is ignored on load.
-    pub sidebar_width: f32,
-    pub panels_open: [bool; 4],
-    pub fx_panel: bool,
-    pub ui_scale: f32,
-    pub sel_out: usize,
-    pub sel_out_side: usize,
-    /// TotalMix routing view (Submix/Free) and the Free-mode targets.
-    #[serde(default)]
-    pub routing_mode: crate::app::RoutingMode,
-    #[serde(default)]
-    pub free_target: std::collections::HashMap<usize, usize>,
-    /// True when `free_target` values are destination elements
-    /// (internal output channel, side included). Files without the
-    /// marker store pair indices and migrate on load.
-    #[serde(default)]
-    pub free_targets_are_elements: bool,
-    pub quick_channel: ChannelId,
-    pub show_original_names: bool,
-    /// The numeric strength readout follows RMS instead of peak.
-    /// GUI presentation state, saved with the workspace.
-    #[serde(default)]
-    pub meter_readout_rms: bool,
-    /// Meters read the post-effects tap instead of the standard tap.
-    /// GUI presentation state, saved with the workspace.
-    #[serde(default)]
-    pub meter_post_fx: bool,
-    pub matrix_mono: bool,
-    pub active_snapshot: Option<usize>,
-    pub active_layout: Option<usize>,
-    pub collapsed: HashSet<ChannelId>,
-    /// Assigned strip colours (Channel Layout dialog, index into
-    /// `theme::ASSIGNED_COLOUR_NAMES`), as channel/value pairs. GUI-local
-    /// presentation state, absent for the default appearance.
-    #[serde(default)]
-    pub channel_colours: Vec<(ChannelId, u8)>,
-    /// Per-channel controller visibility masks (Channel Layout dialog),
-    /// as channel/value pairs: bit n set means the channel is visible
-    /// to controller slot n; bits 0..3 are MIDI Controller 1..4, bits
-    /// 4..7 OSC Controller 1..4, bits 8..9 carry no column and stay
-    /// set. Absent means the default all-visible mask.
-    #[serde(default)]
-    pub channel_visibility: Vec<(ChannelId, u16)>,
-    /// Open channel panels and flyouts.
-    pub flyouts: Vec<(ChannelId, FlyoutKind)>,
-    /// Focused strip and the anchor of the current multi-selection.
-    pub focus_channel: Option<ChannelId>,
-    pub select_anchor: Option<ChannelId>,
-    /// Window position and fullscreen state, separately from its size.
-    pub window_position: Option<(i32, i32)>,
-    pub fullscreen: bool,
-    /// Page scroll offset, in logical pixels.
-    pub scroll: (f32, f32),
-    /// Each mixer row's horizontal scroll offset, in logical pixels,
-    /// indexed by `MixerRow::index`. Files without the field restore
-    /// every row at zero.
-    #[serde(default)]
-    pub row_scroll: [f32; 3],
-    /// Legacy field kept for schema compatibility. Active Talkback is a
-    /// momentary performance state and is never restored from a workspace.
-    pub talkback_on: bool,
-    /// External Input is latched on in this workspace.
-    pub external_input_on: bool,
-    /// Input and playback channels listening through PFL when the workspace
-    /// was saved.  PFL state is independent of Solo and is kept across a
-    /// PFL Mode switch.
-    pub pfl_channels: Vec<ChannelId>,
-}
-
-impl Default for WorkspaceView {
-    fn default() -> Self {
-        Self {
-            view: View::Quick,
-            row_mode: RowMode::Three,
-            sidebar_open: true,
-            sidebar_width: crate::sidebar::DEFAULT_WIDTH,
-            panels_open: [true; 4],
-            fx_panel: true,
-            ui_scale: default_scale(),
-            sel_out: 0,
-            sel_out_side: 0,
-            routing_mode: crate::app::RoutingMode::Submix,
-            free_target: std::collections::HashMap::new(),
-            free_targets_are_elements: false,
-            quick_channel: ChannelId::Input(0),
-            show_original_names: false,
-            meter_readout_rms: false,
-            meter_post_fx: false,
-            matrix_mono: false,
-            active_snapshot: None,
-            active_layout: None,
-            collapsed: HashSet::new(),
-            channel_colours: Vec::new(),
-            channel_visibility: Vec::new(),
-            flyouts: Vec::new(),
-            focus_channel: None,
-            select_anchor: None,
-            window_position: None,
-            fullscreen: false,
-            scroll: (0.0, 0.0),
-            row_scroll: [0.0; 3],
-            talkback_on: false,
-            external_input_on: false,
-            pfl_channels: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -183,7 +63,6 @@ pub struct Workspace {
     /// empty.
     pub layout_names: [String; 6],
     pub labels: Vec<(ChannelId, String)>,
-    pub view: WorkspaceView,
     pub control_room: ControlRoomSettings,
     pub assign: [Option<usize>; 7],
     pub surround_51: bool,
@@ -192,12 +71,6 @@ pub struct Workspace {
     /// Zero keeps the host/engine default. The unit does not store it.
     #[serde(default)]
     pub quantum: u32,
-    /// User override of the RMS bar release ("VU fallback"), in dB/s.
-    /// `None` keeps each device's measured bar release.  GUI display state,
-    /// saved with the workspace; only `VU_RELEASE_CHOICES` are accepted.
-    #[serde(default)]
-    pub vu_release_db_s: Option<u32>,
-    pub window_size: Option<(f32, f32)>,
 }
 
 /// The selectable "VU fallback" RMS bar release rates, in dB/s.
@@ -224,14 +97,11 @@ impl Default for Workspace {
             layouts: Default::default(),
             layout_names: Default::default(),
             labels: Vec::new(),
-            view: WorkspaceView::default(),
             control_room: ControlRoomSettings::default(),
             assign: [None; 7],
             surround_51: false,
             surround_71: false,
             quantum: 0,
-            vu_release_db_s: None,
-            window_size: None,
         }
     }
 }
@@ -591,12 +461,6 @@ pub fn factory_workspace(
 ) -> Result<Workspace, String> {
     let mut workspace = Workspace::default();
     workspace.scene = factory_scene(&base.scene);
-    workspace.view.view = View::Mixer;
-    workspace.view.show_original_names = false;
-    workspace.view.ui_scale = base.view.ui_scale;
-    workspace.view.matrix_mono = true;
-    workspace.view.fx_panel = false;
-    workspace.window_size = None;
     configure_layout(&mut workspace, layout, topology)?;
     Ok(workspace)
 }
@@ -810,16 +674,6 @@ fn configure_layout(
     workspace.scene.settings.mono = false;
     workspace.scene.settings.mute_fx = false;
     workspace.scene.settings.external_input = false;
-    workspace.view.talkback_on = false;
-    workspace.view.external_input_on = false;
-    workspace.view.pfl_channels.clear();
-    workspace.view.active_snapshot = None;
-    workspace.view.active_layout = None;
-    workspace.view.collapsed.clear();
-    workspace.view.sel_out = internal_pairs[0];
-    workspace.view.sel_out_side = 0;
-    workspace.view.show_original_names = false;
-    workspace.view.matrix_mono = true;
 
     workspace.surround_51 = !layout.seven_one();
     workspace.surround_71 = layout.seven_one();
@@ -990,8 +844,6 @@ mod tests {
         base.groups[1].mute_members.push(ChannelId::Output(0));
         base.snapshots[0].name = "Old".into();
         base.snapshots[0].scene = Some(base.scene.clone());
-        base.view.show_original_names = true;
-        base.view.matrix_mono = false;
 
         let workspace =
             factory_workspace(&base, SurroundLayout::Direct51, &ucx_topology()).unwrap();
@@ -1030,9 +882,6 @@ mod tests {
         assert!(workspace.labels.iter().all(|(id, _)| *id != ChannelId::Input(0)));
         assert!(workspace.groups[1].mute_members.is_empty());
         assert!(workspace.snapshots.iter().all(|slot| slot.scene.is_none()));
-        assert!(!workspace.view.show_original_names);
-        assert!(workspace.view.matrix_mono);
-        assert!(!workspace.view.fx_panel);
     }
 
     #[test]
@@ -1092,8 +941,6 @@ mod tests {
             ]
         );
         assert!(workspace.scene.matrix_overrides.is_empty());
-        assert_eq!(workspace.view.sel_out, 1);
-        assert_eq!(workspace.view.sel_out_side, 0);
     }
 
     #[test]
@@ -1107,7 +954,6 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(2)), Some("Front L"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(3)), Some("Front R"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(7)), Some("Side R"));
-        assert_eq!(workspace.view.sel_out, 1);
     }
 
     #[test]
@@ -1285,8 +1131,6 @@ mod tests {
         assert_eq!(loaded.scene.matrix_overrides.len(), 2);
         assert_eq!(channel_label(&loaded, ChannelId::Playback(4)), Some("Rear L"));
         assert_eq!(loaded.groups[0].fader_members, workspace.groups[0].fader_members);
-        assert!(loaded.view.matrix_mono);
-        assert_eq!(loaded.view.sel_out_side, 0);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1316,8 +1160,6 @@ mod tests {
         workspace.labels.push((ChannelId::Playback(0), "Front L".into()));
         workspace.groups[0].fader_members.push(ChannelId::Output(0));
         workspace.groups[0].fader_linked = true;
-        workspace.view.view = View::Mixer;
-        workspace.view.pfl_channels = vec![ChannelId::Input(0), ChannelId::Playback(2)];
         workspace.snapshots[0].name = "Surround".into();
 
         let json = serde_json::to_string(&workspace).unwrap();
@@ -1326,11 +1168,6 @@ mod tests {
         assert_eq!(back.labels[0].1, "Front L");
         assert!(back.groups[0].fader_linked);
         assert_eq!(back.snapshots[0].name, "Surround");
-        assert_eq!(back.view.view, View::Mixer);
-        assert_eq!(
-            back.view.pfl_channels,
-            vec![ChannelId::Input(0), ChannelId::Playback(2)]
-        );
     }
 
     #[test]

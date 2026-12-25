@@ -500,7 +500,7 @@ The migration is performed when TCS-state, TCS settings or the GUI config does
 not yet exist:
 
 1. Read the old auto scene, GUI preferences, snapshot slots, layout slots,
-   `host-settings.json`, the tray document (`tray.json`, with its legacy
+   the tray document (`tray.json`, with its legacy
    `totaldaemon.json` name) and `.tcws` workspace.
 2. Build TCS-state, TCS settings, the tray config and the GUI config for the
    active unit.
@@ -517,13 +517,9 @@ TCS-state from TotalControl; it has no separate auto scene.
 A `.tcws` workspace is split into a `.tcscene` scene and a GUI config. There is
 no combined workspace file after migration.
 
-The TCS settings import from `host-settings.json` fills absent TCS keys only.
-It runs once, behind a marker in the TCS settings document.
-Imported values are the OSC fields, the MIDI controller object, the ARC
-enable and device key, the audio-performance fields, `engine_force_rate` as
-`desired_rate`, `ovr_full_scale_samples` as `ovr_samples`, a `totalcontrol`
-startup answer per unit, and the active unit as the selected unit.
-GUI-only fields are not imported.
+`host-settings.json` is not read by any component.
+TCS settings and the GUI config start from defaults when their stores do
+not exist.
 
 ## 10. File summary
 
@@ -548,11 +544,13 @@ pitch are not scene state.
 | Product vocabulary and visible names use TotalControl and TotalControl GUI; compatibility identifiers keep their historical names | implemented |
 | TCS-state uses `state/state-<unit-key>.tcstate`; the legacy `remote/<name>.bin` file is a migration input | implemented |
 | Default TCS-state on first run and invalid-state recovery | implemented |
-| Split `host-settings.json`: TCS-owned values import once into TCS settings; `keep_in_tray` lives in tray config; the GUI config (`.tcgui`) part is not implemented | implemented for TCS settings and tray config; GUI config pending |
+| One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented |
+| Snapshot dirty flag: TCS computes it under the default recall scope and serves it on the engine-status plane | implemented |
+| Visibility mask (leaf `0x31`) and snapshot load preferences: GUI config only; TCS stores neither | implemented |
 | Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
 | TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
 | OVR full-scale samples in TCS settings (store 1–15, the device-reportable range); the GUI holds a live copy fed by the `startup` page and selects 1–9 | implemented |
-| TODO: store snapshots, layouts and groups in TCS-state | in progress |
+| Store snapshots, layouts and groups in TCS-state | implemented |
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
 | Startup mismatch: hardware-input mixer-send group | implemented |

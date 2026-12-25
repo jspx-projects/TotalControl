@@ -407,9 +407,16 @@ Engine status carries:
 - which layout slots hold a stored layout;
 - the host-only channel trims that have no served record: the
   non-zero trims, each entry `[block, internal channel index, dB]`.
+- the snapshot dirty flag: whether the current mixer differs from
+  the current snapshot slot under the default recall scope.
 
 An absent trim entry means trim 0. A client adopts the published
-trims as server state. The remote-controls visibility masks (leaf
+trims as server state.
+TCS computes the snapshot dirty flag once, under the default recall
+scope.
+The flag is false when no snapshot slot is current.
+The flag is false when the current slot is empty.
+A tc-client GUI adopts the published flag unconditionally. The remote-controls visibility masks (leaf
 `0x31`) and the two snapshot load preferences are GUI-local
 presentation state: TCS stores neither, publishes neither, and a
 snapshot recall carries the preferences as parameters only.
