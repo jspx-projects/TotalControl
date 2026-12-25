@@ -777,8 +777,14 @@ fn Space_height(height: f32) -> Element<'static, Message> {
 // extending to the window bottom edge and scrolling inside itself.
 // It never opens upward.
 
-/// The listbox widget. Stateless: the open state is the pick id in
-/// the application state (`TotalControl::open_pick`).
+/// The listbox widget. The open state is the pick id in the
+/// application state (`TotalControl::open_pick`); the widget state
+/// holds the open menu's tree, diffed afresh against the current
+/// menu content each time the overlay is built, as the stock
+/// pick-list menu does. A fresh tree per frame instead leaves the
+/// menu's scrollable state resetting every frame, and the button
+/// widgets the menu used to contain then receive layouts that do
+/// not match them and panic on update.
 pub struct DialogPick<'a> {
     id: u64,
     choices: Vec<String>,
@@ -808,7 +814,22 @@ impl<'a> DialogPick<'a> {
     }
 }
 
+/// The pick's widget state: the persistent tree of its open menu.
+struct PickState {
+    overlay_tree: Tree,
+}
+
 impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<PickState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(PickState {
+            overlay_tree: Tree::empty(),
+        })
+    }
+
     fn size(&self) -> Size<Length> {
         Size {
             width: Length::Fixed(self.width),
@@ -950,7 +971,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
 
     fn overlay<'b>(
         &'b mut self,
-        _tree: &'b mut Tree,
+        tree: &'b mut Tree,
         layout: Layout<'b>,
         _renderer: &iced::Renderer,
         viewport: &Rectangle,
@@ -969,50 +990,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         let space_below = (viewport.y + viewport.height - (anchor.y + anchor.height)).max(1.0);
         let item_h = self.height();
         let content_h = (self.choices.len() as f32 * item_h).min(space_below);
-        let pad_x = self.pad_x();
-        let pad_y = self.pad_y();
-        let text_size = self.text_size;
-        let mut menu = column![].spacing(0.0).width(Length::Fill);
-        for choice in &self.choices {
-            let is_selected = *choice == self.selected;
-            let label = if is_selected {
-                format!("\u{2713} {choice}")
-            } else {
-                choice.clone()
-            };
-            let message = (self.on_select)(choice.clone());
-            menu = menu.push(
-                button(
-                    text(label)
-                        .color(theme::text_primary())
-                        .size(text_size)
-                        .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([pad_y, pad_x])
-                .style(move |_theme, status| button::Style {
-                    background: Some(Background::Color(
-                        if is_selected {
-                            theme::ACCENT_DIM
-                        } else if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            theme::surface()
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )),
-                    text_color: theme::text_primary(),
-                    border: Border::default(),
-                    shadow: iced::Shadow::default(),
-                    snap: false,
-                })
-                .on_press(message),
-            );
-        }
+        let list = MenuList {
+            choices: self.choices.clone(),
+            selected: self.selected.clone(),
+            on_select: self.on_select.clone(),
+            text_size: self.text_size,
+        };
         let content: Element<'b, Message> = container(
-            scrollable(menu)
+            scrollable(Element::new(list))
                 .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -1021,10 +1006,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         .width(Length::Fixed(anchor.width))
         .height(Length::Fixed(content_h))
         .into();
-        let tree = Tree::new(content.as_widget());
+        let state = tree.state.downcast_mut::<PickState>();
+        state.overlay_tree.diff(content.as_widget());
         Some(overlay::Element::new(Box::new(PickOverlay {
             content,
-            tree,
+            tree: &mut state.overlay_tree,
             position: Point::new(anchor.x, anchor.y + anchor.height),
             width: anchor.width,
             max_height: space_below,
@@ -1032,11 +1018,194 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
     }
 }
 
+/// The menu's choice list: one row per choice, drawn and hit-tested
+/// by the widget itself, as the stock pick-list menu's list does.
+/// Rows publish the select message on press; no button widgets are
+/// involved, so no button layout can mismatch its content.
+struct MenuList<'a> {
+    choices: Vec<String>,
+    selected: String,
+    on_select: Rc<dyn Fn(String) -> Message + 'a>,
+    text_size: f32,
+}
+
+struct MenuListState {
+    hovered: Option<usize>,
+}
+
+impl<'a> MenuList<'a> {
+    fn pad_x(&self) -> f32 {
+        theme::DIALOG_PICK_PAD_EM * self.text_size
+    }
+
+    fn pad_y(&self) -> f32 {
+        theme::SPACE_SM * (self.text_size / 14.0)
+    }
+
+    fn line_height(&self) -> f32 {
+        self.text_size * 1.3
+    }
+
+    fn item_h(&self) -> f32 {
+        self.line_height() + 2.0 * self.pad_y()
+    }
+
+    fn index_at(&self, cursor: mouse::Cursor, bounds: Rectangle) -> Option<usize> {
+        let position = cursor.position_in(bounds)?;
+        let index = (position.y / self.item_h()) as usize;
+        (index < self.choices.len()).then_some(index)
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for MenuList<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<MenuListState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(MenuListState { hovered: None })
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size {
+            width: Length::Fill,
+            height: Length::Shrink,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let intrinsic = Size::new(0.0, self.choices.len() as f32 * self.item_h());
+        layout::Node::new(limits.resolve(Length::Fill, Length::Shrink, intrinsic))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let hovered = self.index_at(cursor, bounds);
+        let pad_x = self.pad_x();
+        let item_h = self.item_h();
+        for (index, choice) in self.choices.iter().enumerate() {
+            let row = Rectangle {
+                x: bounds.x,
+                y: bounds.y + index as f32 * item_h,
+                width: bounds.width,
+                height: item_h,
+            };
+            let is_selected = *choice == self.selected;
+            let background = if is_selected {
+                Some(theme::ACCENT_DIM)
+            } else if hovered == Some(index) {
+                Some(theme::surface())
+            } else {
+                None
+            };
+            if let Some(background) = background {
+                renderer.fill_quad(
+                    core_renderer::Quad {
+                        bounds: row,
+                        ..core_renderer::Quad::default()
+                    },
+                    Background::Color(background),
+                );
+            }
+            let label = if is_selected {
+                format!("\u{2713} {choice}")
+            } else {
+                choice.clone()
+            };
+            renderer.fill_text(
+                CoreText {
+                    content: label,
+                    bounds: Size::new(
+                        (bounds.width - pad_x).max(0.0),
+                        self.line_height(),
+                    ),
+                    size: iced::Pixels(self.text_size),
+                    line_height: core_text::LineHeight::default(),
+                    font: iced::Font::DEFAULT,
+                    align_x: core_text::Alignment::Default,
+                    align_y: iced::alignment::Vertical::Center,
+                    shaping: core_text::Shaping::Basic,
+                    wrapping: core_text::Wrapping::default(),
+                },
+                Point::new(bounds.x + pad_x, row.center_y()),
+                theme::text_primary(),
+                *viewport,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_mut::<MenuListState>();
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let index = self.index_at(cursor, bounds);
+                if state.hovered != index {
+                    state.hovered = index;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(index) = self.index_at(cursor, bounds) {
+                    state.hovered = Some(index);
+                    shell.publish((self.on_select)(self.choices[index].clone()));
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if state.hovered.take().is_some() {
+                    shell.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
 /// The open listbox menu: the choice list placed below its closed
 /// box, clamped to the space to the window bottom edge.
 struct PickOverlay<'a> {
     content: Element<'a, Message>,
-    tree: Tree,
+    tree: &'a mut Tree,
     position: Point,
     width: f32,
     max_height: f32,
