@@ -83,10 +83,110 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
     }
 }
 
+/// The profile whose canonical `model_name` is `name`, exactly.
+/// A trailing `" (mock)"` (the simulation's own name suffix) is
+/// stripped first, so a mock device's canonical name resolves to
+/// its profile. This is the one canonical-name dispatch: callers
+/// must not substring-match model names (generic-audit B4/U5) —
+/// `"Fireface UCX II"` contains `"UCX"` but is not the UCX profile.
+pub fn by_model_name(name: &str) -> Option<&'static DeviceProfile> {
+    let name = name.strip_suffix(" (mock)").unwrap_or(name);
+    ALL.iter().find(|p| p.model_name == name).copied()
+}
+
+/// The profile for a slug: a `ProfileId::label()`, plus the historical
+/// simulation spellings (`uc`, `ucx`, `classic`). One dynamic lookup
+/// over the table — callers must not re-implement the slug list.
+pub fn by_slug(slug: &str) -> Option<&'static DeviceProfile> {
+    let slug = match slug {
+        "uc" => "uc_pc",
+        "ucx" => "ucx_if0",
+        "classic" => "babyface_classic",
+        other => other,
+    };
+    ALL.iter().copied().find(|p| p.id.label() == slug)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::profile::{Operation, ReadPolicy};
+
+    #[test]
+    fn by_model_name_is_exact_not_substring() {
+        // Generic-audit B4: substring dispatch sent UCX II to the
+        // UCX profile. Exact lookup must not.
+        let ucx_ii = by_model_name("Fireface UCX II").expect("UCX II profile");
+        assert_eq!(ucx_ii.id, crate::profile::ProfileId::UcxIi);
+        assert_eq!(
+            by_model_name("Fireface UCX").expect("UCX profile").id,
+            crate::profile::ProfileId::UcxIf0
+        );
+        assert_eq!(
+            by_model_name("Fireface UCX (mock)").expect("mock UCX profile").id,
+            crate::profile::ProfileId::UcxIf0
+        );
+        assert!(by_model_name("Fireface UFX IV").is_none());
+        assert!(by_model_name("").is_none());
+    }
+
+    #[test]
+    fn by_slug_resolves_labels_and_historical_aliases() {
+        use crate::profile::ProfileId;
+        assert_eq!(by_slug("uc").expect("uc").id, ProfileId::UcPc);
+        assert_eq!(by_slug("ucx").expect("ucx").id, ProfileId::UcxIf0);
+        assert_eq!(
+            by_slug("classic").expect("classic").id,
+            ProfileId::BabyfaceClassic
+        );
+        assert_eq!(by_slug("ufx_iii").expect("ufx_iii").id, ProfileId::UfxIii);
+        assert_eq!(
+            by_slug("multiface_dante").expect("md").id,
+            ProfileId::MultifaceDante
+        );
+        assert!(by_slug("fireface_ucx").is_none());
+        assert!(by_slug("").is_none());
+    }
+
+    #[test]
+    fn balance_derived_is_profile_data_not_model_identity() {
+        // Generic-audit I7/B1: the GUI law reads this capability,
+        // never a model name. Measured: UC + Babyface-classic derive;
+        // UCX has a balance register.
+        for name in ["Fireface UC", "Babyface-classic"] {
+            let p = by_model_name(name).expect(name);
+            assert!(p.capabilities().output_balance_derived, "{name}");
+            assert!(p.capabilities().output_balance, "{name}");
+        }
+        let ucx = by_model_name("Fireface UCX").expect("UCX");
+        assert!(!ucx.capabilities().output_balance_derived);
+        assert!(ucx.capabilities().output_balance);
+    }
+
+    #[test]
+    fn midi_ports_match_the_profile_spec_table() {
+        // Generic-audit I6: every profile states its logical MIDI port
+        // count (0 = none), per the profile table in
+        // TOTALCONTROL-DEVICE-PROFILE-SPEC §2. Exhaustive match: a new
+        // profile must state its count here and in the spec together.
+        use crate::profile::ProfileId::*;
+        fn expected(id: crate::profile::ProfileId) -> u8 {
+            match id {
+                UcPc | UcAp | UcxIf0 | UcxIf5 | Ufx | UfxIi | UfxIii | UcxIi => 2,
+                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | Fireface802 | UcIi => 1,
+                MadifacePro | MadifaceUsb | DigifaceUsb | DigifaceAes | DigifaceDante
+                | DigifaceRavenna | MultifaceIii | MultifaceDante => 0,
+            }
+        }
+        for entry in ALL {
+            assert_eq!(
+                entry.midi_ports,
+                expected(entry.id),
+                "profile {}",
+                entry.id.label()
+            );
+        }
+    }
 
     #[test]
     fn table_has_one_entry_per_id() {

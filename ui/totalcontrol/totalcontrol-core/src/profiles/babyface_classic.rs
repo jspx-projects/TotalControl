@@ -153,6 +153,13 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     channel_width: false,
     dsp: false,
     record_arm: false,
+    balance_derived: true,
+    line_in_ref_split: true,
+    ref_level_without_input_level: false,
+    equal_power_pan_only: false,
+    output_strip_level_is_ref_code: false,
+    // One logical MIDI port (BABYFACE-CLASSIC-PROTOCOL-SPEC §2.1).
+    midi_ports: 1,
 };
 
 #[cfg(test)]

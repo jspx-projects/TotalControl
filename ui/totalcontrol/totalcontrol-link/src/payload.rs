@@ -53,6 +53,10 @@ pub struct DeviceIdentity {
     /// hardware. Older peers omit it; it then reads as false.
     #[serde(default)]
     pub mock: bool,
+    /// True when the unit is present but its driver ABI cannot serve
+    /// this build. Older peers omit it; it then reads as false.
+    #[serde(default)]
+    pub incompatible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -445,6 +449,20 @@ impl MeterFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_identity_incompatible_defaults_false_for_old_peers() {
+        // E19 F9: an older TCS omits the flag; it must read compatible.
+        let old: DeviceIdentity =
+            serde_json::from_str(r#"{"model":"Fireface UCX","serial":"S1"}"#).unwrap();
+        assert!(!old.incompatible);
+        assert!(!old.mock);
+        let flagged: DeviceIdentity = serde_json::from_str(
+            r#"{"model":"Fireface UCX","serial":"S1","incompatible":true}"#,
+        )
+        .unwrap();
+        assert!(flagged.incompatible);
+    }
 
     #[test]
     fn hello_round_trips_through_json() {

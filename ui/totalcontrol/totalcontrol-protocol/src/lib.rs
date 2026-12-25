@@ -752,10 +752,10 @@ pub struct Sequence {
     pub steps: &'static [Step],
 }
 
-/// The UCX talkback engage sequence: capture, dim receiver and Main
+/// The UCX/UFX-class talkback engage sequence: capture, dim receiver and Main
 /// sends, route the talkback and listenback sources, mute FX returns,
 /// set the monitor flag bit, submit one burst.
-pub static UCX_TALKBACK_ON: Sequence = Sequence {
+pub static UCXUFX_TALKBACK_ON: Sequence = Sequence {
     id: SequenceId::TalkbackOn,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -776,15 +776,15 @@ pub static UCX_TALKBACK_ON: Sequence = Sequence {
     ],
 };
 
-/// The UCX talkback release sequence: restore the captured words.
-pub static UCX_TALKBACK_OFF: Sequence = Sequence {
+/// The UCX/UFX-class talkback release sequence: restore the captured words.
+pub static UCXUFX_TALKBACK_OFF: Sequence = Sequence {
     id: SequenceId::TalkbackOff,
     class: ProtocolClass::UcxUfx,
     steps: &[Step::RestoreUndo],
 };
 
-/// The UCX cue engage sequence.
-pub static UCX_CUE_ON: Sequence = Sequence {
+/// The UCX/UFX-class cue engage sequence.
+pub static UCXUFX_CUE_ON: Sequence = Sequence {
     id: SequenceId::CueOn,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -795,8 +795,8 @@ pub static UCX_CUE_ON: Sequence = Sequence {
     ],
 };
 
-/// The UCX cue release sequence.
-pub static UCX_CUE_OFF: Sequence = Sequence {
+/// The UCX/UFX-class cue release sequence.
+pub static UCXUFX_CUE_OFF: Sequence = Sequence {
     id: SequenceId::CueOff,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -807,8 +807,8 @@ pub static UCX_CUE_OFF: Sequence = Sequence {
     ],
 };
 
-/// The UCX External Input engage sequence.
-pub static UCX_EXTERNAL_ON: Sequence = Sequence {
+/// The UCX/UFX-class External Input engage sequence.
+pub static UCXUFX_EXTERNAL_ON: Sequence = Sequence {
     id: SequenceId::ExternalOn,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -818,8 +818,8 @@ pub static UCX_EXTERNAL_ON: Sequence = Sequence {
     ],
 };
 
-/// The UCX External Input release sequence.
-pub static UCX_EXTERNAL_OFF: Sequence = Sequence {
+/// The UCX/UFX-class External Input release sequence.
+pub static UCXUFX_EXTERNAL_OFF: Sequence = Sequence {
     id: SequenceId::ExternalOff,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -829,8 +829,8 @@ pub static UCX_EXTERNAL_OFF: Sequence = Sequence {
     ],
 };
 
-/// The UCX output-pair join sequence.
-pub static UCX_LINK_ON: Sequence = Sequence {
+/// The UCX/UFX-class output-pair join sequence.
+pub static UCXUFX_LINK_ON: Sequence = Sequence {
     id: SequenceId::LinkOn,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -848,8 +848,8 @@ pub static UCX_LINK_ON: Sequence = Sequence {
     ],
 };
 
-/// The UCX output-pair split sequence.
-pub static UCX_LINK_OFF: Sequence = Sequence {
+/// The UCX/UFX-class output-pair split sequence.
+pub static UCXUFX_LINK_OFF: Sequence = Sequence {
     id: SequenceId::LinkOff,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -870,8 +870,8 @@ pub static UC_FULL_MIXER: Sequence = Sequence {
     steps: &[Step::WriteLoopbackBank, Step::WriteFullMatrixUc],
 };
 
-/// The UCX input-pair join sequence.
-pub static UCX_INPUT_LINK_ON: Sequence = Sequence {
+/// The UCX/UFX-class input-pair join sequence.
+pub static UCXUFX_INPUT_LINK_ON: Sequence = Sequence {
     id: SequenceId::InputLinkOn,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -889,8 +889,8 @@ pub static UCX_INPUT_LINK_ON: Sequence = Sequence {
     ],
 };
 
-/// The UCX input-pair split sequence.
-pub static UCX_INPUT_LINK_OFF: Sequence = Sequence {
+/// The UCX/UFX-class input-pair split sequence.
+pub static UCXUFX_INPUT_LINK_OFF: Sequence = Sequence {
     id: SequenceId::InputLinkOff,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -944,8 +944,8 @@ pub static RECALL: Sequence = Sequence {
     steps: &[Step::RecallMainPair, Step::RecallLinkedB],
 };
 
-/// The UCX Main Out assignment sequence.
-pub static UCX_MAIN_ASSIGN: Sequence = Sequence {
+/// The UCX/UFX-class Main Out assignment sequence.
+pub static UCXUFX_MAIN_ASSIGN: Sequence = Sequence {
     id: SequenceId::MainAssign,
     class: ProtocolClass::UcxUfx,
     steps: &[
@@ -960,8 +960,8 @@ pub static UCX_MAIN_ASSIGN: Sequence = Sequence {
     ],
 };
 
-/// The UCX Main Out B assignment sequence.
-pub static UCX_MAINB_ASSIGN: Sequence = Sequence {
+/// The UCX/UFX-class Main Out B assignment sequence.
+pub static UCXUFX_MAINB_ASSIGN: Sequence = Sequence {
     id: SequenceId::MainBAssign,
     class: ProtocolClass::UcxUfx,
     steps: &[

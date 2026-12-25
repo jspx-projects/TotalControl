@@ -240,6 +240,9 @@ pub struct DeviceProfile {
     pub dsp: bool,
     /// Record-arm writes are accepted (the record-arm feature gate).
     pub record_arm: bool,
+    /// Output balance is derived from the two channel volumes instead
+    /// of read from a balance register (mirrors the core profile).
+    pub balance_derived: bool,
     /// Per-field readable, stored and writable facts.
     pub state: &'static [StateSpec],
 }
@@ -328,6 +331,12 @@ impl DeviceProfile {
             phase_without_eq: self.phase_without_eq,
             output_phase: has_output(Operation::Phase),
             output_balance: has_output(Operation::Balance),
+            output_balance_derived: self.balance_derived,
+            // One source of truth: the core profile table row for this
+            // model (generic-audit I6). No second count lives here.
+            midi_ports: totalcontrol_core::profiles::by_model_name(self.model)
+                .map(|profile| profile.midi_ports)
+                .unwrap_or(0),
             stereo_split: has_input(Operation::Link)
                 || has_playback(Operation::Link)
                 || has_output(Operation::Link),
@@ -1020,6 +1029,7 @@ pub static UCX: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: true,
     record_arm: true,
+    balance_derived: false,
     state: UCX_STATE,
 };
 
@@ -1073,6 +1083,7 @@ pub static UC: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: false,
     record_arm: false,
+    balance_derived: true,
     state: UC_STATE,
 };
 

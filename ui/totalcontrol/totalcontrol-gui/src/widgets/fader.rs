@@ -584,9 +584,11 @@ pub struct MeterBallistics {
 }
 
 impl MeterBallistics {
-    /// TotalMix FX on a UCX: 10 dB/s and a two-second hold.  Also used
-    /// for the devices nobody has measured yet.
-    pub const TOTALMIX_UCX: Self = Self {
+    /// TotalMix FX measured on a UCX: 10 dB/s and a two-second hold.
+    /// This is the reference set, and the default for the devices
+    /// nobody has measured yet (generic-audit U1: the name must not
+    /// claim every device is a UCX).
+    pub const TOTALMIX_REFERENCE: Self = Self {
         bar_release_db_s: 10.0,
         peak_hold_s: 2.0,
         peak_release_db_s: 10.0,
@@ -606,7 +608,7 @@ impl MeterBallistics {
 
 impl Default for MeterBallistics {
     fn default() -> Self {
-        Self::TOTALMIX_UCX
+        Self::TOTALMIX_REFERENCE
     }
 }
 
@@ -2858,7 +2860,7 @@ mod tests {
                 true,
                 MeterBallistics {
                     bar_release_db_s: release,
-                    ..MeterBallistics::TOTALMIX_UCX
+                    ..MeterBallistics::TOTALMIX_REFERENCE
                 },
                 now,
             );
@@ -2885,7 +2887,7 @@ mod tests {
     fn the_uc_bar_falls_as_fast_as_totalmix_draws_it() {
         // Measured on TotalMix FX with the UC: from -6 dBFS into silence
         // the bar passes -30 dB about one second later (25 dB/s).
-        let ucx_rate = MeterBallistics::TOTALMIX_UCX.bar_release_db_s;
+        let ucx_rate = MeterBallistics::TOTALMIX_REFERENCE.bar_release_db_s;
         let uc_rate = MeterBallistics::TOTALMIX_UC.bar_release_db_s;
         let start = 10f32.powf(-6.0 / 20.0);
         let (shown, _) = drive_bus(start, 0.0, uc_rate, 33, 1.0);
@@ -2932,7 +2934,7 @@ mod tests {
         // The snapshot carries the raw peak word; the canvas owns the
         // hold (2 s) and the fall (10 dB/s on the UCX ballistics), so
         // silence after a peak keeps the line up, then lets it down.
-        let b = MeterBallistics::TOTALMIX_UCX;
+        let b = MeterBallistics::TOTALMIX_REFERENCE;
         let start = Instant::now();
         let mut frame = MeterFrame {
             prev: 1.0,

@@ -775,7 +775,16 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let is_uc = model.contains("Fireface UC") && !model.contains("Fireface UCX");
+    // Exact profile resolution (generic-audit U7): the class split is
+    // the UC profile ids, never a substring of the model name — a
+    // substring test also matched "Fireface UC II".
+    let is_uc = totalcontrol_core::profiles::by_model_name(model).is_some_and(|profile| {
+        matches!(
+            profile.id,
+            totalcontrol_core::profile::ProfileId::UcPc
+                | totalcontrol_core::profile::ProfileId::UcAp
+        )
+    });
     let mut change = serde_json::Map::new();
     for key in [
         "clock_source",
@@ -2745,16 +2754,18 @@ fn spawn_supervisor(
                             model: unit.identity.model.name().to_string(),
                             serial: unit.identity.serial.clone(),
                             mock: false,
+                            incompatible: false,
                         }
                     })
                 };
                 let mut present_list: Vec<totalcontrol_link::payload::DeviceIdentity> =
-                    totalcontrol_core::fireface::device::Fireface::enumerate()
+                    totalcontrol_core::fireface::device::Fireface::enumerate_all()
                         .into_iter()
                         .map(|info| totalcontrol_link::payload::DeviceIdentity {
                             model: info.model.name().to_string(),
                             serial: info.serial.clone(),
                             mock: false,
+                            incompatible: !info.abi_compatible(),
                         })
                         .collect();
                 present_list.push(totalcontrol::link::mock_identity());

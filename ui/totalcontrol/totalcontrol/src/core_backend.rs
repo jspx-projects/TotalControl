@@ -914,11 +914,13 @@ impl Device {
     pub fn default_name(&self) -> String {
         match self {
             Device::Mock(device) => {
-                if device.is_ucx() {
-                    "Fireface UCX (1)".to_string()
-                } else {
-                    "Fireface UC (1)".to_string()
-                }
+                // The profile's canonical name (generic-audit I14): a
+                // non-UCX mock must not be reported as a UC.
+                let name = device
+                    .profile_id()
+                    .map(|id| totalcontrol_core::profiles::profile(id).model_name)
+                    .unwrap_or_else(|| device.model_name());
+                format!("{name} (1)")
             }
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => format!("{} (1)", device.info().name),
@@ -3692,7 +3694,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // On the UC the output property-0x0004 leaf is the raw
                 // Chan Level strip value, host-stored; the device
                 // reference code must not overwrite it.
-                if profile.model == "Fireface UC" && field_id == FieldId::ReferenceLevel {
+                if crate::driver_map::is_uc_profile(profile) && field_id == FieldId::ReferenceLevel {
                     continue;
                 }
                 let Some(actual) = self.output_number(index, field_id) else {
@@ -3976,7 +3978,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // codes 0..=4 (verified against TotalMix FX).
         if field_id == FieldId::ReferenceLevel {
             let grouped =
-                profile.model == "Fireface UCX" && (4..8).contains(&index);
+                !crate::driver_map::is_uc_profile(profile) && (4..8).contains(&index);
             if grouped {
                 let code = requested.round().clamp(0.0, 4.0) as u16;
                 return self.apply_reference_group(Family::Input, index, code);
@@ -3997,7 +3999,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             FieldId::ReferenceLevel => {
                 let code = requested.round();
-                let max = if profile.model == "Fireface UC" {
+                let max = if crate::driver_map::is_uc_profile(profile) {
                     4.0
                 } else {
                     2.0
@@ -9627,7 +9629,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
-            if mixer_profile::for_device(self.device.as_device()).model == "Fireface UC" {
+            if crate::driver_map::is_uc_profile(mixer_profile::for_device(self.device.as_device())) {
                 self.device.submit_now(WriteOp::LineInRef(value as u16))
                     .map_err(|error| error.to_string())?;
             } else {
@@ -11236,7 +11238,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let index = display_to_internal(self.device.as_device(), display);
             let profile = mixer_profile::for_device(self.device.as_device());
             let code = value_f32(value).round().clamp(0.0, 4.0) as u16;
-            if profile.model == "Fireface UCX" && index < 8 {
+            if !crate::driver_map::is_uc_profile(profile) && index < 8 {
                 // The output reference is one group for Phones and one for
                 // the three line-output pairs.  A record write runs the same
                 // group transition as a live write.
@@ -11780,7 +11782,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// the group value.
     fn normalize_reference_groups(&mut self, groups: ReferenceGroupValues) {
         let profile = mixer_profile::for_device(self.device.as_device());
-        if profile.model == "Fireface UC" {
+        if crate::driver_map::is_uc_profile(profile) {
             if let Some(code) = groups.line_in_ref {
                 let _ = self.apply_reference_group(Family::Input, 0, code);
             }
@@ -11870,7 +11872,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
         let mut change = serde_json::Map::new();
         let profile = mixer_profile::for_device(self.device.as_device());
-        if profile.model == "Fireface UC" {
+        if crate::driver_map::is_uc_profile(profile) {
             if let Some(value) = setting_number(mixer, FieldId::LineInRef) {
                 change.insert("line_in_ref".into(), serde_json::json!(value));
             }
@@ -14321,7 +14323,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // default for field 0x0004), so the group codes reset to 1 too.
         // Without this the projection keeps serving the pre-reset group
         // code over the reset channel leaves.
-        if mixer_profile::for_device(self.device.as_device()).model == "Fireface UC" {
+        if crate::driver_map::is_uc_profile(mixer_profile::for_device(self.device.as_device())) {
             let _ = self.device.submit_now(WriteOp::LineInRef(1));
         } else {
             let _ = self.device.submit_now(WriteOp::LineInRef58(1));
@@ -17295,7 +17297,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
     let settings = device.settings();
     let caps = device.capabilities();
     let profile = mixer_profile::for_device(device);
-    let line_in_ref_58 = if profile.model == "Fireface UC" {
+    let line_in_ref_58 = if crate::driver_map::is_uc_profile(profile) {
         settings.line_in_ref
     } else {
         settings.line_in_ref_58

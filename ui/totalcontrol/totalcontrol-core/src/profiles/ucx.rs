@@ -239,6 +239,13 @@ pub const IF0: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: true,
     record_arm: true,
+    balance_derived: false,
+    line_in_ref_split: true,
+    ref_level_without_input_level: false,
+    equal_power_pan_only: false,
+    output_strip_level_is_ref_code: true,
+    // Two logical MIDI ports (FIREFFACE-UCX-PROTOCOL-SPEC §2.5).
+    midi_ports: 2,
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {

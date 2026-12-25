@@ -272,6 +272,7 @@ pub fn mock_identity() -> totalcontrol_link::payload::DeviceIdentity {
         model: MOCK_MODEL.to_string(),
         serial: String::new(),
         mock: true,
+        incompatible: false,
     }
 }
 
@@ -497,11 +498,11 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
         Some(snap) => {
             let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             (
-                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false },
+                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false, incompatible: false },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
             )
         }
-        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false }, serde_json::json!({})),
+        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false, incompatible: false }, serde_json::json!({})),
     }
 }
 

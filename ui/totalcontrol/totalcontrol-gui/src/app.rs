@@ -1104,43 +1104,33 @@ impl DeviceHandle {
     }
 
     pub fn open_mock() -> Self {
-        let device = match std::env::var("TOTALCONTROL_MOCK_MODEL").ok().as_deref() {
-            Some("uc") => MockDevice::open_uc(),
-            Some("classic") | Some("babyface_classic") => {
-                MockDevice::open_babyface_classic()
-            }
-            Some("babyface_pro") => MockDevice::open_babyface_pro(),
-            Some("babyface_pro_fx") => MockDevice::open_babyface_pro_fx(),
-            Some("ufx") => MockDevice::open_ufx(),
-            Some("ufx_ii") => MockDevice::open_ufx_ii(),
-            Some("ufx_iii") => MockDevice::open_ufx_iii(),
-            Some("ucx_ii") => MockDevice::open_ucx_ii(),
-            Some("ufx_plus") => MockDevice::open_ufx_plus(),
-            Some("fireface_802") => MockDevice::open_fireface_802(),
-            Some("uc_ii") => MockDevice::open_uc_ii(),
-            Some("madiface_pro") => MockDevice::open_madiface_pro(),
-            Some("madiface_usb") => MockDevice::open_madiface_usb(),
-            Some("digiface_usb") => MockDevice::open_digiface_usb(),
-            Some("digiface_aes") => MockDevice::open_digiface_aes(),
-            Some("digiface_dante") => MockDevice::open_digiface_dante(),
-            Some("digiface_ravenna") => MockDevice::open_digiface_ravenna(),
-            Some("multiface_iii") => MockDevice::open_multiface_iii(),
-            Some("multiface_dante") => MockDevice::open_multiface_dante(),
-            Some("ucx") | None => MockDevice::open_ucx(),
-            Some(_) => MockDevice::open_ucx(),
-        };
+        // Dynamic table lookup (generic-audit I6/C): the env slug
+        // resolves through the core profile table; there is no second
+        // slug list here. Unset or unknown keeps the UCX default.
+        let device = std::env::var("TOTALCONTROL_MOCK_MODEL")
+            .ok()
+            .as_deref()
+            .and_then(MockDevice::open_for_slug)
+            .unwrap_or_else(|| MockDevice::open_ucx());
         DeviceHandle::Mock(device.expect("mock opens"))
     }
 
     pub fn kind(&self) -> DeviceKind {
         match self {
             DeviceHandle::Mock(d) => {
-                if d.is_uc() {
-                    DeviceKind::MockUc
-                } else if d.is_babyface_classic() {
-                    DeviceKind::MockBabyfaceClassic
-                } else {
-                    DeviceKind::MockUcx
+                // Keyed on the mock's profile row, the one table. Only
+                // three mock kinds exist; every other profile simulates
+                // under the UCX kind (its topology still comes from its
+                // own profile row).
+                match d.profile_id() {
+                    Some(
+                        totalcontrol_core::profile::ProfileId::UcPc
+                        | totalcontrol_core::profile::ProfileId::UcAp,
+                    ) => DeviceKind::MockUc,
+                    Some(totalcontrol_core::profile::ProfileId::BabyfaceClassic) => {
+                        DeviceKind::MockBabyfaceClassic
+                    }
+                    _ => DeviceKind::MockUcx,
                 }
             }
             DeviceHandle::Mirror(d) => d.info().kind,
@@ -1160,15 +1150,12 @@ impl DeviceHandle {
     /// kernel driver's `snd_card_set_id`, not the display name.
     pub fn card_id(&self) -> String {
         match self {
-            DeviceHandle::Mock(d) => {
-                if d.is_uc() {
-                    "FirefaceUC".to_string()
-                } else if d.is_babyface_classic() {
-                    "Babyface".to_string()
-                } else {
-                    "FirefaceUCX".to_string()
-                }
-            }
+            // Derived from the one mock classification in `kind()`.
+            DeviceHandle::Mock(_) => match self.kind() {
+                DeviceKind::MockUc => "FirefaceUC".to_string(),
+                DeviceKind::MockBabyfaceClassic => "Babyface".to_string(),
+                _ => "FirefaceUCX".to_string(),
+            },
             DeviceHandle::Mirror(d) => d.info().card_id.clone(),
             DeviceHandle::Recorder(_) => String::new(),
             DeviceHandle::ControlOnly(d) => d.audio_card_id(),
@@ -1273,13 +1260,7 @@ impl DeviceHandle {
     /// Stable target for the currently open device.
     pub fn target(&self) -> DeviceTarget {
         match self {
-            DeviceHandle::Mock(d) => DeviceTarget::kind_only(if d.is_uc() {
-                DeviceKind::MockUc
-            } else if d.is_babyface_classic() {
-                DeviceKind::MockBabyfaceClassic
-            } else {
-                DeviceKind::MockUcx
-            }),
+            DeviceHandle::Mock(_) => DeviceTarget::kind_only(self.kind()),
             DeviceHandle::Mirror(d) => d.info().target.clone(),
             DeviceHandle::Recorder(_) => DeviceTarget::kind_only(DeviceKind::MockUcx),
             DeviceHandle::ControlOnly(d) => d.target(),
@@ -2162,14 +2143,6 @@ impl DeviceHandle {
         }
     }
 
-    /// True when output balance is derived from the two channel volumes
-    /// instead of read from a balance register: Fireface UC and
-    /// Babyface-classic (TMFX decode folds the BF pan leaf into the
-    /// per-channel masters, like the UC).
-    pub fn is_derived_balance_model(&self) -> bool {
-        self.is_uc_model() || self.canonical_model() == "Babyface-classic"
-    }
-
     /// True for a Fireface UC model regardless of which backend drives it.
     pub fn is_uc_model(&self) -> bool {
         match self {
@@ -2189,7 +2162,7 @@ impl DeviceHandle {
         if self.is_uc_model() {
             MeterBallistics::TOTALMIX_UC
         } else {
-            MeterBallistics::TOTALMIX_UCX
+            MeterBallistics::TOTALMIX_REFERENCE
         }
     }
 
@@ -2200,6 +2173,57 @@ impl DeviceHandle {
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Ucx,
             _ => false,
+        }
+    }
+
+    /// Whether this backend keys its saved auto scene per model even
+    /// when the unit reports no serial (generic-audit I1). The UC-class
+    /// hwdep backends do; every other backend keys only when a serial
+    /// is present. A new backend variant decides this property here
+    /// instead of silently taking the shared-file fallback.
+    pub fn scene_keyed_without_serial(&self) -> bool {
+        match self {
+            DeviceHandle::Mock(d) => d.is_uc(),
+            DeviceHandle::Mirror(d) => d.info().is_uc,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Uc,
+            // The Babyface-classic hwdep INFO block reports a serial
+            // (BABYFACE-CLASSIC-PROTOCOL-SPEC §6), so it keys by serial
+            // like the UCX. The UC's staging-record serial is volatile
+            // and not the device identity (FIREFFACE-UC-PROTOCOL-SPEC),
+            // which is why the UC keys by model instead.
+            #[cfg(feature = "alsa")]
+            DeviceHandle::BabyfaceClassic(_) => false,
+            DeviceHandle::ControlOnly(_) => false,
+            DeviceHandle::Recorder(_) => false,
+        }
+    }
+
+    /// Whether host changes to the device-group fields (gain, phantom,
+    /// pad, instrument, level, references) must be merged into the
+    /// saved scene because this backend has no readback for them
+    /// (generic-audit I4). True for the UCX (options word, references
+    /// and switches have no readback) and for the Babyface-classic
+    /// (its protocol has no device readback for input, playback or
+    /// output parameters at all — BABYFACE-CLASSIC-PROTOCOL-SPEC).
+    /// A new backend decides here with its readback evidence instead
+    /// of silently losing those fields from the saved scene.
+    pub fn device_group_host_recorded(&self) -> bool {
+        match self {
+            DeviceHandle::Mock(d) => d.is_ucx() || d.is_babyface_classic(),
+            DeviceHandle::Mirror(d) => {
+                d.info().is_ucx
+                    || matches!(
+                        d.info().kind,
+                        DeviceKind::BabyfaceClassic | DeviceKind::MockBabyfaceClassic
+                    )
+            }
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Ucx,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::BabyfaceClassic(_) => true,
+            DeviceHandle::ControlOnly(_) => false,
+            DeviceHandle::Recorder(_) => false,
         }
     }
 
@@ -5125,11 +5149,9 @@ fn refresh_controller_devices(state: &mut TotalControl) {
             .iter()
             .any(|d| d.card_id == state.device.card_id())
     {
-        let count = if state.device.canonical_model() == "Babyface-classic" {
-            1
-        } else {
-            crate::mackie::PORTS
-        };
+        // The backend's profile-derived capability (generic-audit I6):
+        // mocks supply their profile row's count dynamically.
+        let count = usize::from(state.device.capabilities().midi_ports);
         for midi in 0..count as u32 {
             state.controller_devices.push(crate::controllers::discover::MidiDevice {
                 card_id: state.device.card_id(),
@@ -6604,10 +6626,11 @@ fn resolve_current_workspace(state: &mut TotalControl) -> (Option<String>, PathB
 }
 
 fn load_scene_for_current(state: &TotalControl) -> Option<Scene> {
-    // The hwdep Fireface backends use per-unit (UC/UCX with serial) or
-    // per-model (UC without a serial) files.  The older USB/ALSA backends
-    // and the TUI still share auto.json; preserve that path for them.
-    if state.device.is_uc_model()
+    // Backends that key per model without a serial use per-unit
+    // (with serial) or per-model files; the rest key only with a
+    // serial.  The older USB/ALSA backends and the TUI still share
+    // auto.json; preserve that path for them.
+    if state.device.scene_keyed_without_serial()
         || state
             .device_target
             .as_ref()
@@ -7405,15 +7428,11 @@ fn factory_scene(model: &str) -> Option<Scene> {
     if let Some(scene) = cache.get(model) {
         return scene.clone();
     }
-    let upper = model.to_ascii_uppercase();
-    let mock = if upper.contains("UCX") {
-        MockDevice::open_ucx()
-    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-        MockDevice::open_babyface_classic()
-    } else {
-        MockDevice::open_uc()
-    };
-    let scene = mock.ok().map(|device| device.capture_scene());
+    // Exact profile dispatch (generic-audit B4): an unknown model
+    // has no factory scene here, instead of another model's.
+    let scene = MockDevice::open_for_model(model)
+        .and_then(Result::ok)
+        .map(|device| device.capture_scene());
     cache.insert(model.to_string(), scene.clone());
     scene
 }
@@ -8628,6 +8647,24 @@ fn group_members_at_dest(
         }
     }
     members
+}
+
+/// Commit an open group-edit session's chosen place and take the
+/// session: the pending membership lands and the place re-engages.
+/// This is the one commit law for every path that leaves a session
+/// by committing — `end edit`, a place-switch, and arming clear
+/// (E19 F8). Escape is the discard path and restores instead.
+fn commit_group_edit(state: &mut TotalControl, edit: GroupEdit) {
+    if let Some((group, link)) = edit.target {
+        apply_group_edit(
+            state,
+            group,
+            link,
+            edit.pending,
+            true,
+            Some(edit.dest as i32),
+        );
+    }
 }
 
 fn apply_group_edit(
@@ -11530,7 +11567,11 @@ fn apply_totalcontrol_mismatch(state: &mut TotalControl, mismatch: &StartupMisma
                 fail(state, "use TotalControl gain", &e);
             }
         }
-    } else {
+    } else if state.device.is_uc_model() {
+        // The readable-state writes below are UC protocol registers
+        // (generic-audit I8): only the UC takes them. Any other backend
+        // already had the scene applied at connect, so it takes nothing
+        // here instead of UC writes it cannot honour.
         let scene = &mismatch.totalcontrol_scene;
         if let Err(e) = state.device.set_clock_source(&scene.settings.clock_source) {
             fail(state, "set_clock_source", &e);
@@ -17281,16 +17322,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
-                if let Some((group, link)) = edit.target {
-                    apply_group_edit(
-                        state,
-                        group,
-                        link,
-                        edit.pending,
-                        true,
-                        Some(edit.dest as i32),
-                    );
-                }
+                commit_group_edit(state, edit);
             }
             None => {
                 log::debug!("groups: begin edit");
@@ -17308,16 +17340,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(edit) = state.group_edit.clone() {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
-                if let Some((group, previous)) = edit.target {
-                    apply_group_edit(
-                        state,
-                        group,
-                        previous,
-                        edit.pending,
-                        true,
-                        Some(edit.dest as i32),
-                    );
-                }
+                commit_group_edit(state, edit.clone());
                 let dest = submix_wire_dest(state);
                 let seeded = group_members_at_dest(state, idx, link, dest);
                 let before_linked = state
@@ -17384,9 +17407,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GroupClear => {
             // Arm clear mode: the next storage-place click clears that
-            // one group (pressing clear again disarms).
+            // one group (pressing clear again disarms). An open edit
+            // session commits first, by the one commit law — clear
+            // never silently discards a session (E19 F8).
+            if let Some(edit) = state.group_edit.take() {
+                commit_group_edit(state, edit);
+            }
             state.group_clearing = !state.group_clearing;
-            state.group_edit = None;
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
@@ -17572,7 +17599,7 @@ fn merge_host_changes(state: &mut TotalControl, before: Scene) {
     // readback, so a host change is the only record.  Gain is read back from
     // the state stream.  The UC reads its device group again at connect and
     // keeps the unit's values.
-    let include_device = state.device.is_ucx_model();
+    let include_device = state.device.device_group_host_recorded();
     if let Some(host) = state.host_scene.as_mut() {
         host.merge_host_changes_with_device(&before, &after, include_device);
     } else {
@@ -18619,10 +18646,12 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     // reference). They reached TotalControl through the CC-mode ALSA surface,
     // and once `open()` started refusing CC-mode cards they were three
     // buttons that could not do anything on any backend. The real
-    // optical-format control lives in the Global grid below.
+    // optical-format control lives in the device group above.
 
     let caps = state.device.capabilities();
-    if caps.protocol_features && !state.device.is_uc_model() {
+    // Capability only (audit I2): the UC's profile has no DSP surface
+    // (`dsp: false`), so no model veto is needed to exclude it here.
+    if caps.protocol_features {
         let knob_cell =
             |label: &'static str, k: Element<'static, Message>| -> Element<'static, Message> {
                 column![k, text(label).color(theme::text_sec()).size(text_size),]
@@ -18671,22 +18700,11 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         if caps.input_link {
             flags.push(("Input Link", settings.input_link, Message::InputLinkChanged));
         }
-        // The Fireface options word lives in the device group above; its
-        // host-side modes stay here.
-        if caps.eq_for_record && !state.device.is_uc_family() {
-            flags.push((
-                "EQ + D for record",
-                settings.eq_for_record,
-                Message::EqForRecordChanged,
-            ));
-        }
-        if caps.optical_out && !state.device.is_uc_family() {
-            flags.push((
-                "Opt Out: SPDIF",
-                settings.optical_out_spdif,
-                Message::OpticalOutFormatChanged,
-            ));
-        }
+        // EQ + D for record and the optical-out format live in the
+        // device group above, capability-gated there (audit I3): one
+        // owner per row. The copies that stood here were vetoed for
+        // every UC-family model and capability-false elsewhere, so
+        // they never rendered on any backend.
         if !flags.is_empty() {
             let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
             for pair in flags.chunks(2) {
@@ -18707,7 +18725,16 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
             }
             body = body.push(grid);
         }
-    } else if !state.device.is_uc_model() {
+    } else if !(caps.word_clock_termination && !caps.eq_for_record) {
+        // This text shows for the backends whose card is short without
+        // the DSP surface (Babyface-classic, CC mode) but not for the
+        // UC, which carries word-clock termination and the optical
+        // format without EQ-for-record (its profile globals). The
+        // Babyface-classic carries neither global (clock and sample
+        // rate only), so the listed features are absent there exactly
+        // as the text says; CC backends report no word-clock
+        // termination. The capability pair replaces the old UC model
+        // check with the same truth table (audit I2, decode-based).
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
@@ -22219,10 +22246,14 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
                 Message::PhonesRefSelected,
             ));
     }
+    // Both options words carry the output format and word-clock input
+    // termination (UC bit 0, UCX 0x008).  The UCX adds EQ + D for record
+    // (H67/H68/H75, H71/H101). The format rows are capability-gated
+    // (audit I3): profile derivation gives optical-out to UC+UCX and
+    // EQ + D to UCX only, exactly the rows below — a future profile
+    // with either global gets its row without a new model branch.
+    let caps = state.device.capabilities();
     if uc || ucx {
-        // Both options words carry the output format and word-clock input
-        // termination (UC bit 0, UCX 0x008).  The UCX adds EQ + D for record
-        // (H67/H68/H75, H71/H101).
         // Single-speed word clock is a clock-sync control: a Device-path
         // option, kept as a same-height filler in convenience (GUI spec §4).
         if device_controls {
@@ -22238,26 +22269,29 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale)),
             );
         }
-        body = body
-            .push(choice_row(
-                "Optical",
-                ["ADAT", "SPDIF"],
-                settings.optical_out_spdif,
-                Message::OpticalOutFormatChanged,
-            ))
-            .push(choice_row(
-                "SPDIF",
-                ["Consumer", "Professional"],
-                settings.spdif_professional,
-                Message::SpdifProfessionalChanged,
-            ));
-        if ucx {
-            body = body.push(check_row(
-                "EQ + D for record",
-                settings.eq_for_record,
-                Message::EqForRecordChanged(!settings.eq_for_record),
-            ));
-        }
+    }
+    if caps.optical_out {
+        body = body.push(choice_row(
+            "Optical",
+            ["ADAT", "SPDIF"],
+            settings.optical_out_spdif,
+            Message::OpticalOutFormatChanged,
+        ));
+    }
+    if uc || ucx {
+        body = body.push(choice_row(
+            "SPDIF",
+            ["Consumer", "Professional"],
+            settings.spdif_professional,
+            Message::SpdifProfessionalChanged,
+        ));
+    }
+    if caps.eq_for_record {
+        body = body.push(check_row(
+            "EQ + D for record",
+            settings.eq_for_record,
+            Message::EqForRecordChanged(!settings.eq_for_record),
+        ));
     }
     // Software word-clock termination is capability-gated: the earlier UC
     // sets termination with a rear mechanical switch and reports no software
@@ -23483,7 +23517,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
             DeviceKind::from_canonical_model(&u.model).unwrap_or(DeviceKind::Fireface)
         },
         serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
-        incompatible: false,
+        incompatible: u.incompatible && !u.mock,
     };
     let mut targets: Vec<DeviceTarget> = if state.tc_client.is_some() {
         let mut t: Vec<DeviceTarget> = state
@@ -23521,14 +23555,26 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     };
     let device_labels: Vec<String> = targets.iter().map(DeviceTarget::menu_label).collect();
     let targets_for_pick = targets.clone();
-    let current_incompatible = current_target.incompatible;
+    // In TC mode the served head is the truth (the persisted local
+    // target is stale); standalone uses the open unit's own flag.
+    let current_incompatible = if state.tc_client.is_some() {
+        targets.first().is_some_and(|t| t.incompatible)
+    } else {
+        current_target.incompatible
+    };
     // The served (or open) unit heads the list, and it is the
     // selected value: the collapsed box shows it, and the opened
-    // list shows it first.
-    let selected_label = device_labels
-        .first()
-        .cloned()
-        .unwrap_or_else(|| current_target.menu_label());
+    // list shows it first. With no unit served, the box says so —
+    // never presenting the first present unit as current (E19 F9).
+    // The pick list renders a selected label absent from its options.
+    let selected_label = if state.tc_client.is_some() && state.tc_served.is_none() {
+        "No device".to_string()
+    } else {
+        device_labels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| current_target.menu_label())
+    };
     let picker = pick_list(device_labels, Some(selected_label), move |label| {
         let target = targets_for_pick
             .iter()
@@ -24112,11 +24158,11 @@ fn strip_params<'a>(
             } else {
                 ch.volume
             };
-            // The UCX stores balance in its own register (`NN01`), so the
-            // knob must read that; the UC and the Babyface-classic derive
-            // it from the two volumes.
+            // Some backends store balance in their own register
+            // (`NN01`); others derive it from the two volumes. The
+            // profile capability says which — no model question here.
             let balance_register = state.device.output_balance_supported()
-                && !state.device.is_derived_balance_model();
+                && !state.device.capabilities().output_balance_derived;
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
@@ -24987,9 +25033,14 @@ fn settings_popover(
 ) -> Element<'_, Message> {
     let p = strip_params(state, cid, effective_output(state));
     let caps = state.device.capabilities();
-    // The reference dropdowns in the channel panels are UCX registers; the
-    // UC keeps its reference levels in the device sheet's options word.
-    let ucx = state.device.is_uc_family() && !state.device.is_uc_model();
+    // The reference dropdowns in the channel panels are the per-channel
+    // reference registers; a backend shows them when its preamps carry a
+    // level reference (`caps.input_level`: UCX preamps 3/4 do, UC and
+    // Babyface preamps do not — those keep reference levels in the
+    // device sheet's options word). The line-in 5-8 group register and
+    // the output pairs' per-pair reference groups ride the same
+    // capability: today only the UCX has any of them.
+    let has_refs = caps.input_level;
 
     // Stereo link/split — every channel kind has this (TotalMix shows the
     // button on every strip, not just AN1/2 or hardware outputs; see
@@ -25063,7 +25114,7 @@ fn settings_popover(
 
         // Row 2 — the reference readout, only when the row below actually
         // has a reference dropdown.
-        let has_dropdown = ucx && (p.has_level || (4..=7).contains(&idx));
+        let has_dropdown = has_refs && (p.has_level || (4..=7).contains(&idx));
         let ref_label = has_dropdown.then_some("ref.");
         col = col.push(settings_label_slot(
             ref_label.map(|label| {
@@ -25125,7 +25176,7 @@ fn settings_popover(
             );
             pre_ctrl = true;
         }
-        if ucx {
+        if has_refs {
             if p.has_level {
                 let options = ["-10dBV", "+4dBu", "LoGain"];
                 let codes = [0u16, 1, 2];
@@ -25456,10 +25507,10 @@ fn settings_popover(
         return settings_card(column![], width, scale);
     };
     let pair = out / 2;
-    // The reference group is a UCX per-pair register.  On the UC the
-    // references live in the device Settings sheet, so neither the label nor
-    // the dropdown is shown here.
-    let ref_group = ucx
+    // The reference group is a per-pair register where the backend has
+    // one (`has_refs`).  On the UC the references live in the device
+    // Settings sheet, so neither the label nor the dropdown is shown.
+    let ref_group = has_refs
         .then(|| match pair {
             0 => Some((state.device.settings().phones_ref, true)),
             1..=3 => Some((state.device.settings().line_out_ref, false)),
@@ -25485,7 +25536,7 @@ fn settings_popover(
         scale,
     ));
     col = col.push(settings_slot(
-        ref_group.filter(|_| ucx).map(|(current, phones)| {
+        ref_group.filter(|_| has_refs).map(|(current, phones)| {
             settings_reference_pick(
                 ["-10dBV", "+4dBu", "HiGain"],
                 [0, 1, 2],
@@ -29708,6 +29759,32 @@ mod tests {
     use totalcontrol_core::RmeDevice;
 
     #[test]
+    fn scene_key_and_merge_properties_match_todays_backend_truth_table() {
+        // Generic-audit I1/I4 property truth table per mock backend.
+        // The Babyface-classic values come from its protocol decode,
+        // not a capture: hwdep INFO reports a serial (serial-keyed,
+        // like the UCX), and no device readback exists for its input,
+        // playback or output parameters (host-recorded, like the UCX).
+        let uc = DeviceHandle::open_mock_uc();
+        assert!(uc.scene_keyed_without_serial());
+        assert!(!uc.device_group_host_recorded());
+        let ucx = DeviceHandle::open_mock_ucx();
+        assert!(!ucx.scene_keyed_without_serial());
+        assert!(ucx.device_group_host_recorded());
+        let bf = DeviceHandle::Mock(
+            totalcontrol_core::MockDevice::open_babyface_classic().expect("mock opens"),
+        );
+        assert!(!bf.scene_keyed_without_serial());
+        assert!(bf.device_group_host_recorded());
+        // The device-panel CC-text gate (audit I2) keys on the same
+        // capability pair: only the UC suppresses the text.
+        let uc_caps = uc.capabilities();
+        assert!(uc_caps.word_clock_termination && !uc_caps.eq_for_record);
+        let bf_caps = bf.capabilities();
+        assert!(!bf_caps.word_clock_termination && !bf_caps.eq_for_record);
+    }
+
+    #[test]
     fn clear_all_submixes_clears_the_uc_matrix() {
         let mut state = new(false, None, None);
         state.device = DeviceHandle::open_mock_uc();
@@ -32385,6 +32462,49 @@ mod tests {
             "clearing syncs membership only; the individual record is              untouched (TCS unmutes the device leaf)"
         );
         assert!(state.group_edit.is_none());
+    }
+
+    #[test]
+    fn group_clear_commits_the_open_edit_session_before_arming() {
+        // E19 F8: arming clear must not silently discard the open
+        // session. The chosen place commits by the one commit law
+        // (pending lands, the place re-engages), then clear arms.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(1, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(
+            !state.groups[1].mute_linked,
+            "the edited place is suspended mid-session"
+        );
+        let _ = update(&mut state, Message::GroupClear);
+        assert!(state.group_edit.is_none());
+        assert!(state.group_clearing, "clear armed after the commit");
+        assert!(
+            state.groups[1].mute_members.contains(&a),
+            "the pending membership landed"
+        );
+        assert!(
+            state.groups[1].mute_linked,
+            "the committed place re-engages, as at end edit"
+        );
+    }
+
+    #[test]
+    fn an_empty_group_cell_takes_no_press_in_idle_mode_only() {
+        // E19 F7: an empty place is a dead press in idle mode; an
+        // existing group always toggles, and an empty place takes
+        // a press inside edit/clear sessions.
+        use crate::sidebar::group_cell_pressable;
+        assert!(!group_cell_pressable(false, false, false));
+        assert!(group_cell_pressable(false, false, true));
+        assert!(group_cell_pressable(true, false, false));
+        assert!(group_cell_pressable(false, true, false));
+        assert!(group_cell_pressable(true, true, true));
     }
 
     #[test]
@@ -37996,6 +38116,7 @@ mod tests {
             model: "Fireface-UCX".into(),
             serial: "S1".into(),
             mock: false,
+            incompatible: false,
         };
         let _ = super::restore_served_geometry(&mut state, &served);
         assert_eq!(state.window_size, Some((1500.0, 950.0)));
