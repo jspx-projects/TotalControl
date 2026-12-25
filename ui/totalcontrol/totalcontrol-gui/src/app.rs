@@ -5445,9 +5445,18 @@ fn workspace_geometry_task(state: &TotalControl) -> Task<Message> {
     };
     let desired = persisted_window_size(state);
     let mut tasks = geometry_apply_tasks(state, id, desired);
-    // Confirm the transition from ground truth: the compositor can
-    // override the request at map time without a Resized event.
-    tasks.push(iced::Task::done(Message::ConfirmGeometry(desired, 0)));
+    // Confirm the transition from ground truth after a settle delay:
+    // the compositor can override the request at map time without a
+    // Resized event, and an immediate query races the apply tasks in
+    // the same batch and reads the pre-resize size.  The retry path
+    // delays its confirmation the same way (`geometry_retry_delay`).
+    let settle = geometry_retry_delay(0);
+    tasks.push(iced::Task::perform(
+        async move {
+            tokio::time::sleep(settle).await;
+        },
+        move |_| Message::ConfirmGeometry(desired, 0),
+    ));
     Task::batch(tasks)
 }
 
@@ -5526,18 +5535,50 @@ fn restore_served_geometry(
 /// window opened at the default size and resized afterwards renders a stale,
 /// too-small buffer that the compositor stretches (the startup squash).
 /// Opening at the saved size avoids that resize entirely. This is the one
-/// boot-time geometry read, resolved on this host alone (the active-unit
-/// marker, else the host settings' active unit); the authoritative restore
-/// still runs when the served unit is known (`restore_served_geometry`).
+/// boot-time geometry read, resolved on this host alone: the session's
+/// active unit when it is known, else the most recently saved per-unit
+/// GUI config in the GUI config directory (in TC-client mode the session
+/// cache is empty at boot, and the last-served unit's config is the one
+/// this launch serves again in the overwhelmingly common case).  The
+/// authoritative restore still runs when the served unit is known
+/// (`restore_served_geometry`); a wrong-unit preload only means the
+/// window opened at another unit's size and is corrected then.
 pub fn preload_startup_geometry(state: &mut TotalControl) {
-    let Some(path) = standalone_geometry_path(state) else {
-        return;
+    let config = match standalone_geometry_path(state) {
+        Some(path) => crate::gui_config::load(&gui_config_path_for_workspace(&path)).ok(),
+        None => newest_gui_config_path(&totalcontrol_core::workspace::gui_dir())
+            .and_then(|path| crate::gui_config::load(&path).ok()),
     };
-    let gui_path = gui_config_path_for_workspace(&path);
-    let Ok(config) = crate::gui_config::load(&gui_path) else {
-        return;
-    };
-    apply_saved_geometry(state, &config);
+    if let Some(config) = config {
+        apply_saved_geometry(state, &config);
+    }
+}
+
+/// The most recently modified per-unit GUI config (`current-*.tcgui`) in
+/// `dir`, if any.  Boot-time geometry resolution only; see
+/// `preload_startup_geometry`.
+fn newest_gui_config_path(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("current-") || !name.ends_with(".tcgui") {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let path = entry.path();
+        if newest
+            .as_ref()
+            .map(|(at, _)| modified > *at)
+            .unwrap_or(true)
+        {
+            newest = Some((modified, path));
+        }
+    }
+    newest.map(|(_, path)| path)
 }
 
 /// Shared apply path for file-backed and built-in workspaces.  A built-in
@@ -13777,11 +13818,22 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         // matches the visible window, and report honestly.
                         // The desired size is remembered for persistence
                         // (set after the adoption handler runs, which
-                        // clears it): overwriting the saved size with
-                        // the live one would perpetuate the squash.
+                        // clears it).  Settle the window at the adopted
+                        // live size as well: a desired-size resize still
+                        // in flight would otherwise land after the
+                        // adoption, leaving the compositor at the desired
+                        // size while iced renders the smaller buffer it
+                        // opened with — the startup squash.  The settle
+                        // resize is issued after every desired resize, so
+                        // it is the last size the compositor is asked for.
                         tasks.push(update(
                             state,
                             Message::WindowSize(actual.width, actual.height),
+                        ));
+                        tasks.extend(geometry_apply_tasks(
+                            state,
+                            id,
+                            Some((actual.width, actual.height)),
                         ));
                         state.geometry_restore_desired = Some((w, h));
                         eprintln!(
@@ -33288,6 +33340,29 @@ mod tests {
             Some((1400.0, 900.0)),
             "a real resize supersedes the remembered desired size"
         );
+    }
+
+    #[test]
+    fn boot_preload_picks_the_most_recent_gui_config() {
+        // TC-client boot has no active unit in the session cache, so
+        // the preload falls back to the most recently saved per-unit
+        // GUI config on this host.  Other files in the directory are
+        // not candidates.
+        let dir = std::env::temp_dir().join(format!(
+            "totalcontrol-preload-scan-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let older = dir.join("current-Fireface-UCX-AAA.tcgui");
+        let newer = dir.join("current-Fireface-UCX-BBB.tcgui");
+        std::fs::write(&older, "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&newer, "{}").unwrap();
+        std::fs::write(dir.join("notes.txt"), "{}").unwrap();
+        std::fs::write(dir.join("current-other.tcws"), "{}").unwrap();
+        assert_eq!(super::newest_gui_config_path(&dir), Some(newer));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
