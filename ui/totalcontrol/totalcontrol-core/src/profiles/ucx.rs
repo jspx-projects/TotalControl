@@ -239,6 +239,7 @@ pub const IF0: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: true,
     record_arm: true,
+    balance_derived: false,
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {

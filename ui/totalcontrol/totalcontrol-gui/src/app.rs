@@ -2162,14 +2162,6 @@ impl DeviceHandle {
         }
     }
 
-    /// True when output balance is derived from the two channel volumes
-    /// instead of read from a balance register: Fireface UC and
-    /// Babyface-classic (TMFX decode folds the BF pan leaf into the
-    /// per-channel masters, like the UC).
-    pub fn is_derived_balance_model(&self) -> bool {
-        self.is_uc_model() || self.canonical_model() == "Babyface-classic"
-    }
-
     /// True for a Fireface UC model regardless of which backend drives it.
     pub fn is_uc_model(&self) -> bool {
         match self {
@@ -18619,10 +18611,12 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     // reference). They reached TotalControl through the CC-mode ALSA surface,
     // and once `open()` started refusing CC-mode cards they were three
     // buttons that could not do anything on any backend. The real
-    // optical-format control lives in the Global grid below.
+    // optical-format control lives in the device group above.
 
     let caps = state.device.capabilities();
-    if caps.protocol_features && !state.device.is_uc_model() {
+    // Capability only (audit I2): the UC's profile has no DSP surface
+    // (`dsp: false`), so no model veto is needed to exclude it here.
+    if caps.protocol_features {
         let knob_cell =
             |label: &'static str, k: Element<'static, Message>| -> Element<'static, Message> {
                 column![k, text(label).color(theme::text_sec()).size(text_size),]
@@ -18671,22 +18665,11 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         if caps.input_link {
             flags.push(("Input Link", settings.input_link, Message::InputLinkChanged));
         }
-        // The Fireface options word lives in the device group above; its
-        // host-side modes stay here.
-        if caps.eq_for_record && !state.device.is_uc_family() {
-            flags.push((
-                "EQ + D for record",
-                settings.eq_for_record,
-                Message::EqForRecordChanged,
-            ));
-        }
-        if caps.optical_out && !state.device.is_uc_family() {
-            flags.push((
-                "Opt Out: SPDIF",
-                settings.optical_out_spdif,
-                Message::OpticalOutFormatChanged,
-            ));
-        }
+        // EQ + D for record and the optical-out format live in the
+        // device group above, capability-gated there (audit I3): one
+        // owner per row. The copies that stood here were vetoed for
+        // every UC-family model and capability-false elsewhere, so
+        // they never rendered on any backend.
         if !flags.is_empty() {
             let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
             for pair in flags.chunks(2) {
@@ -18708,6 +18691,14 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
             body = body.push(grid);
         }
     } else if !state.device.is_uc_model() {
+        // Retained model check (audit I2 residual): this text shows for
+        // the ALSA-personality backends (Babyface-classic, CC mode) but
+        // not for the UC, whose card is short because it has no DSP.
+        // No capability yet distinguishes those cases (both report
+        // `protocol_features: false` and `class_compliant: false` from
+        // their profiles), so dropping the check would change either
+        // the UC or the Babyface panel sight-unseen. Capture request:
+        // docs/work/GENERIC-AUDIT-20261225.md §E.
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
@@ -22219,10 +22210,14 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
                 Message::PhonesRefSelected,
             ));
     }
+    // Both options words carry the output format and word-clock input
+    // termination (UC bit 0, UCX 0x008).  The UCX adds EQ + D for record
+    // (H67/H68/H75, H71/H101). The format rows are capability-gated
+    // (audit I3): profile derivation gives optical-out to UC+UCX and
+    // EQ + D to UCX only, exactly the rows below — a future profile
+    // with either global gets its row without a new model branch.
+    let caps = state.device.capabilities();
     if uc || ucx {
-        // Both options words carry the output format and word-clock input
-        // termination (UC bit 0, UCX 0x008).  The UCX adds EQ + D for record
-        // (H67/H68/H75, H71/H101).
         // Single-speed word clock is a clock-sync control: a Device-path
         // option, kept as a same-height filler in convenience (GUI spec §4).
         if device_controls {
@@ -22238,26 +22233,29 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale)),
             );
         }
-        body = body
-            .push(choice_row(
-                "Optical",
-                ["ADAT", "SPDIF"],
-                settings.optical_out_spdif,
-                Message::OpticalOutFormatChanged,
-            ))
-            .push(choice_row(
-                "SPDIF",
-                ["Consumer", "Professional"],
-                settings.spdif_professional,
-                Message::SpdifProfessionalChanged,
-            ));
-        if ucx {
-            body = body.push(check_row(
-                "EQ + D for record",
-                settings.eq_for_record,
-                Message::EqForRecordChanged(!settings.eq_for_record),
-            ));
-        }
+    }
+    if caps.optical_out {
+        body = body.push(choice_row(
+            "Optical",
+            ["ADAT", "SPDIF"],
+            settings.optical_out_spdif,
+            Message::OpticalOutFormatChanged,
+        ));
+    }
+    if uc || ucx {
+        body = body.push(choice_row(
+            "SPDIF",
+            ["Consumer", "Professional"],
+            settings.spdif_professional,
+            Message::SpdifProfessionalChanged,
+        ));
+    }
+    if caps.eq_for_record {
+        body = body.push(check_row(
+            "EQ + D for record",
+            settings.eq_for_record,
+            Message::EqForRecordChanged(!settings.eq_for_record),
+        ));
     }
     // Software word-clock termination is capability-gated: the earlier UC
     // sets termination with a rear mechanical switch and reports no software
@@ -24124,11 +24122,11 @@ fn strip_params<'a>(
             } else {
                 ch.volume
             };
-            // The UCX stores balance in its own register (`NN01`), so the
-            // knob must read that; the UC and the Babyface-classic derive
-            // it from the two volumes.
+            // Some backends store balance in their own register
+            // (`NN01`); others derive it from the two volumes. The
+            // profile capability says which — no model question here.
             let balance_register = state.device.output_balance_supported()
-                && !state.device.is_derived_balance_model();
+                && !state.device.capabilities().output_balance_derived;
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
@@ -24999,9 +24997,14 @@ fn settings_popover(
 ) -> Element<'_, Message> {
     let p = strip_params(state, cid, effective_output(state));
     let caps = state.device.capabilities();
-    // The reference dropdowns in the channel panels are UCX registers; the
-    // UC keeps its reference levels in the device sheet's options word.
-    let ucx = state.device.is_uc_family() && !state.device.is_uc_model();
+    // The reference dropdowns in the channel panels are the per-channel
+    // reference registers; a backend shows them when its preamps carry a
+    // level reference (`caps.input_level`: UCX preamps 3/4 do, UC and
+    // Babyface preamps do not — those keep reference levels in the
+    // device sheet's options word). The line-in 5-8 group register and
+    // the output pairs' per-pair reference groups ride the same
+    // capability: today only the UCX has any of them.
+    let has_refs = caps.input_level;
 
     // Stereo link/split — every channel kind has this (TotalMix shows the
     // button on every strip, not just AN1/2 or hardware outputs; see
@@ -25075,7 +25078,7 @@ fn settings_popover(
 
         // Row 2 — the reference readout, only when the row below actually
         // has a reference dropdown.
-        let has_dropdown = ucx && (p.has_level || (4..=7).contains(&idx));
+        let has_dropdown = has_refs && (p.has_level || (4..=7).contains(&idx));
         let ref_label = has_dropdown.then_some("ref.");
         col = col.push(settings_label_slot(
             ref_label.map(|label| {
@@ -25137,7 +25140,7 @@ fn settings_popover(
             );
             pre_ctrl = true;
         }
-        if ucx {
+        if has_refs {
             if p.has_level {
                 let options = ["-10dBV", "+4dBu", "LoGain"];
                 let codes = [0u16, 1, 2];
@@ -25468,10 +25471,10 @@ fn settings_popover(
         return settings_card(column![], width, scale);
     };
     let pair = out / 2;
-    // The reference group is a UCX per-pair register.  On the UC the
-    // references live in the device Settings sheet, so neither the label nor
-    // the dropdown is shown here.
-    let ref_group = ucx
+    // The reference group is a per-pair register where the backend has
+    // one (`has_refs`).  On the UC the references live in the device
+    // Settings sheet, so neither the label nor the dropdown is shown.
+    let ref_group = has_refs
         .then(|| match pair {
             0 => Some((state.device.settings().phones_ref, true)),
             1..=3 => Some((state.device.settings().line_out_ref, false)),
@@ -25497,7 +25500,7 @@ fn settings_popover(
         scale,
     ));
     col = col.push(settings_slot(
-        ref_group.filter(|_| ucx).map(|(current, phones)| {
+        ref_group.filter(|_| has_refs).map(|(current, phones)| {
             settings_reference_pick(
                 ["-10dBV", "+4dBu", "HiGain"],
                 [0, 1, 2],

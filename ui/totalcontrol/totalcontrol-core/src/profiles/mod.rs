@@ -118,6 +118,21 @@ mod tests {
     }
 
     #[test]
+    fn balance_derived_is_profile_data_not_model_identity() {
+        // Generic-audit I7/B1: the GUI law reads this capability,
+        // never a model name. Measured: UC + Babyface-classic derive;
+        // UCX has a balance register.
+        for name in ["Fireface UC", "Babyface-classic"] {
+            let p = by_model_name(name).expect(name);
+            assert!(p.capabilities().output_balance_derived, "{name}");
+            assert!(p.capabilities().output_balance, "{name}");
+        }
+        let ucx = by_model_name("Fireface UCX").expect("UCX");
+        assert!(!ucx.capabilities().output_balance_derived);
+        assert!(ucx.capabilities().output_balance);
+    }
+
+    #[test]
     fn table_has_one_entry_per_id() {
         let ids: Vec<_> = ALL.iter().map(|p| p.id).collect();
         assert_eq!(ids, ProfileId::ALL.to_vec());

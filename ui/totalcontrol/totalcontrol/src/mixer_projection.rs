@@ -109,14 +109,14 @@ fn project_input<D: RmeDevice>(
             continue;
         }
         let value = if spec.id == FieldId::ReferenceLevel
-            && profile.model == driver_map::UCX.model
+            && !driver_map::is_uc_profile(profile)
             && (4..8).contains(&index)
         {
             // Inputs 5-8 are one reference group.  The group setting is the
             // authority; the per-channel leaves are its projection.
             Some(Value::Number(device.settings().line_in_ref_58 as f32))
         } else if spec.id == FieldId::ReferenceLevel
-            && profile.model == driver_map::UC.model
+            && driver_map::is_uc_profile(profile)
             && index < 8
         {
             // The UC line inputs share one Gain-tab reference group.
@@ -213,7 +213,7 @@ fn project_output<D: RmeDevice>(
             // the line-output pairs.  Project the group setting so the
             // channel leaves and the group never disagree.
             FieldId::ReferenceLevel => {
-                if profile.model == driver_map::UC.model {
+                if driver_map::is_uc_profile(profile) {
                     // The UC output property 0x0004 is the raw Chan Level
                     // strip leaf, stored per channel.
                     Some(Value::Number(channel.strip_level))
@@ -350,11 +350,7 @@ fn user_label(profile: &DeviceProfile, id: ChannelId, device_name: &str) -> Stri
 }
 
 fn driver_map_for(profile: &DeviceProfile) -> &'static driver_map::DriverMap {
-    if profile.model == driver_map::UC.model {
-        &driver_map::UC
-    } else {
-        &driver_map::UCX
-    }
+    driver_map::for_profile(profile)
 }
 
 /// The authority of one channel field from the driver map.
@@ -380,7 +376,7 @@ fn other_authority(profile: &DeviceProfile, field: FieldId) -> Authority {
     else {
         return Authority::None;
     };
-    let write = if profile.model == driver_map::UC.model {
+    let write = if driver_map::is_uc_profile(profile) {
         *uc
     } else {
         *ucx
@@ -399,7 +395,7 @@ fn cell_authority(profile: &DeviceProfile, field: FieldId) -> Authority {
     else {
         return Authority::None;
     };
-    let write = if profile.model == driver_map::UC.model {
+    let write = if driver_map::is_uc_profile(profile) {
         *uc
     } else {
         *ucx
@@ -1229,7 +1225,7 @@ fn project_settings<D: RmeDevice>(
     );
     // The input reference is one group on the UC and two groups on the UCX.
     // The other two output references exist on both models.
-    let references: &[(FieldId, u16)] = if profile.model == driver_map::UC.model {
+    let references: &[(FieldId, u16)] = if driver_map::is_uc_profile(profile) {
         &[
             (FieldId::LineInRef, settings.line_in_ref),
             (FieldId::LineOutRef, settings.line_out_ref),

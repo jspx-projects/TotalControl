@@ -593,7 +593,7 @@ fn scene_matrix_default(
         ChannelId::Playback(i) => {
             let ch = scene.playbacks.get(i)?;
             let volume = *ch.volumes.get(pair)?;
-            if info.is_uc {
+            if info.capabilities.output_balance_derived {
                 let pan = ch.pans.get(pair).copied().unwrap_or(0);
                 let p = pan.clamp(-100, 100) as f32 / 100.0;
                 let (left, right) = (volume, volume);

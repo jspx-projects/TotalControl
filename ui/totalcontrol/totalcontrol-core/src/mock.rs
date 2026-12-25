@@ -151,11 +151,11 @@ impl MockDevice {
     }
 
     /// Whether output balance is derived from the two channel volumes
-    /// instead of read from a balance register: the UC and the
-    /// Babyface-classic (TMFX decode: the BF flush folds the pan leaf
-    /// into per-channel masters, like the UC).
+    /// instead of read from a balance register. Profile data: the
+    /// profile carries it, so a new derived-balance profile needs no
+    /// new model branch here.
     fn balance_derived(&self) -> bool {
-        self.is_uc() || self.is_babyface_classic()
+        self.profile.balance_derived
     }
 
     /// The Fireface UCX: same in-memory device, UCX topology and

@@ -697,6 +697,7 @@ pub trait RmeDevice {
             phase_without_eq: false,
             output_phase: false,
             output_balance: self.output_balance_supported(),
+            output_balance_derived: false,
             stereo_split: self.stereo_split_supported(),
             matrix_cells: self.matrix_cells_supported(),
             class_compliant: self.class_compliant(),

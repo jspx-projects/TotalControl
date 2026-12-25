@@ -190,6 +190,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: false,
     record_arm: false,
+    balance_derived: true,
 };
 
 pub const AP: DeviceProfile = DeviceProfile {

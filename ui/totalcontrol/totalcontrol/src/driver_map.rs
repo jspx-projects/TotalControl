@@ -876,6 +876,14 @@ pub fn uc_rows() -> &'static [DriverRow] {
     ROWS.get_or_init(|| expand(false))
 }
 
+/// Whether a profile is the UC class. The one place the UC/UCX
+/// class split is decided: resolved through [`for_profile`], so an
+/// unknown profile panics here instead of silently taking the UCX
+/// rows (generic-audit I15).
+pub fn is_uc_profile(profile: &DeviceProfile) -> bool {
+    std::ptr::eq(for_profile(profile), &UC)
+}
+
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
     // Exact match only, matching `mixer_profile::for_device`: an
@@ -928,7 +936,7 @@ pub fn other_row(
     Some(DriverRow {
         family,
         field,
-        write: if profile.model == UC.model { *uc } else { *ucx },
+        write: if is_uc_profile(profile) { *uc } else { *ucx },
         readback: *readback,
         note,
     })

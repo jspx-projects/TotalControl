@@ -571,6 +571,11 @@ pub struct DeviceProfile {
     /// the UC and the Babyface Classic.  This is the record-arm feature,
     /// not DURec storage: neither unit has DURec.
     pub record_arm: bool,
+    /// Output balance is derived from the two channel volumes of a
+    /// linked pair instead of read from a balance register. Measured:
+    /// the UC and the Babyface-classic fold pan into per-channel
+    /// masters; the UCX stores balance in its own register.
+    pub balance_derived: bool,
 }
 
 impl DeviceProfile {
@@ -687,6 +692,7 @@ impl DeviceProfile {
             phase_without_eq: self.phase_without_eq,
             output_phase: has_output(Operation::Phase),
             output_balance: has_output(Operation::Balance),
+            output_balance_derived: self.balance_derived,
             stereo_split: has_input(Operation::Link)
                 || has_playback(Operation::Link)
                 || has_output(Operation::Link),

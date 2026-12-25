@@ -138,6 +138,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: true,
     record_arm: true,
+    balance_derived: false,
 };
 
 #[cfg(test)]

@@ -207,15 +207,14 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
 ];
 
 /// The TMFX product id of a device model name, for the reverb
-/// generation law below. Products without a threshold rule
-/// return 0 ("any other product").
+/// generation law below. Resolved through the profile registry
+/// (`ProfileId::tmfx_product`), never by model-name pattern, so
+/// every profiled model carries its decoded id (UFX 4, 802 10)
+/// and unprofiled names return 0 ("any other product").
 pub fn reverb_product_id(model_name: &str) -> u32 {
-    match model_name {
-        "Fireface UCX" => 6,
-        "Fireface UC" => 3,
-        name if name.starts_with("Babyface") => 5,
-        _ => 0,
-    }
+    crate::profiles::by_model_name(model_name)
+        .map(|profile| profile.id.tmfx_product())
+        .unwrap_or(0)
 }
 
 /// Whether the unit speaks the current (15-name) reverb
@@ -456,7 +455,10 @@ mod tests {
     fn reverb_product_ids_match_tmfx_catalog() {
         assert_eq!(reverb_product_id("Fireface UCX"), 6);
         assert_eq!(reverb_product_id("Fireface UC"), 3);
-        assert_eq!(reverb_product_id("Babyface Classic"), 5);
+        assert_eq!(reverb_product_id("Babyface-classic"), 5);
+        assert_eq!(reverb_product_id("Fireface UFX"), 4);
+        assert_eq!(reverb_product_id("Fireface 802"), 10);
+        assert_eq!(reverb_product_id("Babyface Pro"), 0x1b);
         assert_eq!(reverb_product_id(""), 0);
     }
 

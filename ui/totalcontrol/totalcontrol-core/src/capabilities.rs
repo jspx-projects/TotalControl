@@ -39,6 +39,11 @@ pub struct DeviceCapabilities {
     /// `base + 0x107`); false when only the input phase path is mapped.
     pub output_phase: bool,
     pub output_balance: bool,
+    /// Output balance has no register on this backend: it is derived
+    /// from the two channel volumes of the linked pair. True only
+    /// meaningful with `output_balance`. Backends supply this from
+    /// their profile; generic laws must not ask which model it is.
+    pub output_balance_derived: bool,
     pub stereo_split: bool,
     /// Per-cell routing can be edited on the 36 x 18 matrix.
     pub matrix_cells: bool,
