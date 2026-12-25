@@ -133,6 +133,23 @@ mod tests {
     }
 
     #[test]
+    fn midi_ports_record_only_spec_verified_counts() {
+        // Generic-audit I6: counts come from the protocol specs (UC
+        // §11.3, UCX §2.5, Babyface-classic §2.1). Profiles without a
+        // stated count stay None instead of a guessed number.
+        assert_eq!(by_model_name("Fireface UC").expect("UC").midi_ports, Some(2));
+        assert_eq!(
+            by_model_name("Fireface UCX").expect("UCX").midi_ports,
+            Some(2)
+        );
+        assert_eq!(
+            by_model_name("Babyface-classic").expect("BF").midi_ports,
+            Some(1)
+        );
+        assert_eq!(by_model_name("Fireface UFX").expect("UFX").midi_ports, None);
+    }
+
+    #[test]
     fn table_has_one_entry_per_id() {
         let ids: Vec<_> = ALL.iter().map(|p| p.id).collect();
         assert_eq!(ids, ProfileId::ALL.to_vec());

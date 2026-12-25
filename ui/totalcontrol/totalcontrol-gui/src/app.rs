@@ -5117,11 +5117,12 @@ fn refresh_controller_devices(state: &mut TotalControl) {
             .iter()
             .any(|d| d.card_id == state.device.card_id())
     {
-        let count = if state.device.canonical_model() == "Babyface-classic" {
-            1
-        } else {
-            crate::mackie::PORTS
-        };
+        // Profile data where a specification states the count
+        // (generic-audit I6); the mock default otherwise.
+        let count = totalcontrol_core::profiles::by_model_name(state.device.canonical_model())
+            .and_then(|profile| profile.midi_ports)
+            .map(usize::from)
+            .unwrap_or(crate::mackie::PORTS);
         for midi in 0..count as u32 {
             state.controller_devices.push(crate::controllers::discover::MidiDevice {
                 card_id: state.device.card_id(),

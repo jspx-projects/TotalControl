@@ -240,6 +240,8 @@ pub const IF0: DeviceProfile = DeviceProfile {
     dsp: true,
     record_arm: true,
     balance_derived: false,
+    // Two logical MIDI ports (FIREFFACE-UCX-PROTOCOL-SPEC §2.5).
+    midi_ports: Some(2),
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {

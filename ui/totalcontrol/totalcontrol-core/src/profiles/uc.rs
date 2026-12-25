@@ -191,6 +191,8 @@ pub const PC: DeviceProfile = DeviceProfile {
     dsp: false,
     record_arm: false,
     balance_derived: true,
+    // Two logical MIDI ports (FIREFFACE-UC-PROTOCOL-SPEC §11.3).
+    midi_ports: Some(2),
 };
 
 pub const AP: DeviceProfile = DeviceProfile {

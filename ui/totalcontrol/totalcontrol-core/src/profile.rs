@@ -576,6 +576,11 @@ pub struct DeviceProfile {
     /// the UC and the Babyface-classic fold pan into per-channel
     /// masters; the UCX stores balance in its own register.
     pub balance_derived: bool,
+    /// Logical USB-MIDI ports the interface carries, where a protocol
+    /// specification states the count: UC two, UCX two, Babyface-classic
+    /// one. `None` where no specification states it; consumers fall
+    /// back to their own default rather than a guessed count.
+    pub midi_ports: Option<u8>,
 }
 
 impl DeviceProfile {

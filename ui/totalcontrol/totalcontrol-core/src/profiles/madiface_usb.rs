@@ -125,6 +125,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     dsp: false,
     record_arm: false,
     balance_derived: false,
+    midi_ports: None,
 };
 
 #[cfg(test)]
