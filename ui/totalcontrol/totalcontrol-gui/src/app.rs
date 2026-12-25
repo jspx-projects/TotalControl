@@ -2195,6 +2195,43 @@ impl DeviceHandle {
         }
     }
 
+    /// Whether this backend keys its saved auto scene per model even
+    /// when the unit reports no serial (generic-audit I1). The UC-class
+    /// hwdep backends do; every other backend keys only when a serial
+    /// is present. A new backend variant decides this property here
+    /// instead of silently taking the shared-file fallback.
+    pub fn scene_keyed_without_serial(&self) -> bool {
+        match self {
+            DeviceHandle::Mock(d) => d.is_uc(),
+            DeviceHandle::Mirror(d) => d.info().is_uc,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Uc,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::BabyfaceClassic(_) => false,
+            DeviceHandle::ControlOnly(_) => false,
+            DeviceHandle::Recorder(_) => false,
+        }
+    }
+
+    /// Whether host changes to the device-group fields (gain, phantom,
+    /// pad, instrument, level, references) must be merged into the
+    /// saved scene because this backend has no readback for them
+    /// (generic-audit I4). True only for the UCX-class backends today.
+    /// A new backend decides here with its readback evidence instead
+    /// of silently losing those fields from the saved scene.
+    pub fn device_group_host_recorded(&self) -> bool {
+        match self {
+            DeviceHandle::Mock(d) => d.is_ucx(),
+            DeviceHandle::Mirror(d) => d.info().is_ucx,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Ucx,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::BabyfaceClassic(_) => false,
+            DeviceHandle::ControlOnly(_) => false,
+            DeviceHandle::Recorder(_) => false,
+        }
+    }
+
     /// True for the UC/UCX family (the shared 18-channel Fireface node),
     /// as opposed to a Babyface-classic.
     pub fn is_uc_family(&self) -> bool {
@@ -6597,10 +6634,11 @@ fn resolve_current_workspace(state: &mut TotalControl) -> (Option<String>, PathB
 }
 
 fn load_scene_for_current(state: &TotalControl) -> Option<Scene> {
-    // The hwdep Fireface backends use per-unit (UC/UCX with serial) or
-    // per-model (UC without a serial) files.  The older USB/ALSA backends
-    // and the TUI still share auto.json; preserve that path for them.
-    if state.device.is_uc_model()
+    // Backends that key per model without a serial use per-unit
+    // (with serial) or per-model files; the rest key only with a
+    // serial.  The older USB/ALSA backends and the TUI still share
+    // auto.json; preserve that path for them.
+    if state.device.scene_keyed_without_serial()
         || state
             .device_target
             .as_ref()
@@ -17569,7 +17607,7 @@ fn merge_host_changes(state: &mut TotalControl, before: Scene) {
     // readback, so a host change is the only record.  Gain is read back from
     // the state stream.  The UC reads its device group again at connect and
     // keeps the unit's values.
-    let include_device = state.device.is_ucx_model();
+    let include_device = state.device.device_group_host_recorded();
     if let Some(host) = state.host_scene.as_mut() {
         host.merge_host_changes_with_device(&before, &after, include_device);
     } else {
@@ -29727,6 +29765,24 @@ mod tests {
     use std::time::{Duration, Instant};
     use totalcontrol_core::fireface::UcxDump;
     use totalcontrol_core::RmeDevice;
+
+    #[test]
+    fn scene_key_and_merge_properties_match_todays_backend_truth_table() {
+        // Generic-audit I1/I4: the property methods reproduce the old
+        // is_uc_model()/is_ucx_model() truth table per mock backend.
+        // Flipping a value needs hardware evidence, not a new default.
+        let uc = DeviceHandle::open_mock_uc();
+        assert!(uc.scene_keyed_without_serial());
+        assert!(!uc.device_group_host_recorded());
+        let ucx = DeviceHandle::open_mock_ucx();
+        assert!(!ucx.scene_keyed_without_serial());
+        assert!(ucx.device_group_host_recorded());
+        let bf = DeviceHandle::Mock(
+            totalcontrol_core::MockDevice::open_babyface_classic().expect("mock opens"),
+        );
+        assert!(!bf.scene_keyed_without_serial());
+        assert!(!bf.device_group_host_recorded());
+    }
 
     #[test]
     fn clear_all_submixes_clears_the_uc_matrix() {
