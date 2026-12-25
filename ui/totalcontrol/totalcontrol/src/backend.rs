@@ -334,6 +334,13 @@ pub trait Backend: Send {
         0
     }
 
+    /// Whether the current mixer differs from the current snapshot
+    /// slot under the default recall scope.  False when no slot is
+    /// current or the current slot is empty.
+    fn snapshot_dirty(&self) -> bool {
+        false
+    }
+
     /// Which layout slots hold a stored layout.  Slot presence on the
     /// server, not the served membership mask: a stored layout that
     /// hides no channel sets no mask bit, so the mask alone cannot

@@ -16,6 +16,7 @@ mod app;
 mod control_only;
 mod controllers;
 mod device_service;
+mod gui_config;
 mod host_settings;
 mod icon;
 mod layouts;

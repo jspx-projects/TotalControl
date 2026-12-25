@@ -1,0 +1,168 @@
+//! Per-unit GUI config (`.tcgui`): presentation state only.
+//!
+//! One file per unit key, owned by the GUI. It carries the view state,
+//! window geometry, the VU release override, the last file-dialog folder
+//! and the snapshot recall preferences. It carries no mixer state.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use totalcontrol_core::ChannelId;
+
+use crate::app::{RoutingMode, RowMode, View};
+use crate::widgets::strip::FlyoutKind;
+
+pub const EXTENSION: &str = "tcgui";
+
+fn default_scale() -> f32 {
+    1.0
+}
+
+/// The presentation half of GUI config: everything a window shows and
+/// remembers, nothing the mixer owns.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuiView {
+    pub view: View,
+    pub row_mode: RowMode,
+    pub sidebar_open: bool,
+    pub panels_open: [bool; 4],
+    pub fx_panel: bool,
+    pub ui_scale: f32,
+    pub sel_out: usize,
+    pub sel_out_side: usize,
+    /// TotalMix routing view (Submix/Free) and the Free-mode targets.
+    pub routing_mode: RoutingMode,
+    pub free_target: HashMap<usize, usize>,
+    /// True when `free_target` values are destination elements
+    /// (internal output channel, side included). Files without the
+    /// marker store pair indices and migrate on load.
+    pub free_targets_are_elements: bool,
+    pub quick_channel: ChannelId,
+    pub show_original_names: bool,
+    /// The numeric strength readout follows RMS instead of peak.
+    pub meter_readout_rms: bool,
+    /// Meters read the post-effects tap instead of the standard tap.
+    pub meter_post_fx: bool,
+    pub matrix_mono: bool,
+    pub active_layout: Option<usize>,
+    pub collapsed: HashSet<ChannelId>,
+    /// Assigned strip colours (Channel Layout dialog, index into
+    /// `theme::ASSIGNED_COLOUR_NAMES`), as channel/value pairs.
+    pub channel_colours: Vec<(ChannelId, u8)>,
+    /// Per-channel controller visibility masks (Channel Layout dialog),
+    /// as channel/value pairs: bit n set means the channel is visible
+    /// to controller slot n; bits 0..3 are MIDI Controller 1..4, bits
+    /// 4..7 OSC Controller 1..4, bits 8..9 carry no column and stay
+    /// set. Absent means the default all-visible mask.
+    pub channel_visibility: Vec<(ChannelId, u16)>,
+    /// Open channel panels and flyouts.
+    pub flyouts: Vec<(ChannelId, FlyoutKind)>,
+    /// Focused strip and the anchor of the current multi-selection.
+    pub focus_channel: Option<ChannelId>,
+    pub select_anchor: Option<ChannelId>,
+    /// Window position and fullscreen state, separately from its size.
+    pub window_position: Option<(i32, i32)>,
+    pub fullscreen: bool,
+    /// Page scroll offset, in logical pixels.
+    pub scroll: (f32, f32),
+    /// Each mixer row's horizontal scroll offset, in logical pixels,
+    /// indexed by `MixerRow::index`.
+    pub row_scroll: [f32; 3],
+}
+
+impl Default for GuiView {
+    fn default() -> Self {
+        Self {
+            view: View::Quick,
+            row_mode: RowMode::Three,
+            sidebar_open: true,
+            panels_open: [true; 4],
+            fx_panel: true,
+            ui_scale: default_scale(),
+            sel_out: 0,
+            sel_out_side: 0,
+            routing_mode: RoutingMode::Submix,
+            free_target: HashMap::new(),
+            free_targets_are_elements: false,
+            quick_channel: ChannelId::Input(0),
+            show_original_names: false,
+            meter_readout_rms: false,
+            meter_post_fx: false,
+            matrix_mono: false,
+            active_layout: None,
+            collapsed: HashSet::new(),
+            channel_colours: Vec::new(),
+            channel_visibility: Vec::new(),
+            flyouts: Vec::new(),
+            focus_channel: None,
+            select_anchor: None,
+            window_position: None,
+            fullscreen: false,
+            scroll: (0.0, 0.0),
+            row_scroll: [0.0; 3],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuiConfig {
+    pub view: GuiView,
+    pub window_size: Option<(f32, f32)>,
+    pub vu_release_db_s: Option<u32>,
+    pub workspace_last_dir: Option<PathBuf>,
+    pub load_rec_play_with_snapshot: bool,
+    pub load_groups_with_snapshot: bool,
+}
+
+pub fn load(path: &Path) -> Result<GuiConfig, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("Could not parse {}: {e}", path.display()))
+}
+
+pub fn save(path: &Path, config: &GuiConfig) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("Could not serialise GUI config: {e}"))?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    let tmp = path.with_extension("tcgui.tmp");
+    std::fs::write(&tmp, json)
+        .map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not replace {}: {e}", path.display())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_config_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "totalcontrol-gui-config-{}",
+            std::process::id()
+        ));
+        let path = dir.join("current-test.tcgui");
+        let mut config = GuiConfig::default();
+        config.view.view = View::Matrix;
+        config.window_size = Some((1280.0, 800.0));
+        config.vu_release_db_s = Some(20);
+        config.workspace_last_dir = Some(PathBuf::from("/tmp"));
+        config.load_rec_play_with_snapshot = true;
+        save(&path, &config).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.view.view, View::Matrix);
+        assert_eq!(loaded.window_size, Some((1280.0, 800.0)));
+        assert_eq!(loaded.vu_release_db_s, Some(20));
+        assert!(loaded.load_rec_play_with_snapshot);
+        assert!(!loaded.load_groups_with_snapshot);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

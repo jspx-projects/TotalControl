@@ -2896,27 +2896,6 @@ fn main() {
     let requested = requested_identity(&config);
     let mismatch = Arc::new(MismatchSlot::new());
     let tcs_settings = Arc::new(Mutex::new(TcsSettings::load()));
-    // One-time fill-absent import from the retired host-settings.json
-    // migration input.  The import runs inside the document's marker, so
-    // it never overwrites a value TCS holds.
-    if let Some(legacy_path) = totalcontrol_core::workspace::host_settings_path() {
-        if let Ok(text) = std::fs::read_to_string(&legacy_path) {
-            if let Ok(legacy) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Ok(mut settings) = tcs_settings.lock() {
-                    if settings.import_host_settings_once(&legacy) {
-                        if let Err(error) = settings.save() {
-                            warn!("cannot save the imported host settings: {error}");
-                        } else {
-                            info!(
-                                "imported {} into TCS settings",
-                                legacy_path.display()
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
     // The stored Remote port binds both listeners unless the command
     // line named an explicit address.
     if let Ok(settings) = tcs_settings.lock() {

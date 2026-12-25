@@ -3484,6 +3484,7 @@ fn engine_status_json(
         redo_depth,
         layout_occupied,
         channel_trims,
+        snapshot_dirty,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3493,6 +3494,7 @@ fn engine_status_json(
             redo_depth,
             guard.layout_occupied(),
             guard.channel_trims(),
+            guard.snapshot_dirty(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3554,6 +3556,10 @@ fn engine_status_json(
         // the leaf-0x31 visibility masks and the snapshot load
         // preferences are GUI-local and never ride this plane.
         "channel_trims": channel_trims,
+        // Server-computed snapshot dirty flag (default recall
+        // scope): every GUI adopts it, so an edit from any origin
+        // marks every GUI dirty.
+        "snapshot_dirty": snapshot_dirty,
     })
 }
 

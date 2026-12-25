@@ -395,5 +395,5 @@ belongs to an older epoch.
 | Channel and FX startup group | implemented |
 | Hardware-input mixer-send startup group | implemented: normal and split record shapes; both split sides adopted |
 | UC device-settings startup group | implemented: switches and references compared; drained front-panel gains adopted; options fields device-owned |
-| Split `host-settings.json`: TCS-owned values import once into TCS settings; `keep_in_tray` in tray config; GUI config (`.tcgui`) pending | implemented for TCS settings and tray config (STATE-SPEC §9, §11) |
+| One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented (STATE-SPEC §9, §11) |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

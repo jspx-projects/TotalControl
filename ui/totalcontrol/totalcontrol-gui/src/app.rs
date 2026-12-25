@@ -33,7 +33,8 @@ use crate::widgets::eq_plot::{eq_plot, EqPlotActions};
 use crate::widgets::fader;
 use crate::widgets::knob::{knob, Knob};
 use crate::widgets::strip::{self, hint};
-use crate::workspaces::{self, Workspace, WorkspaceSnapshot, WorkspaceView};
+use crate::gui_config::{GuiConfig, GuiView};
+use crate::workspaces::{self, Workspace, WorkspaceSnapshot};
 use totalcontrol_core::audio_path::{self, ClockFacts, RateCaps};
 use totalcontrol_core::pw_clock::{self, CardStream, Conductor, PwClock};
 use totalcontrol_core::pw_meter;
@@ -3245,12 +3246,12 @@ pub struct TotalControl {
     pub collapsed: HashSet<ChannelId>,
     /// Assigned strip colours (Channel Layout dialog), by channel;
     /// index into `theme::ASSIGNED_COLOUR_NAMES`, non-default only.
-    /// GUI-local presentation state, saved with the workspace.
+    /// GUI-local presentation state, saved in the GUI config.
     pub channel_colours: HashMap<ChannelId, u8>,
     /// Per-channel controller visibility masks (Channel Layout
     /// dialog), non-default entries only; see
-    /// `CHANNEL_VISIBILITY_DEFAULT`. GUI-local, saved with the
-    /// workspace.
+    /// `CHANNEL_VISIBILITY_DEFAULT`. GUI-local, saved in the GUI
+    /// config.
     pub channel_visibility: HashMap<ChannelId, u16>,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
@@ -3575,13 +3576,17 @@ pub struct TotalControl {
     pub workspace_path: Option<PathBuf>,
     /// The live workspace file for the active unit.
     pub current_workspace_path: Option<PathBuf>,
-    /// Key of the active unit in the host settings.
+    /// Key of the active unit in the in-memory session cache.
     pub current_unit_key: Option<String>,
     /// The workspace display name, independent of a file path.
     pub workspace_name: String,
     /// Whether workspace state has changed since the last save.
     pub workspace_dirty: bool,
-    /// When the periodic workspace write last ran.
+    /// The GUI config file for the active unit, when one is resolved.
+    pub gui_config_path: Option<PathBuf>,
+    /// Whether presentation state has changed since the last GUI config save.
+    pub gui_config_dirty: bool,
+    /// When the periodic GUI config write last ran.
     pub last_workspace_save: Instant,
     /// The scene the next startup sync should use, loaded from the current
     /// workspace before the device compare runs.
@@ -3690,12 +3695,12 @@ pub struct TotalControl {
     /// is changed the button starts flashing"), the sidebar marks it.
     pub snapshot_dirty: bool,
     /// Load Record/Play with Snapshot (sidebar Snapshots panel): a
-    /// recall also restores RecordEnable/PlayChannel. Server state in
-    /// tc-client mode; GUI-local (inert) standalone.
+    /// recall also restores RecordEnable/PlayChannel. GUI-local,
+    /// persisted in GUI config and sent as a recall parameter.
     pub load_rec_play_with_snapshot: bool,
     /// Load Groups with Snapshot (sidebar Snapshots panel): a recall
-    /// also applies the stored groups. Server state in tc-client
-    /// mode; GUI-local (inert) standalone.
+    /// also applies the stored groups. GUI-local, persisted in GUI
+    /// config and sent as a recall parameter.
     pub load_groups_with_snapshot: bool,
     /// See `RowMode`.
     pub row_mode: RowMode,
@@ -4231,10 +4236,25 @@ pub fn new_tc_client(target: String) -> TotalControl {
 
 /// Adopt only the window geometry from a saved workspace: size,
 /// position and fullscreen. Every other field stays untouched.
-fn apply_saved_geometry(state: &mut TotalControl, workspace: &crate::workspaces::Workspace) {
-    state.window_size = workspace.window_size;
-    state.window_position = workspace.view.window_position;
-    state.fullscreen = workspace.view.fullscreen;
+fn apply_saved_geometry(state: &mut TotalControl, config: &GuiConfig) {
+    state.window_size = config.window_size;
+    state.window_position = config.view.window_position;
+    state.fullscreen = config.view.fullscreen;
+}
+
+/// The GUI config file for a workspace path: the per-unit file in the
+/// GUI directory for a default current-workspace path, otherwise a
+/// sibling with the GUI config extension (test and explicit paths).
+fn gui_config_path_for_workspace(path: &std::path::Path) -> PathBuf {
+    let workspaces_dir = totalcontrol_core::workspace::workspaces_dir();
+    if path.parent() == Some(workspaces_dir.as_path()) {
+        if let Some(stem) = path.file_stem().and_then(|value| value.to_str()) {
+            if let Some(key) = stem.strip_prefix("current-") {
+                return totalcontrol_core::workspace::gui_config_path(key);
+            }
+        }
+    }
+    path.with_extension(crate::gui_config::EXTENSION)
 }
 
 /// Open the startup device: the requested mock, the preferred real unit,
@@ -4493,6 +4513,8 @@ fn new_with_device_handle(
         current_unit_key: None,
         workspace_name: "Untitled".into(),
         workspace_dirty: false,
+        gui_config_path: None,
+        gui_config_dirty: false,
         last_workspace_save: Instant::now(),
         startup_workspace_scene: None,
         workspace_pending: None,
@@ -5080,70 +5102,14 @@ fn channel_pair_key(cid: ChannelId) -> (u8, usize) {
     }
 }
 
-/// Capture the complete host-side configuration for a workspace file.
-fn capture_workspace(state: &TotalControl) -> Workspace {
-    let mut scene = state
-        .host_scene
-        .clone()
-        .unwrap_or_else(|| state.device.capture_scene());
-    // The host scene deliberately does not let device-reported values
-    // overwrite the saved mix.  The live Dim amount is a workspace setting,
-    // so take its current value at save time.
-    scene.settings.pitch_percent = state.pro_pitch;
-    scene.settings.dim_amount_db = state.control_room.main_dim_db;
-    // The Control Room assignment is the source of truth for Main and
-    // Speaker B.  Keep the saved scene in step so a restore has both.
-    scene.settings.main_out = state.assign[0];
-    scene.settings.main_b_out = state.assign[1];
-    let snapshots: [WorkspaceSnapshot; 8] = std::array::from_fn(|i| WorkspaceSnapshot {
-        name: state
-            .snapshot_names
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| format!("Mix {}", i + 1)),
-        scene: state.snapshots.get(i).cloned().flatten(),
-    });
-    let name = if state.workspace_name.is_empty() {
-        "Untitled".to_string()
-    } else {
-        state.workspace_name.clone()
-    };
+/// Capture the presentation state for the GUI config file.
+fn capture_gui_config(state: &TotalControl) -> GuiConfig {
     let panels = state.sidebar_panels_open;
-    let pfl_channels: Vec<ChannelId> = state
-        .device
-        .inputs()
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, input)| input.pfl.then_some(ChannelId::Input(idx)))
-        .chain(
-            state
-                .device
-                .playbacks()
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, playback)| {
-                    playback.pfl.then_some(ChannelId::Playback(idx))
-                }),
-        )
-        .collect();
-    Workspace {
-        schema: workspaces::SCHEMA,
-        name,
-        scene,
-        snapshots,
-        groups: state.groups.clone(),
-        temporary_group: state.selected.iter().copied().collect(),
-        fader_ganged: state.fader_ganged,
-        mute_master: state.mute_master.clone(),
-        solo_master: state.solo_master.clone(),
-        layouts: state.layouts.clone(),
-        layout_names: state.layout_names.clone(),
-        labels: state.labels.iter().map(|(c, l)| (*c, l.clone())).collect(),
-        view: WorkspaceView {
+    GuiConfig {
+        view: GuiView {
             view: state.view,
             row_mode: state.row_mode,
             sidebar_open: state.sidebar_open,
-            sidebar_width: sidebar::DEFAULT_WIDTH,
             panels_open: [
                 panels.options,
                 panels.snapshots,
@@ -5162,7 +5128,6 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             meter_readout_rms: state.meter_readout_rms,
             meter_post_fx: state.meter_post_fx,
             matrix_mono: state.matrix_mono,
-            active_snapshot: state.active_snapshot,
             active_layout: state.active_layout,
             collapsed: state.collapsed.clone(),
             channel_colours: {
@@ -5195,20 +5160,61 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             fullscreen: state.fullscreen,
             scroll: state.workspace_scroll,
             row_scroll: state.row_scroll.map(|r| r.x),
-            // Active Talkback is a momentary performance state; the
-            // workspace never restores it.  The field stays for schema
-            // compatibility with older files.
-            talkback_on: false,
-            external_input_on: state.device.settings().external_input,
-            pfl_channels,
         },
+        window_size: state.window_size,
+        vu_release_db_s: state.vu_release_db_s,
+        workspace_last_dir: state.workspace_last_dir.clone(),
+        load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
+        load_groups_with_snapshot: state.load_groups_with_snapshot,
+    }
+}
+
+/// Capture the complete host-side configuration for a workspace file.
+fn capture_workspace(state: &TotalControl) -> Workspace {
+    let mut scene = state
+        .host_scene
+        .clone()
+        .unwrap_or_else(|| state.device.capture_scene());
+    // The host scene deliberately does not let device-reported values
+    // overwrite the saved mix.  The live Dim amount is a workspace setting,
+    // so take its current value at save time.
+    scene.settings.pitch_percent = state.pro_pitch;
+    scene.settings.dim_amount_db = state.control_room.main_dim_db;
+    // The Control Room assignment is the source of truth for Main and
+    // Speaker B.  Keep the saved scene in step so a restore has both.
+    scene.settings.main_out = state.assign[0];
+    scene.settings.main_b_out = state.assign[1];
+    let snapshots: [WorkspaceSnapshot; 8] = std::array::from_fn(|i| WorkspaceSnapshot {
+        name: state
+            .snapshot_names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("Mix {}", i + 1)),
+        scene: state.snapshots.get(i).cloned().flatten(),
+    });
+    let name = if state.workspace_name.is_empty() {
+        "Untitled".to_string()
+    } else {
+        state.workspace_name.clone()
+    };
+    Workspace {
+        schema: workspaces::SCHEMA,
+        name,
+        scene,
+        snapshots,
+        groups: state.groups.clone(),
+        temporary_group: state.selected.iter().copied().collect(),
+        fader_ganged: state.fader_ganged,
+        mute_master: state.mute_master.clone(),
+        solo_master: state.solo_master.clone(),
+        layouts: state.layouts.clone(),
+        layout_names: state.layout_names.clone(),
+        labels: state.labels.iter().map(|(c, l)| (*c, l.clone())).collect(),
         control_room: state.control_room.clone(),
         assign: state.assign,
         surround_51: state.surround_51,
         surround_71: state.surround_71,
         quantum: state.engine_force_quantum,
-        vu_release_db_s: state.vu_release_db_s,
-        window_size: state.window_size,
     }
 }
 
@@ -5242,11 +5248,118 @@ fn ensure_main_assigned(state: &mut TotalControl) {
     state.assign[MAIN_DEST] = Some(pair);
 }
 
-/// Apply the durable GUI, snapshot, group and master state of a workspace
-/// without touching the device scene.  Startup restore uses this before the
+/// Apply the presentation state of a GUI config.
+fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
+    let view = &config.view;
+    state.select_anchor = view.select_anchor;
+    state.focus_channel = view.focus_channel;
+    state.active_layout = view.active_layout;
+    state.collapsed = view
+        .collapsed
+        .iter()
+        .copied()
+        .map(|channel| normalize_channel(state, channel))
+        .filter(|&channel| channel_exists(state, channel))
+        .collect();
+    state.channel_colours = view
+        .channel_colours
+        .iter()
+        .map(|(channel, index)| (normalize_channel(state, *channel), (*index).min(7)))
+        .filter(|(channel, index)| *index != 0 && channel_exists(state, *channel))
+        .collect();
+    state.channel_visibility = view
+        .channel_visibility
+        .iter()
+        .map(|(channel, mask)| {
+            (
+                normalize_channel(state, *channel),
+                (*mask & 0x03ff) | 0x0300,
+            )
+        })
+        .filter(|(channel, mask)| {
+            *mask != CHANNEL_VISIBILITY_DEFAULT && channel_exists(state, *channel)
+        })
+        .collect();
+    state.collapse_anim.clear();
+    state.flyout_open = view
+        .flyouts
+        .iter()
+        .filter(|(channel, kind)| {
+            *kind != strip::FlyoutKind::Route && channel_exists(state, *channel)
+        })
+        .copied()
+        .collect();
+    state.flyout_anim.clear();
+    state.view = view.view;
+    state.row_mode = view.row_mode;
+    state.sidebar_open = view.sidebar_open;
+    state.sidebar_panels_open = sidebar::PanelsOpen {
+        options: view.panels_open[0],
+        snapshots: view.panels_open[1],
+        groups: view.panels_open[2],
+        layout: view.panels_open[3],
+    };
+    state.show_fx_panel = view.fx_panel;
+    state.window_size = config.window_size;
+    state.ui_scale = view
+        .ui_scale
+        .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    // The scale is derived from the window; a stored value only
+    // covers the frames before the first window-size event.
+    if let Some((_, h)) = state.window_size {
+        if h > 0.0 {
+            state.zoom_floor = 0.0;
+            state.ui_scale = mixer_fit_scale(h, state.row_mode);
+        }
+    }
+    state.sel_out = view
+        .sel_out
+        .min(state.device.output_pair_count().saturating_sub(1));
+    state.sel_out_side = view.sel_out_side.min(1);
+    state.routing_mode = view.routing_mode;
+    // Stored Free targets are destination elements (side included).
+    // Files written before that encoding stored pair indices; migrate
+    // each to its pair's even element once, on load.
+    state.free_target = view
+        .free_target
+        .iter()
+        .map(|(key, value)| {
+            (
+                *key,
+                if view.free_targets_are_elements {
+                    *value
+                } else {
+                    value.saturating_mul(2)
+                },
+            )
+        })
+        .collect();
+    state.quick_channel = view.quick_channel;
+    state.show_original_names = view.show_original_names;
+    state.meter_readout_rms = view.meter_readout_rms;
+    state.meter_post_fx = view.meter_post_fx;
+    state.matrix_mono = view.matrix_mono;
+    state.vu_release_db_s = config.vu_release_db_s;
+    apply_vu_release(state);
+    apply_meter_post_fx(state);
+    state.workspace_last_dir = config.workspace_last_dir.clone();
+    state.load_rec_play_with_snapshot = config.load_rec_play_with_snapshot;
+    state.load_groups_with_snapshot = config.load_groups_with_snapshot;
+    state.window_position = view.window_position;
+    state.fullscreen = view.fullscreen;
+    state.workspace_scroll = view.scroll;
+    for (slot, x) in state.row_scroll.iter_mut().zip(view.row_scroll) {
+        // The viewport/content widths republish on the next layout;
+        // only the restored offset carries over.
+        *slot = RowScroll { x, ..Default::default() };
+    }
+}
+
+/// Apply the mixer-side state of a workspace without touching the device
+/// scene or any presentation state.  Startup restore uses this before the
 /// device compare, so the mismatch prompt can still choose the device scene
 /// while the window opens with its saved layout.
-fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
+fn apply_workspace_mixer(state: &mut TotalControl, workspace: &Workspace) {
     state.snapshots = std::array::from_fn(|i| {
         workspace
             .snapshots
@@ -5268,8 +5381,6 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.fader_ganged = workspace.fader_ganged && !state.selected.is_empty();
     state.mute_master = workspace.mute_master.clone();
     state.solo_master = workspace.solo_master.clone();
-    state.select_anchor = workspace.view.select_anchor;
-    state.focus_channel = workspace.view.focus_channel;
     state.layouts = workspace.layouts.clone();
     state.layout_names = std::array::from_fn(|i| {
         workspace
@@ -5280,105 +5391,12 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
             .unwrap_or_else(|| format!("Layout {}", i + 1))
     });
     state.layout_dirty = false;
-    state.active_layout = workspace.view.active_layout;
-    state.active_snapshot = workspace.view.active_snapshot;
-    state.collapsed = workspace
-        .view
-        .collapsed
-        .iter()
-        .copied()
-        .map(|channel| normalize_channel(state, channel))
-        .filter(|&channel| channel_exists(state, channel))
-        .collect();
-    state.channel_colours = workspace
-        .view
-        .channel_colours
-        .iter()
-        .map(|(channel, index)| (normalize_channel(state, *channel), (*index).min(7)))
-        .filter(|(channel, index)| *index != 0 && channel_exists(state, *channel))
-        .collect();
-    state.channel_visibility = workspace
-        .view
-        .channel_visibility
-        .iter()
-        .map(|(channel, mask)| {
-            (
-                normalize_channel(state, *channel),
-                (*mask & 0x03ff) | 0x0300,
-            )
-        })
-        .filter(|(channel, mask)| {
-            *mask != CHANNEL_VISIBILITY_DEFAULT && channel_exists(state, *channel)
-        })
-        .collect();
-    state.collapse_anim.clear();
-    state.flyout_open = workspace
-        .view
-        .flyouts
-        .iter()
-        .filter(|(channel, kind)| {
-            *kind != strip::FlyoutKind::Route && channel_exists(state, *channel)
-        })
-        .copied()
-        .collect();
-    state.flyout_anim.clear();
     state.labels = workspace
         .labels
         .iter()
         .filter(|(_, label)| !label.trim().is_empty())
         .cloned()
         .collect();
-    state.view = workspace.view.view;
-    state.row_mode = workspace.view.row_mode;
-    state.sidebar_open = workspace.view.sidebar_open;
-    state.sidebar_panels_open = sidebar::PanelsOpen {
-        options: workspace.view.panels_open[0],
-        snapshots: workspace.view.panels_open[1],
-        groups: workspace.view.panels_open[2],
-        layout: workspace.view.panels_open[3],
-    };
-    state.show_fx_panel = workspace.view.fx_panel;
-    state.ui_scale = workspace
-        .view
-        .ui_scale
-        .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-    // The scale is derived from the window; a stored value only
-    // covers the frames before the first window-size event.
-    if let Some((_, h)) = state.window_size {
-        if h > 0.0 {
-            state.zoom_floor = 0.0;
-            state.ui_scale = mixer_fit_scale(h, state.row_mode);
-        }
-    }
-    state.sel_out = workspace
-        .view
-        .sel_out
-        .min(state.device.output_pair_count().saturating_sub(1));
-    state.sel_out_side = workspace.view.sel_out_side.min(1);
-    state.routing_mode = workspace.view.routing_mode;
-    // Stored Free targets are destination elements (side included).
-    // Files written before that encoding stored pair indices; migrate
-    // each to its pair's even element once, on load.
-    state.free_target = workspace
-        .view
-        .free_target
-        .iter()
-        .map(|(key, value)| {
-            (
-                *key,
-                if workspace.view.free_targets_are_elements {
-                    *value
-                } else {
-                    value.saturating_mul(2)
-                },
-            )
-        })
-        .collect();
-    state.quick_channel = workspace.view.quick_channel;
-    state.show_original_names = workspace.view.show_original_names;
-    state.meter_readout_rms = workspace.view.meter_readout_rms;
-    state.meter_post_fx = workspace.view.meter_post_fx;
-    state.matrix_mono = workspace.view.matrix_mono;
     state.control_room = workspace.control_room.clone();
     state.assign = workspace.assign;
     ensure_main_assigned(state);
@@ -5388,18 +5406,6 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.assign[CUE_DEST] = Some(cue);
     state.surround_51 = workspace.surround_51;
     state.surround_71 = workspace.surround_71;
-    state.vu_release_db_s = workspace.vu_release_db_s;
-    apply_vu_release(state);
-    apply_meter_post_fx(state);
-    state.window_size = workspace.window_size;
-    state.window_position = workspace.view.window_position;
-    state.fullscreen = workspace.view.fullscreen;
-    state.workspace_scroll = workspace.view.scroll;
-    for (slot, x) in state.row_scroll.iter_mut().zip(workspace.view.row_scroll) {
-        // The viewport/content widths republish on the next layout;
-        // only the restored offset carries over.
-        *slot = RowScroll { x, ..Default::default() };
-    }
     state.workspace_name = workspace.name.clone();
 }
 
@@ -5460,19 +5466,16 @@ fn restore_served_geometry(
         .host_settings
         .current_workspace(&key)
         .unwrap_or_else(|| totalcontrol_core::workspace::current_path(&key));
-    // The GUI owns its workspace file: record the path now so the GUI's
+    // The GUI owns its config file: record the paths now so the GUI's
     // own lifecycle saves (close, hide, disconnect, autosave) write it,
     // whatever happens to the server.
+    let gui_path = gui_config_path_for_workspace(&path);
     state.current_unit_key = Some(key);
-    state.current_workspace_path = Some(path.clone());
-    if let Ok(workspace) = workspaces::load(&path) {
-        // Restore the whole GUI config, not only the geometry: the
-        // path recorded above makes this GUI's lifecycle saves write
-        // this file, and a capture of never-restored default view
-        // state would overwrite the user's labels and layout. Served
-        // mixer state (assignments, Control Room, groups) is re-adopted
-        // from the next update either way.
-        apply_workspace_gui(state, &workspace);
+    state.current_workspace_path = Some(path);
+    state.gui_config_path = Some(gui_path.clone());
+    if let Ok(config) = crate::gui_config::load(&gui_path) {
+        apply_gui_config(state, &config);
+        state.gui_config_dirty = false;
         return workspace_geometry_task(state);
     }
     Task::none()
@@ -5492,10 +5495,11 @@ pub fn preload_startup_geometry(state: &mut TotalControl) {
     let Some(path) = standalone_geometry_path(state) else {
         return;
     };
-    let Ok(workspace) = workspaces::load(&path) else {
+    let gui_path = gui_config_path_for_workspace(&path);
+    let Ok(config) = crate::gui_config::load(&gui_path) else {
         return;
     };
-    apply_saved_geometry(state, &workspace);
+    apply_saved_geometry(state, &config);
 }
 
 /// Shared apply path for file-backed and built-in workspaces.  A built-in
@@ -5536,15 +5540,13 @@ fn apply_workspace_state(
         .apply_scene(&scene)
         .map_err(|e| e.to_string())?;
 
-    apply_workspace_gui(state, workspace);
+    apply_workspace_mixer(state, workspace);
     state.workspace_path = path;
     state.workspace_dirty = false;
     state.workspace_menu = WorkspaceMenu::Closed;
     state.snapshot_dirty = false;
     enforce_control_room_stereo(state);
     apply_control_room_assignments(state).map_err(|e| e.to_string())?;
-    apply_workspace_external_input(state, workspace)?;
-    apply_workspace_pfl(state, workspace)?;
     apply_workspace_quantum(state, workspace);
     apply_workspace_monitor_state(state, &scene)?;
     if state.device.capabilities().pitch {
@@ -5595,44 +5597,6 @@ fn load_surround_workspace(
     }
     apply_workspace_state(state, &workspace, None)?;
     state.workspace_dirty = true;
-    Ok(())
-}
-
-/// Restore the workspace's runtime External Input state after the scene and
-/// assignments are in place.
-fn apply_workspace_external_input(
-    state: &mut TotalControl,
-    workspace: &Workspace,
-) -> Result<(), String> {
-    if workspace.view.external_input_on {
-        let source = state.control_room.external_input;
-        if source.is_some() {
-            state
-                .device
-                .set_external_input(true, source, state.control_room.external_gain_db)
-                .map_err(|e| e.to_string())?;
-        }
-    } else if state.device.settings().external_input {
-        state
-            .device
-            .set_external_input(false, None, 0.0)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// Restore the workspace's PFL listening set after the PFL mode and Cue/PFL
-/// target have been applied.  PFL is independent of Solo, so the set is
-/// restored in both PFL Mode states.
-fn apply_workspace_pfl(state: &mut TotalControl, workspace: &Workspace) -> Result<(), String> {
-    for channel in &workspace.view.pfl_channels {
-        if matches!(channel, ChannelId::Input(_) | ChannelId::Playback(_)) {
-            state
-                .device
-                .set_pfl(*channel, true)
-                .map_err(|e| e.to_string())?;
-        }
-    }
     Ok(())
 }
 
@@ -5708,8 +5672,6 @@ fn new_workspace_for_device(state: &TotalControl) -> Workspace {
     workspace.scene = state.device.capture_scene();
     workspace.name = "Untitled".into();
     workspace.scene.name = workspace.name.clone();
-    workspace.view.ui_scale = state.ui_scale;
-    workspace.window_size = state.window_size;
     workspace
 }
 
@@ -5754,7 +5716,7 @@ fn workspace_from_legacy(
         return None;
     }
     let prefs = prefs.unwrap_or_default();
-    let row_mode = legacy_row_mode(&prefs);
+    let _ = legacy_row_mode(&prefs);
     let mut workspace = new_workspace_for_device(state);
     if let Some(scene) = scene {
         workspace.scene = scene;
@@ -5775,32 +5737,6 @@ fn workspace_from_legacy(
         .into_iter()
         .filter(|(_, label)| !label.trim().is_empty())
         .collect();
-    workspace.view.view = prefs.view.unwrap_or(View::Mixer);
-    workspace.view.sidebar_open = prefs.sidebar_open.unwrap_or(true);
-    workspace.view.fx_panel = prefs.fx_panel.unwrap_or(true);
-    workspace.view.sidebar_width = sidebar::DEFAULT_WIDTH;
-    if let Some([options, snapshots, groups, layout]) = prefs.panels_open {
-        workspace.view.panels_open = [options, snapshots, groups, layout];
-    }
-    workspace.view.row_mode = row_mode;
-    workspace.view.ui_scale = prefs
-        .ui_scale
-        .unwrap_or(theme::SCALE_DEFAULT)
-        .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-    workspace.view.show_original_names = prefs.show_original_names;
-    workspace.view.sel_out = prefs.sel_out.unwrap_or(0);
-    workspace.view.sel_out_side = prefs.sel_out_side.unwrap_or(0).min(1);
-    workspace.view.collapsed = prefs
-        .collapsed
-        .into_iter()
-        .map(|channel| normalize_channel(state, channel))
-        .filter(|&channel| channel_exists(state, channel))
-        .collect();
-    workspace.control_room = prefs.control_room;
-    workspace.assign = prefs.assign;
-    workspace.surround_51 = prefs.surround_51;
-    workspace.surround_71 = prefs.surround_71;
-    workspace.window_size = prefs.window_size;
     Some(workspace)
 }
 
@@ -5840,10 +5776,16 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
         if let Some((_, unit)) = state.host_settings.active() {
             if let Some(last) = unit.current_workspace.clone() {
                 if let Ok(workspace) = workspaces::load(&last) {
-                    apply_workspace_gui(state, &workspace);
+                    apply_workspace_mixer(state, &workspace);
+                    let gui_path = gui_config_path_for_workspace(&last);
+                    if let Ok(config) = crate::gui_config::load(&gui_path) {
+                        apply_gui_config(state, &config);
+                    }
                     state.startup_workspace_scene = Some(workspace.scene.clone());
                     state.current_unit_key = None;
                     state.current_workspace_path = None;
+                    state.gui_config_path = None;
+                    state.gui_config_dirty = false;
                     state.workspace_path = None;
                     state.workspace_dirty = false;
                     return;
@@ -5853,6 +5795,8 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
     }
     state.current_unit_key = key.clone();
     state.current_workspace_path = Some(path.clone());
+    let gui_path = gui_config_path_for_workspace(&path);
+    state.gui_config_path = Some(gui_path.clone());
     if let Some(key) = key.as_deref() {
         state.host_settings.set_active(
             key,
@@ -5892,60 +5836,65 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
             None => (new_workspace_for_device(state), true),
         },
     };
-    apply_workspace_gui(state, &workspace);
+    apply_workspace_mixer(state, &workspace);
+    if let Ok(config) = crate::gui_config::load(&gui_path) {
+        apply_gui_config(state, &config);
+    }
+    state.gui_config_dirty = false;
     state.startup_workspace_scene = Some(workspace.scene.clone());
     state.workspace_path = None;
     state.workspace_dirty = false;
     state.last_workspace_save = Instant::now();
     state.snapshot_dirty = false;
     if write_now && !state.device.is_mock() {
-        if let Err(error) = workspaces::save(&path, &workspace) {
+        let config = capture_gui_config(state);
+        if let Err(error) = crate::gui_config::save(&gui_path, &config) {
             log::warn!(
-                "Could not write current workspace {}: {error}",
-                path.display()
+                "Could not write GUI config {}: {error}",
+                gui_path.display()
             );
-            state.workspace_dirty = true;
+            state.gui_config_dirty = true;
         }
     }
 }
 
-/// Write the live workspace to the unit's current file when it is dirty.
+/// Write the GUI config to the unit's file when it is dirty.
 /// Forced callers pass `force` to write state that was just changed by an
 /// operation which clears the flag itself.
 fn write_current_workspace(state: &mut TotalControl, force: bool) -> Result<(), String> {
-    if !force && !state.workspace_dirty {
+    if !force && !state.gui_config_dirty {
         return Ok(());
     }
-    let Some(path) = state.current_workspace_path.clone() else {
+    let Some(gui_path) = state.gui_config_path.clone() else {
         // No workspace was restored or opened on this launch: a
         // standalone GUI that never reached a served unit. The GUI
         // still owns its window settings, on its own host and with no
         // dependence on TCS: merge the live geometry into the active
         // unit's local config file when one resolves locally. Never
-        // invent a workspace, and never overwrite a config this GUI
-        // did not restore with default view state.
+        // overwrite a config this GUI did not restore with default
+        // view state.
         if let Some(path) = standalone_geometry_path(state) {
-            merge_live_geometry(state, &path)?;
+            let gui_path = gui_config_path_for_workspace(&path);
+            merge_live_gui_geometry(state, &gui_path)?;
             state.last_workspace_save = Instant::now();
             state.workspace_dirty = false;
+            state.gui_config_dirty = false;
         }
         return Ok(());
     };
-    let workspace = capture_workspace(state);
-    workspaces::save(&path, &workspace)?;
+    let config = capture_gui_config(state);
+    crate::gui_config::save(&gui_path, &config)?;
     state.last_workspace_save = Instant::now();
     state.workspace_dirty = false;
+    state.gui_config_dirty = false;
     Ok(())
 }
 
-/// The active unit's config file, resolved on this host alone: the
-/// local host settings first, then the in-memory cache. Used only
-/// when this launch never restored a workspace, so the GUI's own
-/// window settings still have a local file to land in.
+/// The active unit's config file, resolved on this host alone from
+/// the in-memory session cache. Used only when this launch never
+/// restored a workspace, so the GUI's own window settings still
+/// have a local file to land in.
 fn standalone_geometry_path(state: &TotalControl) -> Option<PathBuf> {
-    if let Some(path) = totalcontrol_core::workspace::active_current_path() {
-        return Some(path);
-    }
     let (key, _) = state.host_settings.active()?;
     Some(
         state
@@ -5955,18 +5904,15 @@ fn standalone_geometry_path(state: &TotalControl) -> Option<PathBuf> {
     )
 }
 
-/// Merge the live window geometry into an existing config file,
-/// preserving every other field. A missing or unreadable file is not
-/// an error: a standalone GUI invents no workspace.
-fn merge_live_geometry(state: &TotalControl, path: &std::path::Path) -> Result<(), String> {
-    let Ok(mut workspace) = workspaces::load(path) else {
-        return Ok(());
-    };
-    let capture = capture_workspace(state);
-    workspace.window_size = capture.window_size;
-    workspace.view.window_position = capture.view.window_position;
-    workspace.view.fullscreen = capture.view.fullscreen;
-    workspaces::save(path, &workspace)
+/// Merge the live window geometry into an existing GUI config file,
+/// preserving every other field. A missing file starts from defaults:
+/// a standalone GUI has no restored config to protect.
+fn merge_live_gui_geometry(state: &TotalControl, path: &std::path::Path) -> Result<(), String> {
+    let mut config = crate::gui_config::load(path).unwrap_or_default();
+    config.window_size = state.window_size;
+    config.view.window_position = state.window_position;
+    config.view.fullscreen = state.fullscreen;
+    crate::gui_config::save(path, &config)
 }
 
 /// Saves the current workspace at the lifecycle events that must not lose
@@ -5974,8 +5920,9 @@ fn merge_live_geometry(state: &TotalControl, path: &std::path::Path) -> Result<(
 /// workspace operations.
 pub fn save_current_workspace(state: &mut TotalControl) {
     if let Err(error) = write_current_workspace(state, false) {
-        log::warn!("Could not save the current workspace: {error}");
+        log::warn!("Could not save the GUI config: {error}");
         state.workspace_dirty = true;
+        state.gui_config_dirty = true;
     }
 }
 
@@ -5990,6 +5937,7 @@ fn workspace_dialog_dir(state: &TotalControl) -> PathBuf {
 fn remember_workspace_dir(state: &mut TotalControl, path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         state.workspace_last_dir = Some(parent.to_path_buf());
+        state.gui_config_dirty = true;
     }
 }
 
@@ -6025,14 +5973,16 @@ fn save_workspace_to(state: &mut TotalControl, path: PathBuf) -> Result<(), Stri
     workspaces::save(&path, &workspace)?;
     state.workspace_name = workspace.name.clone();
     state.workspace_path = Some(path.clone());
-    if let Some(current) = state.current_workspace_path.clone() {
-        if current != path {
-            workspaces::save(&current, &workspace)?;
-        }
-    }
     state.workspace_dirty = false;
     state.last_workspace_save = Instant::now();
     remember_workspace_dir(state, &path);
+    if let Some(gui_path) = state.gui_config_path.clone() {
+        let config = capture_gui_config(state);
+        match crate::gui_config::save(&gui_path, &config) {
+            Ok(()) => state.gui_config_dirty = false,
+            Err(error) => log::warn!("Could not save the GUI config: {error}"),
+        }
+    }
     state.notice = Some((
         format!("Saved workspace {}", path.display()),
         Instant::now(),
@@ -7183,6 +7133,8 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetSurround71(_)
             | Message::SetVuRelease(_)
             | Message::SetOvrSamples(_)
+            | Message::SetLoadRecPlayWithSnapshot(_)
+            | Message::SetLoadGroupsWithSnapshot(_)
     )
 }
 
@@ -11982,19 +11934,17 @@ fn apply_tc_client_update(
     state.snapshot_names = update.snapshot_names;
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
-    // recall or store from any origin selected.  A changed selection
-    // means the mix was just recalled or stored on the server, so the
-    // dirty mark clears; an unchanged selection keeps a local dirty.
-    // Only a served selection adopts: `None` (nothing stored or
-    // recalled on the server yet) must not clear a locally selected
-    // slot, which is how an empty slot is picked as a store target.
+    // recall or store from any origin selected.  Only a served
+    // selection adopts: `None` (nothing stored or recalled on the
+    // server yet) must not clear a locally selected slot, which is
+    // how an empty slot is picked as a store target.  The dirty flag
+    // is computed once on the server (default recall scope) and
+    // adopted unconditionally, so edits from any origin mark every
+    // GUI dirty.
     if let Some(served) = update.snapshot_current.filter(|slot| (1..=8).contains(slot)) {
-        let served = served as usize;
-        if state.active_snapshot != Some(served) {
-            state.active_snapshot = Some(served);
-            state.snapshot_dirty = false;
-        }
+        state.active_snapshot = Some(served as usize);
     }
+    state.snapshot_dirty = update.snapshot_dirty;
     for (page, (revision, data)) in &update.settings {
         // Revision 0 is every page's first state, before its first
         // write. Skip only revisions already applied; the first data
@@ -12468,6 +12418,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         )
     {
         state.workspace_dirty = true;
+    }
+    if changes_prefs(&message) && !matches!(message, Message::SetOvrSamples(_)) {
+        state.gui_config_dirty = true;
     }
     // The Assign cards close on an explicit close or an actual click
     // elsewhere.  Hover messages, the periodic engine poll and the collapse
@@ -12979,7 +12932,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     // Workspace autosave: a dirty live workspace is written at most
             // once per minute.  The tick keeps running while the window is
             // hidden in the tray.
-            if state.workspace_dirty
+            if (state.gui_config_dirty || state.workspace_dirty)
                 && state.last_workspace_save.elapsed() >= Duration::from_secs(60)
             {
                 save_current_workspace(state);
@@ -13548,8 +13501,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     // Forced: a quit must not lose the last change to the
             // autosave's dirty check.
             if let Err(error) = write_current_workspace(state, true) {
-                log::warn!("Could not save the current workspace: {error}");
+                log::warn!("Could not save the GUI config: {error}");
                 state.workspace_dirty = true;
+                state.gui_config_dirty = true;
             }
         }
         Message::SignalTerminate => {
@@ -17295,6 +17249,34 @@ fn switch_device(state: &mut TotalControl, target: DeviceTarget) -> Result<(), S
     state.matrix_hover = None;
     state.pending_flyout = None;
     state.pending_collapse = None;
+    let flyouts: std::collections::HashSet<_> = state
+        .flyout_open
+        .iter()
+        .copied()
+        .filter(|(channel, _)| channel_exists(state, *channel))
+        .collect();
+    let collapsed: std::collections::HashSet<_> = state
+        .collapsed
+        .iter()
+        .copied()
+        .filter(|channel| channel_exists(state, *channel))
+        .collect();
+    let colours: std::collections::HashMap<_, _> = state
+        .channel_colours
+        .iter()
+        .filter(|(channel, _)| channel_exists(state, **channel))
+        .map(|(channel, index)| (*channel, *index))
+        .collect();
+    let visibility: std::collections::HashMap<_, _> = state
+        .channel_visibility
+        .iter()
+        .filter(|(channel, _)| channel_exists(state, **channel))
+        .map(|(channel, mask)| (*channel, *mask))
+        .collect();
+    state.flyout_open = flyouts;
+    state.collapsed = collapsed;
+    state.channel_colours = colours;
+    state.channel_visibility = visibility;
     state.flyout_anim.clear();
     state.collapse_anim.clear();
     state.stereo_anim.clear();
@@ -29322,8 +29304,8 @@ mod tests {
     use super::{
         any_channel_muted, any_channel_soloed,
         apply_control_room_assignments, apply_tc_client_update,
-        apply_pending_resize, apply_startup_sync, apply_workspace, apply_workspace_gui,
-        attach_device_service, capture_workspace, channel_is_muted, channel_is_pfl,
+        apply_gui_config, apply_pending_resize, apply_startup_sync, apply_workspace,
+        apply_workspace_mixer, attach_device_service, capture_gui_config, capture_workspace, channel_is_muted, channel_is_pfl,
         channel_is_soloed,
         changes_workspace, channel_parity, channel_trim,
         channel_with_parity, choose_startup_kind,
@@ -29589,6 +29571,8 @@ mod tests {
         let path = dir.join("current-test.tcws");
         let mut state = new(true, None, None);
         state.current_workspace_path = Some(path.clone());
+        let gui_path = super::gui_config_path_for_workspace(&path);
+        state.gui_config_path = Some(gui_path.clone());
         let cid = ChannelId::Input(0);
         let _ = update(&mut state, Message::ChannelLayoutColour(cid, 5));
         let _ = update(
@@ -29597,8 +29581,9 @@ mod tests {
         );
         let _ = update(&mut state, Message::ChannelLayoutHideMain(cid, true));
         assert!(state.workspace_dirty);
+        assert!(state.gui_config_dirty);
         let _ = update(&mut state, Message::SaveNow);
-        let saved = crate::workspaces::load(&path).unwrap();
+        let saved = crate::gui_config::load(&gui_path).unwrap();
         let colour = saved
             .view
             .channel_colours
@@ -29616,7 +29601,7 @@ mod tests {
         assert!(saved.view.collapsed.contains(&cid));
 
         let mut restored = new(true, None, None);
-        super::apply_workspace_gui(&mut restored, &saved);
+        super::apply_gui_config(&mut restored, &saved);
         assert_eq!(
             super::assigned_colour_of(&restored, cid),
             crate::theme::assigned_colour(5)
@@ -30514,6 +30499,7 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30561,6 +30547,7 @@ mod tests {
                 global_masters: (true, true),
                 hidden_channels: Vec::new(),
                 channel_trims: Vec::new(),
+            snapshot_dirty: false,
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
@@ -30608,6 +30595,7 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30711,6 +30699,7 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current,
             layout_names: Default::default(),
@@ -30757,6 +30746,7 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30774,7 +30764,7 @@ mod tests {
         let mut state = new(true, None, None);
         let mut workspace = capture_workspace(&state);
         workspace.assign = [None; 7];
-        apply_workspace_gui(&mut state, &workspace);
+        apply_workspace_mixer(&mut state, &workspace);
         assert_eq!(state.assign[0], Some(0));
     }
 
@@ -30893,14 +30883,14 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_round_trips_the_row_scroll_offsets() {
+    fn a_gui_config_round_trips_the_row_scroll_offsets() {
         let mut state = new(true, None, None);
         state.row_scroll[super::MixerRow::Inputs.index()].x = 120.0;
         state.row_scroll[super::MixerRow::Outputs.index()].x = 40.0;
-        let workspace = capture_workspace(&state);
-        assert_eq!(workspace.view.row_scroll, [120.0, 0.0, 40.0]);
+        let config = capture_gui_config(&state);
+        assert_eq!(config.view.row_scroll, [120.0, 0.0, 40.0]);
         let mut restored = new(true, None, None);
-        apply_workspace_gui(&mut restored, &workspace);
+        apply_gui_config(&mut restored, &config);
         assert_eq!(restored.row_scroll[super::MixerRow::Inputs.index()].x, 120.0);
         assert_eq!(restored.row_scroll[super::MixerRow::Outputs.index()].x, 40.0);
         // The viewport metrics republish on the next layout; only the
@@ -30909,12 +30899,12 @@ mod tests {
     }
 
     #[test]
-    fn an_old_workspace_file_restores_every_row_at_zero() {
-        let mut view = crate::workspaces::WorkspaceView::default();
+    fn an_old_gui_config_file_restores_every_row_at_zero() {
+        let mut view = crate::gui_config::GuiView::default();
         view.row_scroll = [120.0, 0.0, 40.0];
         let mut json = serde_json::to_value(&view).expect("serialize");
         json.as_object_mut().expect("object").remove("row_scroll");
-        let parsed: crate::workspaces::WorkspaceView =
+        let parsed: crate::gui_config::GuiView =
             serde_json::from_value(json).expect("old file loads");
         assert_eq!(parsed.row_scroll, [0.0; 3]);
     }
@@ -30952,6 +30942,7 @@ mod tests {
             global_masters: (true, true),
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -32619,14 +32610,11 @@ mod tests {
 
     #[test]
     fn the_sidebar_width_is_fixed() {
-        // A stored width from an older workspace file is ignored: the
-        // column is the fixed DEFAULT_WIDTH times its own zoom.
+        // No width is stored anywhere: the column is the fixed
+        // DEFAULT_WIDTH times its own zoom.
         let mut state = new(true, None, None);
-        let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.sidebar_width = 250.0;
-        apply_workspace_gui(&mut state, &workspace);
+        apply_gui_config(&mut state, &crate::gui_config::GuiConfig::default());
         assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH);
-        assert_eq!(capture_workspace(&state).view.sidebar_width, sidebar::DEFAULT_WIDTH);
     }
 
     #[test]
@@ -33058,6 +33046,7 @@ mod tests {
             global_masters: masters,
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
+            snapshot_dirty: false,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -34004,12 +33993,13 @@ mod tests {
         state.active_layout = Some(4);
         state.workspace_scroll = (12.0, 34.0);
         let saved = capture_workspace(&state);
+        let config = capture_gui_config(&state);
 
         let mut fresh = new(true, None, None);
-        apply_workspace_gui(&mut fresh, &saved);
+        apply_workspace_mixer(&mut fresh, &saved);
+        apply_gui_config(&mut fresh, &config);
         assert_eq!(fresh.view, View::Matrix);
         assert!(!fresh.sidebar_open);
-        assert_eq!(saved.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(fresh.row_mode, RowMode::Two);
         assert_eq!(fresh.ui_scale, 1.25);
         assert!(!fresh.sidebar_panels_open.groups);
@@ -34018,7 +34008,6 @@ mod tests {
             fresh.labels.get(&ChannelId::Output(2)).map(String::as_str),
             Some("Monitors")
         );
-        assert_eq!(fresh.active_snapshot, Some(2));
         assert_eq!(fresh.active_layout, Some(4));
         assert_eq!(fresh.workspace_scroll, (12.0, 34.0));
     }
@@ -34158,7 +34147,7 @@ mod tests {
         assert_eq!(state.window_width, 1500.0, "the layout width follows");
         assert!(state.workspace_dirty, "the window size is workspace state");
         assert_eq!(state.window_size, Some((1500.0, 900.0)));
-        assert_eq!(capture_workspace(&state).window_size, Some((1500.0, 900.0)));
+        assert_eq!(capture_gui_config(&state).window_size, Some((1500.0, 900.0)));
         let _ = update(&mut state, Message::SaveNow);
     }
 
@@ -34168,10 +34157,12 @@ mod tests {
         let path = dir.join("current-test.tcws");
         let mut state = new(true, None, None);
         state.current_workspace_path = Some(path.clone());
+        let gui_path = super::gui_config_path_for_workspace(&path);
+        state.gui_config_path = Some(gui_path.clone());
         state.window_size = Some((1400.0, 850.0));
         state.window_position = Some((40, 30));
         let _ = update(&mut state, Message::SignalTerminate);
-        let saved = crate::workspaces::load(&path).unwrap();
+        let saved = crate::gui_config::load(&gui_path).unwrap();
         assert_eq!(saved.window_size, Some((1400.0, 850.0)));
         assert_eq!(saved.view.window_position, Some((40, 30)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -34180,36 +34171,34 @@ mod tests {
     #[test]
     fn a_standalone_geometry_merge_preserves_the_saved_config() {
         let dir = workspace_test_dir("standalone-geometry");
-        let path = dir.join("current-test.tcws");
-        let mut saved = crate::workspaces::Workspace::default();
-        saved.name = "Live".into();
-        saved.labels.push((ChannelId::Input(0), "Kick".into()));
+        let path = dir.join("current-test.tcgui");
+        let mut saved = crate::gui_config::GuiConfig::default();
+        saved.vu_release_db_s = Some(20);
         saved.window_size = Some((1600.0, 900.0));
-        crate::workspaces::save(&path, &saved).unwrap();
+        crate::gui_config::save(&path, &saved).unwrap();
 
         // A standalone launch that never restored a workspace: only
         // the live window geometry may land in the file.
         let mut state = new(true, None, None);
         state.window_size = Some((1100.0, 700.0));
         state.window_position = Some((10, 20));
-        super::merge_live_geometry(&state, &path).unwrap();
-        let merged = crate::workspaces::load(&path).unwrap();
+        super::merge_live_gui_geometry(&state, &path).unwrap();
+        let merged = crate::gui_config::load(&path).unwrap();
         assert_eq!(merged.window_size, Some((1100.0, 700.0)));
         assert_eq!(merged.view.window_position, Some((10, 20)));
-        assert_eq!(merged.name, "Live");
-        assert_eq!(merged.labels, saved.labels);
+        assert_eq!(merged.vu_release_db_s, Some(20));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn saved_geometry_applies_to_a_fresh_state_without_touching_view_state() {
-        let mut workspace = crate::workspaces::Workspace::default();
-        workspace.window_size = Some((1500.0, 900.0));
-        workspace.view.window_position = Some((12, 34));
-        workspace.view.fullscreen = true;
+        let mut config = crate::gui_config::GuiConfig::default();
+        config.window_size = Some((1500.0, 900.0));
+        config.view.window_position = Some((12, 34));
+        config.view.fullscreen = true;
         let mut state = new(true, None, None);
         let view_before = state.view;
-        super::apply_saved_geometry(&mut state, &workspace);
+        super::apply_saved_geometry(&mut state, &config);
         assert_eq!(state.window_size, Some((1500.0, 900.0)));
         assert_eq!(state.window_position, Some((12, 34)));
         assert!(state.fullscreen);
@@ -34231,11 +34220,12 @@ mod tests {
     #[test]
     fn hand_edited_workspaces_are_clamped_to_reachable_values() {
         let mut state = new(true, None, None);
+        let mut config = crate::gui_config::GuiConfig::default();
+        config.view.ui_scale = 9.0;
         let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.sidebar_width = 10_000.0;
-        workspace.view.ui_scale = 9.0;
         workspace.labels.push((ChannelId::Input(0), "   ".into()));
-        apply_workspace_gui(&mut state, &workspace);
+        apply_gui_config(&mut state, &config);
+        apply_workspace_mixer(&mut state, &workspace);
         assert_eq!(state.ui_scale, theme::SCALE_MAX);
         assert!(state.labels.is_empty(), "a blank label is no label");
     }
@@ -34524,9 +34514,9 @@ mod tests {
     #[test]
     fn a_saved_scale_covers_frames_before_the_first_window_size_event() {
         let mut saved = new(true, None, None);
-        let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.ui_scale = 1.0;
-        apply_workspace_gui(&mut saved, &workspace);
+        let mut config = crate::gui_config::GuiConfig::default();
+        config.view.ui_scale = 1.0;
+        apply_gui_config(&mut saved, &config);
         assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
         let _ = update(&mut saved, Message::WindowSize(1600.0, 2380.0));
         assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
@@ -35692,7 +35682,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_captures_labels_groups_layouts_and_snapshots() {
+    fn a_workspace_and_gui_config_capture_labels_groups_layouts_and_snapshots() {
         let mut state = new(true, None, None);
         state.view = View::Mixer;
         state.row_mode = RowMode::Two;
@@ -35706,12 +35696,12 @@ mod tests {
         state.active_snapshot = Some(1);
 
         let workspace = capture_workspace(&state);
-        assert_eq!(workspace.view.view, View::Mixer);
-        assert_eq!(workspace.view.row_mode, RowMode::Two);
-        assert_eq!(workspace.view.sidebar_width, sidebar::DEFAULT_WIDTH);
+        let config = capture_gui_config(&state);
+        assert_eq!(config.view.view, View::Mixer);
+        assert_eq!(config.view.row_mode, RowMode::Two);
         assert_eq!(workspace.labels[0].1, "Vocal");
         assert!(workspace.groups[0].fader_linked);
-        assert!(workspace.view.collapsed.contains(&ChannelId::Input(1)));
+        assert!(config.view.collapsed.contains(&ChannelId::Input(1)));
         assert_eq!(workspace.snapshots[0].name, "Surround");
         assert!(workspace.snapshots[0].scene.is_some());
     }
@@ -35731,7 +35721,12 @@ mod tests {
         assert_eq!(workspace.scene.settings.pitch_percent, 1.5);
         assert!(workspace.scene.settings.dim);
         assert_eq!(workspace.scene.settings.dim_amount_db, -12.0);
-        assert!(!workspace.view.talkback_on);
+        assert!(
+            !serde_json::to_string(&capture_workspace(&state))
+                .expect("serialize")
+                .contains("talkback_on"),
+            "the active talkback runtime state is not persisted"
+        );
     }
 
     #[test]
@@ -36403,14 +36398,18 @@ mod tests {
         let workspace = capture_workspace(&source);
 
         let mut target = new(true, None, None);
+        target.view = View::Matrix;
         apply_workspace(&mut target, &workspace, PathBuf::from("/tmp/test.tcws")).unwrap();
-        assert_eq!(target.view, View::Mixer);
+        assert_eq!(target.view, View::Matrix, "a workspace apply never touches presentation");
         assert_eq!(
             target.labels.get(&ChannelId::Input(0)).map(String::as_str),
             Some("Vocal")
         );
         assert!(target.groups[1].fader_linked);
-        assert!(target.collapsed.contains(&ChannelId::Playback(0)));
+        assert!(
+            !target.collapsed.contains(&ChannelId::Playback(0)),
+            "collapsed strips are GUI config, not workspace state"
+        );
         assert_eq!(target.snapshot_names[2], "Stereo");
         assert!(target.snapshots[2].is_some());
         assert!(!target.talkback_on);
@@ -36466,6 +36465,7 @@ mod tests {
         ] {
             let mut state = new(true, None, None);
             state.workspace_dirty = false;
+            state.view = View::Matrix;
             state.show_original_names = true;
             state.labels.insert(ChannelId::Input(0), "Old".into());
             let _ = update(&mut state, Message::LoadSurroundWorkspace(layout));
@@ -36475,7 +36475,10 @@ mod tests {
             assert!(state.workspace_dirty);
             assert_eq!(state.surround_71, seven_one);
             assert_eq!(state.surround_51, !seven_one);
-            assert!(!state.show_original_names);
+            assert!(
+                state.show_original_names,
+                "a factory workspace load never touches presentation"
+            );
             assert!(!state.labels.contains_key(&ChannelId::Input(0)));
             assert_eq!(
                 state
@@ -36492,8 +36495,8 @@ mod tests {
                 Some("Center")
             );
             assert!(!state.groups[0].fader_members.is_empty());
-            assert!(state.view == View::Mixer);
-            assert!(!state.show_fx_panel);
+            assert!(state.view == View::Matrix);
+            assert!(state.show_fx_panel);
             assert!(!state.device.settings().mute_fx);
             let first_pair = if state.device.matrix_uses_display_order() {
                 0
@@ -37326,14 +37329,16 @@ mod tests {
         saved.name = "Live".into();
         saved.scene = new(true, None, None).device.capture_scene();
         saved.scene.name = "Live".into();
-        saved.view.view = View::Matrix;
-        saved.view.sidebar_width = 310.0;
-        saved.window_size = Some((1600.0, 900.0));
-        saved.view.scroll = (7.0, 11.0);
         saved.groups[0].mute_members.push(ChannelId::Input(0));
         saved.mute_master.members.push(ChannelId::Input(1));
         saved.mute_master.suspended = true;
         crate::workspaces::save(&path, &saved).unwrap();
+        let mut config = crate::gui_config::GuiConfig::default();
+        config.view.view = View::Matrix;
+        config.window_size = Some((1600.0, 900.0));
+        config.view.scroll = (7.0, 11.0);
+        let gui_path = super::gui_config_path_for_workspace(&path);
+        crate::gui_config::save(&gui_path, &config).unwrap();
 
         let mut state = new(true, None, None);
         super::restore_startup_workspace_at(&mut state, Some("test-unit".into()), path.clone());
@@ -37353,6 +37358,7 @@ mod tests {
             state.current_workspace_path.as_deref(),
             Some(path.as_path())
         );
+        assert_eq!(state.gui_config_path.as_deref(), Some(gui_path.as_path()));
         assert_eq!(state.startup_workspace_scene.as_ref().unwrap().name, "Live");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -37361,12 +37367,12 @@ mod tests {
     fn a_served_unit_restores_its_saved_window_geometry() {
         let dir = workspace_test_dir("served-geometry");
         let path = dir.join("current-test.tcws");
-        let mut saved = crate::workspaces::Workspace::default();
-        saved.window_size = Some((1500.0, 950.0));
-        saved.view.window_position = Some((120, 60));
-        saved.view.fullscreen = true;
-        saved.labels.push((ChannelId::Input(0), "Kick".into()));
-        crate::workspaces::save(&path, &saved).unwrap();
+        let mut config = crate::gui_config::GuiConfig::default();
+        config.window_size = Some((1500.0, 950.0));
+        config.view.window_position = Some((120, 60));
+        config.view.fullscreen = true;
+        let gui_path = super::gui_config_path_for_workspace(&path);
+        crate::gui_config::save(&gui_path, &config).unwrap();
 
         let mut state = new(true, None, None);
         state
@@ -37387,56 +37393,61 @@ mod tests {
             "the GUI records the file its own lifecycle saves write"
         );
         assert_eq!(
-            state.labels.get(&ChannelId::Input(0)).map(String::as_str),
-            Some("Kick"),
-            "the full GUI config is restored, so a later save cannot \
-             overwrite it with defaults"
+            state.gui_config_path.as_deref(),
+            Some(gui_path.as_path()),
+            "the GUI records the config file its lifecycle saves write"
+        );
+        assert!(
+            state.labels.get(&ChannelId::Input(0)).is_none(),
+            "served geometry restores presentation only, never mixer labels"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_dirty_current_workspace_writes_once_and_stays_clean() {
+    fn a_dirty_gui_config_writes_once_and_stays_clean() {
         let dir = workspace_test_dir("autosave");
-        let path = dir.join("current-test.tcws");
+        let path = dir.join("current-test.tcgui");
         let mut state = new(true, None, None);
-        state.current_workspace_path = Some(path.clone());
+        state.gui_config_path = Some(path.clone());
         state.current_unit_key = Some("test-unit".into());
-        state.workspace_name = "Autosave".into();
         state.workspace_dirty = true;
+        state.gui_config_dirty = true;
         super::save_current_workspace(&mut state);
         assert!(!state.workspace_dirty);
-        let saved = crate::workspaces::load(&path).unwrap();
-        assert_eq!(saved.name, "Autosave");
+        assert!(!state.gui_config_dirty);
+        assert!(path.is_file());
 
-        // A clean workspace is not rewritten.
+        // A clean config is not rewritten.
         std::fs::remove_file(&path).unwrap();
         super::save_current_workspace(&mut state);
-        assert!(!path.exists(), "a clean workspace is skipped");
+        assert!(!path.exists(), "a clean GUI config is skipped");
 
         // A failed write leaves it dirty for the next retry.
-        state.workspace_dirty = true;
-        state.current_workspace_path = Some(dir.clone());
+        state.gui_config_dirty = true;
+        state.gui_config_path = Some(dir.clone());
         super::save_current_workspace(&mut state);
+        assert!(state.gui_config_dirty, "a failure is retried later");
         assert!(state.workspace_dirty, "a failure is retried later");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_tick_writes_a_dirty_current_workspace_after_a_minute() {
+    fn the_tick_writes_a_dirty_gui_config_after_a_minute() {
         let dir = workspace_test_dir("periodic");
-        let path = dir.join("current-test.tcws");
+        let path = dir.join("current-test.tcgui");
         let mut state = new(true, None, None);
-        state.current_workspace_path = Some(path.clone());
+        state.gui_config_path = Some(path.clone());
         state.current_unit_key = Some("test-unit".into());
-        state.workspace_name = "Periodic".into();
         state.workspace_dirty = true;
+        state.gui_config_dirty = true;
         state.last_workspace_save = Instant::now() - Duration::from_secs(61);
 
         let _ = update(&mut state, Message::Tick);
         assert!(!state.workspace_dirty);
+        assert!(!state.gui_config_dirty);
         assert!(path.is_file());
-        assert_eq!(crate::workspaces::load(&path).unwrap().name, "Periodic");
+        let _ = crate::gui_config::load(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -37478,9 +37489,6 @@ mod tests {
             std::array::from_fn(|i| (i == 3).then(|| layout.clone())),
         )
         .expect("legacy inputs migrate");
-        assert_eq!(workspace.view.view, View::Matrix);
-        assert_eq!(workspace.view.row_mode, RowMode::Two);
-        assert_eq!(workspace.view.ui_scale, 1.25);
         assert_eq!(workspace.labels[0].1, "Vocal");
         assert_eq!(workspace.snapshots[2].scene.as_ref().unwrap().name, "One");
         assert_eq!(

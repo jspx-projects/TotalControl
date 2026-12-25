@@ -1263,9 +1263,9 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::SnapshotStore,
         scale,
     ));
-    // The two snapshot load preferences. Both default off; in
-    // tc-client mode they are server state, standalone they are
-    // GUI-local and inert.
+    // The two snapshot load preferences. Both default off. They are
+    // GUI-local config, persisted in the GUI config and sent as
+    // parameters on each snapshot recall; TCS stores neither.
     body = body.push(hint(
         checkbox(state.load_rec_play_with_snapshot)
             .label("Load Rec/Play")
