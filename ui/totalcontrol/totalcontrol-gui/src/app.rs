@@ -2009,8 +2009,7 @@ impl DeviceHandle {
         config: &TalkbackConfig,
     ) -> Result<(), totalcontrol_core::Error> {
         if let DeviceHandle::Mirror(d) = self {
-            d.set_talkback_with(on, config);
-            return Ok(());
+            return d.set_talkback_with(on, config);
         }
         if let DeviceHandle::Recorder(d) = self {
             return d.set_talkback_with(on, config);
