@@ -30,6 +30,8 @@
 //! * Rows inside a panel are `SPACE_TIGHT` apart, panels are twice that
 //!   (see `panel`), and the whole column is one scrollable strip.
 
+use std::time::Instant;
+
 use iced::widget::{button, checkbox, column, container, mouse_area, row, text};
 use iced::{Color, Element, Length};
 
@@ -235,11 +237,21 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // Ctrl+wheel over this column changes it, never a window resize.
     let scale = crate::app::sidebar_scale(state);
 
+    // Hide/show slides: while the width animation settles, the open
+    // column renders at the animated width (sliding out on hide,
+    // sliding in on show).  The collapsed rail appears only once a
+    // close has settled; `sidebar_open` already names the target.
+    let now = Instant::now();
+    let anim_w = state
+        .sidebar_anim
+        .filter(|a| a.is_settling(now))
+        .map(|a| a.at(now));
+
     // Collapsed, the rail is exactly the tab plus its own padding — the
     // one control that brings the column back *is* the whole rail, and
     // the toggle sits at its bottom, the same corner as in the open
     // panel's foot row.
-    if !state.sidebar_open {
+    if !state.sidebar_open && anim_w.is_none() {
         // The rail keeps the device's status dot at its top, so a
         // card that drops out is still visible with the panel folded.
         // The fold toggle itself sits at the rail's bottom — the
@@ -364,7 +376,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // capture their own presses, so only the gaps and captions reach this.
     mouse_area(
         container(row![edge_line(scale), body.width(Length::Fill)].height(Length::Fill))
-        .width(Length::Fixed(DEFAULT_WIDTH * scale))
+        .width(Length::Fixed(anim_w.unwrap_or(DEFAULT_WIDTH * scale)))
         .height(Length::Fill)
         .style(sidebar_bg),
     )

@@ -124,6 +124,9 @@ struct Shared {
     channel_trims: Vec<(ChannelId, f32)>,
     /// Server-computed snapshot dirty flag (status plane).
     snapshot_dirty: bool,
+    /// The layout slot last recalled by the server (1-based, status
+    /// plane; 0 = none this session).
+    layout_current: u8,
     // Remote-controls visibility masks and the snapshot load
     // preferences are GUI-local presentation state. They never
     // ride the status plane: TCS stores neither.
@@ -169,6 +172,9 @@ pub struct TcClientUpdate {
     pub channel_trims: Vec<(ChannelId, f32)>,
     /// Server-computed snapshot dirty flag (status plane).
     pub snapshot_dirty: bool,
+    /// The layout slot last recalled by the server (1-based, status
+    /// plane; 0 = none this session).
+    pub layout_current: u8,
 }
 
 pub struct TcClientHandle {
@@ -265,6 +271,7 @@ impl TcClientHandle {
             layout_names: shared.layout_names.clone(),
             channel_trims: shared.channel_trims.clone(),
             snapshot_dirty: shared.snapshot_dirty,
+            layout_current: shared.layout_current,
         })
     }
 }
@@ -494,6 +501,7 @@ pub fn client(target: &str) -> TcClientInit {
         layout_occupied: [false; 6],
         channel_trims: Vec::new(),
         snapshot_dirty: false,
+        layout_current: 0,
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1160,9 +1168,16 @@ fn session_loop(
                         .collect::<Vec<_>>()
                 });
                 let snapshot_dirty = status.get("snapshot_dirty").and_then(|v| v.as_bool());
+                let layout_current = status
+                    .get("layout_current")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u8);
                 let mut shared = shared.lock().unwrap();
                 if let Some(dirty) = snapshot_dirty {
                     shared.snapshot_dirty = dirty;
+                }
+                if let Some(current) = layout_current {
+                    shared.layout_current = current;
                 }
                 if let Some(occupied) = occupied {
                     shared.layout_occupied = occupied;

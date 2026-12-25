@@ -3321,6 +3321,13 @@ pub struct TotalControl {
     /// same (`prefs::Prefs::window_size`). Not written on every resize
     /// step: a drag would rewrite the file 20 times a second.
     pub window_size: Option<(f32, f32)>,
+    /// The size a geometry restore asked the compositor for but did
+    /// not get (bounded retries exhausted).  While set, persistence
+    /// writes this desired size, not the live `window_size` it adopted
+    /// for layout — otherwise one refused resize overwrites the saved
+    /// size with the live one and the squash perpetuates itself.
+    /// Cleared by the next honored restore or real resize event.
+    pub geometry_restore_desired: Option<(f32, f32)>,
     /// The window's position, restored with its size.
     pub window_position: Option<(i32, i32)>,
     /// The page scroll offset, in logical pixels. The mixer page
@@ -3646,10 +3653,11 @@ pub struct TotalControl {
     /// `None` = that slot has never been stored to.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
     pub active_layout: Option<usize>,
-    /// A layout recall was just requested by this GUI; the next served
-    /// update's hide state may be adopted into `collapsed` (self-recall
-    /// only, never foreign recalls).
-    pub pending_layout_recall: bool,
+    /// A layout recall was just requested by this GUI (1-based slot);
+    /// the served update whose `layout_current` echo matches this slot
+    /// has its hide state adopted into `collapsed` (self-recall only,
+    /// never foreign recalls, never an earlier recall's late set).
+    pub pending_layout_recall: Option<usize>,
     /// Layout slots the server reports as stored (served masks).
     pub layout_occupied: [bool; 6],
     /// User-visible names of the six layout slots.  In TC-client mode
@@ -3714,6 +3722,12 @@ pub struct TotalControl {
     /// an expanded sidebar. `false` reclaims its width for the mixer,
     /// leaving only a thin rail with the button to bring it back.
     pub sidebar_open: bool,
+    /// The width slide hide/show runs while `sidebar_open` flips:
+    /// from the width on screen when the toggle landed to the new
+    /// state's width, in scaled pixels.  `None` once settled; while
+    /// present the open column renders at the animated width (the
+    /// rail appears only after a close settles).
+    pub sidebar_anim: Option<strip::CollapseAnim>,
     /// The sidebar's independent zoom scale. Only Ctrl+wheel over the
     /// sidebar changes it; window resizes never do. Its width is the
     /// fixed `sidebar::DEFAULT_WIDTH` times this scale. Transient:
@@ -4403,6 +4417,7 @@ fn new_with_device_handle(
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
         window_size: None,
+        geometry_restore_desired: None,
         window_position: None,
         workspace_scroll: (0.0, 0.0),
         workspace_view_h: 0.0,
@@ -4542,7 +4557,7 @@ fn new_with_device_handle(
         // Layout slots live inside the current workspace.
         layouts: Default::default(),
         active_layout: None,
-        pending_layout_recall: false,
+        pending_layout_recall: None,
         layout_occupied: [false; 6],
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
         layout_dirty: false,
@@ -4564,6 +4579,7 @@ fn new_with_device_handle(
         sync_direction,
         sidebar_panels_open: sidebar::PanelsOpen::default(),
         sidebar_open: true,
+        sidebar_anim: None,
         sidebar_zoom: 1.0,
         sidebar_hovered: false,
         labels: HashMap::new(),
@@ -5102,6 +5118,14 @@ fn channel_pair_key(cid: ChannelId) -> (u8, usize) {
     }
 }
 
+/// The window size persistence writes: the size a refused geometry
+/// restore asked for, while one is outstanding; otherwise the live
+/// size.  Adopting the live size for layout must never overwrite the
+/// desired size on disk.
+fn persisted_window_size(state: &TotalControl) -> Option<(f32, f32)> {
+    state.geometry_restore_desired.or(state.window_size)
+}
+
 /// Capture the presentation state for the GUI config file.
 fn capture_gui_config(state: &TotalControl) -> GuiConfig {
     let panels = state.sidebar_panels_open;
@@ -5161,7 +5185,7 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
             scroll: state.workspace_scroll,
             row_scroll: state.row_scroll.map(|r| r.x),
         },
-        window_size: state.window_size,
+        window_size: persisted_window_size(state),
         vu_release_db_s: state.vu_release_db_s,
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
@@ -5293,6 +5317,8 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
     state.view = view.view;
     state.row_mode = view.row_mode;
     state.sidebar_open = view.sidebar_open;
+    // A restored fold is a starting state, not a slide.
+    state.sidebar_anim = None;
     state.sidebar_panels_open = sidebar::PanelsOpen {
         options: view.panels_open[0],
         snapshots: view.panels_open[1],
@@ -5417,8 +5443,34 @@ fn workspace_geometry_task(state: &TotalControl) -> Task<Message> {
     let Some(id) = state.window_id else {
         return Task::none();
     };
+    let desired = persisted_window_size(state);
+    let mut tasks = geometry_apply_tasks(state, id, desired);
+    // Confirm the transition from ground truth: the compositor can
+    // override the request at map time without a Resized event.
+    tasks.push(iced::Task::done(Message::ConfirmGeometry(desired, 0)));
+    Task::batch(tasks)
+}
+
+/// The one geometry transition every restore path runs: mode, size,
+/// position, in that order.  Mode first — a compositor still in
+/// fullscreen or maximised can refuse or undo a resize that lands
+/// before the mode change.  A confirmation retry re-issues this same
+/// transition; no path applies geometry by parts.
+fn geometry_apply_tasks(
+    state: &TotalControl,
+    id: window::Id,
+    desired: Option<(f32, f32)>,
+) -> Vec<Task<Message>> {
     let mut tasks = Vec::new();
-    if let Some((w, h)) = state.window_size {
+    tasks.push(window::set_mode(
+        id,
+        if state.fullscreen {
+            window::Mode::Fullscreen
+        } else {
+            window::Mode::Windowed
+        },
+    ));
+    if let Some((w, h)) = desired {
         tasks.push(window::resize(
             id,
             iced::Size::new(w.max(MIN_WINDOW.0), h.max(MIN_WINDOW.1)),
@@ -5429,21 +5481,7 @@ fn workspace_geometry_task(state: &TotalControl) -> Task<Message> {
             tasks.push(window::move_to(id, iced::Point::new(x as f32, y as f32)));
         }
     }
-    tasks.push(window::set_mode(
-        id,
-        if state.fullscreen {
-            window::Mode::Fullscreen
-        } else {
-            window::Mode::Windowed
-        },
-    ));
-    // Confirm the transition from ground truth: the compositor can
-    // override the request at map time without a Resized event.
-    tasks.push(iced::Task::done(Message::ConfirmGeometry(
-        state.window_size,
-        0,
-    )));
-    Task::batch(tasks)
+    tasks
 }
 
 /// Load the served unit's current workspace (GUI config) into state
@@ -5909,7 +5947,7 @@ fn standalone_geometry_path(state: &TotalControl) -> Option<PathBuf> {
 /// a standalone GUI has no restored config to protect.
 fn merge_live_gui_geometry(state: &TotalControl, path: &std::path::Path) -> Result<(), String> {
     let mut config = crate::gui_config::load(path).unwrap_or_default();
-    config.window_size = state.window_size;
+    config.window_size = persisted_window_size(state);
     config.view.window_position = state.window_position;
     config.view.fullscreen = state.fullscreen;
     crate::gui_config::save(path, &config)
@@ -11821,8 +11859,12 @@ fn apply_tc_client_update(
         // visibility masks are GUI-local presentation state. They
         // are never adopted from TCS: TCS stores neither, and the
         // preferences travel as parameters on each snapshot recall.
-        if state.pending_layout_recall {
-            state.pending_layout_recall = false;
+        // Slot-matched adoption: only the update whose server echo
+        // names the slot this GUI requested may replace `collapsed`.
+        // A rapid second recall overwrites the pending slot, so the
+        // first recall's late set never lands.
+        if state.pending_layout_recall == Some(update.layout_current as usize) {
+            state.pending_layout_recall = None;
             state.collapsed = update.hidden_channels.iter().copied().collect();
             state.collapse_anim.clear();
         }
@@ -13665,6 +13707,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // immediately to the left of the panel.  Only the user's own
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
+            // A real resize event supersedes a remembered refused
+            // restore: the user (or an honored restore) just sized the
+            // window, so persistence follows the live size again.  The
+            // give-up adoption below sets its remembered desired size
+            // after this handler runs, so it is not cleared here.
+            state.geometry_restore_desired = None;
             // The max law applies live during the drag: unzoomed content
             // follows the window height, zoomed content keeps its size
             // until a growing window absorbs the zoom.
@@ -13708,24 +13756,34 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     if honored {
                         // Postcondition confirmed: the window is the size the
                         // restore asked for. Nothing further to do.
+                        state.geometry_restore_desired = None;
                     } else if attempt < GEOMETRY_CONFIRM_ATTEMPTS {
-                        // Re-apply the desired size and re-confirm after a
-                        // short settle delay, bounded.
-                        tasks.push(window::resize(id, iced::Size::new(w, h)));
+                        // Re-issue the whole transition (mode, size,
+                        // position — the same transition the restore
+                        // ran) and re-confirm after a backoff settle
+                        // delay, bounded.  A resize alone is not
+                        // enough: a compositor that refused the first
+                        // sequence may need the mode re-asserted.
+                        tasks.extend(geometry_apply_tasks(state, id, desired));
+                        let delay = geometry_retry_delay(attempt);
                         tasks.push(iced::Task::perform(
-                            async {
-                                tokio::time::sleep(std::time::Duration::from_millis(120))
-                                    .await;
+                            async move {
+                                tokio::time::sleep(delay).await;
                             },
                             move |_| Message::ConfirmGeometry(desired, attempt + 1),
                         ));
                     } else {
                         // Give up: adopt the live size so the layout still
                         // matches the visible window, and report honestly.
+                        // The desired size is remembered for persistence
+                        // (set after the adoption handler runs, which
+                        // clears it): overwriting the saved size with
+                        // the live one would perpetuate the squash.
                         tasks.push(update(
                             state,
                             Message::WindowSize(actual.width, actual.height),
                         ));
+                        state.geometry_restore_desired = Some((w, h));
                         eprintln!(
                             "window geometry restore not honored: wanted {w}x{h}, \
                              live {}x{}",
@@ -13995,21 +14053,29 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::GlobalSoloToggle => {
             if state.control_room.pfl_replaces_solo && any_channel_pfl(state) {
                 // Measured in TotalMix: the PFL master cancels the active
-                // PFL and does not restore it on a second press.
-                let active: Vec<ChannelId> = all_channel_ids(state)
-                    .into_iter()
-                    .filter(|&cid| channel_is_pfl(state, cid))
-                    .collect();
-                for cid in active {
-                    set_channel_solo(state, cid, false);
-                    notify_osc(state, OscOutbound::Solo(cid, false));
+                // PFL and does not restore it on a second press.  In TC
+                // mode this is one TCS transition (`pfl_cancel`): one
+                // journal entry, every client adopts it at once.  The
+                // standalone loop below is the same transition locally.
+                if state.tc_client.is_some() {
+                    tc_action(state, "pfl_cancel", serde_json::json!({}));
+                } else {
+                    let active: Vec<ChannelId> = all_channel_ids(state)
+                        .into_iter()
+                        .filter(|&cid| channel_is_pfl(state, cid))
+                        .collect();
+                    for cid in active {
+                        set_channel_solo(state, cid, false);
+                        notify_osc(state, OscOutbound::Solo(cid, false));
+                    }
                 }
                 state.solo_master = MasterSet::default();
             } else if state.tc_client.is_some() {
                 // TCS owns the master and its fan-out; the GUI runs the
                 // same flip-then-send transition as the mute master and
                 // the group-link toggle, and adopts the served flag.  The
-                // PFL cancel above stays a host strip action in every mode.
+                // PFL cancel above is the one shared TCS transition in
+                // TC mode and the same cancel locally in standalone.
                 state.solo_master.suspended = !state.solo_master.suspended;
                 tc_action(
                     state,
@@ -15051,6 +15117,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.stereo_anim.retain(|_, a| a.is_settling(now));
             if state.fx_anim.is_some_and(|a| !a.is_settling(now)) {
                 state.fx_anim = None;
+            }
+            if state.sidebar_anim.is_some_and(|a| !a.is_settling(now)) {
+                state.sidebar_anim = None;
             }
             if state
                 .assign_anim
@@ -16106,6 +16175,30 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
         Message::ToggleSidebar => {
+            // Slide, don't snap: animate the width from wherever it
+            // is on screen now (mid-slide toggles redirect from the
+            // current animated width) to the new state's width, and
+            // flip the target state the animation settles into.
+            let now = Instant::now();
+            let scale = sidebar_scale(state);
+            let current = state
+                .sidebar_anim
+                .map(|a| a.at(now))
+                .unwrap_or(if state.sidebar_open {
+                    sidebar::DEFAULT_WIDTH * scale
+                } else {
+                    sidebar::COLLAPSED_WIDTH * scale
+                });
+            let target = if state.sidebar_open {
+                sidebar::COLLAPSED_WIDTH * scale
+            } else {
+                sidebar::DEFAULT_WIDTH * scale
+            };
+            state.sidebar_anim = Some(strip::CollapseAnim {
+                prev: current,
+                value: target,
+                since: now,
+            });
             state.sidebar_open = !state.sidebar_open;
         }
         Message::SidebarHover(hovered) => state.sidebar_hovered = hovered,
@@ -16985,7 +17078,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.layout_dirty = false;
             if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
-                state.pending_layout_recall = true;
+                state.pending_layout_recall = Some(n as usize);
                 tc_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
                 return Task::none();
             }
@@ -17456,6 +17549,7 @@ fn needs_fast_redraw(state: &TotalControl) -> bool {
         || !state.flyout_anim.is_empty()
         || !state.stereo_anim.is_empty()
         || state.fx_anim.is_some()
+        || state.sidebar_anim.is_some()
         || state.drag_range.is_some()
 }
 
@@ -17568,6 +17662,7 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
         || !state.stereo_anim.is_empty()
         || state.pending_collapse.is_some()
         || state.fx_anim.is_some()
+        || state.sidebar_anim.is_some()
         || state.assign_anim.is_some()
     {
         subs.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::CollapseTick));
@@ -21496,8 +21591,14 @@ impl std::fmt::Display for NominalRate {
     }
 }
 
-/// The sidebar's current width on screen, open or folded.
+/// The sidebar's current width on screen, open or folded.  While a
+/// hide/show slide is in flight this is the animated width, so layout
+/// math follows the slide instead of jumping to the target.
 pub(crate) fn sidebar_px(state: &TotalControl) -> f32 {
+    let now = Instant::now();
+    if let Some(anim) = state.sidebar_anim.filter(|a| a.is_settling(now)) {
+        return anim.at(now);
+    }
     let logical = if state.sidebar_open {
         sidebar::DEFAULT_WIDTH
     } else {
@@ -23784,10 +23885,21 @@ fn strip_params<'a>(
 /// cadence without feeling laggy.
 const RESIZE_THROTTLE: Duration = Duration::from_millis(16);
 
-/// Bounded retries for the geometry confirmation: a restore re-applies
-/// the desired size until the compositor reports it, at most this many
-/// times, then keeps the live size and reports the mismatch.
-const GEOMETRY_CONFIRM_ATTEMPTS: u8 = 4;
+/// Bounded retries for the geometry confirmation: a restore re-issues
+/// the whole geometry transition until the compositor reports the
+/// desired size, at most this many times with growing settle delays
+/// (see `geometry_retry_delay`), then keeps the live size for layout,
+/// remembers the desired size for persistence, and reports the
+/// mismatch.
+const GEOMETRY_CONFIRM_ATTEMPTS: u8 = 8;
+
+/// Settle delay before geometry confirmation retry `attempt`:
+/// 120 ms doubling to a 1500 ms cap.  A compositor busy at map time
+/// needs real time, not eight identical 120 ms nudges.
+fn geometry_retry_delay(attempt: u8) -> Duration {
+    let ms = 120u64 << attempt.min(4);
+    Duration::from_millis(ms.min(1500))
+}
 
 /// How often `Message::Tick` probes whether the device is still there
 /// (`RmeDevice::is_connected`): the tick itself runs at 20 Hz, and a card
@@ -30500,6 +30612,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30548,6 +30661,7 @@ mod tests {
                 hidden_channels: Vec::new(),
                 channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
@@ -30596,6 +30710,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30700,6 +30815,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current,
             layout_names: Default::default(),
@@ -30747,6 +30863,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -30943,6 +31060,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -33047,6 +33165,7 @@ mod tests {
             hidden_channels: Vec::new(),
             channel_trims: Vec::new(),
             snapshot_dirty: false,
+            layout_current: 0,
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
@@ -33057,6 +33176,147 @@ mod tests {
         apply_tc_client_update(&mut state, publication((true, true)));
         assert!(!state.mute_master.suspended);
         assert!(!state.solo_master.suspended);
+    }
+
+    #[test]
+    fn a_layout_recall_adopts_only_the_matching_slots_hide_set() {
+        // F2: the pending recall carries its slot.  A served update
+        // echoing an earlier recall must not satisfy it; only the
+        // update whose `layout_current` matches adopts, and a foreign
+        // recall with nothing pending never adopts.
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tcg-layout-test.sock");
+        state.tc_client = Some(init.handle);
+        let _ = update(&mut state, Message::LayoutClicked(2));
+        assert_eq!(state.pending_layout_recall, Some(2));
+        let publication =
+            |layout_current: u8, hidden: Vec<ChannelId>| crate::tc_client::TcClientUpdate {
+                scene: totalcontrol_core::Scene::new("Fireface UCX"),
+                connected: true,
+                notice: None,
+                settings: std::collections::HashMap::new(),
+                engine: None,
+                logs: Vec::new(),
+                dialog: None,
+                snapshot_names: Default::default(),
+                units: Vec::new(),
+                served: None,
+                info: None,
+                endpoint: None,
+                current_submix: None,
+                groups_fader: Default::default(),
+                groups_mute: Default::default(),
+                groups_solo: Default::default(),
+                free_group: (Vec::new(), false),
+                group_masks: Default::default(),
+                global_masters: (true, true),
+                hidden_channels: hidden,
+                channel_trims: Vec::new(),
+                snapshot_dirty: false,
+                layout_current,
+                layout_occupied: [false; 6],
+                snapshot_current: None,
+                layout_names: Default::default(),
+            };
+        apply_tc_client_update(&mut state, publication(1, vec![ChannelId::Input(0)]));
+        assert!(
+            state.collapsed.is_empty(),
+            "slot 1's set must not land for a slot 2 recall"
+        );
+        assert_eq!(state.pending_layout_recall, Some(2), "the recall is still pending");
+        apply_tc_client_update(&mut state, publication(2, vec![ChannelId::Input(1)]));
+        assert!(state.collapsed.contains(&ChannelId::Input(1)));
+        assert!(!state.collapsed.contains(&ChannelId::Input(0)));
+        assert_eq!(state.pending_layout_recall, None, "the matching echo adopts and clears");
+        apply_tc_client_update(&mut state, publication(3, vec![ChannelId::Input(2)]));
+        assert!(
+            !state.collapsed.contains(&ChannelId::Input(2)),
+            "a foreign recall never adopts into this GUI"
+        );
+    }
+
+    #[test]
+    fn pfl_master_cancel_in_tc_mode_is_one_action_not_per_channel_writes() {
+        // F3: in TC mode the PFL-master cancel sends the one shared
+        // `pfl_cancel` transition; the local device model is not
+        // written channel by channel (the served scene adopts it).
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tcg-pfl-test.sock");
+        state.tc_client = Some(init.handle);
+        let _ = update(&mut state, Message::ControlRoomPflReplacesSolo(true));
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::Solo(a, true));
+        assert!(channel_is_pfl(&state, a));
+        let _ = update(&mut state, Message::GlobalSoloToggle);
+        assert_eq!(state.solo_master, super::MasterSet::default());
+        assert!(
+            channel_is_pfl(&state, a),
+            "TC mode sends pfl_cancel; it does not loop local per-channel writes"
+        );
+    }
+
+    #[test]
+    fn a_refused_geometry_restore_remembers_the_desired_size_for_persistence() {
+        // The give-up adoption must not overwrite the desired size:
+        // layout follows the live window, persistence keeps the size
+        // the restore asked for, until a real resize supersedes it.
+        let mut state = new(true, None, None);
+        state.window_id = Some(iced::window::Id::unique());
+        state.window_size = Some((1178.4, 1047.2));
+        let _ = update(
+            &mut state,
+            Message::GeometryFetched(
+                iced::Size::new(1280.0, 800.0),
+                Some((1178.4, 1047.2)),
+                super::GEOMETRY_CONFIRM_ATTEMPTS,
+            ),
+        );
+        assert_eq!(state.window_size, Some((1280.0, 800.0)), "layout adopts the live size");
+        assert_eq!(
+            super::persisted_window_size(&state),
+            Some((1178.4, 1047.2)),
+            "persistence keeps the desired size"
+        );
+        assert_eq!(
+            capture_gui_config(&state).window_size,
+            Some((1178.4, 1047.2)),
+            "the saved GUI config keeps the desired size"
+        );
+        let _ = update(&mut state, Message::WindowSize(1400.0, 900.0));
+        assert_eq!(
+            super::persisted_window_size(&state),
+            Some((1400.0, 900.0)),
+            "a real resize supersedes the remembered desired size"
+        );
+    }
+
+    #[test]
+    fn toggling_the_sidebar_slides_instead_of_snapping() {
+        let mut state = new(true, None, None);
+        assert!(state.sidebar_open);
+        assert!(state.sidebar_anim.is_none());
+        let _ = update(&mut state, Message::ToggleSidebar);
+        assert!(!state.sidebar_open, "the tap flips the target state at once");
+        let anim = state.sidebar_anim.expect("a slide starts");
+        let mid = anim.at(anim.since + Duration::from_millis(10));
+        assert!(
+            mid < anim.prev && mid > anim.value,
+            "the width travels from open toward collapsed"
+        );
+        assert!(
+            super::sidebar_px(&state) > sidebar::COLLAPSED_WIDTH * super::sidebar_scale(&state),
+            "layout math follows the slide, not the target"
+        );
+        // A second tap mid-slide redirects from the current width.
+        let _ = update(&mut state, Message::ToggleSidebar);
+        assert!(state.sidebar_open);
+        let anim2 = state.sidebar_anim.expect("the slide redirects");
+        assert!(anim2.prev < anim.prev, "the redirect starts mid-slide");
+        assert_eq!(anim2.value, sidebar::DEFAULT_WIDTH * super::sidebar_scale(&state));
+        // Once settled, the collapse tick clears the animation.
+        state.sidebar_anim.as_mut().unwrap().since = Instant::now() - Duration::from_secs(5);
+        let _ = update(&mut state, Message::CollapseTick);
+        assert!(state.sidebar_anim.is_none());
     }
 
     #[test]

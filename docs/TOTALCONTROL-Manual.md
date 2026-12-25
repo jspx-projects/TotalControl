@@ -1004,6 +1004,7 @@ There is no separate zoom control.
 Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.
+Hiding and showing the sidebar slides it.
 At very small window heights the lowest rows scroll instead of
 shrinking further. A vertical channel stands at the right edge of the left
 window, and each mixer row has its own horizontal scrollbar beneath it. A

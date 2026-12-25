@@ -349,6 +349,12 @@ The GUI config restores the durable presentation state:
 - the last file-dialog folder.
 
 Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
+A restore applies the mode first, then the size, then the position.
+The GUI confirms the size against the live window.
+A refused size retries the whole transition with growing settle delays.
+The retries are bounded.
+On final refusal the layout adopts the live size.
+The saved size stays the requested size until a real resize supersedes it.
 
 The GUI saves its config on a window quit and on SIGTERM or SIGINT, before exiting. The save is GUI-host-local. It runs identically with and without TCS. A launch that restored no config merges only the live window geometry into the active unit's existing local config file. Every other field of that file is preserved.
 
@@ -358,6 +364,7 @@ The following is transient and is not restored:
 
 - audio meters and peak holds;
 - fader and panel animations;
+- the sidebar hide/show slide;
 - pointer hover, drag and pending click state;
 - sidebar zoom and the Ctrl+wheel zoom factor;
 - modal dialogs and notices;

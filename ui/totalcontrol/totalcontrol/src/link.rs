@@ -1683,6 +1683,15 @@ pub(crate) fn dispatch_action(
             let key = crate::serialize::block3_key(base + num("slot").unwrap_or(0) as u16);
             apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
         }
+        "pfl_cancel" => {
+            // The PFL master cancels the active PFL (measured in
+            // TotalMix: it does not restore it on a second press).
+            // One TCS transition: every active PFL clears in a single
+            // batch, so the cancel is one journal entry and every
+            // client adopts one transition.
+            let records = backend.lock().unwrap().pfl_cancel_records();
+            apply_set(records)
+        }
         "global_master" => {
             // The Mute/Solo Global masters are block-3 flags 0x0001/0x0002.
             // The set routes through the same monitor write every origin
@@ -3485,6 +3494,7 @@ fn engine_status_json(
         layout_occupied,
         channel_trims,
         snapshot_dirty,
+        layout_current,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3495,6 +3505,7 @@ fn engine_status_json(
             guard.layout_occupied(),
             guard.channel_trims(),
             guard.snapshot_dirty(),
+            guard.active_layout(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3560,6 +3571,11 @@ fn engine_status_json(
         // scope): every GUI adopts it, so an edit from any origin
         // marks every GUI dirty.
         "snapshot_dirty": snapshot_dirty,
+        // The layout slot last recalled (1-based, 0 = none): a GUI
+        // adopts a recall's hide set only when this echo matches the
+        // slot it requested, so a rapid second recall cannot be
+        // satisfied by the first recall's set.
+        "layout_current": layout_current,
     })
 }
 

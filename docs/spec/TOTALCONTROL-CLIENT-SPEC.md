@@ -284,7 +284,7 @@ An `Action` names one transition of the action inventory:
 | Libraries | Snapshot store, recall and rename. Layout store and recall. Preset store, recall and factory recall. A snapshot recall may carry the per-recall load flags `load_rec_play_with_snapshot` and `load_groups_with_snapshot` (absent means off). |
 | Host channel state | Set one channel's trim (`block`, `index`, `db`). |
 | Groups | Set group members, toggle a group link, clear a group. Set the global fader group. Toggle the mute master. Toggle the solo master. |
-| Monitor | Assign a monitor path. Set the Cue target. Engage or release Talkback with its configuration. Set Dim. Recall Dim. Set Speaker B. Set Mono. Set Mute FX. Set External Input. |
+| Monitor | Assign a monitor path. Set the Cue target. Engage or release Talkback with its configuration. Set Dim. Recall Dim. Set Speaker B. Set Mono. Set Mute FX. Set External Input. Cancel every active PFL. |
 | Scene | Apply a scene document. Export the current scene document. Apply a factory scene. |
 | Engine | The intents of §8. |
 | Units | Switch the served unit. |
@@ -408,7 +408,9 @@ Engine status carries:
 - the host-only channel trims that have no served record: the
   non-zero trims, each entry `[block, internal channel index, dB]`.
 - the snapshot dirty flag: whether the current mixer differs from
-  the current snapshot slot under the default recall scope.
+  the current snapshot slot under the default recall scope;
+- the layout slot last recalled, 1-based; 0 when no layout has been
+  recalled this session.
 
 An absent trim entry means trim 0. A client adopts the published
 trims as server state.
@@ -416,6 +418,11 @@ TCS computes the snapshot dirty flag once, under the default recall
 scope.
 The flag is false when no snapshot slot is current.
 The flag is false when the current slot is empty.
+A tc-client GUI records the slot it recalls.
+It adopts a served hide set only when the published layout slot
+matches its recorded slot.
+An empty-slot recall echoes its slot the same way.
+A foreign recall never adopts into another GUI.
 A tc-client GUI adopts the published flag unconditionally. The remote-controls visibility masks (leaf
 `0x31`) and the two snapshot load preferences are GUI-local
 presentation state: TCS stores neither, publishes neither, and a

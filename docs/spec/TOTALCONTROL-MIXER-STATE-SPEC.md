@@ -1107,6 +1107,12 @@ and several Solo controls may be active at once while exclusive is off. The
 law is `SoloPflExclusive`, applied by the Set row for the strip field and by
 the Cell row for the cell flag.
 
+The PFL master cancels the active PFL.
+The cancel clears the PFL field on every input and playback that has it on.
+The clears apply as one batch.
+The cancel is one journal entry.
+A second press restores nothing.
+
 The playback PFL target mapping is open in §14.1.
 
 ### 7.4 Main
