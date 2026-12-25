@@ -625,14 +625,14 @@ fn Space_width(width: f32) -> Element<'static, Message> {
     iced::widget::Space::new().width(width).into()
 }
 
-/// Render one column of a dialog definition: sections of rows at one
-/// dialog text size. Returns the body and its content width.
-pub fn render_dialog<'a>(
-    sections: Vec<DialogSection<'a>>,
-    text_size: f32,
-    open_pick: Option<u64>,
-) -> (Element<'a, Message>, f32) {
-    let stacks = compute_stacks(&sections, text_size);
+/// The content width one column of sections needs, without
+/// rendering it: present stacks plus the gaps between them.
+pub fn sections_width(sections: &[DialogSection<'_>], text_size: f32) -> f32 {
+    let stacks = compute_stacks(sections, text_size);
+    stacks_width(&stacks, text_size)
+}
+
+fn stacks_width(stacks: &Stacks, text_size: f32) -> f32 {
     let gap = Stacks::stack_gap(text_size);
     let mut content_w = 0.0f32;
     if stacks.has_label {
@@ -644,6 +644,19 @@ pub fn render_dialog<'a>(
     if stacks.has_peer {
         content_w += gap + stacks.peer_w;
     }
+    content_w
+}
+
+/// Render one column of a dialog definition: sections of rows at one
+/// dialog text size. Returns the body and its content width.
+pub fn render_dialog<'a>(
+    sections: Vec<DialogSection<'a>>,
+    text_size: f32,
+    open_pick: Option<u64>,
+) -> (Element<'a, Message>, f32) {
+    let stacks = compute_stacks(&sections, text_size);
+    let gap = Stacks::stack_gap(text_size);
+    let content_w = stacks_width(&stacks, text_size);
     let mut body = column![].spacing(0.0).width(Length::Shrink);
     let mut heading_seen = false;
     let mut first_section = true;

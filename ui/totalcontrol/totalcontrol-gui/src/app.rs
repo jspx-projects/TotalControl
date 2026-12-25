@@ -15762,6 +15762,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.channel_colours.insert(cid, index.min(7));
             }
+            state.open_pick = None;
         }
         Message::ChannelLayoutOk => {
             state.channel_layout_snapshot = None;
@@ -15771,6 +15772,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
+            state.open_pick = None;
         }
         Message::ArcMenuButtonPressed { value_key } => {
             // SAVE/LOAD are GUI-local JSON actions; they never reach
@@ -20068,6 +20070,12 @@ fn arc_find_setting<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a ser
         .and_then(|object| object.values().find_map(|value| arc_find_setting(value, id)))
 }
 
+/// True when a listbox spans the first and second stacks
+/// (`span_label_stack`, CLIENT-SPEC §9.1.1).
+fn arc_setting_spans(setting: &serde_json::Value) -> bool {
+    setting.get("span_label_stack").and_then(|v| v.as_bool()) == Some(true)
+}
+
 fn arc_setting_enabled(
     page: &serde_json::Value,
     menu: &serde_json::Value,
@@ -20100,283 +20108,54 @@ fn arc_choice_display(choice: &serde_json::Value) -> String {
     }
 }
 
-/// Gap between two stacks of one column, unscaled (§16.11.1 standard).
-const ARC_STACK_GAP: f32 = theme::SPACE_XXXL;
-
-/// Extra width a dropdown needs beyond its longest entry: padding
-/// plus the open indicator.
-const ARC_PICK_PAD: f32 = 44.0;
-
-/// Measured rendered width of one line of menu text at
-/// [`theme::TEXT_MENU`], in the default sans font. Measured with the
-/// same shaper iced/wgpu renders with (cosmic-text), so a stack is
-/// exactly as wide as its longest entry, and no wider
-/// (GUI-SPEC §16.11.1). Results are cached per string; the font
-/// system loads once.
-fn arc_text_width(text: &str) -> f32 {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    if text.is_empty() {
-        return 0.0;
+/// The stable pick id of one menu setting's listbox, from its value
+/// path. The application state holds the open pick by this id
+/// (`DialogPickToggle`); a selection clears it.
+fn arc_pick_id(path: &str) -> u64 {
+    // FNV-1a: deterministic across runs and instances.
+    let mut hash: u64 = 0xcbf2_9ce2_8422_2325;
+    for byte in path.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    static CACHE: OnceLock<Mutex<(cosmic_text::FontSystem, HashMap<String, f32>)>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
-        Mutex::new((cosmic_text::FontSystem::new(), HashMap::new()))
-    });
-    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(width) = guard.1.get(text) {
-        return *width;
-    }
-    let (font_system, widths) = &mut *guard;
-    let mut buffer = cosmic_text::Buffer::new(
-        font_system,
-        cosmic_text::Metrics::new(theme::TEXT_MENU, theme::TEXT_MENU * 1.25),
-    );
-    buffer.set_size(font_system, None, None);
-    buffer.set_text(
-        font_system,
-        text,
-        &cosmic_text::Attrs::new().family(cosmic_text::Family::SansSerif),
-        cosmic_text::Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(font_system, true);
-    let width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .fold(0.0f32, f32::max);
-    // No font matched: fall back to a plain per-character estimate.
-    let width = if width > 0.0 {
-        width
-    } else {
-        text.chars().count() as f32 * theme::TEXT_MENU * 0.5
-    };
-    widths.insert(text.to_string(), width);
-    width
+    0xA000_0000 | (hash & 0xFFFF_FFFF)
 }
 
-/// True when a setting's listbox starts in the first stack and
-/// spans the first two stacks (`span_label_stack`, CLIENT-SPEC
-/// §9.1.1): the reference host dialogs put the encoder-function
-/// and usage listboxes there.
-fn arc_setting_spans(setting: &serde_json::Value) -> bool {
-    setting.get("element").and_then(|v| v.as_str()) == Some("listbox")
-        && setting.get("span_label_stack").and_then(|v| v.as_bool()) == Some(true)
+/// Measured rendered width of one line of menu text at the dialog
+/// text size, in the default sans font (GUI-SPEC §16.11.1).
+fn arc_text_width(text: &str, text_size: f32) -> f32 {
+    crate::widgets::dialog::text_width(text, text_size)
 }
 
-/// Width a dropdown needs for its longest entry, plus its padding.
-fn arc_pick_width(choices: &serde_json::Value) -> f32 {
-    let longest = choices
+/// Width a dropdown needs for its longest entry, plus the chrome
+/// constant (GUI-SPEC §16.11.1). No minimum beyond the chrome.
+fn arc_pick_width(choices: &serde_json::Value, text_size: f32) -> f32 {
+    let labels: Vec<String> = choices
         .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|choice| arc_text_width(&arc_choice_display(choice)))
-                .fold(0.0f32, f32::max)
-        })
+        .map(|list| list.iter().map(arc_choice_display).collect())
         .unwrap_or_default();
-    (longest + ARC_PICK_PAD).max(72.0)
+    crate::widgets::dialog::pick_width(&labels, text_size)
 }
 
-/// Width of one ghost button showing `label`.
-fn arc_button_width(label: &str) -> f32 {
-    arc_text_width(label) + 2.0 * theme::SPACE_LG + 4.0
+/// Width of one ghost button showing `label` at the dialog text size.
+fn arc_button_width(label: &str, text_size: f32) -> f32 {
+    let f = text_size / 14.0;
+    arc_text_width(label, text_size) + 2.0 * theme::SPACE_LG * f + 4.0 * f
 }
 
 /// Width of a checkbox showing `label`: box, gap, and text.
-fn arc_checkbox_width(label: &str) -> f32 {
-    arc_text_width(label) + 30.0
+fn arc_checkbox_width(label: &str, text_size: f32) -> f32 {
+    arc_text_width(label, text_size) + 30.0 * (text_size / 14.0)
 }
 
-/// The three stack widths of one menu column (GUI-SPEC §16.11):
-/// row labels, primary elements, and secondary elements. Zero
-/// means the column has no such stack.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct ArcStacks {
-    label: f32,
-    main: f32,
-    secondary: f32,
-}
-
-impl ArcStacks {
-    /// Total column width: present stacks plus the gaps between them.
-    fn width(&self) -> f32 {
-        let present = [self.label, self.main, self.secondary]
-            .into_iter()
-            .filter(|width| *width > 0.0)
-            .count() as f32;
-        self.label + self.main + self.secondary + ARC_STACK_GAP * (present - 1.0).max(0.0)
-    }
-}
-
-/// The secondary-stack width one setting's side controls need.
-fn arc_side_width(setting: &serde_json::Value) -> f32 {
-    let mut width = 0.0f32;
-    if let Some(side) = setting.get("action_checkbox") {
-        width = width.max(arc_checkbox_width(
-            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-        ));
-    }
-    if let Some(side) = setting.get("action_button") {
-        width = width.max(arc_button_width(
-            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-        ));
-    }
-    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
-        for side in sides {
-            width = width.max(arc_button_width(
-                side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-            ));
-        }
-    }
-    width
-}
-
-/// The `(label, main, secondary)` stack widths one setting needs.
-/// A section of nothing but buttons is handled by the caller.
-fn arc_slot_widths(setting: &serde_json::Value) -> (f32, f32, f32) {
-    let label = setting
-        .get("label")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    match setting.get("element").and_then(|v| v.as_str()).unwrap_or("") {
-        "assignment_row" => (
-            arc_text_width(label),
-            arc_pick_width(setting.get("command_choices").unwrap_or(&serde_json::Value::Null)),
-            arc_pick_width(setting.get("mode_choices").unwrap_or(&serde_json::Value::Null)),
-        ),
-        "listbox" => {
-            if arc_setting_spans(setting) {
-                // Width is accounted in `arc_column_stacks`, which
-                // knows the finished first-stack width. Only the
-                // side controls count here.
-                return (0.0, 0.0, arc_side_width(setting));
-            }
-            let pick = arc_pick_width(setting.get("choices").unwrap_or(&serde_json::Value::Null));
-            if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                // The label sits in the primary stack, above the
-                // pick, left-aligned with it.
-                (0.0, pick.max(arc_text_width(label)), arc_side_width(setting))
-            } else {
-                (arc_text_width(label), pick, arc_side_width(setting))
-            }
-        }
-        "checkbox" => (0.0, arc_checkbox_width(label), 0.0),
-        "button" => (0.0, arc_button_width(label), 0.0),
-        "radio_group" => {
-            let choices = setting.get("choices").and_then(|v| v.as_array());
-            let main = choices
-                .map(|list| {
-                    list.iter()
-                        .map(|choice| arc_checkbox_width(&arc_choice_display(choice)))
-                        .sum::<f32>()
-                        + ARC_STACK_GAP * (list.len().saturating_sub(1)) as f32
-                })
-                .unwrap_or_default();
-            (arc_text_width(label), main, 0.0)
-        }
-        "text_edit" | "slider" => (arc_text_width(label), 180.0, 0.0),
-        "progress" | "collection_editor" => (arc_text_width(label), 220.0, 0.0),
-        "label" => (
-            arc_text_width(label),
-            arc_text_width(setting.get("text").and_then(|v| v.as_str()).unwrap_or_default()),
-            0.0,
-        ),
-        _ => (arc_text_width(label), 120.0, 0.0),
-    }
-}
-
-/// True when a section holds nothing but buttons.
-fn arc_section_is_buttons(settings: &[serde_json::Value]) -> bool {
-    !settings.is_empty()
-        && settings
-            .iter()
-            .all(|s| s.get("element").and_then(|v| v.as_str()) == Some("button"))
-}
-
-/// The stack widths of one menu column, computed over all its
-/// sections: every stack is as wide as its widest entry, and no
-/// wider. A button-only section contributes its whole button row
-/// to the primary stack. A spanning listbox (`span_label_stack`)
-/// starts in the first stack: its needed width lands on the first
-/// stack plus the gap plus whatever the primary stack still owes.
-fn arc_column_stacks(column: &serde_json::Value) -> ArcStacks {
-    let mut stacks = ArcStacks::default();
-    let mut span_needs: Vec<f32> = Vec::new();
-    if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
-        for section in sections {
-            let settings = section
-                .get("settings")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if arc_section_is_buttons(&settings) {
-                let row: f32 = settings
-                    .iter()
-                    .map(|s| {
-                        arc_button_width(s.get("label").and_then(|v| v.as_str()).unwrap_or_default())
-                    })
-                    .sum::<f32>()
-                    + theme::SPACE_XL * (settings.len().saturating_sub(1)) as f32;
-                stacks.main = stacks.main.max(row);
-                continue;
-            }
-            for setting in &settings {
-                if arc_setting_spans(setting) {
-                    span_needs.push(arc_pick_width(
-                        setting.get("choices").unwrap_or(&serde_json::Value::Null),
-                    ));
-                    if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                        span_needs.push(arc_text_width(
-                            setting.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-                        ));
-                    }
-                    stacks.secondary = stacks.secondary.max(arc_side_width(setting));
-                    continue;
-                }
-                let (label, main, secondary) = arc_slot_widths(setting);
-                stacks.label = stacks.label.max(label);
-                stacks.main = stacks.main.max(main);
-                stacks.secondary = stacks.secondary.max(secondary);
-            }
-        }
-    }
-    if !span_needs.is_empty() {
-        // The first stack is present even if no row label needs it.
-        stacks.label = stacks.label.max(theme::SPACE_SM);
-        for need in span_needs {
-            let owed = (need - stacks.label - ARC_STACK_GAP).max(0.0);
-            stacks.main = stacks.main.max(owed);
-        }
-    }
-    stacks
-}
-
-/// The width every tab of a menu renders at: the widest tab, so
-/// switching tabs never resizes the dialog (GUI-SPEC §16.11).
-fn arc_menu_width(tabs: &[serde_json::Value]) -> f32 {
-    let mut width = 340.0f32;
-    for tab in tabs {
-        let columns = tab.get("columns").and_then(|v| v.as_array());
-        let tab_width = columns
-            .map(|list| {
-                list.iter().map(|column| arc_column_stacks(column).width()).sum::<f32>()
-                    + theme::SPACE_LG * (list.len().saturating_sub(1)) as f32
-            })
-            .unwrap_or_default();
-        width = width.max(tab_width);
-    }
-    width
-}
-
-/// One closed-choice dropdown of a menu setting (§16.11 `listbox`).
-fn arc_choice_pick<'a>(
+/// One listbox setting as a pick definition: display labels in,
+/// `ArcMenuValueSet` with the entry's value out.
+fn arc_pick_def(
     choices: &serde_json::Value,
     current: &str,
     path: &str,
     enabled: bool,
-    width: f32,
-) -> Element<'a, Message> {
+) -> crate::widgets::dialog::PrimaryDef<'static> {
     let options: Vec<(String, String)> = choices
         .as_array()
         .map(|list| {
@@ -20397,43 +20176,38 @@ fn arc_choice_pick<'a>(
     let current_label = options
         .iter()
         .find(|(_, value)| value == current)
-        .map(|(label, _)| label.clone());
-    if !enabled {
-        return text(current_label.unwrap_or_default())
-            .font(iced::Font::DEFAULT)
-            .color(theme::disabled_text())
-            .size(theme::TEXT_MENU)
-            .into();
-    }
+        .map(|(label, _)| label.clone())
+        .unwrap_or_default();
     let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
     let path = path.to_string();
-    pick_list(labels, current_label, move |label: String| {
-        let value = options
-            .iter()
-            .find(|(display, _)| *display == label)
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
-        Message::ArcMenuValueSet {
-            path: path.clone(),
-            value: serde_json::json!(value),
-        }
+    crate::widgets::dialog::PrimaryDef::Pick(crate::widgets::dialog::PickDef {
+        id: arc_pick_id(&path),
+        choices: labels,
+        selected: current_label,
+        enabled,
+        on_select: std::rc::Rc::new(move |label: String| {
+            let value = options
+                .iter()
+                .find(|(display, _)| *display == label)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            Message::ArcMenuValueSet {
+                path: path.clone(),
+                value: serde_json::json!(value),
+            }
+        }),
     })
-    .font(iced::Font::DEFAULT)
-    .style(theme::pick_list)
-    .text_size(theme::TEXT_MENU)
-    .width(Length::Fixed(width))
-    .into()
 }
 
-/// Centred label for a menu button: plain menu text, unscaled,
-/// in the default font. Buttons never take a raw text widget;
-/// it would sit at the padding corner (see `strip::centered_label_auto`).
-fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
+/// Centred label for a menu button at the dialog text size, in the
+/// default font. Buttons never take a raw text widget; it would sit
+/// at the padding corner (see `strip::centered_label_auto`).
+fn arc_menu_label<'a>(s: impl Into<String>, text_size: f32) -> Element<'a, Message> {
     text(s.into())
         .font(iced::Font::DEFAULT)
-        .size(theme::TEXT_MENU)
+        .size(text_size)
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-            theme::TEXT_MENU,
+            text_size,
         )))
         .center()
         .into()
@@ -20441,11 +20215,17 @@ fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
 
 /// One button of a menu: a standalone `button` setting or a side
 /// control. The button carries the listbox outline (§16.11). The
-/// label is plain menu text, unscaled.
-fn arc_button_element<'a>(label: &str, value_key: &str, enabled: bool) -> Element<'a, Message> {
-    let mut b = iced::widget::button(arc_menu_label(label.to_string()))
-    .padding([theme::SPACE_SM, theme::SPACE_LG])
-    .style(theme::menu_button);
+/// label is plain menu text at the dialog text size.
+fn arc_button_element<'a>(
+    label: &str,
+    value_key: &str,
+    enabled: bool,
+    text_size: f32,
+) -> Element<'a, Message> {
+    let f = text_size / 14.0;
+    let mut b = iced::widget::button(arc_menu_label(label.to_string(), text_size))
+        .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
+        .style(theme::menu_button);
     if enabled && !value_key.is_empty() {
         b = b.on_press(Message::ArcMenuButtonPressed {
             value_key: value_key.to_string(),
@@ -20455,12 +20235,13 @@ fn arc_button_element<'a>(label: &str, value_key: &str, enabled: bool) -> Elemen
 }
 
 /// One side control beside a listbox (`action_button` /
-/// `action_checkbox`, CLIENT-SPEC §9.1.1): it sits in the secondary
-/// stack instead of a row of its own.
+/// `action_checkbox`, CLIENT-SPEC §9.1.1): an attached element. It
+/// hugs the listbox (GUI-SPEC §16.11, level 4).
 fn arc_side_control<'a>(
     state: &TotalControl,
     menu: &serde_json::Value,
     side: &serde_json::Value,
+    text_size: f32,
 ) -> Element<'a, Message> {
     let label = side
         .get("label")
@@ -20477,7 +20258,7 @@ fn arc_side_control<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(theme::TEXT_MENU)
+                .text_size(text_size)
                 .style(theme::checkbox);
             if enabled && !value_path.is_empty() {
                 let path = value_path.to_string();
@@ -20488,55 +20269,65 @@ fn arc_side_control<'a>(
             }
             cb.into()
         }
-        _ => arc_button_element(&label, value_path, enabled),
+        _ => arc_button_element(&label, value_path, enabled, text_size),
     }
 }
 
-/// The secondary-stack cell of a listbox setting: its side controls
-/// stacked vertically, or an empty cell of the stack's width.
-fn arc_secondary_cell<'a>(
+/// The attached side controls of one listbox setting, stacked
+/// vertically against the listbox: `action_button`, then
+/// `action_buttons`, then `action_checkbox`.
+fn arc_side_controls<'a>(
     state: &TotalControl,
     menu: &serde_json::Value,
     setting: &serde_json::Value,
-    width: f32,
-) -> Element<'a, Message> {
-    let mut cell = column![].spacing(theme::SPACE_SM);
+    text_size: f32,
+) -> Option<crate::widgets::dialog::Attached<'a>> {
+    let f = text_size / 14.0;
+    let mut sides: Vec<&serde_json::Value> = Vec::new();
     if let Some(side) = setting.get("action_button") {
-        cell = cell.push(arc_side_control(state, menu, side));
+        sides.push(side);
     }
-    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
-        for side in sides {
-            cell = cell.push(arc_side_control(state, menu, side));
-        }
+    if let Some(list) = setting.get("action_buttons").and_then(|v| v.as_array()) {
+        sides.extend(list.iter());
     }
     if let Some(side) = setting.get("action_checkbox") {
-        cell = cell.push(arc_side_control(state, menu, side));
+        sides.push(side);
     }
-    container(cell).width(Length::Fixed(width)).into()
+    if sides.is_empty() {
+        return None;
+    }
+    let mut cell = column![].spacing(theme::SPACE_SM * f);
+    let mut width = 0.0f32;
+    for side in sides {
+        let label = side
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let w = if side.get("element").and_then(|v| v.as_str()) == Some("checkbox") {
+            arc_checkbox_width(label, text_size)
+        } else {
+            arc_button_width(label, text_size)
+        };
+        width = width.max(w);
+        cell = cell.push(arc_side_control(state, menu, side, text_size));
+    }
+    Some(crate::widgets::dialog::Attached {
+        elem: cell.into(),
+        width,
+    })
 }
 
-/// One stack cell of a setting row: fixed stack width, content
-/// left-aligned in it.
-fn arc_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
-    container(content).width(Length::Fixed(width)).into()
-}
-
-/// An empty stack cell of the given width.
-fn arc_empty_cell<'a>(width: f32) -> Element<'a, Message> {
-    container(text("").size(theme::TEXT_MENU))
-        .width(Length::Fixed(width))
-        .into()
-}
-
-/// One setting of a menu definition (§16.11, level 4), laid out as
-/// up to three stack cells: label, primary element, secondary
-/// element. Cells of stacks the column does not have are absent.
-fn arc_setting_row<'a>(
+/// One setting of a menu definition as a definition row
+/// (GUI-SPEC §16.11, level 4). `button` rows of a button-only
+/// section never reach here; the caller renders those as a button row.
+fn arc_setting_rowdef(
     state: &TotalControl,
     menu: &serde_json::Value,
     setting: &serde_json::Value,
-    stacks: &ArcStacks,
-) -> Element<'a, Message> {
+    text_size: f32,
+) -> crate::widgets::dialog::RowDef<'static> {
+    use crate::widgets::dialog::{PrimaryDef, RowDef};
+    let f = text_size / 14.0;
     let label = setting
         .get("label")
         .and_then(|v| v.as_str())
@@ -20547,27 +20338,13 @@ fn arc_setting_row<'a>(
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
-    let label_color = if enabled {
-        theme::text_primary()
-    } else {
-        theme::disabled_text()
-    };
-    let label_text = text(label.clone())
-        .font(iced::Font::DEFAULT)
-        .color(label_color)
-        .size(theme::TEXT_MENU);
     let value_path = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
     let current_string = arc_value_at(&state.arc_page, value_path)
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-
     let null = serde_json::Value::Null;
-    let (label_cell, main_cell, secondary_cell): (
-        Option<Element<'a, Message>>,
-        Option<Element<'a, Message>>,
-        Option<Element<'a, Message>>,
-    ) = match element {
+    match element {
         "checkbox" => {
             let current = arc_value_at(&state.arc_page, value_path)
                 .and_then(|v| v.as_bool())
@@ -20575,7 +20352,7 @@ fn arc_setting_row<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(theme::TEXT_MENU)
+                .text_size(text_size)
                 .style(theme::checkbox);
             if enabled {
                 let path = value_path.to_string();
@@ -20584,41 +20361,32 @@ fn arc_setting_row<'a>(
                     value: serde_json::json!(!current),
                 });
             }
-            (None, Some(cb.into()), None)
+            RowDef::check(cb.into())
         }
         "listbox" => {
-            // A spanning listbox starts in the first stack, so it
-            // is as wide as the first stack, the gap, and the
-            // primary stack together (GUI-SPEC §16.11.1).
-            let pick_width = if arc_setting_spans(setting) {
-                stacks.label + ARC_STACK_GAP + stacks.main
-            } else {
-                stacks.main
-            };
-            let pick = arc_choice_pick(
-                setting.get("choices").unwrap_or(&null),
-                &current_string,
-                value_path,
-                enabled,
-                pick_width,
+            let mut row = RowDef::labelled(
+                &label,
+                arc_pick_def(
+                    setting.get("choices").unwrap_or(&null),
+                    &current_string,
+                    value_path,
+                    enabled,
+                ),
             );
-            let (label_cell, main_cell): (Option<Element<'a, Message>>, Element<'a, Message>) =
-                if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                    (
-                        None,
-                        column![label_text, pick].spacing(theme::SPACE_SM).into(),
-                    )
-                } else {
-                    (Some(label_text.into()), pick)
-                };
-            (
-                label_cell,
-                Some(main_cell),
-                Some(arc_secondary_cell(state, menu, setting, stacks.secondary)),
-            )
+            if arc_setting_spans(setting) {
+                row = row.span();
+            }
+            if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
+                row = row.label_above();
+            }
+            if let Some(side) = arc_side_controls(state, menu, setting, text_size) {
+                row.attached.push(side);
+            }
+            row
         }
         "radio_group" => {
-            let mut control = row![].spacing(theme::SPACE_MD).align_y(iced::Alignment::Center);
+            let mut control = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+            let mut width = 0.0f32;
             if let Some(choices) = setting.get("choices").and_then(|v| v.as_array()) {
                 for choice in choices {
                     let choice_value = choice
@@ -20627,6 +20395,8 @@ fn arc_setting_row<'a>(
                         .unwrap_or_default()
                         .to_string();
                     let display = arc_choice_display(choice);
+                    width += arc_checkbox_width(&display, text_size)
+                        + if width == 0.0 { 0.0 } else { theme::SPACE_MD * f };
                     let selected = current_string == choice_value;
                     if enabled {
                         let path = value_path.to_string();
@@ -20638,8 +20408,8 @@ fn arc_setting_row<'a>(
                                 }
                             })
                             .font(iced::Font::DEFAULT)
-                            .size(16.0)
-                            .text_size(theme::TEXT_MENU)
+                            .size(16.0 * f)
+                            .text_size(text_size)
                             .style(theme::radio),
                         );
                     } else {
@@ -20651,14 +20421,26 @@ fn arc_setting_row<'a>(
                             ))
                             .font(iced::Font::DEFAULT)
                             .color(theme::disabled_text())
-                            .size(theme::TEXT_MENU),
+                            .size(text_size),
                         );
                     }
                 }
             }
-            (Some(label_text.into()), Some(control.into()), None)
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: control.into(),
+                    width: width.max(1.0),
+                },
+            )
         }
-        "button" => (None, Some(arc_button_element(&label, value_path, enabled)), None),
+        "button" => RowDef::labelled(
+            "",
+            PrimaryDef::Elem {
+                elem: arc_button_element(&label, value_path, enabled, text_size),
+                width: arc_button_width(&label, text_size),
+            },
+        ),
         "assignment_row" => {
             let command_path = setting
                 .get("command_value")
@@ -20676,23 +20458,21 @@ fn arc_setting_row<'a>(
                 .and_then(|v| v.as_str())
                 .unwrap_or("toggle")
                 .to_string();
-            (
-                Some(label_text.into()),
-                Some(arc_choice_pick(
+            RowDef::labelled(
+                &label,
+                arc_pick_def(
                     setting.get("command_choices").unwrap_or(&null),
                     &command_current,
                     command_path,
                     enabled,
-                    stacks.main,
-                )),
-                Some(arc_choice_pick(
-                    setting.get("mode_choices").unwrap_or(&null),
-                    &mode_current,
-                    mode_path,
-                    enabled,
-                    stacks.secondary,
-                )),
+                ),
             )
+            .peer(arc_pick_def(
+                setting.get("mode_choices").unwrap_or(&null),
+                &mode_current,
+                mode_path,
+                enabled,
+            ))
         }
         "label" => {
             let shown = setting
@@ -20700,23 +20480,24 @@ fn arc_setting_row<'a>(
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| current_string.clone());
-            (
-                Some(label_text.into()),
-                Some(
-                    text(shown)
+            let shown_w = arc_text_width(&shown, text_size);
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: text(shown)
                         .font(iced::Font::DEFAULT)
                         .color(theme::text_sec())
-                        .size(theme::TEXT_MENU)
+                        .size(text_size)
                         .into(),
-                ),
-                None,
+                    width: shown_w.max(1.0),
+                },
             )
         }
         "text_edit" => {
             let mut input = text_input("", &current_string)
                 .font(iced::Font::DEFAULT)
-                .width(Length::Fixed(stacks.main.max(180.0)))
-                .size(theme::TEXT_MENU);
+                .width(Length::Fixed(180.0 * f))
+                .size(text_size);
             if enabled {
                 let path = value_path.to_string();
                 input = input.on_input(move |next: String| Message::ArcMenuValueSet {
@@ -20724,137 +20505,135 @@ fn arc_setting_row<'a>(
                     value: serde_json::json!(next),
                 });
             }
-            (Some(label_text.into()), Some(input.into()), None)
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: input.into(),
+                    width: 180.0 * f,
+                },
+            )
         }
-        _ => (
-            Some(label_text.into()),
-            Some(
-                text(current_string)
-                    .font(iced::Font::DEFAULT)
-                    .color(theme::text_sec())
-                    .size(theme::TEXT_MENU)
-                    .into(),
-            ),
-            None,
-        ),
-    };
-
-    // The cells centre vertically in the row: the row takes the
-    // height of its tallest cell (the listbox), so a stack's label
-    // aligns with the text inside the listbox, not with its top.
-    let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
-    if arc_setting_spans(setting) {
-        // One wide cell over the first two stacks; the label cell
-        // is part of it. Side controls keep the third stack.
-        let wide = stacks.label + ARC_STACK_GAP + stacks.main;
-        cells = cells.push(match main_cell {
-            Some(cell) => arc_cell(cell, wide),
-            None => arc_empty_cell(wide),
-        });
-        if stacks.secondary > 0.0 {
-            cells = cells.push(match secondary_cell {
-                Some(cell) => arc_cell(cell, stacks.secondary),
-                None => arc_empty_cell(stacks.secondary),
-            });
+        _ => {
+            let base = match element {
+                "slider" => 180.0,
+                "progress" | "collection_editor" => 220.0,
+                _ => 120.0,
+            };
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: text(current_string)
+                        .font(iced::Font::DEFAULT)
+                        .color(theme::text_sec())
+                        .size(text_size)
+                        .into(),
+                    width: base * f,
+                },
+            )
         }
-        return cells.into();
     }
-    if stacks.label > 0.0 {
-        cells = cells.push(match label_cell {
-            Some(cell) => arc_cell(cell, stacks.label),
-            None => arc_empty_cell(stacks.label),
-        });
-    }
-    if stacks.main > 0.0 {
-        cells = cells.push(match main_cell {
-            Some(cell) => arc_cell(cell, stacks.main),
-            None => arc_empty_cell(stacks.main),
-        });
-    }
-    if stacks.secondary > 0.0 {
-        cells = cells.push(match secondary_cell {
-            Some(cell) => arc_cell(cell, stacks.secondary),
-            None => arc_empty_cell(stacks.secondary),
-        });
-    }
-    cells.into()
 }
 
-/// One section of a menu definition (§16.11, level 3). A section of
-/// nothing but buttons renders them as one row centered in the
-/// primary stack, with a gap between neighbours.
-fn arc_menu_section<'a>(
+/// True when a section holds nothing but buttons.
+fn arc_section_is_buttons(settings: &[serde_json::Value]) -> bool {
+    !settings.is_empty()
+        && settings
+            .iter()
+            .all(|s| s.get("element").and_then(|v| v.as_str()) == Some("button"))
+}
+
+/// One section of a menu definition as a dialog section
+/// (GUI-SPEC §16.11, level 3). A section of nothing but buttons
+/// renders them as one row centred in the second stack.
+fn arc_section_def(
     state: &TotalControl,
     menu: &serde_json::Value,
     section: &serde_json::Value,
-    stacks: &ArcStacks,
-    first_heading: bool,
-) -> (Element<'a, Message>, bool) {
-    let mut column = column![]
-        .spacing(theme::SPACE_SM)
-        .width(Length::Fixed(stacks.width()));
+    text_size: f32,
+) -> crate::widgets::dialog::DialogSection<'static> {
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection};
     let settings = section
         .get("settings")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut heading_rendered = false;
-    if let Some(title) = section.get("title").and_then(|v| v.as_str()) {
-        // A heading that repeats the label of the section's only
-        // setting is not shown: the label alone says it (§16.11).
-        let repeats_label = settings.len() == 1
-            && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
-        if !title.is_empty() && !repeats_label {
-            heading_rendered = true;
-            // A heading after the first in its column carries extra
-            // space above it, so the sections read as groups. The
-            // first heading in a column has no extra space.
-            let heading = text(title.to_string())
-                .font(iced::Font::DEFAULT)
-                .color(theme::text_sec())
-                .size(theme::TEXT_MENU);
-            column = column.push(
-                container(heading).padding(iced::Padding {
-                    top: if first_heading { 0.0 } else { theme::SPACE_XL },
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
-            );
-        }
-    }
+    // A heading that repeats the label of the section's only
+    // setting is not shown: the label alone says it (§16.11).
+    let title = section.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let repeats_label = settings.len() == 1
+        && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
+    let title = if title.is_empty() || repeats_label { "" } else { title };
     if arc_section_is_buttons(&settings) {
-        let mut buttons = row![].spacing(theme::SPACE_XL).align_y(iced::Alignment::Center);
-        for setting in &settings {
-            let label = setting
-                .get("label")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let value_key = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
-            buttons = buttons.push(arc_button_element(label, value_key, enabled));
-        }
-        let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
-        if stacks.label > 0.0 {
-            cells = cells.push(arc_empty_cell(stacks.label));
-        }
-        if stacks.main > 0.0 {
-            cells = cells.push(
-                container(buttons)
-                    .width(Length::Fixed(stacks.main))
-                    .align_x(iced::Alignment::Center),
-            );
-        }
-        if stacks.secondary > 0.0 {
-            cells = cells.push(arc_empty_cell(stacks.secondary));
-        }
-        column = column.push(cells);
+        let buttons: Vec<Attached<'static>> = settings
+            .iter()
+            .map(|setting| {
+                let label = setting
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let value_key = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
+                Attached {
+                    elem: arc_button_element(label, value_key, enabled, text_size),
+                    width: arc_button_width(label, text_size),
+                }
+            })
+            .collect();
+        DialogSection::new(title, vec![DialogItem::Buttons(buttons)])
     } else {
-        for setting in &settings {
-            column = column.push(arc_setting_row(state, menu, setting, stacks));
-        }
+        let items: Vec<DialogItem<'static>> = settings
+            .iter()
+            .map(|setting| DialogItem::Row(arc_setting_rowdef(state, menu, setting, text_size)))
+            .collect();
+        DialogSection::new(title, items)
     }
-    (column.into(), heading_rendered)
+}
+
+/// The sections of one menu column as dialog sections.
+fn arc_column_sections(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    column: &serde_json::Value,
+    text_size: f32,
+) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
+    column
+        .get("sections")
+        .and_then(|v| v.as_array())
+        .map(|sections| {
+            sections
+                .iter()
+                .map(|section| arc_section_def(state, menu, section, text_size))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The width every tab of a menu renders at: the widest tab, so
+/// switching tabs never resizes the dialog (GUI-SPEC §16.11).
+fn arc_menu_width(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    tabs: &[serde_json::Value],
+    text_size: f32,
+) -> f32 {
+    let f = text_size / 14.0;
+    let mut width = 340.0 * f;
+    for tab in tabs {
+        let columns = tab.get("columns").and_then(|v| v.as_array());
+        let tab_width = columns
+            .map(|list| {
+                list.iter()
+                    .map(|column| {
+                        let sections = arc_column_sections(state, menu, column, text_size);
+                        crate::widgets::dialog::sections_width(&sections, text_size)
+                    })
+                    .sum::<f32>()
+                    + theme::SPACE_LG * f * (list.len().saturating_sub(1)) as f32
+            })
+            .unwrap_or_default();
+        width = width.max(tab_width);
+    }
+    width
 }
 
 /// The ARC menu dialog's card: [`centered_dialog`] at a fixed,
@@ -20916,14 +20695,15 @@ fn arc_centered_dialog<'a>(
 /// inside the page. Edits apply at once; Cancel (and Escape) restores
 /// the state captured when the dialog opened.
 fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let header = dialog::header("Channel Layout", theme::TEXT_MENU);
-    let list_w = 380.0;
-    let right_w = 210.0;
-    let content_width = list_w + right_w + theme::SPACE_LG + 4.0 * theme::SPACE_XL;
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let header = crate::widgets::dialog::header("Channel Layout", text_size + 2.0);
+    let list_w = 380.0 * f;
     let make_button = |label: &'static str, message: Message| -> Element<'static, Message> {
-        iced::widget::button(arc_menu_label(label))
-            .padding([theme::SPACE_SM, theme::SPACE_LG])
+        iced::widget::button(arc_menu_label(label, text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::menu_button)
             .on_press(message)
             .into()
@@ -20931,8 +20711,8 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 
     let mut strip = row![].spacing(2).width(Length::Fill);
     for (index, title) in ["Inputs", "Playbacks", "Outputs"].iter().enumerate() {
-        let mut button = iced::widget::button(arc_menu_label(*title))
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
+        let mut button = iced::widget::button(arc_menu_label(*title, text_size))
+            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
             .style(theme::settings_tab(state.channel_layout_tab == index));
         if state.channel_layout_tab != index {
             button = button.on_press(Message::ChannelLayoutTab(index));
@@ -20943,7 +20723,7 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 
     let heading = |label: &str| {
         text(label.to_string())
-            .size(theme::TEXT_MENU)
+            .size(text_size)
             .color(theme::text_sec())
     };
     let channels = channel_layout_channels(state, state.channel_layout_tab);
@@ -20958,30 +20738,30 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         let mask = channel_visibility_mask(state, cid);
         let hidden = state.collapsed.contains(&normalize_channel(state, cid));
         let swatch = match assigned_colour_of(state, cid) {
-            Some(colour) => text("●").size(theme::TEXT_MENU).color(colour),
-            None => text("-").size(theme::TEXT_MENU).color(theme::text_sec()),
+            Some(colour) => text("●").size(text_size).color(colour),
+            None => text("-").size(text_size).color(theme::text_sec()),
         };
         let selected = state.channel_layout_selected == Some(cid);
         let mut button = iced::widget::button(
             row![
                 text(format!("{}", index + 1))
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(52.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(52.0 * f)),
                 text(name)
-                    .size(theme::TEXT_MENU)
+                    .size(text_size)
                     .width(Length::Fill),
                 text(channel_layout_remote_text(mask))
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(118.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(118.0 * f)),
                 text(if hidden { "Hide" } else { "-" })
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(40.0)),
-                swatch.width(Length::Fixed(36.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(40.0 * f)),
+                swatch.width(Length::Fixed(36.0 * f)),
             ]
             .align_y(iced::Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([theme::SPACE_SM, theme::SPACE_MD])
+        .padding([theme::SPACE_SM * f, theme::SPACE_MD * f])
         .style(theme::settings_tab(selected));
         if !selected {
             button = button.on_press(Message::ChannelLayoutSelect(cid));
@@ -20993,19 +20773,19 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     }
     let list = column![
         row![
-            heading("Channel").width(Length::Fixed(52.0)),
+            heading("Channel").width(Length::Fixed(52.0 * f)),
             heading("Name (User)").width(Length::Fill),
-            heading("Remote Controller").width(Length::Fixed(118.0)),
-            heading("Hide").width(Length::Fixed(40.0)),
-            heading("Color").width(Length::Fixed(36.0)),
+            heading("Remote Controller").width(Length::Fixed(118.0 * f)),
+            heading("Hide").width(Length::Fixed(40.0 * f)),
+            heading("Color").width(Length::Fixed(36.0 * f)),
         ]
-        .spacing(theme::SPACE_SM),
+        .spacing(theme::SPACE_SM * f),
         scrollable(rows)
-            .height(Length::Fixed(288.0))
+            .height(Length::Fixed(288.0 * f))
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
             .style(theme::scrollable),
     ]
-    .spacing(theme::SPACE_MD)
+    .spacing(theme::SPACE_MD * f)
     .width(Length::Fixed(list_w));
 
     let selected = state.channel_layout_selected;
@@ -21019,16 +20799,22 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         CHANNEL_VISIBILITY_DEFAULT
     };
     let slot_hidden = |bit: u8| mask & (1u16 << bit) == 0;
-    let mut side = column![dialog::section("Hide Channel in", 1.0)]
-        .spacing(theme::SPACE_MD)
-        .width(Length::Fixed(right_w));
-    side = side.push(dialog::check(
+    let hide_check = |label: &'static str, value: bool, message: Message| {
+        let mut cb = checkbox(value)
+            .font(iced::Font::DEFAULT)
+            .label(label)
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if enabled {
+            cb = cb.on_toggle(move |_| message.clone());
+        }
+        DialogItem::Row(RowDef::check(cb.into()))
+    };
+    let mut hide_items = vec![hide_check(
         "Mixer/Matrix",
         main_hidden,
         Message::ChannelLayoutHideMain(sel, !main_hidden),
-        enabled,
-        1.0,
-    ));
+    )];
     for (bit, label) in [
         (0u8, "MIDI Controller 1"),
         (1, "MIDI Controller 2"),
@@ -21039,41 +20825,67 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         (6, "OSC Controller 3"),
         (7, "OSC Controller 4"),
     ] {
-        side = side.push(dialog::check(
+        hide_items.push(hide_check(
             label,
             slot_hidden(bit),
             Message::ChannelLayoutHideSlot(sel, bit, !slot_hidden(bit)),
-            enabled,
-            1.0,
         ));
     }
-    side = side.push(dialog::section("Color (Name Field)", 1.0));
-    if enabled {
+    let colour_items = if enabled {
         let current = state
             .channel_colours
             .get(&normalize_channel(state, sel))
             .copied()
             .unwrap_or(0);
-        let colour_pick = pick_list(
-            theme::ASSIGNED_COLOUR_NAMES.to_vec(),
-            Some(theme::ASSIGNED_COLOUR_NAMES[current as usize]),
-            move |name: &str| {
-                let index = theme::ASSIGNED_COLOUR_NAMES
-                    .iter()
-                    .position(|n| *n == name)
-                    .unwrap_or(0) as u8;
-                Message::ChannelLayoutColour(sel, index)
-            },
-        )
-        .style(theme::pick_list)
-        .text_size(theme::TEXT_MENU);
-        side = side.push(colour_pick);
+        vec![DialogItem::Row(RowDef::labelled(
+            "",
+            PrimaryDef::Pick(PickDef {
+                id: 9601,
+                choices: theme::ASSIGNED_COLOUR_NAMES.iter().map(|n| n.to_string()).collect(),
+                selected: theme::ASSIGNED_COLOUR_NAMES[current as usize].to_string(),
+                enabled: true,
+                on_select: Rc::new(move |label: String| {
+                    let index = theme::ASSIGNED_COLOUR_NAMES
+                        .iter()
+                        .position(|n| *n == label.as_str())
+                        .unwrap_or(0) as u8;
+                    Message::ChannelLayoutColour(sel, index)
+                }),
+            }),
+        ))]
     } else {
-        side = side.push(heading("-"));
-    }
+        vec![DialogItem::Row(RowDef::full(heading("-").into()))]
+    };
+    let right_sections = vec![
+        DialogSection::new("Hide Channel in", hide_items),
+        DialogSection::new("Color (Name Field)", colour_items),
+    ];
+    let (right_body, right_w) =
+        crate::widgets::dialog::render_dialog(right_sections, text_size, state.open_pick);
+    // Checkbox rows determine no stack width, but the column must
+    // still fit the widest check label.
+    let widest_check = [
+        "Mixer/Matrix",
+        "MIDI Controller 1",
+        "MIDI Controller 2",
+        "MIDI Controller 3",
+        "MIDI Controller 4",
+        "OSC Controller 1",
+        "OSC Controller 2",
+        "OSC Controller 3",
+        "OSC Controller 4",
+    ]
+    .iter()
+    .map(|label| arc_checkbox_width(label, text_size))
+    .fold(0.0f32, f32::max);
+    let right_w = right_w.max(widest_check);
+    let side = container(right_body)
+        .width(Length::Fixed(right_w))
+        .align_x(iced::Alignment::Start);
+    let content_width = list_w + right_w + theme::SPACE_LG * f + 4.0 * theme::SPACE_XL * f;
 
     let listing = row![list, iced::widget::rule::vertical(1), side]
-        .spacing(theme::SPACE_LG)
+        .spacing(theme::SPACE_LG * f)
         .align_y(iced::Alignment::Start);
     let page_body = column![
         listing,
@@ -21082,16 +20894,16 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
             make_button("Cancel", Message::ChannelLayoutCancel),
             make_button("OK", Message::ChannelLayoutOk),
         ]
-        .spacing(theme::SPACE_MD),
+        .spacing(theme::SPACE_MD * f),
     ]
-    .spacing(theme::SPACE_XL);
+    .spacing(theme::SPACE_XL * f);
     let page = container(page_body)
         .style(theme::tabbed_page)
-        .padding(theme::SPACE_XL)
+        .padding(theme::SPACE_XL * f)
         .width(Length::Fill);
     let tabbed = container(column![strip, page].spacing(0))
         .style(theme::tabbed_backing)
-        .padding(theme::SPACE_XL)
+        .padding(theme::SPACE_XL * f)
         .width(Length::Fill);
     let body = column![header, tabbed]
         .spacing(0)
@@ -21114,8 +20926,10 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 /// dialog width is the widest tab's width, so switching tabs
 /// never resizes it.
 fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let header = dialog::header("ARC & Function Keys", theme::TEXT_MENU);
+    use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let header = crate::widgets::dialog::header("ARC & Function Keys", text_size + 2.0);
     let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
     let tabs = menu
         .get("tabs")
@@ -21123,13 +20937,12 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
         .cloned()
         .unwrap_or_default();
     // Page padding plus the backing's padding on both sides.
-    let content_width = arc_menu_width(&tabs) + 4.0 * theme::SPACE_XL;
-    // The header duplicates the settings window's: a gray band
-    // on top with the centred name. The Close action stands at
-    // the bottom right inside the page, as in the settings window.
+    let content_width = arc_menu_width(state, &menu, &tabs, text_size) + 4.0 * theme::SPACE_XL * f;
+    // The Close action stands at the bottom right inside the page,
+    // as in the settings window.
     let make_close = || -> Element<'static, Message> {
-        iced::widget::button(arc_menu_label("Close"))
-            .padding([theme::SPACE_SM, theme::SPACE_LG])
+        iced::widget::button(arc_menu_label("Close", text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::menu_button)
             .on_press(Message::ToggleArcFunctionKeys)
             .into()
@@ -21142,14 +20955,17 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             text("No ARC assignments served")
                 .font(iced::Font::DEFAULT)
                 .color(theme::text_sec())
-                .size(theme::TEXT_MENU),
+                .size(text_size),
         )
-        .padding(theme::SPACE_XL));
+        .padding(theme::SPACE_XL * f));
         // No page stands behind this footer, so the Close would sit
         // flush in the card corner. The guarded footer keeps the
         // standard dialog edge distance from the right and bottom
         // edges.
-        body = body.push(dialog::guarded_footer(vec![make_close()], 1.0));
+        body = body.push(crate::widgets::dialog::guarded_footer(
+            vec![make_close()],
+            text_size / 16.0,
+        ));
     } else {
         let active = state.arc_tab.min(tabs.len() - 1);
         let mut strip = row![].spacing(2).width(Length::Fill);
@@ -21159,8 +20975,8 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let mut button = iced::widget::button(arc_menu_label(title))
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
+            let mut button = iced::widget::button(arc_menu_label(title, text_size))
+            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
             .style(theme::settings_tab(active == index));
             if active != index {
                 button = button.on_press(Message::ArcTabSelected(index));
@@ -21176,58 +20992,61 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             .cloned()
             .unwrap_or_default();
         let mut columns_row = row![]
-            .spacing(theme::SPACE_LG)
+            .spacing(theme::SPACE_LG * f)
             .align_y(iced::Alignment::Start);
         for (index, column) in columns.iter().enumerate() {
             if index > 0 {
                 columns_row = columns_row.push(iced::widget::rule::vertical(1));
             }
-            let stacks = arc_column_stacks(column);
-            let mut column_body = column![]
-                .spacing(theme::SPACE_XL)
-                .width(Length::Fixed(stacks.width()));
-            if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
-                let mut heading_seen = false;
-                for section in sections {
-                    let (element, heading_rendered) =
-                        arc_menu_section(state, &menu, section, &stacks, !heading_seen);
-                    heading_seen |= heading_rendered;
-                    column_body = column_body.push(element);
-                }
-            }
-            columns_row = columns_row.push(column_body);
+            let sections = arc_column_sections(state, &menu, column, text_size);
+            let (element, column_w) =
+                crate::widgets::dialog::render_dialog(sections, text_size, state.open_pick);
+            columns_row = columns_row.push(
+                container(element)
+                    .width(Length::Fixed(column_w))
+                    .align_x(iced::Alignment::Start),
+            );
         }
-        let mut page_body = column![].spacing(theme::SPACE_XL);
+        let mut page_body = column![].spacing(theme::SPACE_XL * f);
         // The PC bank owns the ARC USB surface switch and its device
         // key (GUI-SPEC §1.4.1). The rows above the assignment columns
-        // carry this panel's menu text size, like the rest of the page.
+        // are one more definition section of this page.
         if tab.get("id").and_then(|v| v.as_str()) == Some("arc_usb") {
             let arc_on = state.arc_enabled;
             let mut arc_input = text_input("Device key", &state.arc_device_text)
-                .width(Length::Fixed(220.0))
-                .size(theme::TEXT_MENU);
+                .width(Length::Fixed(220.0 * f))
+                .size(text_size);
             if arc_on {
                 arc_input = arc_input.on_input(Message::SetArcDevice);
             }
-            // The Device key label has no `text_primary` partner in
-            // this panel: `arc_menu_label` is the panel's plain label.
-            let arc_block = column![
-                checkbox(arc_on)
-                    .font(iced::Font::DEFAULT)
-                    .label("Enable ARC")
-                    .text_size(theme::TEXT_MENU)
-                    .style(theme::checkbox)
-                    .on_toggle(move |_| Message::SetArcEnabled(!arc_on)),
-                row![
-                    arc_menu_label("Device key"),
-                    arc_input,
-                ]
-                .spacing(theme::SPACE_MD)
-                .align_y(iced::Alignment::Center),
-            ]
-            .spacing(theme::SPACE_MD)
-            .width(Length::Fill);
-            page_body = page_body.push(arc_block);
+            let usb_sections = vec![DialogSection::new(
+                "",
+                vec![
+                    DialogItem::Row(RowDef::check(
+                        checkbox(arc_on)
+                            .font(iced::Font::DEFAULT)
+                            .label("Enable ARC")
+                            .text_size(text_size)
+                            .style(theme::checkbox)
+                            .on_toggle(move |_| Message::SetArcEnabled(!arc_on))
+                            .into(),
+                    )),
+                    DialogItem::Row(RowDef::labelled(
+                        "Device key",
+                        PrimaryDef::Elem {
+                            elem: arc_input.into(),
+                            width: 220.0 * f,
+                        },
+                    )),
+                ],
+            )];
+            let (usb_body, usb_w) =
+                crate::widgets::dialog::render_dialog(usb_sections, text_size, state.open_pick);
+            page_body = page_body.push(
+                container(usb_body)
+                    .width(Length::Fixed(usb_w))
+                    .align_x(iced::Alignment::Start),
+            );
         }
         page_body = page_body
             .push(columns_row)
@@ -21236,15 +21055,15 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                     iced::widget::Space::new().width(Length::Fill),
                     make_close(),
                 ]
-                .spacing(theme::SPACE_MD),
+                .spacing(theme::SPACE_MD * f),
             );
         let page = container(page_body)
             .style(theme::tabbed_page)
-            .padding(theme::SPACE_XL)
+            .padding(theme::SPACE_XL * f)
             .width(Length::Fill);
         let tabbed = container(column![strip, page].spacing(0))
             .style(theme::tabbed_backing)
-            .padding(theme::SPACE_XL)
+            .padding(theme::SPACE_XL * f)
             .width(Length::Fill);
         body = body.push(tabbed);
     }
@@ -38319,8 +38138,109 @@ mod tests {
     }
 
     #[test]
-    fn arc_stacks_size_to_their_longest_entry_and_tabs_share_one_width() {
-        use super::{arc_column_stacks, arc_menu_width, arc_pick_width, arc_text_width};
+    fn dialog_stacks_size_to_their_longest_entry_and_tabs_share_one_width() {
+        use super::{arc_menu_width, arc_text_width};
+        use crate::widgets::dialog::{
+            DialogItem, DialogSection, PickDef, PrimaryDef, RowDef, pick_width, sections_width,
+            text_width,
+        };
+        use std::rc::Rc;
+        let ts = 14.0f32;
+        let gap = theme::DIALOG_STACK_GAP_EM * ts;
+        let approx = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let pick = |id: u64, choices: &[&str]| {
+            PrimaryDef::Pick(PickDef {
+                id,
+                choices: choices.iter().map(|c| c.to_string()).collect(),
+                selected: choices[0].to_string(),
+                enabled: true,
+                on_select: Rc::new(move |_| Message::DialogPickToggle(id)),
+            })
+        };
+        let section = |items: Vec<DialogItem<'static>>| {
+            vec![DialogSection::new("S", items)]
+        };
+
+        // Assignment row: label, command pick, peer mode pick.
+        let commands = vec!["Speaker B Select", "A much longer command name"];
+        let modes = vec!["Toggle", "Push-off on-or"];
+        let assignment = section(vec![DialogItem::Row(
+            RowDef::labelled("Prog", pick(1, &commands)).peer(pick(2, &modes)),
+        )]);
+        let expected = text_width("Prog", ts)
+            + gap
+            + pick_width(&commands.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts)
+            + gap
+            + pick_width(&modes.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        assert!(approx(sections_width(&assignment, ts), expected));
+
+        // A label-above label counts into the primary stack.
+        let encoder_choices = vec!["Volume Main (Default)"];
+        let encoder = section(vec![DialogItem::Row(
+            RowDef::labelled(
+                "Default Encoder Function",
+                pick(3, &["Volume Main (Default)"]),
+            )
+            .label_above(),
+        )]);
+        let encoder_w = sections_width(&encoder, ts);
+        assert!(encoder_w >= text_width("Default Encoder Function", ts) - 0.01);
+        assert!(approx(
+            encoder_w,
+            pick_width(&encoder_choices.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts)
+                .max(text_width("Default Encoder Function", ts))
+        ));
+
+        // A checkbox row determines no stack width.
+        let with_check = section(vec![
+            DialogItem::Row(RowDef::check(
+                iced::widget::checkbox(true)
+                    .label("An extremely wide checkbox label")
+                    .into(),
+            )),
+            DialogItem::Row(RowDef::labelled("Prog", pick(1, &commands))),
+        ]);
+        let without_check = section(vec![DialogItem::Row(
+            RowDef::labelled("Prog", pick(1, &commands)),
+        )]);
+        assert!(approx(
+            sections_width(&with_check, ts),
+            sections_width(&without_check, ts)
+        ));
+
+        // A spanning listbox starts in the first stack: the primary
+        // stack owes only the width beyond label and gap.
+        let usage_choices = vec!["Shared", "Disable when device is offline"];
+        let span = section(vec![
+            DialogItem::Row(RowDef::labelled("Prog", pick(1, &commands))),
+            DialogItem::Row(
+                RowDef::labelled("", pick(4, &usage_choices)).span(),
+            ),
+        ]);
+        let usage_pick =
+            pick_width(&usage_choices.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        let command_pick =
+            pick_width(&commands.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        assert!(approx(
+            sections_width(&span, ts),
+            usage_pick.max(text_width("Prog", ts) + gap + command_pick)
+        ));
+
+        // Listbox width: longest entry plus the chrome constant, no
+        // minimum beyond it (short entries stay under the old 72 px).
+        let short = pick_width(&["a".to_string(), "bb".to_string()], ts);
+        assert!(approx(short, text_width("bb", ts) + theme::dialog_pick_chrome(ts)));
+        assert!(short < 72.0);
+
+        // Measured text is narrower than the old 0.62 em/char
+        // estimate, and sane.
+        let long = "Disable when device is offline";
+        let measured = arc_text_width(long, ts);
+        assert!(measured < long.chars().count() as f32 * ts * 0.62);
+        assert!(measured > long.chars().count() as f32 * ts * 0.30);
+
+        // One width for all tabs: the widest tab wins.
+        let state = new(true, None, None);
         let row = serde_json::json!({
             "id": "r0", "label": "Prog", "element": "assignment_row",
             "command_choices": [
@@ -38332,71 +38252,29 @@ mod tests {
                 { "value": "push_off_or", "label": "Push-off on-or" },
             ],
         });
-        let encoder = serde_json::json!({
+        let encoder_json = serde_json::json!({
             "id": "enc", "label": "Default Encoder Function", "label_above": true,
             "element": "listbox",
             "choices": [{ "value": "main_default", "label": "Volume Main (Default)" }],
         });
-        let column = serde_json::json!({
-            "sections": [{ "id": "s", "title": "S", "settings": [row, encoder] }],
+        let wide_column = serde_json::json!({
+            "sections": [{ "id": "s", "title": "S", "settings": [row, encoder_json] }],
         });
-        let stacks = arc_column_stacks(&column);
-        // Label stack: the widest non-above label ("Prog"); the
-        // above-listbox label lives in the primary stack instead.
-        assert_eq!(stacks.label, arc_text_width("Prog"));
-        // Primary stack: widest pick entry in the column.
-        assert_eq!(
-            stacks.main,
-            arc_pick_width(&row["command_choices"]).max(arc_pick_width(&encoder["choices"]))
-        );
-        assert!(stacks.main >= arc_text_width("Default Encoder Function"));
-        // Secondary stack: widest mode entry.
-        assert_eq!(stacks.secondary, arc_pick_width(&row["mode_choices"]));
-
-        // One width for all tabs: the widest tab wins.
-        let narrow = serde_json::json!({
-            "id": "a", "title": "A",
-            "columns": [{ "sections": [{ "settings": [{
-                "id": "x", "label": "X", "element": "label", "text": "Y",
-            }] }] }],
-        });
+        let menu = serde_json::json!({});
         let tabs = vec![
-            serde_json::json!({ "id": "n", "title": "N", "columns": narrow["columns"].clone() }),
-            serde_json::json!({ "id": "w", "title": "W", "columns": [column.clone()] }),
+            serde_json::json!({ "id": "n", "title": "N", "columns": [{
+                "sections": [{ "settings": [{
+                    "id": "x", "label": "X", "element": "label", "text": "Y",
+                }] }],
+            }] }),
+            serde_json::json!({ "id": "w", "title": "W", "columns": [wide_column.clone()] }),
         ];
-        assert_eq!(arc_menu_width(&tabs), stacks.width());
-
-        // Measured text is narrower than the old 0.62 em/char
-        // estimate, and sane.
-        let long = "Disable when device is offline";
-        let measured = arc_text_width(long);
-        assert!(measured < long.chars().count() as f32 * 16.0 * 0.62);
-        assert!(measured > long.chars().count() as f32 * 16.0 * 0.30);
-
-        // A spanning listbox starts in the first stack: its pick
-        // width lands on label + gap + main, and the primary stack
-        // owes only the remainder.
-        let usage = serde_json::json!({
-            "id": "usage", "label": "", "span_label_stack": true,
-            "element": "listbox", "value": "usage",
-            "choices": [
-                { "value": "shared", "label": "Shared" },
-                { "value": "offline", "label": "Disable when device is offline" },
-            ],
-        });
-        let span_column = serde_json::json!({
-            "sections": [{ "id": "s", "title": "S", "settings": [row.clone(), usage] }],
-        });
-        let span_stacks = arc_column_stacks(&span_column);
-        let usage_pick = arc_pick_width(&span_column["sections"][0]["settings"][1]["choices"]);
-        assert_eq!(span_stacks.label, arc_text_width("Prog"));
-        assert_eq!(
-            span_stacks.label + super::ARC_STACK_GAP + span_stacks.main,
-            usage_pick.max(
-                arc_text_width("Prog") + super::ARC_STACK_GAP
-                    + arc_pick_width(&row["command_choices"])
-            )
-        );
+        let wide_sections =
+            super::arc_column_sections(&state, &menu, &wide_column, ts);
+        assert!(approx(
+            arc_menu_width(&state, &menu, &tabs, ts),
+            sections_width(&wide_sections, ts).max(340.0)
+        ));
     }
 
     #[test]
