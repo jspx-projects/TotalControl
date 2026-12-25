@@ -3533,8 +3533,10 @@ A change to a template value changes every settings dialog.
 - Level 3, section: the section title stands in the secondary text colour.
   The section title is set in uppercase at the dialog text size.
   A section title carries no rule line.
-  The space above a section heading is one dialog-text line height.
-  The space below a section heading is half a line height.
+  The space above a section heading is 1.2 dialog-text line heights.
+  The space below a section heading is 0.3 dialog-text line heights.
+  The larger space sits above the heading.
+  The heading is visually identified with its section.
   The first heading in a column carries no space above it.
   The space after the dialog title already offsets the first heading.
   A page with one section carries no section heading when that heading

@@ -20867,7 +20867,10 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     .iter()
     .map(|label| arc_checkbox_width(label, text_size))
     .fold(0.0f32, f32::max);
-    let right_w = right_w.max(widest_check);
+    // The 210 pt-equivalent floor keeps the headings and the
+    // longest check label on one line at every text size; the
+    // measured widths above only widen the column past it.
+    let right_w = right_w.max(widest_check).max(210.0 * f);
     let side = container(right_body)
         .width(Length::Fixed(right_w))
         .align_x(iced::Alignment::Start);
