@@ -878,9 +878,39 @@ impl<'a> DialogPick<'a> {
     }
 }
 
+/// Wheel conversion for a closed listbox: one line per notch, forty
+/// pixels per notch (the crosspoint/fader conversion).
+fn wheel_notches(delta: mouse::ScrollDelta) -> f32 {
+    match delta {
+        mouse::ScrollDelta::Lines { y, .. } => y,
+        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+    }
+}
+
+/// Accumulate wheel notches and return whole steps downward: wheel
+/// down (negative notches) steps to the next entry, wheel up to the
+/// previous one. A sub-notch trackpad remainder carries over.
+fn wheel_steps_down(accum: f32, notches: f32) -> (f32, i32) {
+    let total = accum + notches;
+    let whole = total.trunc();
+    (total - whole, -(whole as i32))
+}
+
+/// The index reached by stepping `steps_down` entries from
+/// `current`, clamped to the entry range (no wrap).
+fn stepped_index(current: usize, len: usize, steps_down: i32) -> usize {
+    if len == 0 {
+        return current;
+    }
+    (current as i32 + steps_down).clamp(0, len as i32 - 1) as usize
+}
+
 /// The pick's widget state: the persistent tree of its open menu.
 struct PickState {
     overlay_tree: Tree,
+    /// Sub-notch wheel remainder for scroll-to-change on the closed
+    /// listbox.
+    wheel_accum: f32,
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
@@ -891,6 +921,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
     fn state(&self) -> iced::advanced::widget::tree::State {
         iced::advanced::widget::tree::State::new(PickState {
             overlay_tree: Tree::empty(),
+            wheel_accum: 0.0,
         })
     }
 
@@ -996,7 +1027,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
 
     fn update(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
@@ -1006,6 +1037,36 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         _viewport: &Rectangle,
     ) {
         if !self.enabled {
+            return;
+        }
+        // Scrolling a closed listbox changes its option (GUI-SPEC
+        // §16.11.1): the wheel steps the selection through the same
+        // select message the open menu publishes, clamped at the
+        // ends, and the dialog does not scroll. The open menu
+        // scrolls inside itself instead.
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+            if self.open || !cursor.is_over(layout.bounds()) {
+                return;
+            }
+            shell.capture_event();
+            let steps_down = {
+                let state = tree.state.downcast_mut::<PickState>();
+                let (accum, steps) =
+                    wheel_steps_down(state.wheel_accum, wheel_notches(*delta));
+                state.wheel_accum = accum;
+                steps
+            };
+            if steps_down == 0 || self.choices.is_empty() {
+                return;
+            }
+            let Some(current) = self.choices.iter().position(|c| c == &self.selected)
+            else {
+                return;
+            };
+            let next = stepped_index(current, self.choices.len(), steps_down);
+            if next != current {
+                shell.publish((self.on_select)(self.choices[next].clone()));
+            }
             return;
         }
         let pressed = matches!(
@@ -1506,4 +1567,53 @@ pub fn modal_surface<'a>(
     Element::new(ModalSurface {
         content: content.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_down_steps_to_the_next_entry_and_up_to_the_previous() {
+        // One notch down (negative lines) is one step down; one
+        // notch up is one step up.
+        let (_, down) = wheel_steps_down(0.0, -1.0);
+        assert_eq!(down, 1);
+        let (_, up) = wheel_steps_down(0.0, 1.0);
+        assert_eq!(up, -1);
+        assert_eq!(stepped_index(1, 4, down), 2);
+        assert_eq!(stepped_index(1, 4, up), 0);
+    }
+
+    #[test]
+    fn wheel_steps_clamp_at_the_ends_without_wrapping() {
+        assert_eq!(stepped_index(0, 4, -1), 0);
+        assert_eq!(stepped_index(3, 4, 1), 3);
+        assert_eq!(stepped_index(3, 4, 9), 3);
+        assert_eq!(stepped_index(0, 4, -9), 0);
+        assert_eq!(stepped_index(2, 0, 1), 2);
+    }
+
+    #[test]
+    fn pixel_wheel_accumulates_to_whole_steps() {
+        // Trackpad pixels are fortieths of a notch per event and
+        // carry over until a whole step is reached.
+        let mut accum = 0.0;
+        let mut steps = 0;
+        for _ in 0..4 {
+            let (a, s) = wheel_steps_down(
+                accum,
+                wheel_notches(mouse::ScrollDelta::Pixels { x: 0.0, y: -10.0 }),
+            );
+            accum = a;
+            steps += s;
+        }
+        assert_eq!(steps, 1);
+        // A multi-notch line wheel steps by the whole notches.
+        let (_, s) = wheel_steps_down(
+            0.0,
+            wheel_notches(mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 }),
+        );
+        assert_eq!(s, 3);
+    }
 }

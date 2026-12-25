@@ -3643,6 +3643,11 @@ The selected entry is bold.
 The selected entry carries no mark in front of it.
 A listbox opens downward.
 A listbox never opens upward.
+Scrolling over a closed listbox changes its option without opening the menu.
+Scrolling down steps to the next entry.
+Scrolling up steps to the previous entry.
+The step stops at the first and last entry.
+The open menu scrolls inside itself instead.
 The open menu extends to the window bottom edge.
 The window bottom edge is the window's bottom edge.
 It is not the bottom edge of a scroller the listbox stands in.

@@ -2936,7 +2936,8 @@ adjust — handy for trying a controller port or a monitoring level live.
 There is no `OK` or `Apply` to remember and no `Cancel`: a single `Close`
 (or `Escape`) dismisses the dialog, and everything you changed is already
 saved. A section that is switched off is grayed out; only its `Enable MIDI`
-or `Enable OSC` switch stays active until you turn it on.
+or `Enable OSC` switch stays active until you turn it on. Scrolling over a
+closed listbox changes its option without opening it.
 
 ### MIDI — control surfaces and remotes
 
