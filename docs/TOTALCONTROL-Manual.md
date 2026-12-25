@@ -1865,9 +1865,8 @@ are stored in TCS-state and restored when that scene is opened.
 
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
 External Input and Gain, and the Solo/PFL modes are set in the Control Room
-Settings panel. Press `settings`, immediately above `assign`; the panel opens
-directly above the Control Room — its bottom edge meets the Control Room's top
-and its right edge lines up with the Control Room's right — and is not modal.
+Settings panel. Press `settings`, immediately above `assign`; the dialog
+opens centered over the window like the other settings dialogs.
 
 The panel has four sections:
 
@@ -1973,6 +1972,13 @@ The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `Control Room`
 and `Reset Mix`, in that order. `Control Room` is shown for models whose
 Control Room path is implemented; the UC and Babyface-classic currently omit it
 until their monitoring writes are mapped.
+
+`TotalControl` opens the app settings dialog. Its **BACKGROUND** section
+has a **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
+default. The choice sets the text size in every settings dialog — MIDI,
+OSC, Remote, ARC & Function Keys, Channel Layout and this dialog — and
+takes effect at once. It does not change the mixer zoom. The choice is
+saved in the GUI config, so each window keeps its own size.
 
 `Reset Mix` lists the standard mixes:
 
@@ -2175,8 +2181,8 @@ that asked. A layout never changes how anything sounds: no fader moves.
 The Channel Layout dialog (Options → Channel Layout) edits channel by
 channel: the `Hide` column for the main screen, and the controller
 columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
-4 — may see the channel). OK keeps the edits. Cancel puts everything
-back as it was when the dialog opened.
+4 — may see the channel). Close keeps the edits. Escape closes the
+dialog keeping the edits, just like Close.
 
 Controller visibility belongs to the window that sets it. It is saved
 with that window's own settings on its own computer, whether or not it
@@ -2930,7 +2936,8 @@ adjust — handy for trying a controller port or a monitoring level live.
 There is no `OK` or `Apply` to remember and no `Cancel`: a single `Close`
 (or `Escape`) dismisses the dialog, and everything you changed is already
 saved. A section that is switched off is grayed out; only its `Enable MIDI`
-or `Enable OSC` switch stays active until you turn it on.
+or `Enable OSC` switch stays active until you turn it on. Scrolling over a
+closed listbox changes its option without opening it.
 
 ### MIDI — control surfaces and remotes
 
@@ -3043,8 +3050,8 @@ skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
 colours the selected channel's strip: white (the default), grey, orange,
 red, blue, green, yellow or pink. The strip renders in its colour end to
 end — the card takes the colour as its background and the name takes the
-colour. That colour belongs to the window you set it in. OK keeps the
-edits; Cancel restores them as they were when the dialog opened.
+colour. That colour belongs to the window you set it in. Close keeps
+the edits, and Escape closes the dialog keeping them too.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
 through the channels.
@@ -3078,7 +3085,7 @@ see the device protocol specifications.
 OSC is opt-in and runs in TotalControl itself, so it works with no window
 open and every window shares one OSC configuration. In the OSC part, turn
 on `Enable` and choose `OSC 1.96` or `Global`. The input port (default
-7001), output port (default 9001) and the `Remote controller IP` apply as
+7001), output port (default 9001) and the `Remote IP` apply as
 soon as their content is valid and are saved with the other TotalControl
 settings. The line above the ports shows the TotalControl computer's IP
 address and host name — the address to point the controller at. Disabling

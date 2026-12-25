@@ -21548,6 +21548,33 @@ mod tests {
 
 
     #[test]
+    fn a_talkback_config_write_while_engaged_updates_the_served_values() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.write_monitor(0x0028, 2.0), "talk source is handled");
+        assert!(backend.write_monitor(0x0027, 1.0), "engage is handled");
+        assert_eq!(backend.device().talkback_active(), Some(true));
+        // A dim/source edit while engaged: the served values move and
+        // Talkback stays engaged (the Set derived law re-applies it).
+        let changed = backend.apply_client(&[
+            (serialize::block3_key(0x0028), f32_value(8.0)),
+            (serialize::block3_key(0x002a), f32_value(-40.0)),
+            (serialize::block3_key(0x0029), f32_value(4.0)),
+            (serialize::block3_key(0x002b), f32_value(-21.0)),
+        ]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let served = |property: u16| {
+            crate::record::value_f32(&blob[&serialize::block3_key(property)])
+        };
+        assert_eq!(served(0x002a), -40.0, "changed: {changed:?}");
+        assert_eq!(served(0x0028), 8.0);
+        assert_eq!(served(0x0029), 4.0);
+        assert_eq!(served(0x002b), -21.0);
+        assert_eq!(backend.device().talkback_active(), Some(true));
+    }
+
+    #[test]
     fn the_talk_and_listen_source_cells_follow_the_law() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));

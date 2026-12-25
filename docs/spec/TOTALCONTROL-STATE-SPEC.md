@@ -351,6 +351,7 @@ The GUI config restores the durable presentation state:
   +3dB choice, and the numeric readout source (peak or RMS);
 - the snapshot load preferences: Include Record/Play, Include Groups,
   Include Room EQ and the Do not load level;
+- the settings-dialog text size (GUI-SPEC §16.11.1);
 - GUI-owned controller configuration: the USB MIDI ports and ARC USB of
   this GUI's own host, only when this GUI's TCS is remote or absent
   ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1);

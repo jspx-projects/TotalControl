@@ -2936,7 +2936,7 @@ fn osc_page(state: &State) -> Element<'_, Message> {
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center),
         row![
-            caption("Remote controller IP", on, label_w, scale),
+            caption("Remote IP", on, label_w, scale),
             host,
         ]
         .spacing(theme::SPACE_MD * scale)

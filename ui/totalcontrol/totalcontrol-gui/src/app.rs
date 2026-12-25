@@ -401,6 +401,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             return d.set_talkback_receive(output, on);
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_talkback_receive(output, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_talkback_receive(output, on);
@@ -1843,6 +1846,9 @@ impl DeviceHandle {
             d.set_line_in_ref(code);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_in_ref(code);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_line_in_ref(code);
@@ -1854,6 +1860,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_line_out_ref(code);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_out_ref(code);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1867,6 +1876,9 @@ impl DeviceHandle {
             d.set_phones_ref(code);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_phones_ref(code);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_phones_ref(code);
@@ -1878,6 +1890,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_line_in_ref_58(code);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_in_ref_58(code);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1891,6 +1906,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_spdif_professional(on);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_spdif_professional(on);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1910,6 +1928,9 @@ impl DeviceHandle {
             d.set_word_clock_single_speed(on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_word_clock_single_speed(on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_word_clock_single_speed(on);
@@ -1924,6 +1945,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_word_clock_termination(on);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_word_clock_termination(on);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1944,6 +1968,9 @@ impl DeviceHandle {
             d.set_input_ms_proc(idx, on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_input_ms_proc(idx, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_input_ms_proc(idx, on);
@@ -1963,6 +1990,9 @@ impl DeviceHandle {
             d.set_playback_ms_proc(idx, on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_playback_ms_proc(idx, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_playback_ms_proc(idx, on);
@@ -1979,8 +2009,10 @@ impl DeviceHandle {
         config: &TalkbackConfig,
     ) -> Result<(), totalcontrol_core::Error> {
         if let DeviceHandle::Mirror(d) = self {
-            d.set_talkback_with(on, config);
-            return Ok(());
+            return d.set_talkback_with(on, config);
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_talkback_with(on, config);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -2809,11 +2841,9 @@ pub enum Message {
     /// The Channel Layout dialog: assign a strip colour (index into
     /// `theme::ASSIGNED_COLOUR_NAMES`; 0 clears).
     ChannelLayoutColour(ChannelId, u8),
-    /// The Channel Layout dialog: confirm the edits and close (OK).
-    ChannelLayoutOk,
-    /// The Channel Layout dialog: restore the state at open and close
-    /// (Cancel).
-    ChannelLayoutCancel,
+    /// The Channel Layout dialog: close, keeping the edits. Escape
+    /// closes the same way.
+    ChannelLayoutClose,
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
@@ -2950,6 +2980,13 @@ pub enum Message {
     SetLoadRoomEqWithSnapshot(bool),
     /// Do not load on snapshot recall, 0..3 (settings SNAPSHOTS section).
     SetSnapshotDoNotLoad(u8),
+    /// Settings-dialog text size in points (TotalControl settings,
+    /// BACKGROUND section). One value drives every settings dialog.
+    SetDialogTextSize(f32),
+    /// Toggle the open definition-dialog listbox with this pick id.
+    /// A second toggle of the same id closes it; selecting an entry
+    /// clears `open_pick` in the selection handler.
+    DialogPickToggle(u64),
     /// Typing in a slot cell's in-place name field (snapshot or layout;
     /// a second press on the cell opened it).  Enter commits
     /// (`SlotNameCommit`).
@@ -3501,6 +3538,12 @@ pub struct TotalControl {
     /// Sine RMS correction (+3 dB) on meter bars and the RMS numeric
     /// readout. Defaults on, as in TotalMix FX.
     pub rms_plus_3db: bool,
+    /// Settings-dialog text size in points (GUI config). One value
+    /// drives every settings dialog (GUI-SPEC §16.11.1).
+    pub dialog_text_size: f32,
+    /// The currently open definition-dialog listbox, by pick id.
+    /// `DialogPickToggle` sets it; a selection clears it.
+    pub open_pick: Option<u64>,
     /// Classic RME OSC navigation state: bus, bank, selected channel and
     /// page.  Kept on the UI thread so feedback and `Toggle` resolution see
     /// the same state as the parser.
@@ -3554,13 +3597,6 @@ pub struct TotalControl {
     pub channel_layout_tab: usize,
     /// The channel the Channel Layout dialog edits.
     pub channel_layout_selected: Option<ChannelId>,
-    /// The collapsed set, colours and visibility masks at the moment
-    /// the Channel Layout dialog opened; Cancel restores them.
-    pub channel_layout_snapshot: Option<(
-        HashSet<ChannelId>,
-        HashMap<ChannelId, u8>,
-        HashMap<ChannelId, u16>,
-    )>,
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
@@ -3572,6 +3608,13 @@ pub struct TotalControl {
     /// Persisted Control Room monitoring settings.
     pub control_room: ControlRoomSettings,
     pub control_room_settings_open: bool,
+    /// The last Control Room edit sent toward the served state, with
+    /// its instant. While the settings dialog is open and the edit is
+    /// fresh, a publication carrying older served values does not
+    /// overwrite the local fields (the pending-echo guard, as for
+    /// group edits); a served value matching the pending edit adopts
+    /// at once, and the guard lapses with freshness.
+    pub cr_echo_pending: Option<(ControlRoomSettings, Instant)>,
     /// The FX column beside the mixer: Reverb and Echo, in TotalMix's own
     /// place for them. Only meaningful when the backend reports `fx`.
     pub show_fx_panel: bool,
@@ -4511,6 +4554,8 @@ fn new_with_device_handle(
         peak_hold_s: None,
         peak_hold_buf: "2.0".to_string(),
         rms_plus_3db: true,
+        dialog_text_size: theme::DIALOG_TEXT_DEFAULT,
+        open_pick: None,
         rme: crate::osc_rme::RmeState::default(),
         osc_tx: None,
         osc_log: VecDeque::new(),
@@ -4533,12 +4578,12 @@ fn new_with_device_handle(
         show_channel_layout: false,
         channel_layout_tab: 0,
         channel_layout_selected: None,
-        channel_layout_snapshot: None,
         window_focused: true,
         show_device_panel: false,
         talkback_on: false,
         control_room: ControlRoomSettings::default(),
         control_room_settings_open: false,
+        cr_echo_pending: None,
         show_fx_panel: true,
         fx_anim: None,
         assign: {
@@ -5228,6 +5273,7 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
         vu_release_db_s: state.vu_release_db_s,
         peak_hold_s: state.peak_hold_s,
         rms_plus_3db: state.rms_plus_3db,
+        dialog_text_size: state.dialog_text_size,
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
         load_groups_with_snapshot: state.load_groups_with_snapshot,
@@ -5414,6 +5460,7 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
         .filter(|v| v.is_finite() && (0.0..=20.0).contains(v));
     state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
     state.rms_plus_3db = config.rms_plus_3db;
+    state.dialog_text_size = theme::dialog_text_size(config.dialog_text_size);
     apply_vu_release(state);
     apply_meter_post_fx(state);
     state.workspace_last_dir = config.workspace_last_dir.clone();
@@ -6187,6 +6234,10 @@ fn control_room_cue_pair(state: &TotalControl) -> Option<usize> {
 /// device-side effects (active Dim amount, Speaker B link, runtime state).
 /// Settings apply as they are made (GUI spec §1.1); there is no draft.
 fn apply_control_room_settings(state: &mut TotalControl) {
+    // Register the pending echo before sending: until the served
+    // state reflects this edit, a stale publication must not
+    // overwrite the local fields while the settings dialog is open.
+    state.cr_echo_pending = Some((state.control_room.clone(), Instant::now()));
     // Config values push on every change (TC clients stay exactly in
     // sync), including while the associated action is off.
     if let Err(e) = state
@@ -6198,20 +6249,23 @@ fn apply_control_room_settings(state: &mut TotalControl) {
     if let Err(e) = state.device.set_recall_amount(state.control_room.recall_db) {
         fail(state, "recall amount", &e);
     }
-    if !state.device.talkback_active().unwrap_or(false) {
-        let config = talkback_config(state);
-        if let Err(e) = state.device.set_talkback_with(false, &config) {
-            fail(state, "talkback config", &e);
-        }
+    // The config travels whether or not the action is engaged: while
+    // engaged, the setter re-applies the routing with the new values
+    // (the served-state law re-engages Talkback on a config record).
+    // Skipping the write while engaged would leave the served values
+    // stale and the next publication would revert the local edit.
+    let talkback_on = state.device.talkback_active().unwrap_or(false);
+    let config = talkback_config(state);
+    if let Err(e) = state.device.set_talkback_with(talkback_on, &config) {
+        fail(state, "talkback config", &e);
     }
-    if !state.device.settings().external_input {
-        if let Err(e) = state.device.set_external_input(
-            false,
-            state.control_room.external_input,
-            state.control_room.external_gain_db,
-        ) {
-            fail(state, "external input config", &e);
-        }
+    let external_on = state.device.settings().external_input;
+    if let Err(e) = state.device.set_external_input(
+        external_on,
+        state.control_room.external_input,
+        state.control_room.external_gain_db,
+    ) {
+        fail(state, "external input config", &e);
     }
     if let Err(e) = state
         .device
@@ -7252,7 +7306,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ChannelLayoutHideMain(..)
             | Message::ChannelLayoutHideSlot(..)
             | Message::ChannelLayoutColour(..)
-            | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
@@ -10666,25 +10719,6 @@ fn channel_layout_remote_text(mask: u16) -> String {
     }
 }
 
-/// Restore the collapsed set, colours and masks captured when the
-/// Channel Layout dialog opened, and close it (Cancel, and Escape).
-fn channel_layout_cancel(state: &mut TotalControl) {
-    if let Some((collapsed, colours, visibility)) = state.channel_layout_snapshot.take() {
-        let current = state.collapsed.clone();
-        for &cid in current.difference(&collapsed).collect::<Vec<_>>() {
-            set_collapsed(state, cid, false);
-        }
-        for &cid in collapsed.difference(&current).collect::<Vec<_>>() {
-            set_collapsed(state, cid, true);
-        }
-        state.channel_colours = colours;
-        // Masks are GUI-local: restoring the workspace copy is the
-        // whole revert. Nothing was sent to TCS.
-        state.channel_visibility = visibility;
-    }
-    state.show_channel_layout = false;
-}
-
 /// The row as a strip list: a linked pair is one strip (its left channel)
 /// unless "Map Stereo to 2 Mono Channels" is on.
 fn controller_row_strips(
@@ -11344,8 +11378,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ChannelLayoutHideMain(..)
             | Message::ChannelLayoutHideSlot(..)
             | Message::ChannelLayoutColour(..)
-            | Message::ChannelLayoutOk
-            | Message::ChannelLayoutCancel
+            | Message::ChannelLayoutClose
             | Message::ToggleFlyout(..)
             | Message::CloseFlyout
             | Message::CollapseTick
@@ -11384,6 +11417,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetPeakHold
             | Message::PeakHoldInput(_)
             | Message::SetRmsPlus3db(_)
+            | Message::SetDialogTextSize(_)
             | Message::SetLoadRoomEqWithSnapshot(_)
             | Message::SetSnapshotDoNotLoad(_)
             | Message::LineInRefSelected(_)
@@ -11876,6 +11910,18 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
 
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
+/// One Control Room field under the pending-echo guard: while the
+/// guard is active, the served value adopts only when it matches the
+/// pending local edit (the echo); until then the local value stands.
+fn cr_adopt<T: Copy + PartialEq>(served: T, pending: Option<T>, local: T, guard: bool) -> T {
+    if guard {
+        if let Some(p) = pending {
+            return if p == served { served } else { local };
+        }
+    }
+    served
+}
+
 fn apply_tc_client_update(
     state: &mut TotalControl,
     update: crate::tc_client::TcClientUpdate,
@@ -11898,19 +11944,39 @@ fn apply_tc_client_update(
         // Control Room without Main.
         ensure_main_assigned(state);
         // Control Room config is served mixer state: adopt it so every
-        // TC GUI holds identical config regardless of origin.
-        let cr = &mut state.control_room;
-        cr.main_dim_db = s.dim_amount_db;
-        cr.recall_db = s.recall_db;
-        cr.talkback_input = s.talk_channel;
-        cr.talkback_dim_db = s.talkback_dim_db;
-        cr.listenback_input = s.listen_channel;
-        cr.listenback_dim_db = s.listenback_dim_db;
-        cr.external_input = s.external_input_channel;
-        cr.external_gain_db = s.external_input_gain_db;
-        cr.speaker_b_linked = s.speaker_b_linked;
-        cr.pfl_replaces_solo = s.pfl_mode;
-        cr.exclusive_solo_pfl = s.pfl_exclusive;
+        // TC GUI holds identical config regardless of origin. While
+        // the settings dialog is open, a fresh local edit whose echo
+        // has not landed yet wins over a stale publication: each
+        // field adopts the served value only when it matches the
+        // pending edit, keeping the local value until then. The
+        // guard lapses with freshness, so served values always win
+        // in the end.
+        let pending = state.cr_echo_pending.clone();
+        let fresh =
+            pending.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+        let guard = fresh && state.control_room_settings_open;
+        macro_rules! pending_field {
+            ($field:ident) => {
+                pending.as_ref().map(|(p, _)| p.$field)
+            };
+        }
+        {
+            let cr = &mut state.control_room;
+            cr.main_dim_db = cr_adopt(s.dim_amount_db, pending_field!(main_dim_db), cr.main_dim_db, guard);
+            cr.recall_db = cr_adopt(s.recall_db, pending_field!(recall_db), cr.recall_db, guard);
+            cr.talkback_input = cr_adopt(s.talk_channel, pending_field!(talkback_input), cr.talkback_input, guard);
+            cr.talkback_dim_db = cr_adopt(s.talkback_dim_db, pending_field!(talkback_dim_db), cr.talkback_dim_db, guard);
+            cr.listenback_input = cr_adopt(s.listen_channel, pending_field!(listenback_input), cr.listenback_input, guard);
+            cr.listenback_dim_db = cr_adopt(s.listenback_dim_db, pending_field!(listenback_dim_db), cr.listenback_dim_db, guard);
+            cr.external_input = cr_adopt(s.external_input_channel, pending_field!(external_input), cr.external_input, guard);
+            cr.external_gain_db = cr_adopt(s.external_input_gain_db, pending_field!(external_gain_db), cr.external_gain_db, guard);
+            cr.speaker_b_linked = cr_adopt(s.speaker_b_linked, pending_field!(speaker_b_linked), cr.speaker_b_linked, guard);
+            cr.pfl_replaces_solo = cr_adopt(s.pfl_mode, pending_field!(pfl_replaces_solo), cr.pfl_replaces_solo, guard);
+            cr.exclusive_solo_pfl = cr_adopt(s.pfl_exclusive, pending_field!(exclusive_solo_pfl), cr.exclusive_solo_pfl, guard);
+        }
+        if !fresh {
+            state.cr_echo_pending = None;
+        }
         // Group memberships and links are served state (masks and
         // flags) for every kind; adopt them so every TC GUI holds the
         // same groups regardless of origin.  The place being edited
@@ -13961,8 +14027,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_pending_resize(state);
         }
         Message::EscapePressed => {
-            // Topmost thing first: the modal outranks an in-place edit.
-            if state.group_edit.is_some() {
+            // An open listbox takes the Escape first; the dialog
+            // behind it stays open.
+            if state.open_pick.is_some() {
+                state.open_pick = None;
+            } else if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
                 // Clicks remote as they are made, so discard restores
@@ -13993,7 +14062,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else if state.show_device_panel {
                 state.show_device_panel = false;
             } else if state.show_channel_layout {
-                channel_layout_cancel(state);
+                // Escape behaves like Close: the edits stay.
+                state.show_channel_layout = false;
+                state.open_pick = None;
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
             } else if state.show_remote_settings {
@@ -15428,7 +15499,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::RemoteUserNameChanged(text) => state.remote_user_name = text,
         Message::RemoteUserTokenChanged(text) => state.remote_user_token = text,
         Message::RemoteUserRights(rights) => state.remote_user_rights = rights,
-        Message::RemoteUserPair(pair) => state.remote_user_pair = Some(pair),
+        Message::RemoteUserPair(pair) => {
+            state.remote_user_pair = Some(pair);
+            state.open_pick = None;
+        }
         Message::RemoteUserEdit(name) => {
             if let Some(user) = state
                 .remote_users
@@ -15544,6 +15618,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // usize::MAX is "None": no controller device.
             if index < state.controller_devices.len() || index == usize::MAX {
                 state.controller_selected_device = index;
+                state.open_pick = None;
                 rebuild_controller_workers(state);
             }
         }
@@ -15580,6 +15655,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .entry(key)
                     .or_default()
                     .protocol = protocol;
+                state.open_pick = None;
                 rebuild_controller_workers(state);
             }
         }
@@ -15609,6 +15685,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     }
                 }
             }
+            state.open_pick = None;
             rebuild_controller_workers(state);
             notify_controllers(state);
         }
@@ -15619,6 +15696,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .entry(protocol)
                 .or_default()
                 .insert(control, action);
+            state.open_pick = None;
             notify_controllers(state);
         }
         Message::ResetControllerKeys(protocol) => {
@@ -15642,6 +15720,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_midi_settings = !state.show_midi_settings;
+            state.open_pick = None;
         }
         Message::OptionsOsc => {
             state.options_menu = OptionsMenu::Closed;
@@ -15654,6 +15733,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_osc_settings = !state.show_osc_settings;
+            state.open_pick = None;
         }
         Message::OptionsRemote => {
             state.options_menu = OptionsMenu::Closed;
@@ -15665,6 +15745,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_remote_settings = !state.show_remote_settings;
+            state.open_pick = None;
         }
         Message::OptionsArcFunctionKeys => {
             state.options_menu = OptionsMenu::Closed;
@@ -15676,16 +15757,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_arc_function_keys = !state.show_arc_function_keys;
+            state.open_pick = None;
         }
         Message::ArcTabSelected(tab) => state.arc_tab = tab,
         Message::OptionsChannelLayout => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
-            state.channel_layout_snapshot = Some((
-                state.collapsed.clone(),
-                state.channel_colours.clone(),
-                state.channel_visibility.clone(),
-            ));
             let channels = channel_layout_channels(state, state.channel_layout_tab);
             if !state
                 .channel_layout_selected
@@ -15698,14 +15775,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ToggleChannelLayout => {
             if !state.show_channel_layout {
                 suspend_mixer_input(state);
-                state.channel_layout_snapshot = Some((
-                    state.collapsed.clone(),
-                    state.channel_colours.clone(),
-                    state.channel_visibility.clone(),
-                ));
                 state.show_channel_layout = true;
             } else {
-                state.channel_layout_snapshot = None;
                 state.show_channel_layout = false;
             }
         }
@@ -15744,15 +15815,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.channel_colours.insert(cid, index.min(7));
             }
+            state.open_pick = None;
         }
-        Message::ChannelLayoutOk => {
-            state.channel_layout_snapshot = None;
+        Message::ChannelLayoutClose => {
             state.show_channel_layout = false;
+            state.open_pick = None;
         }
-        Message::ChannelLayoutCancel => channel_layout_cancel(state),
         Message::ArcMenuValueSet { path, value } => {
             arc_set_page_value(&mut state.arc_page, &path, value.clone());
             state.arc_pending_change = Some(arc_change_for_path(&path, value));
+            state.open_pick = None;
         }
         Message::ArcMenuButtonPressed { value_key } => {
             // SAVE/LOAD are GUI-local JSON actions; they never reach
@@ -16029,6 +16101,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
             }
             state.show_settings = !state.show_settings;
+            state.open_pick = None;
             state.show_device_panel = false;
         }
         Message::ToggleWorkspace => {
@@ -16175,6 +16248,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 Some(v) if workspaces::VU_RELEASE_CHOICES.contains(&v) => Some(v),
                 _ => None,
             };
+            state.open_pick = None;
             apply_vu_release(state);
         }
         Message::PeakHoldInput(text) => {
@@ -16197,6 +16271,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.rms_plus_3db = on;
             apply_vu_release(state);
         }
+        Message::SetDialogTextSize(size) => {
+            state.dialog_text_size = theme::dialog_text_size(size);
+            state.open_pick = None;
+        }
+        Message::DialogPickToggle(id) => {
+            if state.open_pick == Some(id) {
+                state.open_pick = None;
+            } else {
+                state.open_pick = Some(id);
+            }
+        }
         Message::SetOvrSamples(samples) => {
             state.ovr_samples = samples.clamp(
                 crate::host_settings::OVR_SAMPLES_MIN,
@@ -16205,6 +16290,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(service) = state.device_service.as_ref() {
                 service.set_ovr_samples(state.ovr_samples);
             }
+            state.open_pick = None;
         }
         Message::ToggleAbout => {
             close_top_menus(state);
@@ -16961,15 +17047,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::OpenControlRoomSettings => {
             close_top_menus(state);
-            // The Control Room is a mixer feature: open its settings on the
-            // mixer tab, even when invoked from the Options menu in Matrix.
-            state.view = View::Mixer;
-            state.matrix_hover = None;
             suspend_mixer_input(state);
             state.control_room_settings_open = true;
         }
         Message::CloseControlRoomSettings => {
             state.control_room_settings_open = false;
+            state.open_pick = None;
         }
         Message::ResetControlRoomSettings => {
             state.control_room = ControlRoomSettings::default();
@@ -16978,6 +17061,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomTalkbackInput(input) => {
             state.control_room.talkback_input = input;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomTalkbackDim(db) => {
             state.control_room.talkback_dim_db = round_half_db(db);
@@ -16986,6 +17070,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomListenbackInput(input) => {
             state.control_room.listenback_input = input;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomListenbackDim(db) => {
             state.control_room.listenback_dim_db = round_half_db(db);
@@ -17002,6 +17087,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomExternalInput(pair) => {
             state.control_room.external_input = pair;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomExternalGain(db) => {
             state.control_room.external_gain_db = round_half_db(db);
@@ -17190,6 +17276,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SetSnapshotDoNotLoad(level) => {
             state.snapshot_do_not_load = level.min(3);
+            state.open_pick = None;
         }
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
@@ -18222,6 +18309,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.control_room_settings_open {
+        base = stack(vec![base, control_room_settings_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.show_about {
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
@@ -18717,7 +18810,9 @@ fn centered_dialog<'a>(
         .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
         .style(theme::scrollable);
     let bounded = container(scroller).max_height(max_h);
-    opaque(
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
         mouse_area(
             container(bounded)
                 .center_x(Length::Fill)
@@ -18739,7 +18834,91 @@ fn centered_dialog<'a>(
                 }),
         )
         .on_press(close),
+    ))
+}
+
+/// A definition-rendered settings dialog (GUI-SPEC §16.11): the
+/// standard header band, the definition body and the footer in one
+/// card. The title stands two points over the dialog text size. The
+/// card is as wide as the definition requires at the dialog text
+/// size. Nothing in the card scales with the mixer scale. A body
+/// taller than the window scrolls inside the card; the title and
+/// footer stay.
+fn definition_dialog<'a>(
+    state: &'a TotalControl,
+    title: &'static str,
+    sections: Vec<crate::widgets::dialog::DialogSection<'a>>,
+    footer_buttons: Vec<Element<'static, Message>>,
+    close: Message,
+) -> Element<'a, Message> {
+    use crate::widgets::dialog;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let edge = theme::DIALOG_EDGE_PAD * f;
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
+    let (body, content_w) = dialog::render_dialog(sections, text_size, state.open_pick, window_bottom);
+    let header = dialog::header(title, text_size + 2.0);
+    let footer = dialog::footer(footer_buttons, text_size / 16.0);
+    let scale = state.ui_scale;
+    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * scale;
+    let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
+    let max_h = (window_h - top - theme::SPACE_XL * scale).max(200.0 * scale);
+    let scroller = scrollable(
+        container(body)
+            .width(Length::Fixed(content_w))
+            .align_x(iced::Alignment::Start),
     )
+    .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+    .style(theme::scrollable)
+    .width(Length::Fill)
+    .height(Length::Shrink);
+    // A spacer after the header offsets the first section (§16.11 level 3).
+    let column_body = column![
+        header,
+        Space_height_dialog(text_size),
+        scroller,
+        Space_height_dialog(text_size),
+        footer,
+    ]
+    .spacing(0.0)
+    .width(Length::Fixed(content_w));
+    let card = opaque(
+        container(column_body)
+            .style(theme::dialog)
+            .padding(edge)
+            .width(Length::Fixed(content_w + 2.0 * edge))
+            .height(Length::Shrink)
+            .max_height(max_h),
+    );
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
+        mouse_area(
+            container(card)
+                .center_x(Length::Fill)
+                .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    top,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme: &iced::Theme| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.55,
+                        ..Color::BLACK
+                    })),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(close),
+    ))
+}
+
+fn Space_height_dialog(height: f32) -> Element<'static, Message> {
+    iced::widget::Space::new().height(height).into()
 }
 
 /// A refused device write, as a small card at the foot of the window. It
@@ -18967,111 +19146,106 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 
 /// Sections of a settings page column, separated by
 /// `theme::DIALOG_SECTION_GAP` (GUI-SPEC §16.11, level 3).
-fn dialog_sections(
-    sections: Vec<Element<'_, Message>>,
-    scale: f32,
-) -> Element<'_, Message> {
-    let mut body = column![]
-        .spacing(theme::DIALOG_SECTION_GAP * scale)
-        .width(Length::Fill);
-    for section in sections {
-        body = body.push(section);
-    }
-    body.into()
-}
-
-/// The MIDI settings page body: the master switches, the controller
-/// listbox, the protocol listbox and the option presentation of the
-/// selected definition (CONTROLLER-SPEC §9). The first block carries
-/// no heading: a heading repeating the dialog title renders nothing
-/// (GUI-SPEC §16.11, level 3).
-fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
+/// The MIDI settings page as one definition (GUI-SPEC §1.4, §16.11):
+/// the master switches, the controller listbox, the protocol
+/// listbox and the selected definition's options. The first block
+/// carries no heading: a heading repeating the dialog title renders
+/// nothing (level 3).
+fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let midi_on = state.controller_settings.enabled;
-    let label = |s: &str| {
-        text(s.to_string())
-            .color(theme::text_primary())
-            .size(text_size)
-    };
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'static, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
 
-    let top = column![
-        dialog::check(
-            "Enable MIDI",
-            midi_on,
-            Message::SetControllersEnabled(!midi_on),
-            true,
-            scale,
-        ),
-        dialog::check(
-            "Show MIDI debug log",
-            state.show_controller_log,
-            Message::ToggleControllerLog,
-            midi_on,
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let mut sections: Vec<Element<'_, Message>> = vec![top.into()];
-    let mut part = column![dialog::section_title_tip(
-        "MIDI controller",
-        "Use a MIDI controller to control the mixer.".to_string(),
-        scale,
-    )]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
+    let mut sections = vec![DialogSection::new(
+        "",
+        vec![
+            DialogItem::Row(RowDef::check(check_elem(
+                "Enable MIDI",
+                midi_on,
+                Message::SetControllersEnabled(!midi_on),
+                true,
+            ))),
+            DialogItem::Row(RowDef::check(check_elem(
+                "Show MIDI debug log",
+                state.show_controller_log,
+                Message::ToggleControllerLog,
+                midi_on,
+            ))),
+        ],
+    )];
 
     // The controller listbox: "None" plus one entry per USB MIDI port and
-    // unit port. "None" selects no controller; the device-specific rows below
-    // are then omitted entirely (their height is not predictable, so they are
-    // gone rather than replaced by placeholders).
+    // unit port. "None" selects no controller; the device-specific rows
+    // below are then omitted entirely (their height is not predictable,
+    // so they are gone rather than replaced by placeholders).
     let devices = &state.controller_devices;
     let none_selected = state.controller_selected_device == usize::MAX;
+    let displays: Vec<String> = devices.iter().map(|d| d.display()).collect();
     let mut device_options: Vec<String> = vec!["None".to_string()];
-    device_options.extend(devices.iter().map(|d| d.display()));
+    device_options.extend(displays.iter().cloned());
     let selected_display = if none_selected {
         "None".to_string()
     } else {
         let idx = state
             .controller_selected_device
-            .min(devices.len().saturating_sub(1));
-        devices
-            .get(idx)
-            .map(|d| d.display())
-            .unwrap_or_else(|| "None".to_string())
+            .min(displays.len().saturating_sub(1));
+        displays.get(idx).cloned().unwrap_or_else(|| "None".to_string())
     };
-    let device_pick = pick_list(
-        device_options,
-        Some(selected_display),
-        move |display: String| {
-            if display == "None" {
-                Message::SelectControllerDevice(usize::MAX)
-            } else {
-                let index = devices
-                    .iter()
-                    .position(|d| d.display() == display)
-                    .unwrap_or(0);
-                Message::SelectControllerDevice(index)
-            }
-        },
-    )
-    .style(theme::pick_list)
-    .text_size(text_size);
-    part = part.push(
-        row![label("Controller").width(Length::Fixed(90.0 * scale)), device_pick]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+    let mut controller_items: Vec<DialogItem<'static>> = vec![DialogItem::Row(
+        RowDef::labelled(
+            "Controller",
+            PrimaryDef::Pick(PickDef {
+                id: 9201,
+                choices: device_options,
+                selected: selected_display,
+                enabled: midi_on,
+                on_select: Rc::new(move |display: String| {
+                    if display == "None" {
+                        Message::SelectControllerDevice(usize::MAX)
+                    } else {
+                        let index = displays
+                            .iter()
+                            .position(|d| *d == display)
+                            .unwrap_or(0);
+                        Message::SelectControllerDevice(index)
+                    }
+                }),
+            }),
+        ),
+    )];
     if none_selected {
-        sections.push(part.into());
-        return dialog_sections(sections, scale);
+        sections.push(
+            DialogSection::new("MIDI controller", controller_items)
+                .tip("Use a MIDI controller to control the mixer."),
+        );
+        return sections;
     }
     if devices.is_empty() {
-        part = part.push(dialog::help("No MIDI ports found.", scale));
-        sections.push(part.into());
-        return dialog_sections(sections, scale);
+        controller_items.push(DialogItem::Row(RowDef::full(
+            text("No MIDI ports found.")
+                .color(theme::text_sec())
+                .size(text_size)
+                .into(),
+        )));
+        sections.push(
+            DialogSection::new("MIDI controller", controller_items)
+                .tip("Use a MIDI controller to control the mixer."),
+        );
+        return sections;
     }
     let dev_idx = state.controller_selected_device.min(devices.len() - 1);
     let device = &devices[dev_idx];
@@ -19079,29 +19253,34 @@ fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
     // The selected device's input and output enable.
     let key = controller_device_key(state, device);
     let choice = state.controller_settings.device(&key);
-    let in_check = checkbox(choice.input)
-        .label("MIDI In")
-        .text_size(text_size)
-        .style(theme::checkbox);
-    let in_check = if midi_on {
-        in_check.on_toggle(move |_| Message::SetControllerIn(dev_idx, !choice.input))
-    } else {
-        in_check
+    let in_check = {
+        let mut cb = checkbox(choice.input)
+            .font(iced::Font::DEFAULT)
+            .label("MIDI In")
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if midi_on {
+            cb = cb.on_toggle(move |_| Message::SetControllerIn(dev_idx, !choice.input));
+        }
+        cb
     };
-    let out_check = checkbox(choice.output)
-        .label("MIDI Out")
-        .text_size(text_size)
-        .style(theme::checkbox);
-    let out_check = if midi_on {
-        out_check.on_toggle(move |_| Message::SetControllerOut(dev_idx, !choice.output))
-    } else {
-        out_check
+    let out_check = {
+        let mut cb = checkbox(choice.output)
+            .font(iced::Font::DEFAULT)
+            .label("MIDI Out")
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if midi_on {
+            cb = cb.on_toggle(move |_| Message::SetControllerOut(dev_idx, !choice.output));
+        }
+        cb
     };
-    part = part.push(
+    controller_items.push(DialogItem::Row(RowDef::full(
         row![in_check, out_check]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+            .spacing(theme::SPACE_MD * f)
+            .align_y(iced::Alignment::Center)
+            .into(),
+    )));
 
     // The protocol listbox and the file line.
     let protocol_id = if choice.protocol.is_empty() {
@@ -19112,81 +19291,85 @@ fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
     let protocols = &state.controller_protocols;
     // The ARC definition never appears as a generic controller protocol.
     // It runs only through the ARC surface configuration.
-    let protocol_options: Vec<String> = protocols
+    let protocol_pairs: Vec<(String, String)> = protocols
         .iter()
         .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
-        .map(|p| p.name().to_string())
+        .map(|p| (p.name().to_string(), p.id().to_string()))
         .collect();
     let selected_name = protocols
         .iter()
         .find(|p| p.id() == protocol_id)
         .map(|p| p.name().to_string());
-    let protocol_pick = pick_list(
-        protocol_options,
-        selected_name,
-        move |name: String| {
-            let id = protocols
-                .iter()
-                .find(|p| p.map.is_some() && p.name() == name)
-                .map(|p| p.id().to_string())
-                .unwrap_or_default();
-            Message::SetControllerProtocol(dev_idx, id)
-        },
-    )
-    .style(theme::pick_list)
-    .text_size(text_size);
-    part = part.push(
-        row![label("Protocol").width(Length::Fixed(90.0 * scale)), protocol_pick]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+    let protocol_names: Vec<String> =
+        protocol_pairs.iter().map(|(name, _)| name.clone()).collect();
+    controller_items.push(DialogItem::Row(RowDef::labelled(
+        "Protocol",
+        PrimaryDef::Pick(PickDef {
+            id: 9202,
+            choices: protocol_names,
+            selected: selected_name.unwrap_or_default(),
+            enabled: midi_on,
+            on_select: Rc::new(move |name: String| {
+                let id = protocol_pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, id)| id.clone())
+                    .unwrap_or_default();
+                Message::SetControllerProtocol(dev_idx, id)
+            }),
+        }),
+    )));
     let loaded = protocols.iter().find(|p| p.id() == protocol_id);
     match loaded.filter(|p| p.map.is_some()) {
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
-            sections.push(part.into());
-            let options_block = column![
-                dialog::section_title_tip(
-                    "Controller options",
-                    format!("Defined in {}", loaded.file_name),
-                    scale,
-                ),
-                controller_options_area(state, map, &protocol_id, midi_on),
-            ]
-            .spacing(theme::DIALOG_ROW_GAP * scale)
-            .width(Length::Fill);
-            sections.push(options_block.into());
+            let items = controller_options_items(state, map, &protocol_id, midi_on);
+            sections.push(
+                DialogSection::new("MIDI controller", controller_items)
+                    .tip("Use a MIDI controller to control the mixer."),
+            );
+            sections.push(
+                DialogSection::new("Controller options", items)
+                    .tip(&format!("Defined in {}", loaded.file_name)),
+            );
         }
         None => {
             let reason = loaded
                 .and_then(|p| p.error.as_deref())
                 .unwrap_or("The definition file is missing.");
-            part = part.push(
+            controller_items.push(DialogItem::Row(RowDef::full(
                 text(format!("Unavailable: {reason}"))
                     .color(theme::text_sec())
-                    .size(text_size),
+                    .size(text_size)
+                    .into(),
+            )));
+            sections.push(
+                DialogSection::new("MIDI controller", controller_items)
+                    .tip("Use a MIDI controller to control the mixer."),
             );
-            sections.push(part.into());
         }
     }
-    dialog_sections(sections, scale)
+    sections
 }
 
-/// The option presentation and assignment table of one definition.
-fn controller_options_area<'a>(
+/// The option presentation and assignment table of one definition,
+/// as definition items (GUI-SPEC §16.11, levels 4-5).
+fn controller_options_items(
     state: &TotalControl,
-    map: &'a crate::controllers::map::ControllerMap,
+    map: &crate::controllers::map::ControllerMap,
     protocol_id: &str,
     midi_on: bool,
-) -> Element<'a, Message> {
+) -> Vec<crate::widgets::dialog::DialogItem<'static>> {
     use crate::controllers::map::Form;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
+    use crate::widgets::dialog::{DialogItem, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let values = state.controller_settings.values_for(protocol_id);
-    let mut area = column![].spacing(theme::DIALOG_ROW_GAP * scale).width(Length::Fill);
+    let mut items: Vec<DialogItem<'static>> = Vec::new();
     let mut last_group: Option<String> = None;
     for opt in &map.options {
-        // A group change starts a heading.
+        // A group change starts a subsection heading.
         if let Some(group) = &opt.group {
             if last_group.as_deref() != Some(group.as_str()) {
                 let title = match group.as_str() {
@@ -19197,19 +19380,7 @@ fn controller_options_area<'a>(
                     "feedback" => "Feedback",
                     other => other,
                 };
-                // A subsection heading after the first carries a
-                // little extra space above it (GUI-SPEC §16.11).
-                if last_group.is_some() {
-                    area = area.push(
-                        iced::widget::Space::new()
-                            .height(theme::DIALOG_SUBSECTION_GAP * scale),
-                    );
-                }
-                area = area.push(
-                    text(title.to_string())
-                        .color(theme::text_sec())
-                        .size(text_size),
-                );
+                items.push(DialogItem::Subsection(title.to_string()));
                 last_group = Some(group.clone());
             }
         }
@@ -19223,15 +19394,17 @@ fn controller_options_area<'a>(
         let key = opt.key.clone();
         match opt.form {
             Form::Text => {
-                area = area.push(
+                items.push(DialogItem::Row(RowDef::full(
                     text(opt.label.clone())
                         .color(theme::text_primary())
-                        .size(text_size),
-                );
+                        .size(text_size)
+                        .into(),
+                )));
             }
             Form::Checkbox => {
                 let current = map.option_bool(&values, &opt.key);
                 let mut cb = checkbox(current)
+                    .font(iced::Font::DEFAULT)
                     .label(opt.label.clone())
                     .text_size(text_size)
                     .style(theme::checkbox);
@@ -19243,18 +19416,17 @@ fn controller_options_area<'a>(
                     };
                     cb = cb.on_toggle(move |_| msg.clone());
                 }
-                area = area.push(cb);
+                items.push(DialogItem::Row(RowDef::check(cb.into())));
             }
             Form::Radio => {
                 let current = map.option_choice(&values, &opt.key);
-                let mut r = row![text(opt.label.clone())
-                    .color(theme::text_primary())
-                    .size(text_size)
-                    .width(Length::Fixed(140.0 * scale))]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center);
+                let mut r = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+                let mut width = 0.0f32;
                 for choice in &opt.choices {
                     let selected = current == choice.value;
+                    width += crate::widgets::dialog::text_width(&choice.label, text_size)
+                        + 30.0 * f
+                        + if width == 0.0 { 0.0 } else { theme::SPACE_MD * f };
                     if enabled {
                         let msg = Message::SetControllerOption {
                             protocol: protocol.clone(),
@@ -19265,7 +19437,8 @@ fn controller_options_area<'a>(
                         };
                         r = r.push(
                             radio(choice.label.clone(), true, Some(selected), move |_| msg.clone())
-                                .size(16.0 * scale)
+                                .font(iced::Font::DEFAULT)
+                                .size(16.0 * f)
                                 .text_size(text_size)
                                 .style(theme::radio),
                         );
@@ -19277,7 +19450,13 @@ fn controller_options_area<'a>(
                         );
                     }
                 }
-                area = area.push(r);
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &opt.label,
+                    PrimaryDef::Elem {
+                        elem: r.into(),
+                        width: width.max(1.0),
+                    },
+                )));
             }
             Form::Listbox => {
                 let current = map.option_choice(&values, &opt.key);
@@ -19285,45 +19464,52 @@ fn controller_options_area<'a>(
                     .choices
                     .iter()
                     .find(|c| c.value == current)
-                    .map(|c| c.label.clone());
-                let choices = opt.choices.clone();
-                let pick = pick_list(
-                    opt.choices.iter().map(|c| c.label.clone()).collect::<Vec<_>>(),
-                    current_label,
-                    move |label: String| {
-                        let value = choices
-                            .iter()
-                            .find(|c| c.label == label)
-                            .map(|c| c.value.clone())
-                            .unwrap_or_default();
-                        Message::SetControllerOption {
-                            protocol: protocol.clone(),
-                            key: key.clone(),
-                            value: crate::host_settings::ControllerValue::Choice(value),
-                        }
-                    },
-                )
-                .style(theme::pick_list)
-                .text_size(text_size);
-                area = area.push(
-                    row![
-                        text(opt.label.clone())
-                            .color(theme::text_primary())
-                            .size(text_size)
-                            .width(Length::Fixed(140.0 * scale)),
-                        pick,
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
+                    .map(|c| c.label.clone())
+                    .unwrap_or_default();
+                let pairs: Vec<(String, String)> = opt
+                    .choices
+                    .iter()
+                    .map(|c| (c.label.clone(), c.value.clone()))
+                    .collect();
+                let labels: Vec<String> = pairs.iter().map(|(l, _)| l.clone()).collect();
+                let id = arc_pick_id(&format!("midi:{protocol}:{key}"));
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &opt.label,
+                    PrimaryDef::Pick(PickDef {
+                        id,
+                        choices: labels,
+                        selected: current_label,
+                        enabled,
+                        on_select: Rc::new(move |label: String| {
+                            let value = pairs
+                                .iter()
+                                .find(|(l, _)| *l == label)
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            Message::SetControllerOption {
+                                protocol: protocol.clone(),
+                                key: key.clone(),
+                                value: crate::host_settings::ControllerValue::Choice(value),
+                            }
+                        }),
+                    }),
+                )));
             }
             Form::Button => {
                 let msg = Message::ResetControllerKeys(protocol.clone());
                 let b = button(strip::centered_label_auto(opt.label.clone(), text_size))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+                    .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
                     .style(theme::ghost_button);
                 let b = if enabled { b.on_press(msg) } else { b };
-                area = area.push(b);
+                let w = crate::widgets::dialog::text_width(&opt.label, text_size)
+                    + 2.0 * theme::SPACE_LG * f;
+                items.push(DialogItem::Row(RowDef::labelled(
+                    "",
+                    PrimaryDef::Elem {
+                        elem: b.into(),
+                        width: w.max(1.0),
+                    },
+                )));
             }
         }
     }
@@ -19337,14 +19523,15 @@ fn controller_options_area<'a>(
             .unwrap_or(true);
         if table_on && midi_on {
             let assignments = state.controller_settings.assignments_for(protocol_id);
-            area = area.push(
-                iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-            );
-            area = area.push(
-                text("Key assignment".to_string())
-                    .color(theme::text_sec())
-                    .size(text_size),
-            );
+            items.push(DialogItem::Subsection("Key assignment".to_string()));
+            // Unavailable actions stay listed, marked as such.
+            let display = |a: &str| -> String {
+                if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&a) {
+                    format!("{a} (unavailable)")
+                } else {
+                    a.to_string()
+                }
+            };
             for control_id in &assignment.controls {
                 let Some(control) = map.control_by_id(control_id) else {
                     continue;
@@ -19358,68 +19545,63 @@ fn controller_options_area<'a>(
                 } else {
                     "none".to_string()
                 };
-                // Unavailable actions stay listed, marked as such.
-                let display = |a: &str| -> String {
-                    if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&a) {
-                        format!("{a} (unavailable)")
-                    } else {
-                        a.to_string()
-                    }
-                };
                 let options: Vec<String> =
                     assignment.choices.iter().map(|a| display(a)).collect();
                 let current_label = display(&current_action);
                 let choices = assignment.choices.clone();
                 let protocol = protocol_id.to_string();
                 let control_id = control_id.clone();
-                let pick = pick_list(
-                    options,
-                    Some(current_label),
-                    move |label: String| {
-                        let action = choices
-                            .iter()
-                            .find(|a| display(a) == label)
-                            .cloned()
-                            .unwrap_or_else(|| "none".to_string());
-                        Message::SetControllerAssignment {
-                            protocol: protocol.clone(),
-                            control: control_id.clone(),
-                            action,
-                        }
-                    },
-                )
-                .style(theme::pick_list)
-                .text_size(text_size);
-                area = area.push(
-                    row![
-                        text(control.label.clone())
-                            .color(theme::text_primary())
-                            .size(text_size)
-                            .width(Length::Fixed(180.0 * scale)),
-                        pick,
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
+                let id = arc_pick_id(&format!("midi-assign:{protocol}:{control_id}"));
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &control.label,
+                    PrimaryDef::Pick(PickDef {
+                        id,
+                        choices: options,
+                        selected: current_label,
+                        enabled: true,
+                        on_select: Rc::new(move |label: String| {
+                            let action = choices
+                                .iter()
+                                .find(|a| display(a) == label)
+                                .cloned()
+                                .unwrap_or_else(|| "none".to_string());
+                            Message::SetControllerAssignment {
+                                protocol: protocol.clone(),
+                                control: control_id.clone(),
+                                action,
+                            }
+                        }),
+                    }),
+                )));
             }
         }
     }
-    area.into()
+    items
 }
 
 /// The Remote settings page (Options > Remote): the TCS Remote
 /// server configuration and user management.
 fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("Remote", text_size);
-
-    // ---- Remote (grayed out below its enables) -------------------------
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let remote_on = state.remote_enabled;
     let users_on = remote_on && state.remote_user_mgmt;
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'static, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
     let mut port_input = text_input("7009", &state.remote_port_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     if remote_on {
         port_input = port_input.on_input(Message::RemotePortChanged);
@@ -19432,32 +19614,21 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| pair.to_string())
     };
+    let col_name = 76.0 * f;
+    let col_pw = 76.0 * f;
+    let col_rights = 84.0 * f;
     let table_header = row![
-        text("Name")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(76.0 * scale)),
-        text("Password")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(76.0 * scale)),
-        text("Rights")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(72.0 * scale)),
-        text("Submix")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fill),
+        text("Name").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_name)),
+        text("Password").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_pw)),
+        text("Rights").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_rights)),
+        text("Submix").color(theme::text_sec()).size(text_size).width(Length::Fill),
     ]
-    .spacing(theme::SPACE_SM * scale)
+    .spacing(theme::SPACE_SM * f)
     .align_y(iced::Alignment::Center);
-    let mut table = column![table_header].spacing(theme::SPACE_SM * scale);
+    let mut table = column![table_header].spacing(theme::SPACE_SM * f);
     if state.remote_users.is_empty() {
         table = table.push(
-            text("—")
-                .color(theme::disabled_text())
-                .size(text_size),
+            text("—").color(theme::disabled_text()).size(text_size),
         );
     }
     for user in &state.remote_users {
@@ -19472,24 +19643,12 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
             .map(|pair| submix_name(*pair))
             .unwrap_or_else(|| "—".to_string());
         let row_el = row![
-            text(user.name.clone())
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(76.0 * scale)),
-            text(if user.has_token { "••••••••" } else { "—" })
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(76.0 * scale)),
-            text(rights)
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(72.0 * scale)),
-            text(submix)
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fill),
+            text(user.name.clone()).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_name)),
+            text(if user.has_token { "••••••••" } else { "—" }).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_pw)),
+            text(rights).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_rights)),
+            text(submix).color(theme::text_primary()).size(text_size).width(Length::Fill),
         ]
-        .spacing(theme::SPACE_SM * scale)
+        .spacing(theme::SPACE_SM * f)
         .align_y(iced::Alignment::Center);
         let area = if users_on {
             mouse_area(row_el).on_press(Message::RemoteUserEdit(user.name.clone()))
@@ -19498,64 +19657,86 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         };
         table = table.push(area);
     }
+    // The table's declared width, so the dialog column fits it.
+    let submix_w = state
+        .remote_users
+        .iter()
+        .filter_map(|u| u.pairs.first().map(|pair| submix_name(*pair)))
+        .map(|n| crate::widgets::dialog::text_width(&n, text_size))
+        .fold(crate::widgets::dialog::text_width("Submix", text_size), f32::max);
+    let table_w = col_name + col_pw + col_rights + 3.0 * theme::SPACE_SM * f + submix_w
+        + 2.0 * theme::SPACE_MD * f;
     let users_table = container(table)
         .style(theme::display_face)
-        .padding([theme::SPACE_MD * scale, theme::SPACE_MD * scale])
-        .width(Length::Fill);
+        .padding([theme::SPACE_MD * f, theme::SPACE_MD * f])
+        .width(Length::Fixed(table_w));
     let mut name_input = text_input("Name", &state.remote_user_name)
-        .width(Length::Fixed(140.0 * scale))
+        .width(Length::Fixed(140.0 * f))
         .size(text_size);
     let mut token_input = text_input("Password", &state.remote_user_token)
         .secure(true)
-        .width(Length::Fixed(140.0 * scale))
+        .width(Length::Fixed(140.0 * f))
         .size(text_size);
     if users_on {
         name_input = name_input.on_input(Message::RemoteUserNameChanged);
         token_input = token_input.on_input(Message::RemoteUserTokenChanged);
     }
-    let mut edit_row = column![
-        row![
-            text("Name")
-                .color(theme::text_primary())
-                .size(text_size),
-            name_input,
-            text("Password")
-                .color(theme::text_primary())
-                .size(text_size),
-            token_input,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Rights")
-                .color(theme::text_primary())
-                .size(text_size),
-            dialog::radio_choice(
-                "All",
-                state.remote_user_rights == 0,
-                Message::RemoteUserRights(0),
-                users_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "View",
-                state.remote_user_rights == 1,
-                Message::RemoteUserRights(1),
-                users_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "Submix",
-                state.remote_user_rights == 2,
-                Message::RemoteUserRights(2),
-                users_on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+    // Rights radios: real radios while enabled, marked text while not.
+    let mut rights_row = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+    let mut rights_w = 0.0f32;
+    for (label, value) in [("All", 0u8), ("View", 1), ("Submix", 2)] {
+        let selected = state.remote_user_rights == value;
+        rights_w += crate::widgets::dialog::text_width(label, text_size)
+            + 30.0 * f
+            + if rights_w == 0.0 { 0.0 } else { theme::SPACE_MD * f };
+        if users_on {
+            rights_row = rights_row.push(
+                radio(label, true, Some(selected), move |_| {
+                    Message::RemoteUserRights(value)
+                })
+                .font(iced::Font::DEFAULT)
+                .size(16.0 * f)
+                .text_size(text_size)
+                .style(theme::radio),
+            );
+        } else {
+            rights_row = rights_row.push(
+                text(format!("{} {label}", if selected { "●" } else { "○" }))
+                    .color(theme::disabled_text())
+                    .size(text_size),
+            );
+        }
+    }
+    let mut user_items: Vec<DialogItem<'static>> = vec![
+        DialogItem::Row(RowDef::check(check_elem(
+            "Enable User Management",
+            state.remote_user_mgmt,
+            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
+            remote_on,
+        ))),
+        DialogItem::Row(RowDef::full(users_table.into()).full_width(table_w)),
+        DialogItem::Row(RowDef::labelled(
+            "Name",
+            PrimaryDef::Elem {
+                elem: name_input.into(),
+                width: 140.0 * f,
+            },
+        )),
+        DialogItem::Row(RowDef::labelled(
+            "Password",
+            PrimaryDef::Elem {
+                elem: token_input.into(),
+                width: 140.0 * f,
+            },
+        )),
+        DialogItem::Row(RowDef::labelled(
+            "Rights",
+            PrimaryDef::Elem {
+                elem: rights_row.into(),
+                width: rights_w,
+            },
+        )),
+    ];
     if state.remote_user_rights == 2 {
         let labels: Vec<String> = state
             .remote_submixes
@@ -19566,293 +19747,263 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         let selected = state
             .remote_user_pair
             .and_then(|pair| state.remote_submixes.iter().find(|(p, _)| *p == pair))
-            .map(|(_, n)| n.clone());
-        let pick = pick_list(labels, selected, move |label: String| {
-            let pair = pairs
-                .iter()
-                .find(|(_, n)| *n == label)
-                .map(|(p, _)| *p)
-                .unwrap_or(0);
-            Message::RemoteUserPair(pair)
-        })
-        .style(theme::pick_list)
-        .text_size(text_size);
-        edit_row = edit_row.push(
-            row![
-                text("Submix")
-                    .color(theme::text_primary())
-                    .size(text_size),
-                pick,
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default();
+        user_items.push(DialogItem::Row(RowDef::labelled(
+            "Submix",
+            PrimaryDef::Pick(PickDef {
+                id: 9401,
+                choices: labels,
+                selected,
+                enabled: users_on,
+                on_select: Rc::new(move |label: String| {
+                    let pair = pairs
+                        .iter()
+                        .find(|(_, n)| *n == label)
+                        .map(|(p, _)| *p)
+                        .unwrap_or(0);
+                    Message::RemoteUserPair(pair)
+                }),
+            }),
+        )));
     }
-    let save_button = |label: &'static str, message: Message, enabled: bool| {
-        let b = button(text(label).size(text_size))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+    let ghost_button = |label: &'static str, message: Message, enabled: bool| -> Attached<'static> {
+        let b = button(strip::centered_label_auto(label, text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::ghost_button);
-        if enabled {
-            b.on_press(message)
-        } else {
-            b
+        let b = if enabled { b.on_press(message) } else { b };
+        Attached {
+            elem: b.into(),
+            width: crate::widgets::dialog::text_width(label, text_size)
+                + 2.0 * theme::SPACE_LG * f,
         }
     };
     let can_save = users_on
         && !state.remote_user_name.trim().is_empty()
         && (state.remote_user_rights != 2 || state.remote_user_pair.is_some());
-    let mut actions = row![
-        save_button("Save", Message::RemoteUserSave, can_save),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+    let mut actions = vec![ghost_button("Save", Message::RemoteUserSave, can_save)];
     if let Some(editing) = &state.remote_editing_user {
-        actions = actions.push(save_button(
+        actions.push(ghost_button(
             "Remove",
             Message::RemoteUserRemove(editing.clone()),
             users_on,
         ));
     }
-    edit_row = edit_row.push(actions);
+    user_items.push(DialogItem::Buttons(actions));
+
     let clients_text = if state.remote_clients.is_empty() {
         "—".to_string()
     } else {
         state.remote_clients.join(", ")
     };
-    let config_part = column![
-        dialog::section_title("Config", scale),
-        dialog::check(
-            "Enable Remote Server",
-            remote_on,
-            Message::SetRemoteEnabled(!remote_on),
-            true,
-            scale,
-        ),
-        row![
-            text("Our IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(if state.our_ip_text.is_empty() {
-                "—".to_string()
-            } else {
-                state.our_ip_text.clone()
-            })
-            .color(if remote_on {
-                theme::text_sec()
-            } else {
-                theme::disabled_text()
-            })
-            .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Port")
-                .color(theme::text_primary())
-                .size(text_size),
-            port_input,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Clients")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(clients_text)
-                .color(if remote_on {
+    let our_ip = if state.our_ip_text.is_empty() {
+        "—".to_string()
+    } else {
+        state.our_ip_text.clone()
+    };
+    let info = |value: &str, on: bool| -> PrimaryDef<'static> {
+        PrimaryDef::Elem {
+            elem: text(value.to_string())
+                .color(if on {
                     theme::text_sec()
                 } else {
                     theme::disabled_text()
                 })
-                .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let users_part = column![
-        dialog::section_title("User management", scale),
-        dialog::check(
-            "Enable User Management",
-            state.remote_user_mgmt,
-            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
-            remote_on,
-            scale,
+                .size(text_size)
+                .into(),
+            width: crate::widgets::dialog::text_width(value, text_size).max(1.0),
+        }
+    };
+    let sections = vec![
+        DialogSection::new(
+            "Config",
+            vec![
+                DialogItem::Row(RowDef::check(check_elem(
+                    "Enable Remote Server",
+                    remote_on,
+                    Message::SetRemoteEnabled(!remote_on),
+                    true,
+                ))),
+                DialogItem::Row(RowDef::labelled("Our IP", info(&our_ip, remote_on))),
+                DialogItem::Row(RowDef::labelled(
+                    "Port",
+                    PrimaryDef::Elem {
+                        elem: port_input.into(),
+                        width: 70.0 * f,
+                    },
+                )),
+                DialogItem::Row(RowDef::labelled("Clients", info(&clients_text, remote_on))),
+            ],
         ),
-        iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-        users_table,
-        iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-        edit_row,
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let remote_part = column![config_part, users_part]
-        .spacing(theme::DIALOG_SECTION_GAP * scale)
-        .width(Length::Fill);
-
-    let body = column![
-        header,
-        remote_part,
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleRemoteSettings,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleRemoteSettings, 520.0)
+        DialogSection::new("User management", user_items),
+    ];
+    definition_dialog(
+        state,
+        "Remote",
+        sections,
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleRemoteSettings,
+            text_size / 16.0,
+        )],
+        Message::ToggleRemoteSettings,
+    )
 }
 
 /// The MIDI settings page (Options > MIDI): the generic MIDI
 /// controller configuration and the ARC USB surface enable.
 fn midi_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("MIDI", text_size);
-
-    // ---- MIDI controller (grayed out until Enable MIDI) --------------
-    let midi_part = midi_controller_part(state);
-
-    let body = column![
-        header,
-        dialog_sections(vec![midi_part], scale),
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleMidi,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleMidi, 520.0)
+    definition_dialog(
+        state,
+        "MIDI",
+        midi_sections(state),
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleMidi,
+            state.dialog_text_size / 16.0,
+        )],
+        Message::ToggleMidi,
+    )
 }
 
 /// The OSC settings page (Options > OSC): the TCS OSC listener
 /// configuration. The page has one section, so it carries no section
 /// heading (GUI-SPEC §16.11, level 3).
 fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("OSC", text_size);
-
-    // ---- OSC (grayed out until enabled) -------------------------------
+    use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let osc_on = state.osc_enabled;
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'_, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
+    // Protocol radios: real radios while enabled, marked text while not.
+    let mut protocol_row = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+    let mut protocol_w = 0.0f32;
+    for (label, dialect) in [
+        ("RME 1.96", crate::osc::OscDialect::Classic),
+        ("RME Global", crate::osc::OscDialect::Global),
+    ] {
+        let selected = state.osc_dialect == dialect;
+        protocol_w += crate::widgets::dialog::text_width(label, text_size)
+            + 30.0 * f
+            + if protocol_w == 0.0 { 0.0 } else { theme::SPACE_MD * f };
+        if osc_on {
+            protocol_row = protocol_row.push(
+                radio(label, true, Some(selected), move |_| {
+                    Message::SetOscMode(dialect)
+                })
+                .font(iced::Font::DEFAULT)
+                .size(16.0 * f)
+                .text_size(text_size)
+                .style(theme::radio),
+            );
+        } else {
+            protocol_row = protocol_row.push(
+                text(format!("{} {label}", if selected { "●" } else { "○" }))
+                    .color(theme::disabled_text())
+                    .size(text_size),
+            );
+        }
+    }
     let mut recv_input = text_input("7001", &state.osc_recv_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     let mut send_input = text_input("9001", &state.osc_send_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     let mut host_input = text_input("127.0.0.1", &state.osc_send_host_text)
-        .width(Length::Fixed(130.0 * scale))
+        .width(Length::Fixed(130.0 * f))
         .size(text_size);
     if osc_on {
         recv_input = recv_input.on_input(Message::OscRecvPortChanged);
         send_input = send_input.on_input(Message::OscSendPortChanged);
         host_input = host_input.on_input(Message::OscSendHostChanged);
     }
-    let osc_part = column![
-        dialog::check(
-            "Enable OSC",
-            osc_on,
-            Message::SetOscEnabled(!osc_on),
-            true,
-            scale,
-        ),
-        dialog::check(
-            "Show OSC debug log",
-            state.show_osc_log,
-            Message::ToggleOscLog,
-            osc_on,
-            scale,
-        ),
-        row![
-            text("Protocol")
-                .color(theme::text_primary())
-                .size(text_size),
-            dialog::radio_choice(
-                "RME 1.96",
-                state.osc_dialect == crate::osc::OscDialect::Classic,
-                Message::SetOscMode(crate::osc::OscDialect::Classic),
+    let our_ip = if state.our_ip_text.is_empty() {
+        "—".to_string()
+    } else {
+        state.our_ip_text.clone()
+    };
+    let sections = vec![DialogSection::new(
+        "",
+        vec![
+            DialogItem::Row(RowDef::check(check_elem(
+                "Enable OSC",
                 osc_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "RME Global",
-                state.osc_dialect == crate::osc::OscDialect::Global,
-                Message::SetOscMode(crate::osc::OscDialect::Global),
+                Message::SetOscEnabled(!osc_on),
+                true,
+            ))),
+            DialogItem::Row(RowDef::check(check_elem(
+                "Show OSC debug log",
+                state.show_osc_log,
+                Message::ToggleOscLog,
                 osc_on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Our IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(if state.our_ip_text.is_empty() {
-                "—".to_string()
-            } else {
-                state.our_ip_text.clone()
-            })
-            .color(if osc_on {
-                theme::text_sec()
-            } else {
-                theme::disabled_text()
-            })
-            .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Input port")
-                .color(theme::text_primary())
-                .size(text_size),
-            recv_input,
-            text("Output port")
-                .color(theme::text_primary())
-                .size(text_size),
-            send_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Remote controller IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            host_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-
-    let body = column![
-        header,
-        osc_part,
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleOsc,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleOsc, 520.0)
+            ))),
+            DialogItem::Row(RowDef::labelled(
+                "Protocol",
+                PrimaryDef::Elem {
+                    elem: protocol_row.into(),
+                    width: protocol_w,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Our IP",
+                PrimaryDef::Elem {
+                    elem: text(our_ip.clone())
+                        .color(if osc_on {
+                            theme::text_sec()
+                        } else {
+                            theme::disabled_text()
+                        })
+                        .size(text_size)
+                        .into(),
+                    width: crate::widgets::dialog::text_width(&our_ip, text_size).max(1.0),
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Input port",
+                PrimaryDef::Elem {
+                    elem: recv_input.into(),
+                    width: 70.0 * f,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Output port",
+                PrimaryDef::Elem {
+                    elem: send_input.into(),
+                    width: 70.0 * f,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Remote IP",
+                PrimaryDef::Elem {
+                    elem: host_input.into(),
+                    width: 130.0 * f,
+                },
+            )),
+        ],
+    )];
+    definition_dialog(
+        state,
+        "OSC",
+        sections,
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleOsc,
+            text_size / 16.0,
+        )],
+        Message::ToggleOsc,
+    )
 }
 
 /// One value at a dotted page path (`assignments_device.0.command`).
@@ -19955,6 +20106,12 @@ fn arc_find_setting<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a ser
         .and_then(|object| object.values().find_map(|value| arc_find_setting(value, id)))
 }
 
+/// True when a listbox spans the first and second stacks
+/// (`span_label_stack`, CLIENT-SPEC §9.1.1).
+fn arc_setting_spans(setting: &serde_json::Value) -> bool {
+    setting.get("span_label_stack").and_then(|v| v.as_bool()) == Some(true)
+}
+
 fn arc_setting_enabled(
     page: &serde_json::Value,
     menu: &serde_json::Value,
@@ -19987,283 +20144,54 @@ fn arc_choice_display(choice: &serde_json::Value) -> String {
     }
 }
 
-/// Gap between two stacks of one column, unscaled (§16.11.1 standard).
-const ARC_STACK_GAP: f32 = theme::SPACE_XXXL;
-
-/// Extra width a dropdown needs beyond its longest entry: padding
-/// plus the open indicator.
-const ARC_PICK_PAD: f32 = 44.0;
-
-/// Measured rendered width of one line of menu text at
-/// [`theme::TEXT_MENU`], in the default sans font. Measured with the
-/// same shaper iced/wgpu renders with (cosmic-text), so a stack is
-/// exactly as wide as its longest entry, and no wider
-/// (GUI-SPEC §16.11.1). Results are cached per string; the font
-/// system loads once.
-fn arc_text_width(text: &str) -> f32 {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    if text.is_empty() {
-        return 0.0;
+/// The stable pick id of one menu setting's listbox, from its value
+/// path. The application state holds the open pick by this id
+/// (`DialogPickToggle`); a selection clears it.
+fn arc_pick_id(path: &str) -> u64 {
+    // FNV-1a: deterministic across runs and instances.
+    let mut hash: u64 = 0xcbf2_9ce2_8422_2325;
+    for byte in path.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    static CACHE: OnceLock<Mutex<(cosmic_text::FontSystem, HashMap<String, f32>)>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
-        Mutex::new((cosmic_text::FontSystem::new(), HashMap::new()))
-    });
-    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(width) = guard.1.get(text) {
-        return *width;
-    }
-    let (font_system, widths) = &mut *guard;
-    let mut buffer = cosmic_text::Buffer::new(
-        font_system,
-        cosmic_text::Metrics::new(theme::TEXT_MENU, theme::TEXT_MENU * 1.25),
-    );
-    buffer.set_size(font_system, None, None);
-    buffer.set_text(
-        font_system,
-        text,
-        &cosmic_text::Attrs::new().family(cosmic_text::Family::SansSerif),
-        cosmic_text::Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(font_system, true);
-    let width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .fold(0.0f32, f32::max);
-    // No font matched: fall back to a plain per-character estimate.
-    let width = if width > 0.0 {
-        width
-    } else {
-        text.chars().count() as f32 * theme::TEXT_MENU * 0.5
-    };
-    widths.insert(text.to_string(), width);
-    width
+    0xA000_0000 | (hash & 0xFFFF_FFFF)
 }
 
-/// True when a setting's listbox starts in the first stack and
-/// spans the first two stacks (`span_label_stack`, CLIENT-SPEC
-/// §9.1.1): the reference host dialogs put the encoder-function
-/// and usage listboxes there.
-fn arc_setting_spans(setting: &serde_json::Value) -> bool {
-    setting.get("element").and_then(|v| v.as_str()) == Some("listbox")
-        && setting.get("span_label_stack").and_then(|v| v.as_bool()) == Some(true)
+/// Measured rendered width of one line of menu text at the dialog
+/// text size, in the default sans font (GUI-SPEC §16.11.1).
+fn arc_text_width(text: &str, text_size: f32) -> f32 {
+    crate::widgets::dialog::text_width(text, text_size)
 }
 
-/// Width a dropdown needs for its longest entry, plus its padding.
-fn arc_pick_width(choices: &serde_json::Value) -> f32 {
-    let longest = choices
+/// Width a dropdown needs for its longest entry, plus the chrome
+/// constant (GUI-SPEC §16.11.1). No minimum beyond the chrome.
+fn arc_pick_width(choices: &serde_json::Value, text_size: f32) -> f32 {
+    let labels: Vec<String> = choices
         .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|choice| arc_text_width(&arc_choice_display(choice)))
-                .fold(0.0f32, f32::max)
-        })
+        .map(|list| list.iter().map(arc_choice_display).collect())
         .unwrap_or_default();
-    (longest + ARC_PICK_PAD).max(72.0)
+    crate::widgets::dialog::pick_width(&labels, text_size)
 }
 
-/// Width of one ghost button showing `label`.
-fn arc_button_width(label: &str) -> f32 {
-    arc_text_width(label) + 2.0 * theme::SPACE_LG + 4.0
+/// Width of one ghost button showing `label` at the dialog text size.
+fn arc_button_width(label: &str, text_size: f32) -> f32 {
+    let f = text_size / 14.0;
+    arc_text_width(label, text_size) + 2.0 * theme::SPACE_LG * f + 4.0 * f
 }
 
 /// Width of a checkbox showing `label`: box, gap, and text.
-fn arc_checkbox_width(label: &str) -> f32 {
-    arc_text_width(label) + 30.0
+fn arc_checkbox_width(label: &str, text_size: f32) -> f32 {
+    arc_text_width(label, text_size) + 30.0 * (text_size / 14.0)
 }
 
-/// The three stack widths of one menu column (GUI-SPEC §16.11):
-/// row labels, primary elements, and secondary elements. Zero
-/// means the column has no such stack.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct ArcStacks {
-    label: f32,
-    main: f32,
-    secondary: f32,
-}
-
-impl ArcStacks {
-    /// Total column width: present stacks plus the gaps between them.
-    fn width(&self) -> f32 {
-        let present = [self.label, self.main, self.secondary]
-            .into_iter()
-            .filter(|width| *width > 0.0)
-            .count() as f32;
-        self.label + self.main + self.secondary + ARC_STACK_GAP * (present - 1.0).max(0.0)
-    }
-}
-
-/// The secondary-stack width one setting's side controls need.
-fn arc_side_width(setting: &serde_json::Value) -> f32 {
-    let mut width = 0.0f32;
-    if let Some(side) = setting.get("action_checkbox") {
-        width = width.max(arc_checkbox_width(
-            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-        ));
-    }
-    if let Some(side) = setting.get("action_button") {
-        width = width.max(arc_button_width(
-            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-        ));
-    }
-    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
-        for side in sides {
-            width = width.max(arc_button_width(
-                side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-            ));
-        }
-    }
-    width
-}
-
-/// The `(label, main, secondary)` stack widths one setting needs.
-/// A section of nothing but buttons is handled by the caller.
-fn arc_slot_widths(setting: &serde_json::Value) -> (f32, f32, f32) {
-    let label = setting
-        .get("label")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    match setting.get("element").and_then(|v| v.as_str()).unwrap_or("") {
-        "assignment_row" => (
-            arc_text_width(label),
-            arc_pick_width(setting.get("command_choices").unwrap_or(&serde_json::Value::Null)),
-            arc_pick_width(setting.get("mode_choices").unwrap_or(&serde_json::Value::Null)),
-        ),
-        "listbox" => {
-            if arc_setting_spans(setting) {
-                // Width is accounted in `arc_column_stacks`, which
-                // knows the finished first-stack width. Only the
-                // side controls count here.
-                return (0.0, 0.0, arc_side_width(setting));
-            }
-            let pick = arc_pick_width(setting.get("choices").unwrap_or(&serde_json::Value::Null));
-            if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                // The label sits in the primary stack, above the
-                // pick, left-aligned with it.
-                (0.0, pick.max(arc_text_width(label)), arc_side_width(setting))
-            } else {
-                (arc_text_width(label), pick, arc_side_width(setting))
-            }
-        }
-        "checkbox" => (0.0, arc_checkbox_width(label), 0.0),
-        "button" => (0.0, arc_button_width(label), 0.0),
-        "radio_group" => {
-            let choices = setting.get("choices").and_then(|v| v.as_array());
-            let main = choices
-                .map(|list| {
-                    list.iter()
-                        .map(|choice| arc_checkbox_width(&arc_choice_display(choice)))
-                        .sum::<f32>()
-                        + ARC_STACK_GAP * (list.len().saturating_sub(1)) as f32
-                })
-                .unwrap_or_default();
-            (arc_text_width(label), main, 0.0)
-        }
-        "text_edit" | "slider" => (arc_text_width(label), 180.0, 0.0),
-        "progress" | "collection_editor" => (arc_text_width(label), 220.0, 0.0),
-        "label" => (
-            arc_text_width(label),
-            arc_text_width(setting.get("text").and_then(|v| v.as_str()).unwrap_or_default()),
-            0.0,
-        ),
-        _ => (arc_text_width(label), 120.0, 0.0),
-    }
-}
-
-/// True when a section holds nothing but buttons.
-fn arc_section_is_buttons(settings: &[serde_json::Value]) -> bool {
-    !settings.is_empty()
-        && settings
-            .iter()
-            .all(|s| s.get("element").and_then(|v| v.as_str()) == Some("button"))
-}
-
-/// The stack widths of one menu column, computed over all its
-/// sections: every stack is as wide as its widest entry, and no
-/// wider. A button-only section contributes its whole button row
-/// to the primary stack. A spanning listbox (`span_label_stack`)
-/// starts in the first stack: its needed width lands on the first
-/// stack plus the gap plus whatever the primary stack still owes.
-fn arc_column_stacks(column: &serde_json::Value) -> ArcStacks {
-    let mut stacks = ArcStacks::default();
-    let mut span_needs: Vec<f32> = Vec::new();
-    if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
-        for section in sections {
-            let settings = section
-                .get("settings")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if arc_section_is_buttons(&settings) {
-                let row: f32 = settings
-                    .iter()
-                    .map(|s| {
-                        arc_button_width(s.get("label").and_then(|v| v.as_str()).unwrap_or_default())
-                    })
-                    .sum::<f32>()
-                    + theme::SPACE_XL * (settings.len().saturating_sub(1)) as f32;
-                stacks.main = stacks.main.max(row);
-                continue;
-            }
-            for setting in &settings {
-                if arc_setting_spans(setting) {
-                    span_needs.push(arc_pick_width(
-                        setting.get("choices").unwrap_or(&serde_json::Value::Null),
-                    ));
-                    if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                        span_needs.push(arc_text_width(
-                            setting.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
-                        ));
-                    }
-                    stacks.secondary = stacks.secondary.max(arc_side_width(setting));
-                    continue;
-                }
-                let (label, main, secondary) = arc_slot_widths(setting);
-                stacks.label = stacks.label.max(label);
-                stacks.main = stacks.main.max(main);
-                stacks.secondary = stacks.secondary.max(secondary);
-            }
-        }
-    }
-    if !span_needs.is_empty() {
-        // The first stack is present even if no row label needs it.
-        stacks.label = stacks.label.max(theme::SPACE_SM);
-        for need in span_needs {
-            let owed = (need - stacks.label - ARC_STACK_GAP).max(0.0);
-            stacks.main = stacks.main.max(owed);
-        }
-    }
-    stacks
-}
-
-/// The width every tab of a menu renders at: the widest tab, so
-/// switching tabs never resizes the dialog (GUI-SPEC §16.11).
-fn arc_menu_width(tabs: &[serde_json::Value]) -> f32 {
-    let mut width = 340.0f32;
-    for tab in tabs {
-        let columns = tab.get("columns").and_then(|v| v.as_array());
-        let tab_width = columns
-            .map(|list| {
-                list.iter().map(|column| arc_column_stacks(column).width()).sum::<f32>()
-                    + theme::SPACE_LG * (list.len().saturating_sub(1)) as f32
-            })
-            .unwrap_or_default();
-        width = width.max(tab_width);
-    }
-    width
-}
-
-/// One closed-choice dropdown of a menu setting (§16.11 `listbox`).
-fn arc_choice_pick<'a>(
+/// One listbox setting as a pick definition: display labels in,
+/// `ArcMenuValueSet` with the entry's value out.
+fn arc_pick_def(
     choices: &serde_json::Value,
     current: &str,
     path: &str,
     enabled: bool,
-    width: f32,
-) -> Element<'a, Message> {
+) -> crate::widgets::dialog::PrimaryDef<'static> {
     let options: Vec<(String, String)> = choices
         .as_array()
         .map(|list| {
@@ -20284,43 +20212,38 @@ fn arc_choice_pick<'a>(
     let current_label = options
         .iter()
         .find(|(_, value)| value == current)
-        .map(|(label, _)| label.clone());
-    if !enabled {
-        return text(current_label.unwrap_or_default())
-            .font(iced::Font::DEFAULT)
-            .color(theme::disabled_text())
-            .size(theme::TEXT_MENU)
-            .into();
-    }
+        .map(|(label, _)| label.clone())
+        .unwrap_or_default();
     let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
     let path = path.to_string();
-    pick_list(labels, current_label, move |label: String| {
-        let value = options
-            .iter()
-            .find(|(display, _)| *display == label)
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
-        Message::ArcMenuValueSet {
-            path: path.clone(),
-            value: serde_json::json!(value),
-        }
+    crate::widgets::dialog::PrimaryDef::Pick(crate::widgets::dialog::PickDef {
+        id: arc_pick_id(&path),
+        choices: labels,
+        selected: current_label,
+        enabled,
+        on_select: std::rc::Rc::new(move |label: String| {
+            let value = options
+                .iter()
+                .find(|(display, _)| *display == label)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            Message::ArcMenuValueSet {
+                path: path.clone(),
+                value: serde_json::json!(value),
+            }
+        }),
     })
-    .font(iced::Font::DEFAULT)
-    .style(theme::pick_list)
-    .text_size(theme::TEXT_MENU)
-    .width(Length::Fixed(width))
-    .into()
 }
 
-/// Centred label for a menu button: plain menu text, unscaled,
-/// in the default font. Buttons never take a raw text widget;
-/// it would sit at the padding corner (see `strip::centered_label_auto`).
-fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
+/// Centred label for a menu button at the dialog text size, in the
+/// default font. Buttons never take a raw text widget; it would sit
+/// at the padding corner (see `strip::centered_label_auto`).
+fn arc_menu_label<'a>(s: impl Into<String>, text_size: f32) -> Element<'a, Message> {
     text(s.into())
         .font(iced::Font::DEFAULT)
-        .size(theme::TEXT_MENU)
+        .size(text_size)
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-            theme::TEXT_MENU,
+            text_size,
         )))
         .center()
         .into()
@@ -20328,11 +20251,17 @@ fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
 
 /// One button of a menu: a standalone `button` setting or a side
 /// control. The button carries the listbox outline (§16.11). The
-/// label is plain menu text, unscaled.
-fn arc_button_element<'a>(label: &str, value_key: &str, enabled: bool) -> Element<'a, Message> {
-    let mut b = iced::widget::button(arc_menu_label(label.to_string()))
-    .padding([theme::SPACE_SM, theme::SPACE_LG])
-    .style(theme::menu_button);
+/// label is plain menu text at the dialog text size.
+fn arc_button_element<'a>(
+    label: &str,
+    value_key: &str,
+    enabled: bool,
+    text_size: f32,
+) -> Element<'a, Message> {
+    let f = text_size / 14.0;
+    let mut b = iced::widget::button(arc_menu_label(label.to_string(), text_size))
+        .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
+        .style(theme::menu_button);
     if enabled && !value_key.is_empty() {
         b = b.on_press(Message::ArcMenuButtonPressed {
             value_key: value_key.to_string(),
@@ -20342,12 +20271,13 @@ fn arc_button_element<'a>(label: &str, value_key: &str, enabled: bool) -> Elemen
 }
 
 /// One side control beside a listbox (`action_button` /
-/// `action_checkbox`, CLIENT-SPEC §9.1.1): it sits in the secondary
-/// stack instead of a row of its own.
+/// `action_checkbox`, CLIENT-SPEC §9.1.1): an attached element. It
+/// hugs the listbox (GUI-SPEC §16.11, level 4).
 fn arc_side_control<'a>(
     state: &TotalControl,
     menu: &serde_json::Value,
     side: &serde_json::Value,
+    text_size: f32,
 ) -> Element<'a, Message> {
     let label = side
         .get("label")
@@ -20364,7 +20294,7 @@ fn arc_side_control<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(theme::TEXT_MENU)
+                .text_size(text_size)
                 .style(theme::checkbox);
             if enabled && !value_path.is_empty() {
                 let path = value_path.to_string();
@@ -20375,55 +20305,65 @@ fn arc_side_control<'a>(
             }
             cb.into()
         }
-        _ => arc_button_element(&label, value_path, enabled),
+        _ => arc_button_element(&label, value_path, enabled, text_size),
     }
 }
 
-/// The secondary-stack cell of a listbox setting: its side controls
-/// stacked vertically, or an empty cell of the stack's width.
-fn arc_secondary_cell<'a>(
+/// The attached side controls of one listbox setting, stacked
+/// vertically against the listbox: `action_button`, then
+/// `action_buttons`, then `action_checkbox`.
+fn arc_side_controls<'a>(
     state: &TotalControl,
     menu: &serde_json::Value,
     setting: &serde_json::Value,
-    width: f32,
-) -> Element<'a, Message> {
-    let mut cell = column![].spacing(theme::SPACE_SM);
+    text_size: f32,
+) -> Option<crate::widgets::dialog::Attached<'a>> {
+    let f = text_size / 14.0;
+    let mut sides: Vec<&serde_json::Value> = Vec::new();
     if let Some(side) = setting.get("action_button") {
-        cell = cell.push(arc_side_control(state, menu, side));
+        sides.push(side);
     }
-    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
-        for side in sides {
-            cell = cell.push(arc_side_control(state, menu, side));
-        }
+    if let Some(list) = setting.get("action_buttons").and_then(|v| v.as_array()) {
+        sides.extend(list.iter());
     }
     if let Some(side) = setting.get("action_checkbox") {
-        cell = cell.push(arc_side_control(state, menu, side));
+        sides.push(side);
     }
-    container(cell).width(Length::Fixed(width)).into()
+    if sides.is_empty() {
+        return None;
+    }
+    let mut cell = column![].spacing(theme::SPACE_SM * f);
+    let mut width = 0.0f32;
+    for side in sides {
+        let label = side
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let w = if side.get("element").and_then(|v| v.as_str()) == Some("checkbox") {
+            arc_checkbox_width(label, text_size)
+        } else {
+            arc_button_width(label, text_size)
+        };
+        width = width.max(w);
+        cell = cell.push(arc_side_control(state, menu, side, text_size));
+    }
+    Some(crate::widgets::dialog::Attached {
+        elem: cell.into(),
+        width,
+    })
 }
 
-/// One stack cell of a setting row: fixed stack width, content
-/// left-aligned in it.
-fn arc_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
-    container(content).width(Length::Fixed(width)).into()
-}
-
-/// An empty stack cell of the given width.
-fn arc_empty_cell<'a>(width: f32) -> Element<'a, Message> {
-    container(text("").size(theme::TEXT_MENU))
-        .width(Length::Fixed(width))
-        .into()
-}
-
-/// One setting of a menu definition (§16.11, level 4), laid out as
-/// up to three stack cells: label, primary element, secondary
-/// element. Cells of stacks the column does not have are absent.
-fn arc_setting_row<'a>(
+/// One setting of a menu definition as a definition row
+/// (GUI-SPEC §16.11, level 4). `button` rows of a button-only
+/// section never reach here; the caller renders those as a button row.
+fn arc_setting_rowdef(
     state: &TotalControl,
     menu: &serde_json::Value,
     setting: &serde_json::Value,
-    stacks: &ArcStacks,
-) -> Element<'a, Message> {
+    text_size: f32,
+) -> crate::widgets::dialog::RowDef<'static> {
+    use crate::widgets::dialog::{PrimaryDef, RowDef};
+    let f = text_size / 14.0;
     let label = setting
         .get("label")
         .and_then(|v| v.as_str())
@@ -20434,27 +20374,13 @@ fn arc_setting_row<'a>(
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
-    let label_color = if enabled {
-        theme::text_primary()
-    } else {
-        theme::disabled_text()
-    };
-    let label_text = text(label.clone())
-        .font(iced::Font::DEFAULT)
-        .color(label_color)
-        .size(theme::TEXT_MENU);
     let value_path = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
     let current_string = arc_value_at(&state.arc_page, value_path)
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-
     let null = serde_json::Value::Null;
-    let (label_cell, main_cell, secondary_cell): (
-        Option<Element<'a, Message>>,
-        Option<Element<'a, Message>>,
-        Option<Element<'a, Message>>,
-    ) = match element {
+    match element {
         "checkbox" => {
             let current = arc_value_at(&state.arc_page, value_path)
                 .and_then(|v| v.as_bool())
@@ -20462,7 +20388,7 @@ fn arc_setting_row<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(theme::TEXT_MENU)
+                .text_size(text_size)
                 .style(theme::checkbox);
             if enabled {
                 let path = value_path.to_string();
@@ -20471,41 +20397,32 @@ fn arc_setting_row<'a>(
                     value: serde_json::json!(!current),
                 });
             }
-            (None, Some(cb.into()), None)
+            RowDef::check(cb.into())
         }
         "listbox" => {
-            // A spanning listbox starts in the first stack, so it
-            // is as wide as the first stack, the gap, and the
-            // primary stack together (GUI-SPEC §16.11.1).
-            let pick_width = if arc_setting_spans(setting) {
-                stacks.label + ARC_STACK_GAP + stacks.main
-            } else {
-                stacks.main
-            };
-            let pick = arc_choice_pick(
-                setting.get("choices").unwrap_or(&null),
-                &current_string,
-                value_path,
-                enabled,
-                pick_width,
+            let mut row = RowDef::labelled(
+                &label,
+                arc_pick_def(
+                    setting.get("choices").unwrap_or(&null),
+                    &current_string,
+                    value_path,
+                    enabled,
+                ),
             );
-            let (label_cell, main_cell): (Option<Element<'a, Message>>, Element<'a, Message>) =
-                if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
-                    (
-                        None,
-                        column![label_text, pick].spacing(theme::SPACE_SM).into(),
-                    )
-                } else {
-                    (Some(label_text.into()), pick)
-                };
-            (
-                label_cell,
-                Some(main_cell),
-                Some(arc_secondary_cell(state, menu, setting, stacks.secondary)),
-            )
+            if arc_setting_spans(setting) {
+                row = row.span();
+            }
+            if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
+                row = row.label_above();
+            }
+            if let Some(side) = arc_side_controls(state, menu, setting, text_size) {
+                row.attached.push(side);
+            }
+            row
         }
         "radio_group" => {
-            let mut control = row![].spacing(theme::SPACE_MD).align_y(iced::Alignment::Center);
+            let mut control = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+            let mut width = 0.0f32;
             if let Some(choices) = setting.get("choices").and_then(|v| v.as_array()) {
                 for choice in choices {
                     let choice_value = choice
@@ -20514,6 +20431,8 @@ fn arc_setting_row<'a>(
                         .unwrap_or_default()
                         .to_string();
                     let display = arc_choice_display(choice);
+                    width += arc_checkbox_width(&display, text_size)
+                        + if width == 0.0 { 0.0 } else { theme::SPACE_MD * f };
                     let selected = current_string == choice_value;
                     if enabled {
                         let path = value_path.to_string();
@@ -20525,8 +20444,8 @@ fn arc_setting_row<'a>(
                                 }
                             })
                             .font(iced::Font::DEFAULT)
-                            .size(16.0)
-                            .text_size(theme::TEXT_MENU)
+                            .size(16.0 * f)
+                            .text_size(text_size)
                             .style(theme::radio),
                         );
                     } else {
@@ -20538,14 +20457,26 @@ fn arc_setting_row<'a>(
                             ))
                             .font(iced::Font::DEFAULT)
                             .color(theme::disabled_text())
-                            .size(theme::TEXT_MENU),
+                            .size(text_size),
                         );
                     }
                 }
             }
-            (Some(label_text.into()), Some(control.into()), None)
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: control.into(),
+                    width: width.max(1.0),
+                },
+            )
         }
-        "button" => (None, Some(arc_button_element(&label, value_path, enabled)), None),
+        "button" => RowDef::labelled(
+            "",
+            PrimaryDef::Elem {
+                elem: arc_button_element(&label, value_path, enabled, text_size),
+                width: arc_button_width(&label, text_size),
+            },
+        ),
         "assignment_row" => {
             let command_path = setting
                 .get("command_value")
@@ -20563,23 +20494,21 @@ fn arc_setting_row<'a>(
                 .and_then(|v| v.as_str())
                 .unwrap_or("toggle")
                 .to_string();
-            (
-                Some(label_text.into()),
-                Some(arc_choice_pick(
+            RowDef::labelled(
+                &label,
+                arc_pick_def(
                     setting.get("command_choices").unwrap_or(&null),
                     &command_current,
                     command_path,
                     enabled,
-                    stacks.main,
-                )),
-                Some(arc_choice_pick(
-                    setting.get("mode_choices").unwrap_or(&null),
-                    &mode_current,
-                    mode_path,
-                    enabled,
-                    stacks.secondary,
-                )),
+                ),
             )
+            .peer(arc_pick_def(
+                setting.get("mode_choices").unwrap_or(&null),
+                &mode_current,
+                mode_path,
+                enabled,
+            ))
         }
         "label" => {
             let shown = setting
@@ -20587,23 +20516,24 @@ fn arc_setting_row<'a>(
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| current_string.clone());
-            (
-                Some(label_text.into()),
-                Some(
-                    text(shown)
+            let shown_w = arc_text_width(&shown, text_size);
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: text(shown)
                         .font(iced::Font::DEFAULT)
                         .color(theme::text_sec())
-                        .size(theme::TEXT_MENU)
+                        .size(text_size)
                         .into(),
-                ),
-                None,
+                    width: shown_w.max(1.0),
+                },
             )
         }
         "text_edit" => {
             let mut input = text_input("", &current_string)
                 .font(iced::Font::DEFAULT)
-                .width(Length::Fixed(stacks.main.max(180.0)))
-                .size(theme::TEXT_MENU);
+                .width(Length::Fixed(180.0 * f))
+                .size(text_size);
             if enabled {
                 let path = value_path.to_string();
                 input = input.on_input(move |next: String| Message::ArcMenuValueSet {
@@ -20611,137 +20541,135 @@ fn arc_setting_row<'a>(
                     value: serde_json::json!(next),
                 });
             }
-            (Some(label_text.into()), Some(input.into()), None)
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: input.into(),
+                    width: 180.0 * f,
+                },
+            )
         }
-        _ => (
-            Some(label_text.into()),
-            Some(
-                text(current_string)
-                    .font(iced::Font::DEFAULT)
-                    .color(theme::text_sec())
-                    .size(theme::TEXT_MENU)
-                    .into(),
-            ),
-            None,
-        ),
-    };
-
-    // The cells centre vertically in the row: the row takes the
-    // height of its tallest cell (the listbox), so a stack's label
-    // aligns with the text inside the listbox, not with its top.
-    let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
-    if arc_setting_spans(setting) {
-        // One wide cell over the first two stacks; the label cell
-        // is part of it. Side controls keep the third stack.
-        let wide = stacks.label + ARC_STACK_GAP + stacks.main;
-        cells = cells.push(match main_cell {
-            Some(cell) => arc_cell(cell, wide),
-            None => arc_empty_cell(wide),
-        });
-        if stacks.secondary > 0.0 {
-            cells = cells.push(match secondary_cell {
-                Some(cell) => arc_cell(cell, stacks.secondary),
-                None => arc_empty_cell(stacks.secondary),
-            });
+        _ => {
+            let base = match element {
+                "slider" => 180.0,
+                "progress" | "collection_editor" => 220.0,
+                _ => 120.0,
+            };
+            RowDef::labelled(
+                &label,
+                PrimaryDef::Elem {
+                    elem: text(current_string)
+                        .font(iced::Font::DEFAULT)
+                        .color(theme::text_sec())
+                        .size(text_size)
+                        .into(),
+                    width: base * f,
+                },
+            )
         }
-        return cells.into();
     }
-    if stacks.label > 0.0 {
-        cells = cells.push(match label_cell {
-            Some(cell) => arc_cell(cell, stacks.label),
-            None => arc_empty_cell(stacks.label),
-        });
-    }
-    if stacks.main > 0.0 {
-        cells = cells.push(match main_cell {
-            Some(cell) => arc_cell(cell, stacks.main),
-            None => arc_empty_cell(stacks.main),
-        });
-    }
-    if stacks.secondary > 0.0 {
-        cells = cells.push(match secondary_cell {
-            Some(cell) => arc_cell(cell, stacks.secondary),
-            None => arc_empty_cell(stacks.secondary),
-        });
-    }
-    cells.into()
 }
 
-/// One section of a menu definition (§16.11, level 3). A section of
-/// nothing but buttons renders them as one row centered in the
-/// primary stack, with a gap between neighbours.
-fn arc_menu_section<'a>(
+/// True when a section holds nothing but buttons.
+fn arc_section_is_buttons(settings: &[serde_json::Value]) -> bool {
+    !settings.is_empty()
+        && settings
+            .iter()
+            .all(|s| s.get("element").and_then(|v| v.as_str()) == Some("button"))
+}
+
+/// One section of a menu definition as a dialog section
+/// (GUI-SPEC §16.11, level 3). A section of nothing but buttons
+/// renders them as one row centred in the second stack.
+fn arc_section_def(
     state: &TotalControl,
     menu: &serde_json::Value,
     section: &serde_json::Value,
-    stacks: &ArcStacks,
-    first_heading: bool,
-) -> (Element<'a, Message>, bool) {
-    let mut column = column![]
-        .spacing(theme::SPACE_SM)
-        .width(Length::Fixed(stacks.width()));
+    text_size: f32,
+) -> crate::widgets::dialog::DialogSection<'static> {
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection};
     let settings = section
         .get("settings")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut heading_rendered = false;
-    if let Some(title) = section.get("title").and_then(|v| v.as_str()) {
-        // A heading that repeats the label of the section's only
-        // setting is not shown: the label alone says it (§16.11).
-        let repeats_label = settings.len() == 1
-            && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
-        if !title.is_empty() && !repeats_label {
-            heading_rendered = true;
-            // A heading after the first in its column carries extra
-            // space above it, so the sections read as groups. The
-            // first heading in a column has no extra space.
-            let heading = text(title.to_string())
-                .font(iced::Font::DEFAULT)
-                .color(theme::text_sec())
-                .size(theme::TEXT_MENU);
-            column = column.push(
-                container(heading).padding(iced::Padding {
-                    top: if first_heading { 0.0 } else { theme::SPACE_XL },
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
-            );
-        }
-    }
+    // A heading that repeats the label of the section's only
+    // setting is not shown: the label alone says it (§16.11).
+    let title = section.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let repeats_label = settings.len() == 1
+        && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
+    let title = if title.is_empty() || repeats_label { "" } else { title };
     if arc_section_is_buttons(&settings) {
-        let mut buttons = row![].spacing(theme::SPACE_XL).align_y(iced::Alignment::Center);
-        for setting in &settings {
-            let label = setting
-                .get("label")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let value_key = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
-            buttons = buttons.push(arc_button_element(label, value_key, enabled));
-        }
-        let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
-        if stacks.label > 0.0 {
-            cells = cells.push(arc_empty_cell(stacks.label));
-        }
-        if stacks.main > 0.0 {
-            cells = cells.push(
-                container(buttons)
-                    .width(Length::Fixed(stacks.main))
-                    .align_x(iced::Alignment::Center),
-            );
-        }
-        if stacks.secondary > 0.0 {
-            cells = cells.push(arc_empty_cell(stacks.secondary));
-        }
-        column = column.push(cells);
+        let buttons: Vec<Attached<'static>> = settings
+            .iter()
+            .map(|setting| {
+                let label = setting
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let value_key = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
+                Attached {
+                    elem: arc_button_element(label, value_key, enabled, text_size),
+                    width: arc_button_width(label, text_size),
+                }
+            })
+            .collect();
+        DialogSection::new(title, vec![DialogItem::Buttons(buttons)])
     } else {
-        for setting in &settings {
-            column = column.push(arc_setting_row(state, menu, setting, stacks));
-        }
+        let items: Vec<DialogItem<'static>> = settings
+            .iter()
+            .map(|setting| DialogItem::Row(arc_setting_rowdef(state, menu, setting, text_size)))
+            .collect();
+        DialogSection::new(title, items)
     }
-    (column.into(), heading_rendered)
+}
+
+/// The sections of one menu column as dialog sections.
+fn arc_column_sections(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    column: &serde_json::Value,
+    text_size: f32,
+) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
+    column
+        .get("sections")
+        .and_then(|v| v.as_array())
+        .map(|sections| {
+            sections
+                .iter()
+                .map(|section| arc_section_def(state, menu, section, text_size))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The width every tab of a menu renders at: the widest tab, so
+/// switching tabs never resizes the dialog (GUI-SPEC §16.11).
+fn arc_menu_width(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    tabs: &[serde_json::Value],
+    text_size: f32,
+) -> f32 {
+    let f = text_size / 14.0;
+    let mut width = 340.0 * f;
+    for tab in tabs {
+        let columns = tab.get("columns").and_then(|v| v.as_array());
+        let tab_width = columns
+            .map(|list| {
+                list.iter()
+                    .map(|column| {
+                        let sections = arc_column_sections(state, menu, column, text_size);
+                        crate::widgets::dialog::sections_width(&sections, text_size)
+                    })
+                    .sum::<f32>()
+                    + theme::SPACE_LG * f * (list.len().saturating_sub(1)) as f32
+            })
+            .unwrap_or_default();
+        width = width.max(tab_width);
+    }
+    width
 }
 
 /// The ARC menu dialog's card: [`centered_dialog`] at a fixed,
@@ -20770,7 +20698,9 @@ fn arc_centered_dialog<'a>(
         .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
         .style(theme::scrollable);
     let bounded = container(scroller).max_height(max_h);
-    opaque(
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
         mouse_area(
             container(bounded)
                 .center_x(Length::Fill)
@@ -20792,25 +20722,26 @@ fn arc_centered_dialog<'a>(
                 }),
         )
         .on_press(close),
-    )
+    ))
 }
 
 /// The Channel Layout dialog (Options > Channel Layout): per channel,
 /// the main Mixer/Matrix visibility, the eight controller-slot
 /// visibilities and the assigned strip colour (CONTROLLER-SPEC §9.1).
 /// Framed like the ARC & Function Keys dialog: header band, family
-/// tab strip, tabbed page on the backing, actions at the bottom right
-/// inside the page. Edits apply at once; Cancel (and Escape) restores
-/// the state captured when the dialog opened.
+/// tab strip, tabbed page on the backing, a single `Close` at the
+/// bottom right inside the page. Edits apply at once; `Close` and
+/// Escape both close the dialog keeping the edits.
 fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let header = dialog::header("Channel Layout", theme::TEXT_MENU);
-    let list_w = 380.0;
-    let right_w = 210.0;
-    let content_width = list_w + right_w + theme::SPACE_LG + 4.0 * theme::SPACE_XL;
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let header = crate::widgets::dialog::header("Channel Layout", text_size + 2.0);
+    let list_w = 380.0 * f;
     let make_button = |label: &'static str, message: Message| -> Element<'static, Message> {
-        iced::widget::button(arc_menu_label(label))
-            .padding([theme::SPACE_SM, theme::SPACE_LG])
+        iced::widget::button(arc_menu_label(label, text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::menu_button)
             .on_press(message)
             .into()
@@ -20818,8 +20749,8 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 
     let mut strip = row![].spacing(2).width(Length::Fill);
     for (index, title) in ["Inputs", "Playbacks", "Outputs"].iter().enumerate() {
-        let mut button = iced::widget::button(arc_menu_label(*title))
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
+        let mut button = iced::widget::button(arc_menu_label(*title, text_size))
+            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
             .style(theme::settings_tab(state.channel_layout_tab == index));
         if state.channel_layout_tab != index {
             button = button.on_press(Message::ChannelLayoutTab(index));
@@ -20830,7 +20761,7 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 
     let heading = |label: &str| {
         text(label.to_string())
-            .size(theme::TEXT_MENU)
+            .size(text_size)
             .color(theme::text_sec())
     };
     let channels = channel_layout_channels(state, state.channel_layout_tab);
@@ -20845,30 +20776,30 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         let mask = channel_visibility_mask(state, cid);
         let hidden = state.collapsed.contains(&normalize_channel(state, cid));
         let swatch = match assigned_colour_of(state, cid) {
-            Some(colour) => text("●").size(theme::TEXT_MENU).color(colour),
-            None => text("-").size(theme::TEXT_MENU).color(theme::text_sec()),
+            Some(colour) => text("●").size(text_size).color(colour),
+            None => text("-").size(text_size).color(theme::text_sec()),
         };
         let selected = state.channel_layout_selected == Some(cid);
         let mut button = iced::widget::button(
             row![
                 text(format!("{}", index + 1))
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(52.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(52.0 * f)),
                 text(name)
-                    .size(theme::TEXT_MENU)
+                    .size(text_size)
                     .width(Length::Fill),
                 text(channel_layout_remote_text(mask))
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(118.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(118.0 * f)),
                 text(if hidden { "Hide" } else { "-" })
-                    .size(theme::TEXT_MENU)
-                    .width(Length::Fixed(40.0)),
-                swatch.width(Length::Fixed(36.0)),
+                    .size(text_size)
+                    .width(Length::Fixed(40.0 * f)),
+                swatch.width(Length::Fixed(36.0 * f)),
             ]
             .align_y(iced::Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([theme::SPACE_SM, theme::SPACE_MD])
+        .padding([theme::SPACE_SM * f, theme::SPACE_MD * f])
         .style(theme::settings_tab(selected));
         if !selected {
             button = button.on_press(Message::ChannelLayoutSelect(cid));
@@ -20880,19 +20811,19 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     }
     let list = column![
         row![
-            heading("Channel").width(Length::Fixed(52.0)),
+            heading("Channel").width(Length::Fixed(52.0 * f)),
             heading("Name (User)").width(Length::Fill),
-            heading("Remote Controller").width(Length::Fixed(118.0)),
-            heading("Hide").width(Length::Fixed(40.0)),
-            heading("Color").width(Length::Fixed(36.0)),
+            heading("Remote Controller").width(Length::Fixed(118.0 * f)),
+            heading("Hide").width(Length::Fixed(40.0 * f)),
+            heading("Color").width(Length::Fixed(36.0 * f)),
         ]
-        .spacing(theme::SPACE_SM),
+        .spacing(theme::SPACE_SM * f),
         scrollable(rows)
-            .height(Length::Fixed(288.0))
+            .height(Length::Fixed(288.0 * f))
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
             .style(theme::scrollable),
     ]
-    .spacing(theme::SPACE_MD)
+    .spacing(theme::SPACE_MD * f)
     .width(Length::Fixed(list_w));
 
     let selected = state.channel_layout_selected;
@@ -20906,16 +20837,22 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         CHANNEL_VISIBILITY_DEFAULT
     };
     let slot_hidden = |bit: u8| mask & (1u16 << bit) == 0;
-    let mut side = column![dialog::section("Hide Channel in", 1.0)]
-        .spacing(theme::SPACE_MD)
-        .width(Length::Fixed(right_w));
-    side = side.push(dialog::check(
+    let hide_check = |label: &'static str, value: bool, message: Message| {
+        let mut cb = checkbox(value)
+            .font(iced::Font::DEFAULT)
+            .label(label)
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if enabled {
+            cb = cb.on_toggle(move |_| message.clone());
+        }
+        DialogItem::Row(RowDef::check(cb.into()))
+    };
+    let mut hide_items = vec![hide_check(
         "Mixer/Matrix",
         main_hidden,
         Message::ChannelLayoutHideMain(sel, !main_hidden),
-        enabled,
-        1.0,
-    ));
+    )];
     for (bit, label) in [
         (0u8, "MIDI Controller 1"),
         (1, "MIDI Controller 2"),
@@ -20926,59 +20863,91 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         (6, "OSC Controller 3"),
         (7, "OSC Controller 4"),
     ] {
-        side = side.push(dialog::check(
+        hide_items.push(hide_check(
             label,
             slot_hidden(bit),
             Message::ChannelLayoutHideSlot(sel, bit, !slot_hidden(bit)),
-            enabled,
-            1.0,
         ));
     }
-    side = side.push(dialog::section("Color (Name Field)", 1.0));
-    if enabled {
+    let colour_items = if enabled {
         let current = state
             .channel_colours
             .get(&normalize_channel(state, sel))
             .copied()
             .unwrap_or(0);
-        let colour_pick = pick_list(
-            theme::ASSIGNED_COLOUR_NAMES.to_vec(),
-            Some(theme::ASSIGNED_COLOUR_NAMES[current as usize]),
-            move |name: &str| {
-                let index = theme::ASSIGNED_COLOUR_NAMES
-                    .iter()
-                    .position(|n| *n == name)
-                    .unwrap_or(0) as u8;
-                Message::ChannelLayoutColour(sel, index)
-            },
-        )
-        .style(theme::pick_list)
-        .text_size(theme::TEXT_MENU);
-        side = side.push(colour_pick);
+        vec![DialogItem::Row(RowDef::labelled(
+            "",
+            PrimaryDef::Pick(PickDef {
+                id: 9601,
+                choices: theme::ASSIGNED_COLOUR_NAMES.iter().map(|n| n.to_string()).collect(),
+                selected: theme::ASSIGNED_COLOUR_NAMES[current as usize].to_string(),
+                enabled: true,
+                on_select: Rc::new(move |label: String| {
+                    let index = theme::ASSIGNED_COLOUR_NAMES
+                        .iter()
+                        .position(|n| *n == label.as_str())
+                        .unwrap_or(0) as u8;
+                    Message::ChannelLayoutColour(sel, index)
+                }),
+            }),
+        ))]
     } else {
-        side = side.push(heading("-"));
-    }
+        vec![DialogItem::Row(RowDef::full(heading("-").into()))]
+    };
+    let right_sections = vec![
+        DialogSection::new("Hide Channel in", hide_items),
+        DialogSection::new("Color (Name Field)", colour_items),
+    ];
+    let (right_body, right_w) = crate::widgets::dialog::render_dialog(
+        right_sections,
+        text_size,
+        state.open_pick,
+        state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+    );
+    // Checkbox rows determine no stack width, but the column must
+    // still fit the widest check label.
+    let widest_check = [
+        "Mixer/Matrix",
+        "MIDI Controller 1",
+        "MIDI Controller 2",
+        "MIDI Controller 3",
+        "MIDI Controller 4",
+        "OSC Controller 1",
+        "OSC Controller 2",
+        "OSC Controller 3",
+        "OSC Controller 4",
+    ]
+    .iter()
+    .map(|label| arc_checkbox_width(label, text_size))
+    .fold(0.0f32, f32::max);
+    // The 210 pt-equivalent floor keeps the headings and the
+    // longest check label on one line at every text size; the
+    // measured widths above only widen the column past it.
+    let right_w = right_w.max(widest_check).max(210.0 * f);
+    let side = container(right_body)
+        .width(Length::Fixed(right_w))
+        .align_x(iced::Alignment::Start);
+    let content_width = list_w + right_w + theme::SPACE_LG * f + 4.0 * theme::SPACE_XL * f;
 
     let listing = row![list, iced::widget::rule::vertical(1), side]
-        .spacing(theme::SPACE_LG)
+        .spacing(theme::SPACE_LG * f)
         .align_y(iced::Alignment::Start);
     let page_body = column![
         listing,
         row![
             iced::widget::Space::new().width(Length::Fill),
-            make_button("Cancel", Message::ChannelLayoutCancel),
-            make_button("OK", Message::ChannelLayoutOk),
+            make_button("Close", Message::ChannelLayoutClose),
         ]
-        .spacing(theme::SPACE_MD),
+        .spacing(theme::SPACE_MD * f),
     ]
-    .spacing(theme::SPACE_XL);
+    .spacing(theme::SPACE_XL * f);
     let page = container(page_body)
         .style(theme::tabbed_page)
-        .padding(theme::SPACE_XL)
+        .padding(theme::SPACE_XL * f)
         .width(Length::Fill);
     let tabbed = container(column![strip, page].spacing(0))
         .style(theme::tabbed_backing)
-        .padding(theme::SPACE_XL)
+        .padding(theme::SPACE_XL * f)
         .width(Length::Fill);
     let body = column![header, tabbed]
         .spacing(0)
@@ -20986,7 +20955,7 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     arc_centered_dialog(
         state,
         body.into(),
-        Message::ChannelLayoutOk,
+        Message::ChannelLayoutClose,
         content_width,
     )
 }
@@ -21001,8 +20970,10 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
 /// dialog width is the widest tab's width, so switching tabs
 /// never resizes it.
 fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let header = dialog::header("ARC & Function Keys", theme::TEXT_MENU);
+    use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let header = crate::widgets::dialog::header("ARC & Function Keys", text_size + 2.0);
     let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
     let tabs = menu
         .get("tabs")
@@ -21010,13 +20981,12 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
         .cloned()
         .unwrap_or_default();
     // Page padding plus the backing's padding on both sides.
-    let content_width = arc_menu_width(&tabs) + 4.0 * theme::SPACE_XL;
-    // The header duplicates the settings window's: a gray band
-    // on top with the centred name. The Close action stands at
-    // the bottom right inside the page, as in the settings window.
+    let content_width = arc_menu_width(state, &menu, &tabs, text_size) + 4.0 * theme::SPACE_XL * f;
+    // The Close action stands at the bottom right inside the page,
+    // as in the settings window.
     let make_close = || -> Element<'static, Message> {
-        iced::widget::button(arc_menu_label("Close"))
-            .padding([theme::SPACE_SM, theme::SPACE_LG])
+        iced::widget::button(arc_menu_label("Close", text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::menu_button)
             .on_press(Message::ToggleArcFunctionKeys)
             .into()
@@ -21029,14 +20999,17 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             text("No ARC assignments served")
                 .font(iced::Font::DEFAULT)
                 .color(theme::text_sec())
-                .size(theme::TEXT_MENU),
+                .size(text_size),
         )
-        .padding(theme::SPACE_XL));
+        .padding(theme::SPACE_XL * f));
         // No page stands behind this footer, so the Close would sit
         // flush in the card corner. The guarded footer keeps the
         // standard dialog edge distance from the right and bottom
         // edges.
-        body = body.push(dialog::guarded_footer(vec![make_close()], 1.0));
+        body = body.push(crate::widgets::dialog::guarded_footer(
+            vec![make_close()],
+            text_size / 16.0,
+        ));
     } else {
         let active = state.arc_tab.min(tabs.len() - 1);
         let mut strip = row![].spacing(2).width(Length::Fill);
@@ -21046,8 +21019,8 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let mut button = iced::widget::button(arc_menu_label(title))
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
+            let mut button = iced::widget::button(arc_menu_label(title, text_size))
+            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
             .style(theme::settings_tab(active == index));
             if active != index {
                 button = button.on_press(Message::ArcTabSelected(index));
@@ -21063,58 +21036,69 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             .cloned()
             .unwrap_or_default();
         let mut columns_row = row![]
-            .spacing(theme::SPACE_LG)
+            .spacing(theme::SPACE_LG * f)
             .align_y(iced::Alignment::Start);
         for (index, column) in columns.iter().enumerate() {
             if index > 0 {
                 columns_row = columns_row.push(iced::widget::rule::vertical(1));
             }
-            let stacks = arc_column_stacks(column);
-            let mut column_body = column![]
-                .spacing(theme::SPACE_XL)
-                .width(Length::Fixed(stacks.width()));
-            if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
-                let mut heading_seen = false;
-                for section in sections {
-                    let (element, heading_rendered) =
-                        arc_menu_section(state, &menu, section, &stacks, !heading_seen);
-                    heading_seen |= heading_rendered;
-                    column_body = column_body.push(element);
-                }
-            }
-            columns_row = columns_row.push(column_body);
+            let sections = arc_column_sections(state, &menu, column, text_size);
+            let (element, column_w) = crate::widgets::dialog::render_dialog(
+                sections,
+                text_size,
+                state.open_pick,
+                state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+            );
+            columns_row = columns_row.push(
+                container(element)
+                    .width(Length::Fixed(column_w))
+                    .align_x(iced::Alignment::Start),
+            );
         }
-        let mut page_body = column![].spacing(theme::SPACE_XL);
+        let mut page_body = column![].spacing(theme::SPACE_XL * f);
         // The PC bank owns the ARC USB surface switch and its device
         // key (GUI-SPEC §1.4.1). The rows above the assignment columns
-        // carry this panel's menu text size, like the rest of the page.
+        // are one more definition section of this page.
         if tab.get("id").and_then(|v| v.as_str()) == Some("arc_usb") {
             let arc_on = state.arc_enabled;
             let mut arc_input = text_input("Device key", &state.arc_device_text)
-                .width(Length::Fixed(220.0))
-                .size(theme::TEXT_MENU);
+                .width(Length::Fixed(220.0 * f))
+                .size(text_size);
             if arc_on {
                 arc_input = arc_input.on_input(Message::SetArcDevice);
             }
-            // The Device key label has no `text_primary` partner in
-            // this panel: `arc_menu_label` is the panel's plain label.
-            let arc_block = column![
-                checkbox(arc_on)
-                    .font(iced::Font::DEFAULT)
-                    .label("Enable ARC")
-                    .text_size(theme::TEXT_MENU)
-                    .style(theme::checkbox)
-                    .on_toggle(move |_| Message::SetArcEnabled(!arc_on)),
-                row![
-                    arc_menu_label("Device key"),
-                    arc_input,
-                ]
-                .spacing(theme::SPACE_MD)
-                .align_y(iced::Alignment::Center),
-            ]
-            .spacing(theme::SPACE_MD)
-            .width(Length::Fill);
-            page_body = page_body.push(arc_block);
+            let usb_sections = vec![DialogSection::new(
+                "",
+                vec![
+                    DialogItem::Row(RowDef::check(
+                        checkbox(arc_on)
+                            .font(iced::Font::DEFAULT)
+                            .label("Enable ARC")
+                            .text_size(text_size)
+                            .style(theme::checkbox)
+                            .on_toggle(move |_| Message::SetArcEnabled(!arc_on))
+                            .into(),
+                    )),
+                    DialogItem::Row(RowDef::labelled(
+                        "Device key",
+                        PrimaryDef::Elem {
+                            elem: arc_input.into(),
+                            width: 220.0 * f,
+                        },
+                    )),
+                ],
+            )];
+            let (usb_body, usb_w) = crate::widgets::dialog::render_dialog(
+                usb_sections,
+                text_size,
+                state.open_pick,
+                state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+            );
+            page_body = page_body.push(
+                container(usb_body)
+                    .width(Length::Fixed(usb_w))
+                    .align_x(iced::Alignment::Start),
+            );
         }
         page_body = page_body
             .push(columns_row)
@@ -21123,15 +21107,15 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                     iced::widget::Space::new().width(Length::Fill),
                     make_close(),
                 ]
-                .spacing(theme::SPACE_MD),
+                .spacing(theme::SPACE_MD * f),
             );
         let page = container(page_body)
             .style(theme::tabbed_page)
-            .padding(theme::SPACE_XL)
+            .padding(theme::SPACE_XL * f)
             .width(Length::Fill);
         let tabbed = container(column![strip, page].spacing(0))
             .style(theme::tabbed_backing)
-            .padding(theme::SPACE_XL)
+            .padding(theme::SPACE_XL * f)
             .width(Length::Fill);
         body = body.push(tabbed);
     }
@@ -21144,87 +21128,145 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// The app's own settings (as opposed to the device's): how TotalControl behaves
-/// around its window, not what the card does.
+/// around its window, not what the card does. One definition
+/// (GUI-SPEC §1.3, §16.11) rendered by the shared dialog renderer.
 fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let section = |label: &'static str| {
-        row![
-            text(label).color(theme::text_sec()).size(text_size),
-            iced::widget::rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-    };
-    let check = |label: &'static str, value: bool, message: Message| {
-        checkbox(value)
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let check = |label: &'static str, value: bool, message: Message| -> Element<'static, Message> {
+        let cb: Element<'static, Message> = checkbox(value)
             .label(label)
             .text_size(text_size)
+            .style(theme::checkbox)
             .on_toggle(move |_| message.clone())
+            .into();
+        cb
     };
-    let radio_choice = |label: &'static str, selected: bool, message: Message| {
-        iced::widget::radio(label, true, Some(selected), move |_| message.clone())
-            .size(16.0 * scale)
-            .text_size(text_size)
+    let check_row = |label: &'static str, value: bool, message: Message| {
+        DialogItem::Row(RowDef::check(check(label, value, message)))
     };
-    let help = |text_value: &'static str| text(text_value).color(theme::text_sec()).size(text_size);
-    let header = crate::widgets::dialog::header("TotalControl settings", text_size);
+    // A checkbox row whose tooltip stands on the label text after
+    // the box, never on the box itself (§16.11 level 4).
+    let check_row_tip =
+        |label: &'static str, value: bool, message: Message, tip: &'static str| {
+            let elem: Element<'static, Message> = row![
+                checkbox(value)
+                    .text_size(text_size)
+                    .style(theme::checkbox)
+                    .on_toggle(move |_| message.clone()),
+                strip::hint_at(
+                    text(label).color(theme::text_primary()).size(text_size),
+                    tip,
+                    f,
+                    text_size,
+                ),
+            ]
+            .spacing(theme::SPACE_SM * f)
+            .align_y(iced::Alignment::Center)
+            .into();
+            DialogItem::Row(RowDef::check(elem))
+        };
 
-    let mut background = column![section("BACKGROUND")]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill);
+    // BACKGROUND
+    let mut background_items: Vec<DialogItem<'_>> = Vec::new();
     if state.tray_active {
-        background = background.push(check(
+        background_items.push(check_row(
             "Keep running in the tray when closed",
             state.keep_in_tray,
             Message::SetKeepInTray(!state.keep_in_tray),
         ));
     } else {
-        background = background.push(help("No system tray found: closing the window quits."));
+        background_items.push(DialogItem::Row(RowDef::full(
+            text("No system tray found: closing the window quits.")
+                .color(theme::text_sec())
+                .size(text_size)
+                .into(),
+        )));
     }
-    background = background.push(check(
+    background_items.push(check_row(
         "Start with the session, hidden in the tray",
         state.autostart,
         Message::SetAutostart(!state.autostart),
     ));
+    let size_choices: Vec<String> = theme::DIALOG_TEXT_SIZES
+        .iter()
+        .map(|v| format!("{v:.0} pt"))
+        .collect();
+    let size_selected = format!("{:.0} pt", text_size);
+    background_items.push(DialogItem::Row(RowDef::labelled(
+        "Dialog text size",
+        PrimaryDef::Pick(PickDef {
+            id: 9101,
+            choices: size_choices,
+            selected: size_selected,
+            enabled: true,
+            on_select: Rc::new(|label: String| {
+                let size = label.trim_end_matches(" pt").parse::<f32>().unwrap_or(14.0);
+                Message::SetDialogTextSize(size)
+            }),
+        }),
+    ).tip("Settings-dialog text size in every settings dialog")));
 
-    let mut sync = column![strip::hint_at(
-        section("DEVICE HANDLING"),
-        "What TotalControl writes to the device on connect.",
-        scale,
-        text_size,
-    )]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill);
+    // DEVICE HANDLING
+    let mut device_items: Vec<DialogItem<'_>> = Vec::new();
     if !state.device.is_uc_model() {
-        sync = sync.push(check(
+        device_items.push(check_row(
             "Always init the device with TotalControl settings",
             state.always_init_device,
             Message::SetAlwaysInitDevice(!state.always_init_device),
         ));
     }
 
-    let surround = column![
-        strip::hint_at(
-            section("SURROUND"),
-            "Virtual 5.1/7.1 outputs while TotalControl runs.",
-            scale,
-            text_size,
-        ),
-        check(
-            "Virtual 5.1 output",
-            state.surround_51,
-            Message::SetSurround51(!state.surround_51),
-        ),
-        check(
-            "Virtual 7.1 output",
-            state.surround_71,
-            Message::SetSurround71(!state.surround_71),
-        ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+    // SURROUND
+    let surround_items = vec![
+        check_row("Virtual 5.1 output", state.surround_51, Message::SetSurround51(!state.surround_51)),
+        check_row("Virtual 7.1 output", state.surround_71, Message::SetSurround71(!state.surround_71)),
+    ];
 
+    // AUDIO PERFORMANCE
+    let audio_tip = match state.audio_perf_status {
+        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
+        crate::audio_perf::Status::Unavailable => {
+            "This kernel does not expose /dev/cpu_dma_latency."
+        }
+        _ => "Better audio performance, increases power usage.",
+    };
+    let audio_check = check_row_tip(
+        "Keep the audio CPUs awake while streaming",
+        state.audio_performance,
+        Message::SetAudioPerformance(!state.audio_performance),
+        audio_tip,
+    );
+    let sleep_row = row![
+        radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
+            Message::SetAudioPerfMaxSleep(10)
+        })
+        .size(16.0 * f)
+        .text_size(text_size)
+        .style(theme::radio),
+        radio("0 \u{b5}s", true, Some(state.audio_perf_us == 0), |_| {
+            Message::SetAudioPerfMaxSleep(0)
+        })
+        .size(16.0 * f)
+        .text_size(text_size)
+        .style(theme::radio),
+    ]
+    .spacing(theme::SPACE_MD * f)
+    .align_y(iced::Alignment::Center);
+    let audio_items = vec![
+        audio_check,
+        DialogItem::Row(RowDef::labelled(
+            "Max sleep time",
+            PrimaryDef::Elem {
+                elem: sleep_row.into(),
+                width: 170.0 * f,
+            },
+        )),
+    ];
+
+    // VU METERS
     let device_rate = state.device.meter_ballistics().bar_release_db_s.round() as u32;
     let mut vu_rates: Vec<u32> = workspaces::VU_RELEASE_CHOICES.to_vec();
     if !vu_rates.contains(&device_rate) {
@@ -21233,132 +21275,85 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     vu_rates.sort_unstable();
     let vu_options: Vec<String> = vu_rates.iter().map(|v| format!("{v} dB/s")).collect();
     let vu_selected = format!("{} dB/s", state.vu_release_db_s.unwrap_or(device_rate));
-    let vu_rates_for_pick = vu_rates.clone();
-    let ovr_options: Vec<String> = (crate::host_settings::OVR_SAMPLES_MIN
-        ..=crate::host_settings::OVR_SAMPLES_MAX)
-        .map(|n| n.to_string())
-        .collect();
-    let ovr_selected = state.ovr_samples.to_string();
-    let vu = column![
-        section("VU METERS"),
-        row![
-            text("RMS bar release")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                pick_list(vu_options, Some(vu_selected), move |label| {
-                    let rate = vu_rates_for_pick
-                        .iter()
-                        .find(|v| format!("{v} dB/s") == label)
-                        .copied();
-                    Message::SetVuRelease(rate)
-                })
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(text_size),
-                "How fast the RMS bar falls; the peak line is unaffected",
-                scale,
-                text_size,
+    let peak_input: Element<'_, Message> = text_input("2.0", &state.peak_hold_buf)
+        .width(Length::Fixed(70.0 * f))
+        .size(text_size)
+        .on_input(Message::PeakHoldInput)
+        .on_submit(Message::SetPeakHold)
+        .into();
+    let default_inner: Element<'static, Message> = iced::widget::button(
+        strip::centered_label_auto("Default", text_size),
+    )
+    .padding([theme::SPACE_TIGHT * f, theme::SPACE_MD * f])
+    .style(theme::ghost_button)
+    .on_press(Message::SetVuRelease(None))
+    .into();
+    // No tooltip on the button: a tooltip stands on a label,
+    // never on an interactive element (§16.11 level 4).
+    let default_button: Element<'static, Message> = default_inner;
+    let vu_items = vec![
+        DialogItem::Row(
+            RowDef::labelled(
+                "RMS bar release",
+                PrimaryDef::Pick(PickDef {
+                    id: 9102,
+                    choices: vu_options,
+                    selected: vu_selected,
+                    enabled: true,
+                    on_select: Rc::new(move |label: String| {
+                        let rate = vu_rates
+                            .iter()
+                            .find(|v| format!("{v} dB/s") == label)
+                            .copied();
+                        Message::SetVuRelease(rate)
+                    }),
+                }),
+            )
+            .tip("How fast the RMS bar falls; the peak line is unaffected")
+            .attached(
+                default_button,
+                crate::widgets::dialog::text_width("Default", text_size)
+                    + 2.0 * theme::SPACE_MD * f,
             ),
-            strip::hint_at(
-                iced::widget::button(strip::centered_label_auto("Default", text_size))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .style(theme::ghost_button)
-                    .on_press(Message::SetVuRelease(None)),
-                "Select the unit's measured TotalMix release rate",
-                scale,
-                text_size,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("OVR samples")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                pick_list(ovr_options, Some(ovr_selected), |label| {
+        ),
+        DialogItem::Row(RowDef::labelled(
+            "OVR samples",
+            PrimaryDef::Pick(PickDef {
+                id: 9103,
+                choices: (crate::host_settings::OVR_SAMPLES_MIN
+                    ..=crate::host_settings::OVR_SAMPLES_MAX)
+                    .map(|n| n.to_string())
+                    .collect(),
+                selected: state.ovr_samples.to_string(),
+                enabled: true,
+                on_select: Rc::new(|label: String| {
                     Message::SetOvrSamples(label.parse().unwrap_or(3))
-                })
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(text_size),
-                "Consecutive full-scale samples that light the over indicator",
-                scale,
-                text_size,
+                }),
+            }),
+        ).tip("Consecutive full-scale samples that light the over indicator")),
+        DialogItem::Row(
+            RowDef::labelled(
+                "Peak hold time",
+                PrimaryDef::Elem {
+                    elem: peak_input,
+                    width: 70.0 * f,
+                },
+            )
+            .tip("Seconds a peak line stays before it falls")
+            .attached(
+                text("s").color(theme::text_sec()).size(text_size).into(),
+                crate::widgets::dialog::text_width("s", text_size),
             ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Peak hold time")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                text_input("2.0", &state.peak_hold_buf)
-                    .width(Length::Fixed(70.0 * scale))
-                    .size(text_size)
-                    .on_input(Message::PeakHoldInput)
-                    .on_submit(Message::SetPeakHold),
-                "Seconds a peak line stays before it falls",
-                scale,
-                text_size,
-            ),
-            text("s").color(theme::text_sec()).size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        check(
+        ),
+        check_row_tip(
             "RMS +3dB",
             state.rms_plus_3db,
             Message::SetRmsPlus3db(!state.rms_plus_3db),
+            "RMS meter reads 3 dB higher.",
         ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+    ];
 
-    let audio_tip = match state.audio_perf_status {
-        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
-        crate::audio_perf::Status::Unavailable => {
-            "This kernel does not expose /dev/cpu_dma_latency."
-        }
-        _ => "Better audio performance, increases power usage.",
-    };
-    let audio = column![
-        section("AUDIO PERFORMANCE"),
-        strip::hint_at(
-            check(
-                "Keep the audio CPUs awake while streaming",
-                state.audio_performance,
-                Message::SetAudioPerformance(!state.audio_performance),
-            ),
-            audio_tip,
-            scale,
-            text_size,
-        ),
-        row![
-            text("Max sleep time")
-                .color(theme::text_sec())
-                .size(text_size),
-            radio_choice(
-                "10 \u{b5}s",
-                state.audio_perf_us == 10,
-                Message::SetAudioPerfMaxSleep(10),
-            ),
-            radio_choice(
-                "0 \u{b5}s",
-                state.audio_perf_us == 0,
-                Message::SetAudioPerfMaxSleep(0),
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
-
+    // SNAPSHOTS
     let do_not_load_options: Vec<String> = [
         "\u{2014}",
         "Main Volume",
@@ -21368,64 +21363,69 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let do_not_load_selected = do_not_load_options[state.snapshot_do_not_load.min(3) as usize].clone();
-    let snapshots = column![
-        section("SNAPSHOTS"),
-        row![
-            text("Do not load")
-                .color(theme::text_primary())
-                .size(text_size),
-            pick_list(do_not_load_options.clone(), Some(do_not_load_selected), move |label| {
-                let level = [
-                    "\u{2014}",
-                    "Main Volume",
-                    "Main/Phones volume",
-                    "Control Room settings",
-                ]
-                .iter()
-                .position(|o| *o == label)
-                .unwrap_or(0) as u8;
-                Message::SetSnapshotDoNotLoad(level)
-            })
-            .style(theme::pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .text_size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        check(
+    let do_not_load_selected =
+        do_not_load_options[state.snapshot_do_not_load.min(3) as usize].clone();
+    let snapshots_items = vec![
+        DialogItem::Row(RowDef::labelled(
+            "Do not load",
+            PrimaryDef::Pick(PickDef {
+                id: 9104,
+                choices: do_not_load_options,
+                selected: do_not_load_selected,
+                enabled: true,
+                on_select: Rc::new(|label: String| {
+                    let level = [
+                        "\u{2014}",
+                        "Main Volume",
+                        "Main/Phones volume",
+                        "Control Room settings",
+                    ]
+                    .iter()
+                    .position(|o| *o == label)
+                    .unwrap_or(0) as u8;
+                    Message::SetSnapshotDoNotLoad(level)
+                }),
+            }),
+        )),
+        check_row(
             "Include Room EQ",
             state.load_room_eq_with_snapshot,
             Message::SetLoadRoomEqWithSnapshot(!state.load_room_eq_with_snapshot),
         ),
-        check(
+        check_row(
             "Include Groups",
             state.load_groups_with_snapshot,
             Message::SetLoadGroupsWithSnapshot(!state.load_groups_with_snapshot),
         ),
-        check(
+        check_row(
             "Include Record/Play",
             state.load_rec_play_with_snapshot,
             Message::SetLoadRecPlayWithSnapshot(!state.load_rec_play_with_snapshot),
         ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+    ];
 
-    let footer = crate::widgets::dialog::footer(
-        vec![crate::widgets::dialog::action_button(
-            "Close",
-            Message::ToggleSettings,
-            scale,
-        )],
-        scale,
-    );
-
-    let body = column![header, background, sync, surround, audio, vu, snapshots, footer]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleSettings, 520.0)
+    let sections = vec![
+        DialogSection::new("BACKGROUND", background_items),
+        DialogSection::new("DEVICE HANDLING", device_items)
+            .tip("What TotalControl writes to the device on connect."),
+        DialogSection::new("SURROUND", surround_items)
+            .tip("Virtual 5.1/7.1 outputs while TotalControl runs."),
+        DialogSection::new("AUDIO PERFORMANCE", audio_items),
+        DialogSection::new("VU METERS", vu_items),
+        DialogSection::new("SNAPSHOTS", snapshots_items),
+    ];
+    let footer = vec![crate::widgets::dialog::action_button(
+        "Close",
+        Message::ToggleSettings,
+        text_size / 16.0,
+    )];
+    definition_dialog(
+        state,
+        "TotalControl settings",
+        sections,
+        footer,
+        Message::ToggleSettings,
+    )
 }
 
 /// The rate the graph/card is actually running at, with the device model as
@@ -28392,9 +28392,10 @@ fn choice_index(choices: &[String], label: &str) -> Option<usize> {
 fn db_control(
     value: f32,
     on_change: fn(f32) -> Message,
-    scale: f32,
+    text_size: f32,
     ctrl_held: bool,
 ) -> Element<'static, Message> {
+    let f = text_size / 14.0;
     let wheel = move |delta: iced::mouse::ScrollDelta| {
         let steps = match delta {
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
@@ -28406,20 +28407,24 @@ fn db_control(
         slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
             .step(0.5_f32)
             .style(theme::db_slider)
-            .width(Length::Fixed(250.0 * scale))
-            .height(24.0 * scale),
+            .width(Length::Fixed(250.0 * f))
+            .height(24.0 * f),
         text(format!("{value:+.1} dB"))
             .color(theme::text_primary())
-            .size(theme::TEXT_DIALOG * scale)
-            .width(Length::Fixed(84.0 * scale)),
+            .size(text_size)
+            .width(Length::Fixed(84.0 * f)),
     ]
-    .spacing(theme::SPACE_MD * scale)
+    .spacing(theme::SPACE_MD * f)
     .align_y(iced::Alignment::Center);
     // The whole row, including its vertical padding, is the wheel
     // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
+    // The row takes its declared width as a fixed width: inside a
+    // definition stack cell a `Fill` width never materialises and
+    // the row is squeezed, clipping the readout.
+    let db_width = 250.0 * f + theme::SPACE_MD * f + 84.0 * f;
     let row = container(row)
-        .padding([theme::SPACE_SM * scale, 0.0])
-        .width(Length::Fill);
+        .padding([theme::SPACE_SM * f, 0.0])
+        .width(Length::Fixed(db_width));
     if ctrl_held {
         row.into()
     } else {
@@ -28427,195 +28432,137 @@ fn db_control(
     }
 }
 
-/// The Control Room Settings dialog. It edits a draft only; the live
-/// settings change when `OK` is pressed, and the snapshot is saved there.
+/// The Control Room settings dialog: one definition rendered by
+/// the shared dialog renderer through the standard settings-dialog
+/// shell (§1.3, §16.11), like every other settings dialog. Settings
+/// apply as they are made; `Close`, Escape and a click on the scrim
+/// dismiss it.
 fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let draft = &state.control_room;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let content_w = 300.0 * scale;
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
 
-    let section = |label: &'static str| -> Element<'static, Message> {
-        container(
-            row![
-                text(label).color(theme::text_primary()).size(text_size),
-                iced::widget::rule::horizontal(1),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        )
-        .padding(iced::Padding {
-            top: (theme::SPACE_XXL + theme::SPACE_SM) * scale,
-            ..iced::Padding::ZERO
-        })
-        .width(Length::Fill)
-        .into()
-    };
-    let label = |text_value: &'static str| -> Element<'static, Message> {
-        text(text_value)
-            .color(theme::text_primary())
-            .size(text_size)
-            .width(Length::Fixed(110.0 * scale))
-            .into()
-    };
-    let row_with = |label_text: &'static str, control: Element<'static, Message>| {
-        row![label(label_text), control]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill)
-    };
+    let draft = &state.control_room;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
 
     let mono_choices = mono_input_choices(state);
     let ext_choices = stereo_input_choices(state);
-    let longest = mono_choices
-        .iter()
-        .chain(ext_choices.iter())
-        .map(|choice| choice.chars().count())
-        .max()
-        .unwrap_or(0);
-    let pick_w = ((longest as f32 * 9.0 + 40.0) * scale).min(content_w - 122.0 * scale);
 
-    let tb_choices = mono_choices.clone();
-    let tb_pick = pick_list(
-        tb_choices.clone(),
-        Some(choice_label(&mono_choices, draft.talkback_input)),
-        move |choice| Message::ControlRoomTalkbackInput(choice_index(&tb_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let lb_choices = mono_choices.clone();
-    let lb_pick = pick_list(
-        lb_choices.clone(),
-        Some(choice_label(&mono_choices, draft.listenback_input)),
-        move |choice| Message::ControlRoomListenbackInput(choice_index(&lb_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let ext_pick_choices = ext_choices.clone();
-    let ext_pick = pick_list(
-        ext_pick_choices.clone(),
-        Some(choice_label(&ext_choices, draft.external_input)),
-        move |choice| Message::ControlRoomExternalInput(choice_index(&ext_pick_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let body = column![
-        text("CONTROL ROOM SETTINGS")
-            .color(theme::text_primary())
-            .size(text_size),
-        section("TALKBACK"),
-        row_with("Input", tb_pick.into()),
-        row_with(
-            "Dim",
-            db_control(
-                draft.talkback_dim_db,
-                Message::ControlRoomTalkbackDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("LISTENBACK"),
-        row_with("Input", lb_pick.into()),
-        row_with(
-            "Dim",
-            db_control(
-                draft.listenback_dim_db,
-                Message::ControlRoomListenbackDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("MAIN OUT"),
-        row_with(
-            "Recall",
-            db_control(
-                draft.recall_db,
-                Message::ControlRoomRecallDb,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        row_with(
-            "Dim",
-            db_control(
-                draft.main_dim_db,
-                Message::ControlRoomMainDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        row_with("External Input", ext_pick.into()),
-        row_with(
-            "Gain",
-            db_control(
-                draft.external_gain_db,
-                Message::ControlRoomExternalGain,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("SOLO / PFL MODE"),
-        checkbox(draft.pfl_replaces_solo)
-            .label("Live Mode, PFL replaces Solo")
+    let input_row = |label: &'static str,
+                     id: u64,
+                     choices: Vec<String>,
+                     current: Option<usize>,
+                     make: fn(Option<usize>) -> Message| {
+        let selected = choice_label(&choices, current);
+        let for_select = choices.clone();
+        DialogItem::Row(RowDef::labelled(
+            label,
+            PrimaryDef::Pick(PickDef {
+                id,
+                choices,
+                selected,
+                enabled: true,
+                on_select: Rc::new(move |choice: String| {
+                    make(choice_index(&for_select, &choice))
+                }),
+            }),
+        ))
+    };
+    let db_width = 250.0 * f + theme::SPACE_MD * f + 84.0 * f;
+    let db_row = |label: &'static str, value: f32, on_change: fn(f32) -> Message| {
+        DialogItem::Row(RowDef::labelled(
+            label,
+            PrimaryDef::Elem {
+                elem: db_control(value, on_change, text_size, state.modifiers.control()),
+                width: db_width,
+            },
+        ))
+    };
+    let cr_check = |label: &'static str, value: bool, message: Message| {
+        let elem: Element<'static, Message> = checkbox(value)
+            .label(label)
             .text_size(text_size)
-            .width(Length::Fill)
-            .on_toggle(Message::ControlRoomPflReplacesSolo),
-        checkbox(draft.exclusive_solo_pfl)
-            .label("Exclusive Solo/PFL Mode")
-            .text_size(text_size)
-            .width(Length::Fill)
-            .on_toggle(Message::ControlRoomExclusiveSoloPfl),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fill);
+            .style(theme::checkbox)
+            .on_toggle(move |_| message.clone())
+            .into();
+        DialogItem::Row(RowDef::check(elem))
+    };
 
-    let footer = row![
-        hint(
-            button(strip::centered_label_auto("default", text_size))
-                .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-                .style(theme::ghost_button)
-                .on_press(Message::ResetControlRoomSettings),
-            "restore the default values",
-            scale,
+    let sections = vec![
+        DialogSection::new(
+            "Talkback",
+            vec![
+                input_row(
+                    "Input",
+                    9701,
+                    mono_choices.clone(),
+                    draft.talkback_input,
+                    Message::ControlRoomTalkbackInput,
+                ),
+                db_row("Dim", draft.talkback_dim_db, Message::ControlRoomTalkbackDim),
+            ],
         ),
-        iced::widget::Space::new().width(Length::Fill),
-        button(strip::centered_label_auto("Close", text_size))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::CloseControlRoomSettings),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Center)
-    .width(Length::Fill);
-
-    let available = state
-        .window_size
-        .map(|(_, height)| (height - (strip::STRIP_H + 2.0 * theme::SPACE_XL) * scale).max(220.0))
-        .unwrap_or(520.0 * scale);
-    // The card only: the output row stacks it directly above the Control
-    // Room panel (bottom on the CR's top, right edge on the CR's right),
-    // so the alignment needs no guessed window padding. Settings apply as
-    // they are made; `Close` dismisses (GUI spec §1.1).
-    opaque(
-        container(
-            scrollable(
-                column![body, footer]
-                    .spacing(theme::SPACE_LG * scale)
-                    .width(Length::Fill),
-            )
-            .height(Length::Shrink)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar())),
-        )
-        .max_height(available)
-        .style(theme::dialog)
-        .padding(theme::SPACE_XL * scale)
-        .width(Length::Fixed(content_w + 2.0 * theme::SPACE_XL * scale)),
+        DialogSection::new(
+            "Listenback",
+            vec![
+                input_row(
+                    "Input",
+                    9702,
+                    mono_choices.clone(),
+                    draft.listenback_input,
+                    Message::ControlRoomListenbackInput,
+                ),
+                db_row("Dim", draft.listenback_dim_db, Message::ControlRoomListenbackDim),
+            ],
+        ),
+        DialogSection::new(
+            "Main Out",
+            vec![
+                db_row("Recall", draft.recall_db, Message::ControlRoomRecallDb),
+                db_row("Dim", draft.main_dim_db, Message::ControlRoomMainDim),
+                input_row(
+                    "External Input",
+                    9703,
+                    ext_choices.clone(),
+                    draft.external_input,
+                    Message::ControlRoomExternalInput,
+                ),
+                db_row("Gain", draft.external_gain_db, Message::ControlRoomExternalGain),
+            ],
+        ),
+        DialogSection::new(
+            "Solo / PFL Mode",
+            vec![
+                cr_check(
+                    "Live Mode, PFL replaces Solo",
+                    draft.pfl_replaces_solo,
+                    Message::ControlRoomPflReplacesSolo(!draft.pfl_replaces_solo),
+                ),
+                cr_check(
+                    "Exclusive Solo/PFL Mode",
+                    draft.exclusive_solo_pfl,
+                    Message::ControlRoomExclusiveSoloPfl(!draft.exclusive_solo_pfl),
+                ),
+            ],
+        ),
+    ];
+    definition_dialog(
+        state,
+        "Control Room Settings",
+        sections,
+        vec![
+            crate::widgets::dialog::action_button(
+                "Default",
+                Message::ResetControlRoomSettings,
+                text_size / 16.0,
+            ),
+            crate::widgets::dialog::action_button(
+                "Close",
+                Message::CloseControlRoomSettings,
+                text_size / 16.0,
+            ),
+        ],
+        Message::CloseControlRoomSettings,
     )
 }
 
@@ -29212,29 +29159,6 @@ fn mixer_view(
                         .align_x(iced::Alignment::End),
                 )
                 .push(assign_menu_layer(state, cr_right_inset))
-                .into();
-        }
-        if state.control_room_settings_open && cr_in_block {
-            // The dialog's bottom keeps its place a small inset below
-            // the Control Room panel's top: the panel is one strip
-            // tall and the block ends at the panel's bottom.
-            block_el = iced::widget::Stack::new()
-                .push(block_el)
-                .push(
-                    container(control_room_settings_panel(state))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(iced::Alignment::End)
-                        .align_y(iced::Alignment::End)
-                        .padding(iced::Padding {
-                            bottom: strip::STRIP_H * scale
-                                - 2.0 * theme::SPACE_SM * scale,
-                            right: cr_right_inset,
-                            left: 0.0,
-                            top: 0.0,
-                        }),
-                )
-                .width(Length::Fixed(fx_block_w))
                 .into();
         }
         Some(block_el)
@@ -29985,7 +29909,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_layout_cancel_restores_the_open_state() {
+    fn channel_layout_escape_keeps_the_edits_like_close() {
         let mut state = new(true, None, None);
         let cid = ChannelId::Input(0);
         let _ = update(&mut state, Message::OptionsChannelLayout);
@@ -29997,11 +29921,11 @@ mod tests {
         );
         let _ = update(&mut state, Message::ChannelLayoutColour(cid, 3));
         assert!(state.collapsed.contains(&cid));
-        let _ = update(&mut state, Message::ChannelLayoutCancel);
+        let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_channel_layout);
-        assert!(!state.collapsed.contains(&cid));
-        assert!(state.channel_colours.is_empty());
-        assert!(state.channel_visibility.is_empty());
+        assert!(state.collapsed.contains(&cid));
+        assert_eq!(state.channel_colours.get(&cid), Some(&3));
+        assert_ne!(super::channel_visibility_mask(&state, cid), 0x03ff);
     }
 
     #[test]
@@ -31004,6 +30928,62 @@ mod tests {
         apply_tc_client_update(&mut state, publication(true, true));
         assert!(state.control_room.pfl_replaces_solo);
         assert!(state.control_room.exclusive_solo_pfl);
+    }
+
+    #[test]
+    fn a_stale_publication_does_not_overwrite_a_fresh_control_room_edit_in_the_open_dialog() {
+        // While the Control Room settings dialog is open, a fresh
+        // local edit wins over a publication carrying older served
+        // values (the pending-echo guard). The served value adopts
+        // when the echo lands, and always once the guard lapses.
+        let mut state = new(true, None, None);
+        state.control_room_settings_open = true;
+        let _ = update(&mut state, Message::ControlRoomTalkbackDim(-30.0));
+        assert_eq!(state.control_room.talkback_dim_db, -30.0);
+        let publication = |dim: f32| {
+            let mut scene = totalcontrol_core::Scene::new("Fireface UCX");
+            scene.settings.talkback_dim_db = dim;
+            crate::tc_client::TcClientUpdate {
+                scene,
+                connected: true,
+                notice: None,
+                settings: std::collections::HashMap::new(),
+                engine: None,
+                logs: Vec::new(),
+                dialog: None,
+                snapshot_names: Default::default(),
+                units: Vec::new(),
+                served: None,
+                info: None,
+                endpoint: None,
+                current_submix: None,
+                groups_fader: Default::default(),
+                groups_mute: Default::default(),
+                groups_solo: Default::default(),
+                free_group: (Vec::new(), false),
+                group_masks: Default::default(),
+                global_masters: (true, true),
+                hidden_channels: Vec::new(),
+                channel_trims: Vec::new(),
+                snapshot_dirty: false,
+                layout_current: 0,
+                layout_occupied: [false; 6],
+                snapshot_current: None,
+                layout_names: Default::default(),
+            }
+        };
+        apply_tc_client_update(&mut state, publication(-20.0));
+        assert_eq!(
+            state.control_room.talkback_dim_db, -30.0,
+            "a stale publication must not snap the fresh edit back"
+        );
+        // Backdate the pending echo past the freshness window: the
+        // served value adopts again.
+        let pending = state.control_room.clone();
+        state.cr_echo_pending =
+            Some((pending, Instant::now() - Duration::from_secs(10)));
+        apply_tc_client_update(&mut state, publication(-12.0));
+        assert_eq!(state.control_room.talkback_dim_db, -12.0);
     }
 
     #[test]
@@ -38209,8 +38189,109 @@ mod tests {
     }
 
     #[test]
-    fn arc_stacks_size_to_their_longest_entry_and_tabs_share_one_width() {
-        use super::{arc_column_stacks, arc_menu_width, arc_pick_width, arc_text_width};
+    fn dialog_stacks_size_to_their_longest_entry_and_tabs_share_one_width() {
+        use super::{arc_menu_width, arc_text_width};
+        use crate::widgets::dialog::{
+            DialogItem, DialogSection, PickDef, PrimaryDef, RowDef, pick_width, sections_width,
+            text_width,
+        };
+        use std::rc::Rc;
+        let ts = 14.0f32;
+        let gap = theme::DIALOG_STACK_GAP_EM * ts;
+        let approx = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let pick = |id: u64, choices: &[&str]| {
+            PrimaryDef::Pick(PickDef {
+                id,
+                choices: choices.iter().map(|c| c.to_string()).collect(),
+                selected: choices[0].to_string(),
+                enabled: true,
+                on_select: Rc::new(move |_| Message::DialogPickToggle(id)),
+            })
+        };
+        let section = |items: Vec<DialogItem<'static>>| {
+            vec![DialogSection::new("S", items)]
+        };
+
+        // Assignment row: label, command pick, peer mode pick.
+        let commands = vec!["Speaker B Select", "A much longer command name"];
+        let modes = vec!["Toggle", "Push-off on-or"];
+        let assignment = section(vec![DialogItem::Row(
+            RowDef::labelled("Prog", pick(1, &commands)).peer(pick(2, &modes)),
+        )]);
+        let expected = text_width("Prog", ts)
+            + gap
+            + pick_width(&commands.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts)
+            + gap
+            + pick_width(&modes.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        assert!(approx(sections_width(&assignment, ts), expected));
+
+        // A label-above label counts into the primary stack.
+        let encoder_choices = vec!["Volume Main (Default)"];
+        let encoder = section(vec![DialogItem::Row(
+            RowDef::labelled(
+                "Default Encoder Function",
+                pick(3, &["Volume Main (Default)"]),
+            )
+            .label_above(),
+        )]);
+        let encoder_w = sections_width(&encoder, ts);
+        assert!(encoder_w >= text_width("Default Encoder Function", ts) - 0.01);
+        assert!(approx(
+            encoder_w,
+            pick_width(&encoder_choices.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts)
+                .max(text_width("Default Encoder Function", ts))
+        ));
+
+        // A checkbox row determines no stack width.
+        let with_check = section(vec![
+            DialogItem::Row(RowDef::check(
+                iced::widget::checkbox(true)
+                    .label("An extremely wide checkbox label")
+                    .into(),
+            )),
+            DialogItem::Row(RowDef::labelled("Prog", pick(1, &commands))),
+        ]);
+        let without_check = section(vec![DialogItem::Row(
+            RowDef::labelled("Prog", pick(1, &commands)),
+        )]);
+        assert!(approx(
+            sections_width(&with_check, ts),
+            sections_width(&without_check, ts)
+        ));
+
+        // A spanning listbox starts in the first stack: the primary
+        // stack owes only the width beyond label and gap.
+        let usage_choices = vec!["Shared", "Disable when device is offline"];
+        let span = section(vec![
+            DialogItem::Row(RowDef::labelled("Prog", pick(1, &commands))),
+            DialogItem::Row(
+                RowDef::labelled("", pick(4, &usage_choices)).span(),
+            ),
+        ]);
+        let usage_pick =
+            pick_width(&usage_choices.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        let command_pick =
+            pick_width(&commands.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ts);
+        assert!(approx(
+            sections_width(&span, ts),
+            usage_pick.max(text_width("Prog", ts) + gap + command_pick)
+        ));
+
+        // Listbox width: longest entry plus the chrome constant, no
+        // minimum beyond it (short entries stay under the old 72 px).
+        let short = pick_width(&["a".to_string(), "bb".to_string()], ts);
+        assert!(approx(short, text_width("bb", ts) + theme::dialog_pick_chrome(ts)));
+        assert!(short < 72.0);
+
+        // Measured text is narrower than the old 0.62 em/char
+        // estimate, and sane.
+        let long = "Disable when device is offline";
+        let measured = arc_text_width(long, ts);
+        assert!(measured < long.chars().count() as f32 * ts * 0.62);
+        assert!(measured > long.chars().count() as f32 * ts * 0.30);
+
+        // One width for all tabs: the widest tab wins.
+        let state = new(true, None, None);
         let row = serde_json::json!({
             "id": "r0", "label": "Prog", "element": "assignment_row",
             "command_choices": [
@@ -38222,71 +38303,29 @@ mod tests {
                 { "value": "push_off_or", "label": "Push-off on-or" },
             ],
         });
-        let encoder = serde_json::json!({
+        let encoder_json = serde_json::json!({
             "id": "enc", "label": "Default Encoder Function", "label_above": true,
             "element": "listbox",
             "choices": [{ "value": "main_default", "label": "Volume Main (Default)" }],
         });
-        let column = serde_json::json!({
-            "sections": [{ "id": "s", "title": "S", "settings": [row, encoder] }],
+        let wide_column = serde_json::json!({
+            "sections": [{ "id": "s", "title": "S", "settings": [row, encoder_json] }],
         });
-        let stacks = arc_column_stacks(&column);
-        // Label stack: the widest non-above label ("Prog"); the
-        // above-listbox label lives in the primary stack instead.
-        assert_eq!(stacks.label, arc_text_width("Prog"));
-        // Primary stack: widest pick entry in the column.
-        assert_eq!(
-            stacks.main,
-            arc_pick_width(&row["command_choices"]).max(arc_pick_width(&encoder["choices"]))
-        );
-        assert!(stacks.main >= arc_text_width("Default Encoder Function"));
-        // Secondary stack: widest mode entry.
-        assert_eq!(stacks.secondary, arc_pick_width(&row["mode_choices"]));
-
-        // One width for all tabs: the widest tab wins.
-        let narrow = serde_json::json!({
-            "id": "a", "title": "A",
-            "columns": [{ "sections": [{ "settings": [{
-                "id": "x", "label": "X", "element": "label", "text": "Y",
-            }] }] }],
-        });
+        let menu = serde_json::json!({});
         let tabs = vec![
-            serde_json::json!({ "id": "n", "title": "N", "columns": narrow["columns"].clone() }),
-            serde_json::json!({ "id": "w", "title": "W", "columns": [column.clone()] }),
+            serde_json::json!({ "id": "n", "title": "N", "columns": [{
+                "sections": [{ "settings": [{
+                    "id": "x", "label": "X", "element": "label", "text": "Y",
+                }] }],
+            }] }),
+            serde_json::json!({ "id": "w", "title": "W", "columns": [wide_column.clone()] }),
         ];
-        assert_eq!(arc_menu_width(&tabs), stacks.width());
-
-        // Measured text is narrower than the old 0.62 em/char
-        // estimate, and sane.
-        let long = "Disable when device is offline";
-        let measured = arc_text_width(long);
-        assert!(measured < long.chars().count() as f32 * 16.0 * 0.62);
-        assert!(measured > long.chars().count() as f32 * 16.0 * 0.30);
-
-        // A spanning listbox starts in the first stack: its pick
-        // width lands on label + gap + main, and the primary stack
-        // owes only the remainder.
-        let usage = serde_json::json!({
-            "id": "usage", "label": "", "span_label_stack": true,
-            "element": "listbox", "value": "usage",
-            "choices": [
-                { "value": "shared", "label": "Shared" },
-                { "value": "offline", "label": "Disable when device is offline" },
-            ],
-        });
-        let span_column = serde_json::json!({
-            "sections": [{ "id": "s", "title": "S", "settings": [row.clone(), usage] }],
-        });
-        let span_stacks = arc_column_stacks(&span_column);
-        let usage_pick = arc_pick_width(&span_column["sections"][0]["settings"][1]["choices"]);
-        assert_eq!(span_stacks.label, arc_text_width("Prog"));
-        assert_eq!(
-            span_stacks.label + super::ARC_STACK_GAP + span_stacks.main,
-            usage_pick.max(
-                arc_text_width("Prog") + super::ARC_STACK_GAP
-                    + arc_pick_width(&row["command_choices"])
-            )
-        );
+        let wide_sections =
+            super::arc_column_sections(&state, &menu, &wide_column, ts);
+        assert!(approx(
+            arc_menu_width(&state, &menu, &tabs, ts),
+            sections_width(&wide_sections, ts).max(340.0)
+        ));
     }
 
     #[test]

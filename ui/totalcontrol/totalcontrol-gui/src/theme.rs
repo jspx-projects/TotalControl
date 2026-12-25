@@ -690,11 +690,15 @@ pub fn db_slider(
     _status: slider::Status,
 ) -> slider::Style {
     let fill = Background::Color(text_primary());
+    // The channel recedes: the filled part is a mid gray, well below
+    // the white handle.
+    let rail_fill = Background::Color(blend(text_primary(), bg_deep(), 0.55));
     slider::Style {
         rail: Rail {
             // The empty part is the same near-black slot as a channel
-            // fader; the filled part and handle carry the white chrome.
-            backgrounds: (Background::Color(bg_deep()), fill),
+            // fader; the filled part is a dim gray and the handle
+            // carries the white chrome.
+            backgrounds: (Background::Color(bg_deep()), rail_fill),
             width: 6.0,
             border: Border {
                 color: bg_deep(),
@@ -1159,6 +1163,56 @@ pub const DIALOG_SUBSECTION_GAP: f32 = SPACE_LG;
 /// The vertical space between rows inside one section of a settings
 /// dialog.
 pub const DIALOG_ROW_GAP: f32 = SPACE_MD;
+
+/// The dialog text sizes offered in TotalControl settings (points).
+/// One value drives every settings dialog (GUI-SPEC §16.11.1).
+pub const DIALOG_TEXT_SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+
+/// The default settings-dialog text size in points.
+pub const DIALOG_TEXT_DEFAULT: f32 = 14.0;
+
+/// Clamp a stored dialog text size to the offered sizes: the nearest
+/// offered size, or the default when the value is not finite.
+pub fn dialog_text_size(value: f32) -> f32 {
+    if !value.is_finite() {
+        return DIALOG_TEXT_DEFAULT;
+    }
+    DIALOG_TEXT_SIZES
+        .iter()
+        .copied()
+        .min_by_key(|size| ((*size - value).abs() * 100.0) as i32)
+        .unwrap_or(DIALOG_TEXT_DEFAULT)
+}
+
+/// Settings-dialog spacing as multiples of the dialog text size
+/// (GUI-SPEC §16.11, levels 3-4). 1.5 lines above a section heading
+/// (never above the first), 0.1 lines below it, half a line above
+/// a subsection heading (never above the first in a section), and
+/// half a line between rows. The larger space sits above the
+/// heading so the heading is visually identified with its section.
+/// A section heading renders at the dialog text size, so these
+/// multiples are with respect to the heading's point size.
+pub const DIALOG_SECTION_GAP_EM: f32 = 1.5;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.1;
+pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
+pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
+
+/// The gap between two stacks, as a multiple of the dialog text
+/// size (GUI-SPEC §16.11.1). 24 px at the 14 pt default.
+pub const DIALOG_STACK_GAP_EM: f32 = 24.0 / 14.0;
+
+/// The listbox chrome beyond the longest entry, as multiples of the
+/// dialog text size (GUI-SPEC §16.11.1): left padding, the handle
+/// zone and right padding. The closed listbox width is the longest
+/// entry plus this chrome; there is no other minimum width.
+pub const DIALOG_PICK_PAD_EM: f32 = 0.5;
+pub const DIALOG_PICK_HANDLE_EM: f32 = 1.0;
+pub const DIALOG_PICK_CHROME_EM: f32 = 2.0 * DIALOG_PICK_PAD_EM + DIALOG_PICK_HANDLE_EM;
+
+/// The listbox chrome width in px at dialog text size `ts`.
+pub fn dialog_pick_chrome(text_size: f32) -> f32 {
+    DIALOG_PICK_CHROME_EM * text_size
+}
 
 /// The card of a menu dialog: the deep background with a thin
 /// gray outline around the whole tabbed area. The gray surface
@@ -1813,6 +1867,23 @@ pub fn scrollable(
             shadow: Shadow::default(),
             icon: text_primary(),
         },
+    }
+}
+
+/// The container face of the definition-dialog listbox menu
+/// (GUI-SPEC §16.11.1): the same surface and outline as the stock
+/// pick-list menu (`menu`).
+pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
     }
 }
 

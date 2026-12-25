@@ -1431,6 +1431,72 @@ impl RmeDevice for Mirror {
         self.run_checked(move |d| d.set_speaker_b_linked(on));
         Ok(())
     }
+
+    // The hand-written inherent setters below also exist as inherent
+    // methods on Mirror. A call on a concrete `&mut Mirror` resolves
+    // to those inherent `&self` methods, but a call through the trait
+    // (DeviceHandle dispatch, Box<dyn RmeDevice>) lands here, so the
+    // trait law must exist too: without it the trait default silently
+    // dropped the write (talkback config was the visible symptom).
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &totalcontrol_core::TalkbackConfig,
+    ) -> Result<(), Error> {
+        let config = *config;
+        self.run_checked(move |d| d.set_talkback_with(on, &config));
+        Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_talkback_receive(output, on));
+        Ok(())
+    }
+
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_ms_proc(idx, on));
+        Ok(())
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_playback_ms_proc(idx, on));
+        Ok(())
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_in_ref(code));
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_out_ref(code));
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_phones_ref(code));
+        Ok(())
+    }
+
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_in_ref_58(code));
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_spdif_professional(on));
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_single_speed(on));
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_termination(on));
+        Ok(())
+    }
 }
 
 fn missing(channel: ChannelId) -> Error {
@@ -2604,6 +2670,54 @@ mod tests {
             "None restores the device's measured bar release"
         );
         uc.stop();
+    }
+
+    #[test]
+    fn mirror_talkback_config_through_the_trait_records_all_five_fields() {
+        // The TC-client path: DeviceHandle dispatch calls the trait
+        // method on the Mirror, which must enqueue a Run; running that
+        // Run against a Recorder handle must emit the five chan3
+        // records. Before the Mirror trait override existed, the call
+        // resolved to the trait default and the write vanished.
+        let mut service = DeviceService::spawn(mock(), 3);
+        let _updates = service.take_updates().expect("the update receiver");
+        let mut mirror = Mirror::new(
+            service.snapshot(),
+            service.command_sender(),
+            service.meter_bus(),
+        );
+        let config = totalcontrol_core::TalkbackConfig {
+            source: Some(2),
+            dim_db: -12.0,
+            listenback: Some(4),
+            listenback_dim_db: -9.0,
+        };
+        <Mirror as RmeDevice>::set_talkback_with(&mut mirror, true, &config)
+            .expect("talkback config enqueues");
+        let commands = mirror.commands.0.drain();
+        let mut handle =
+            crate::app::DeviceHandle::Recorder(crate::tc_client::Recorder::new("Fireface UCX"));
+        for command in commands {
+            if let Command::Run(f) = command {
+                f(&mut handle);
+            }
+        }
+        let crate::app::DeviceHandle::Recorder(rec) = handle else {
+            panic!("recorder")
+        };
+        let expected = |property: u16, value: f32| {
+            totalcontrol_link::payload::block3_record(property, value)
+        };
+        assert_eq!(
+            rec.records,
+            [
+                expected(0x0028, 2.0),
+                expected(0x002a, -12.0),
+                expected(0x0029, 4.0),
+                expected(0x002b, -9.0),
+                expected(0x0027, 1.0),
+            ]
+        );
     }
 
     #[test]

@@ -434,8 +434,9 @@ sidebar popover, and it blocks mouse and keyboard access to the mixer until it
 closes. Every modal dialog is centered horizontally and anchored with its top
 edge just below the top bar. The top edge stays fixed while the content grows
 downward, so expanding a control never shifts the text under the pointer. A
-dialog is only as wide as its content requires at the current scale; it does
-not stretch to a fixed width. A dialog taller than the space between the top
+dialog is only as wide as its content requires at the dialog text size; it does
+not stretch to a fixed width.
+Settings-dialog text does not scale with the mixer scale (§16.11.1). A dialog taller than the space between the top
 bar and the window bottom scrolls its body inside the card, and the card
 reserves the thin scrollbar's width on the right so an appearing bar neither
 moves the content nor overlays it. Tooltips use the same text size as the
@@ -448,6 +449,14 @@ window (§16). Remote control has its own
 dialog (§1.4). Independent options are checkboxes, one-of-many options are
 radio buttons, and the only footer action is `Close`.
 The dialog name stands in the standard header band (§16.11).
+
+BACKGROUND has the keep-in-tray checkbox on tray hosts.
+BACKGROUND has the autostart checkbox.
+BACKGROUND has a `Dialog text size` listbox.
+The listbox offers 12, 13, 14, 15, 16, 18 and 20 pt.
+The default is 14 pt.
+The choice is GUI config (STATE-SPEC §6).
+One value drives every settings dialog (§16.11.1).
 
 SURROUND has the `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes. A
 checked output creates a PipeWire sink while TCS runs and removes it when TCS
@@ -474,7 +483,7 @@ dropdown. Submitting the field applies the value, clamped to 0–20 s. The
 default is the unit's measured hold, 2 s. VU METERS ends with the `RMS
 +3dB` checkbox. The checkbox is on by default. On, the RMS bar and the RMS
 numeric readout show the sine-normalised RMS level. Off, both show the
-true RMS level. The dropdown, field and button carry tooltips; the section
+true RMS level. The row labels carry the tooltips; the controls carry none; the section
 has no help text. These choices are GUI config (STATE-SPEC §6.1). The OVR
 full-scale sample count is a TCS setting, not a GUI preference.
 
@@ -558,7 +567,7 @@ It carries no section heading.
 | Our IP | read-only line: the TCS host's IP address and host name |
 | Input port | text field, default 7001 |
 | Output port | text field, default 9001 |
-| Remote controller IP | text field, default 127.0.0.1 |
+| Remote IP | text field, default 127.0.0.1 |
 
 The OSC listener runs in TCS, not in this GUI.
 The OSC page edits TCS settings over the settings plane.
@@ -640,17 +649,17 @@ The model, the columns and the storage laws are in
 | List columns | Channel; Name (User); Remote Controller; Hide; Color |
 | Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
 | Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink` |
-| Actions | OK, Cancel |
+| Actions | Close |
 
 Edits apply at once to the selected channel while the dialog is open.
-OK closes the dialog and keeps the edits.
-Cancel closes the dialog and restores the state at open time.
+Close closes the dialog and keeps the edits.
+Escape closes the dialog and keeps the edits.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
 The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
-nowhere. Cancel restores the masks captured at open.
+nowhere.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
@@ -2866,14 +2875,12 @@ not the Control Room Main assignment; `PH` always addresses channels 7/8.
 
 ### 11.3 Control Room Settings
 
-`settings` opens a panel titled `CONTROL ROOM SETTINGS`, anchored above the
-Control Room. Its bottom edge sits on the Control Room's top edge and its
-right edge on the Control Room's right edge; it is about 300 px wide (60% of
-the former width) and as tall as its content needs, rising over the rows
-above and scrolling only when it exceeds the available height. It is not
-dimmed. It follows the settings-dialog behaviour of §1.1: changes apply as
-they are made, and `Close` or `Escape` dismisses it. There is no draft and no
-`OK`/`Cancel`.
+`settings` opens a dialog titled `Control Room Settings`: a centered modal
+settings dialog like every other settings dialog (§1.3, §16.11). Its width
+is the width of its definition at the dialog text size. It stands over a
+dimmed scrim, and a click on the scrim closes it. Changes apply as they are
+made, and `Close` or `Escape` dismisses it. The footer carries `Default`
+and `Close`. There is no draft and no `OK`/`Cancel`.
 
 | Section | Controls |
 |---|---|
@@ -2894,7 +2901,10 @@ is the finest step the controls store.
 
 Changes store the settings in TCS-state for the selected device as they are
 made. The settings are TCS-state, not part of the GUI config, undo stack or
-OSC scene state.
+OSC scene state. While the dialog is open, a publication carrying served
+values older than the last local edit does not overwrite the edited fields.
+A field adopts the served value when the echo of the edit lands, and in
+every case once the edit is no longer fresh.
 `Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are
 TCS-state and can be part of a scene. Active Talkback is momentary and starts
 off when a scene opens; the per-output Talkback receive flags live in
@@ -3496,6 +3506,8 @@ A change to a template value changes every settings dialog.
 - Level 1, tab: the tab strip is the tray settings tab strip.
   The header is a gray area on top.
   The dialog name stands centred in the header, horizontally and vertically.
+  The dialog name stands in the normal font.
+  The dialog name is two points larger than the dialog text size.
   The tab strip and the page stand on a dark backing.
   The dark backing forms a black border around the page.
   The black border reaches the card edges at the sides and the bottom.
@@ -3520,11 +3532,17 @@ A change to a template value changes every settings dialog.
   Two columns are separated by a vertical rule.
   Columns lay out as left-aligned stacks (§16.11.1).
 - Level 3, section: the section title stands in the secondary text colour.
+  The section title is set in uppercase at the dialog text size.
   A section title carries no rule line.
-  Space above the section offsets it from the section before it.
-  A heading after the first heading in a column carries a little extra space above it.
-  Sections stand apart by a clear vertical space.
-  The first heading in a column carries no extra space above it.
+  The space above a section heading is 1.5 dialog-text line heights.
+  The space below a section heading is 0.1 dialog-text line heights.
+  The space below a heading is measured to the label of the row below it.
+  The label stands at the top of its row when the row's element is taller.
+  A section heading renders at the dialog text size.
+  The multiples are with respect to the heading's point size.
+  The larger space sits above the heading.
+  The heading is visually identified with its section.
+  The first heading in a column carries no space above it.
   The space after the dialog title already offsets the first heading.
   A page with one section carries no section heading when that heading
   would repeat the dialog title.
@@ -3534,13 +3552,14 @@ A change to a template value changes every settings dialog.
   The setting label alone says it.
   A section title may carry a short tooltip.
   The tooltip carries the few words the title alone does not say.
-  A subsection heading inside a section carries a little extra space above it.
-  The subsection space is smaller than the section space.
-  The first subsection heading in a section carries no extra space above it.
-  Settings dialog spacing comes from global variables in the theme.
-  `DIALOG_SECTION_GAP` is the space above a section heading after the first.
-  `DIALOG_SUBSECTION_GAP` is the space above a subsection heading after the first.
-  `DIALOG_ROW_GAP` is the space between rows inside a section.
+  A subsection heading inside a section stands in the primary text colour.
+  A subsection heading stands in normal case at the dialog text size.
+  The space above a subsection heading is half a line height.
+  The first heading or subsection heading in a section carries no space above it.
+  The space between rows inside a section is half a line height.
+  All dialog spacing is a multiple of the dialog text size.
+  The multiples are theme constants (`DIALOG_SECTION_GAP_EM`,
+  `DIALOG_SECTION_BELOW_EM`, `DIALOG_SUBSECTION_GAP_EM`, `DIALOG_ROW_GAP_EM`).
 - Level 4, setting: one row of stack cells.
   A user-editable or user-selectable field stands in the primary text colour.
   An information-only field stands in the secondary text colour.
@@ -3552,9 +3571,26 @@ A change to a template value changes every settings dialog.
   A stack label aligns with the text inside a listbox in the second stack.
   The label stands in the first stack.
   The primary element stands in the second stack.
-  A secondary element stands in the third stack.
-  `checkbox` and `button` are the exception.
-  Their label stands on the control, in the second stack.
+  A peer element stands in the third stack.
+  A peer element holds a value of its own.
+  A peer element is settable on its own.
+  An attached element hugs the primary element.
+  An attached element acts on the primary element.
+  An attached element labels the primary element.
+  An attached element reads out the primary element.
+  An attached element holds no value of its own.
+  An attached element widens no stack.
+  A `checkbox` row stands in the first stack.
+  The box and its label stand together in the first stack.
+  A checkbox row determines no stack start.
+  A `button` element stands in the second stack.
+  Its label stands on the control.
+  A row tooltip stands on the first-stack label.
+  A tooltip stands above its label text.
+  A tooltip never stands above an interactive element.
+  A listbox carries no tooltip.
+  A checkbox row tooltip stands on the checkbox label.
+  The checkbox label is the text after the box.
 - Level 5, element payload: the choices, range, columns or actions the
   element renders.
 
@@ -3563,7 +3599,9 @@ A change to a template value changes every settings dialog.
 Each column lays its settings out as left-aligned stacks side by side.
 The first stack carries the row labels.
 The second stack carries the primary elements.
-The third stack carries the secondary elements.
+The third stack carries the peer elements.
+An attached element stands after its primary element.
+An attached element does not stand in a stack.
 An `assignment_row` puts its label in the first stack.
 Its command listbox stands in the second stack.
 Its mode listbox stands in the third stack.
@@ -3577,19 +3615,49 @@ With `label_above`, its label stands above it, starting in the first stack.
 The reference host dialogs lay the encoder-function listbox and
 the usage listbox out this way.
 A side control (`action_button`, `action_buttons`, `action_checkbox`)
-stands in the third stack.
-`action_buttons` stack vertically in the third stack.
+is an attached element.
+It hugs the primary element of its row.
+`action_buttons` stack vertically against the primary element.
 A section of nothing but buttons renders one row of buttons.
 That row is centred in the second stack.
 A gap stands between neighbouring buttons in that row.
 
 A stack is as wide as its widest entry.
 A stack is no wider than that.
+The first stack is as wide as its widest determining label.
+A determining label belongs to a row with an element in the second stack.
+A checkbox row determines no stack width.
+A heading determines no stack width.
+A full-width row determines no stack width.
 All listboxes in one stack have the same width.
-That width shows the longest entry in the stack.
+That width shows the longest entry among the stack's listboxes.
+A wider non-listbox primary does not stretch the listboxes.
 Entry widths are measured in the rendered font.
-A 24 px gap stands between two stacks.
-The 24 px gap is the standard stack gap for every menu.
+A listbox width is the widest entry in its stack plus one chrome constant.
+The chrome constant is the left padding plus the handle zone plus the right padding.
+The chrome constant is a multiple of the dialog text size.
+`DIALOG_PICK_CHROME_EM` is the chrome constant in theme.
+A listbox carries no minimum width beyond its chrome.
+A spanning listbox takes the width of its longest entry plus the chrome constant.
+The open menu takes the closed listbox width.
+The selected entry is bold.
+The selected entry carries no mark in front of it.
+A listbox opens downward.
+A listbox never opens upward.
+Scrolling over a closed listbox changes its option without opening the menu.
+Scrolling down steps to the next entry.
+Scrolling up steps to the previous entry.
+The step stops at the first and last entry.
+The open menu scrolls inside itself instead.
+The open menu extends to the window bottom edge.
+The window bottom edge is the window's bottom edge.
+It is not the bottom edge of a scroller the listbox stands in.
+The open menu is not clipped by the dialog.
+The open menu scrolls inside itself past the window bottom edge.
+Every entry stays reachable by scrolling.
+A gap stands between two stacks.
+The gap is a multiple of the dialog text size.
+`DIALOG_STACK_GAP_EM` is the stack gap in theme.
 A spanning listbox owes the primary stack only
 the width beyond the first stack and the gap.
 
@@ -3599,26 +3667,31 @@ Every tab renders at that width.
 Switching tabs never resizes the dialog.
 Different menus may have different widths.
 Nothing stands after the third stack.
+The space above the footer is one dialog-text line height.
+The footer space is separate from the row and section spaces.
 
 Menu text uses the iced default font.
 That is the system sans font.
 The tray settings window uses the same font.
-Menu text is 14 px.
-That size is the standard settings-dialog text size.
+Menu text is the dialog text size.
+The dialog text size is GUI config (STATE-SPEC §6).
+The default dialog text size is 14 pt.
+The dialog title is two points larger than the dialog text size.
 Menu text does not scale with the mixer scale.
-Spacing and padding inside a menu dialog do not scale either.
+Spacing and padding inside a menu dialog do not scale with the mixer scale.
+Spacing and padding inside a menu dialog scale with the dialog text size.
 
 Every element renders as follows.
 
 | Element | Look |
 |---|---|
 | `label` | Caption in the first stack. Value in the second stack, secondary colour. A fixed `text` stands in the second stack instead. |
-| `checkbox` | §17.1: box before label, label in the second stack. |
+| `checkbox` | §17.1: box before label, box and label together in the first stack. |
 | `radio_group` | Label in the first stack. One radio per choice in a row in the second stack. The selected radio carries its mark (§17.1). |
-| `listbox` | Label in the first stack, or above the listbox in the second stack with `label_above`. One dropdown in the second stack, or spanning the first two stacks with `span_label_stack`. The selected entry carries a mark (§17.3). An unavailable choice renders its label plus `(unavailable)`. Side controls stand in the third stack. |
+| `listbox` | Label in the first stack, or above the listbox in the second stack with `label_above`. One dropdown in the second stack, or spanning the first two stacks with `span_label_stack`. The selected entry is bold. An unavailable choice renders its label plus `(unavailable)`. Side controls are attached elements and hug the listbox. |
 | `button` | One button in the second stack. The label is centred on the button (§17.1). The button carries the listbox outline. |
 | `text_edit` | Label in the first stack. One text field in the second stack. A `unit` stands after the field. |
-| `slider` | Label in the first stack. The slider fills the second stack. Its numeric value stands at the right end of the row. |
+| `slider` | Label in the first stack. The slider fills the second stack. Its numeric value is an attached element and hugs the slider. |
 | `progress` | Label in the first stack. One read-only bar in the second stack. |
 | `collection_editor` | One table in the second stack, one column per payload column. The selected row is marked. Add, Edit and Delete buttons stand below the table. Edit and Delete are greyed while no row is selected. |
 | `assignment_row` | Label in the first stack. The command listbox in the second stack. The mode listbox in the third stack. |
@@ -3675,6 +3748,8 @@ windows and the mixer GUI.
 - A menu, popover or dialog is one layer above a dimming scrim.
 - A click outside the card closes the layer. A click inside the card reaches
   the card.
+- While a dialog is open, no press, release or wheel event reaches the page
+  beneath it.
 - Escape dismisses one layer at a time, innermost first.
 - One layer is open at a time. Opening a layer closes its peer.
 - An overlay never extends the window or pushes page content. It is drawn over
