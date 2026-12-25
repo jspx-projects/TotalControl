@@ -27742,6 +27742,25 @@ const CONTROL_ROOM_W: f32 = strip::STRIP_W;
 /// Both Assign menu levels use this width so the cards align.
 const ASSIGN_MENU_W: f32 = 150.0;
 
+/// The name a Control Room strip shows, and whether it counts as a
+/// custom (unshortened) name.  The destination name is a user-type
+/// name over the factory channel name: user mode shows the
+/// destination name; orig. mode shows the assigned pair's factory
+/// channel name, like every other strip under the View → Names law.
+fn cr_strip_name(
+    state: &TotalControl,
+    cid: ChannelId,
+    stereo_linked: bool,
+    dest_name: &str,
+) -> (String, bool) {
+    if state.show_original_names {
+        if let Some(factory) = factory_strip_name(state, cid, stereo_linked) {
+            return (factory, false);
+        }
+    }
+    (dest_name.to_string(), true)
+}
+
 fn control_room_panel(
     state: &TotalControl,
     scale: f32,
@@ -27765,10 +27784,11 @@ fn control_room_panel(
         }
         let cid = ChannelId::Output(pair * 2);
         let mut params = strip_params(state, cid, effective_output(state));
-        // The Control Room name is always one of the first six Assign
-        // names. View → Names does not change it.
-        params.name = ASSIGN_DESTS[dest].to_string();
-        params.name_custom = true;
+        // The Control Room name is a user-type name over the factory
+        // channel name (see `cr_strip_name`).
+        let (name, custom) = cr_strip_name(state, cid, params.stereo_linked, ASSIGN_DESTS[dest]);
+        params.name = name;
+        params.name_custom = custom;
         params.name_locked = true;
         params.renameable = false;
         // A linked output pair shows both channels' meters, like the
@@ -31805,6 +31825,26 @@ mod tests {
         state.show_original_names = true;
         let orig = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
         assert_eq!(orig, "OUT SPDIF", "orig. mode shows the factory pair name");
+    }
+
+    #[test]
+    fn cr_strip_name_is_user_type_over_the_factory_name() {
+        // The Control Room destination name is a user-type name: user
+        // mode shows it; orig. mode shows the assigned pair's factory
+        // channel name, like every other strip.
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Output(8);
+        assert_eq!(
+            super::cr_strip_name(&state, cid, true, "Main"),
+            ("Main".to_string(), true),
+            "user mode shows the destination name, unshortened"
+        );
+        state.show_original_names = true;
+        assert_eq!(
+            super::cr_strip_name(&state, cid, true, "Main"),
+            ("OUT SPDIF".to_string(), false),
+            "orig. mode shows the factory pair name"
+        );
     }
 
     #[test]
