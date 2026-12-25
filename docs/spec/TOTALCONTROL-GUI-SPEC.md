@@ -649,17 +649,17 @@ The model, the columns and the storage laws are in
 | List columns | Channel; Name (User); Remote Controller; Hide; Color |
 | Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
 | Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink` |
-| Actions | OK, Cancel |
+| Actions | Close |
 
 Edits apply at once to the selected channel while the dialog is open.
-OK closes the dialog and keeps the edits.
-Cancel closes the dialog and restores the state at open time.
+Close closes the dialog and keeps the edits.
+Escape closes the dialog and restores the state at open time.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
 The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
-nowhere. Cancel restores the masks captured at open.
+nowhere. Escape restores the masks captured at open.
 A channel in the active surface window shows its name in the remote tint
 while the surface controls it (§2.8.2).
 
@@ -2875,14 +2875,14 @@ not the Control Room Main assignment; `PH` always addresses channels 7/8.
 
 ### 11.3 Control Room Settings
 
-`settings` opens a panel titled `CONTROL ROOM SETTINGS`, anchored above the
+`settings` opens a panel titled `Control Room Settings`, anchored above the
 Control Room. Its bottom edge sits on the Control Room's top edge and its
-right edge on the Control Room's right edge; it is about 300 px wide (60% of
-the former width) and as tall as its content needs, rising over the rows
-above and scrolling only when it exceeds the available height. It is not
-dimmed. It follows the settings-dialog behaviour of §1.1: changes apply as
-they are made, and `Close` or `Escape` dismisses it. There is no draft and no
-`OK`/`Cancel`.
+right edge on the Control Room's right edge; its width is the width of its
+definition at the dialog text size (§16.11), and it is as tall as its content
+needs, rising over the rows above and scrolling only when it exceeds the
+available height. It is not dimmed. It follows the settings-dialog behaviour
+of §1.1: changes apply as they are made, and `Close` or `Escape` dismisses
+it. There is no draft and no `OK`/`Cancel`.
 
 | Section | Controls |
 |---|---|
@@ -3534,7 +3534,7 @@ A change to a template value changes every settings dialog.
   The section title is set in uppercase at the dialog text size.
   A section title carries no rule line.
   The space above a section heading is 1.5 dialog-text line heights.
-  The space below a section heading is 0.2 dialog-text line heights.
+  The space below a section heading is 0.1 dialog-text line heights.
   A section heading renders at the dialog text size.
   The multiples are with respect to the heading's point size.
   The larger space sits above the heading.
@@ -3583,8 +3583,11 @@ A change to a template value changes every settings dialog.
   A `button` element stands in the second stack.
   Its label stands on the control.
   A row tooltip stands on the first-stack label.
+  A tooltip stands above its label text.
+  A tooltip never stands above an interactive element.
   A listbox carries no tooltip.
   A checkbox row tooltip stands on the checkbox label.
+  The checkbox label is the text after the box.
 - Level 5, element payload: the choices, range, columns or actions the
   element renders.
 
@@ -3632,9 +3635,13 @@ The chrome constant is a multiple of the dialog text size.
 `DIALOG_PICK_CHROME_EM` is the chrome constant in theme.
 A listbox carries no minimum width beyond its chrome.
 The open menu takes the closed listbox width.
+The selected entry is bold.
+The selected entry carries no mark in front of it.
 A listbox opens downward.
 A listbox never opens upward.
 The open menu extends to the window bottom edge.
+The window bottom edge is the window's bottom edge.
+It is not the bottom edge of a scroller the listbox stands in.
 The open menu is not clipped by the dialog.
 The open menu scrolls inside itself past the window bottom edge.
 Every entry stays reachable by scrolling.
@@ -3671,7 +3678,7 @@ Every element renders as follows.
 | `label` | Caption in the first stack. Value in the second stack, secondary colour. A fixed `text` stands in the second stack instead. |
 | `checkbox` | §17.1: box before label, box and label together in the first stack. |
 | `radio_group` | Label in the first stack. One radio per choice in a row in the second stack. The selected radio carries its mark (§17.1). |
-| `listbox` | Label in the first stack, or above the listbox in the second stack with `label_above`. One dropdown in the second stack, or spanning the first two stacks with `span_label_stack`. The selected entry carries a mark (§17.3). An unavailable choice renders its label plus `(unavailable)`. Side controls are attached elements and hug the listbox. |
+| `listbox` | Label in the first stack, or above the listbox in the second stack with `label_above`. One dropdown in the second stack, or spanning the first two stacks with `span_label_stack`. The selected entry is bold. An unavailable choice renders its label plus `(unavailable)`. Side controls are attached elements and hug the listbox. |
 | `button` | One button in the second stack. The label is centred on the button (§17.1). The button carries the listbox outline. |
 | `text_edit` | Label in the first stack. One text field in the second stack. A `unit` stands after the field. |
 | `slider` | Label in the first stack. The slider fills the second stack. Its numeric value is an attached element and hugs the slider. |
@@ -3731,6 +3738,8 @@ windows and the mixer GUI.
 - A menu, popover or dialog is one layer above a dimming scrim.
 - A click outside the card closes the layer. A click inside the card reaches
   the card.
+- While a dialog is open, no press, release or wheel event reaches the page
+  beneath it.
 - Escape dismisses one layer at a time, innermost first.
 - One layer is open at a time. Opening a layer closes its peer.
 - An overlay never extends the window or pushes page content. It is drawn over

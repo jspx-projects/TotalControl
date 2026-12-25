@@ -1182,14 +1182,14 @@ pub fn dialog_text_size(value: f32) -> f32 {
 
 /// Settings-dialog spacing as multiples of the dialog text size
 /// (GUI-SPEC §16.11, levels 3-4). 1.5 lines above a section heading
-/// (never above the first), 0.2 lines below it, half a line above
+/// (never above the first), 0.1 lines below it, half a line above
 /// a subsection heading (never above the first in a section), and
 /// half a line between rows. The larger space sits above the
 /// heading so the heading is visually identified with its section.
 /// A section heading renders at the dialog text size, so these
 /// multiples are with respect to the heading's point size.
 pub const DIALOG_SECTION_GAP_EM: f32 = 1.5;
-pub const DIALOG_SECTION_BELOW_EM: f32 = 0.2;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.1;
 pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
 pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
 

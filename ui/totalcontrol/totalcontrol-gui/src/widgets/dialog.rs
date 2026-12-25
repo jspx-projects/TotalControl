@@ -296,7 +296,13 @@ impl<'a> PrimaryDef<'a> {
         }
     }
 
-    fn build(self, width: f32, text_size: f32, open_pick: Option<u64>) -> Element<'a, Message> {
+    fn build(
+        self,
+        width: f32,
+        text_size: f32,
+        open_pick: Option<u64>,
+        window_bottom: f32,
+    ) -> Element<'a, Message> {
         match self {
             PrimaryDef::Pick(pick) => Element::new(DialogPick {
                 id: pick.id,
@@ -307,6 +313,7 @@ impl<'a> PrimaryDef<'a> {
                 enabled: pick.enabled,
                 open: pick.enabled && open_pick == Some(pick.id),
                 on_select: pick.on_select,
+                window_bottom,
             }),
             PrimaryDef::Elem { elem, .. } => elem,
         }
@@ -555,6 +562,7 @@ fn render_row<'a>(
     stacks: &Stacks,
     text_size: f32,
     open_pick: Option<u64>,
+    window_bottom: f32,
 ) -> Element<'a, Message> {
     let gap = Stacks::stack_gap(text_size);
     match row.primary {
@@ -570,7 +578,7 @@ fn render_row<'a>(
             } else {
                 stacks.main_w
             };
-            let primary_elem = primary.build(cell_w, text_size, open_pick);
+            let primary_elem = primary.build(cell_w, text_size, open_pick, window_bottom);
             let primary_elem = if label_above {
                 let label_text = text(row.label.clone().unwrap_or_default())
                     .color(theme::text_primary())
@@ -629,7 +637,7 @@ fn render_row<'a>(
                 };
                 let spacer = (base - group_w).max(0.0) + gap;
                 cells.push(Space_width(spacer));
-                cells.push(peer.build(peer_w, text_size, open_pick));
+                cells.push(peer.build(peer_w, text_size, open_pick, window_bottom));
             }
             let mut r = row![];
             for cell in cells {
@@ -668,10 +676,16 @@ fn stacks_width(stacks: &Stacks, text_size: f32) -> f32 {
 
 /// Render one column of a dialog definition: sections of rows at one
 /// dialog text size. Returns the body and its content width.
+/// `window_bottom` is the window's bottom edge in surface
+/// coordinates (the window height, or infinity while unknown):
+/// an open listbox menu extends to it, not merely to the bottom
+/// of the scroller the listbox stands in, whose viewport is
+/// clipped to the dialog body (GUI-SPEC §16.11.1).
 pub fn render_dialog<'a>(
     sections: Vec<DialogSection<'a>>,
     text_size: f32,
     open_pick: Option<u64>,
+    window_bottom: f32,
 ) -> (Element<'a, Message>, f32) {
     let stacks = compute_stacks(&sections, text_size);
     let gap = Stacks::stack_gap(text_size);
@@ -756,7 +770,7 @@ pub fn render_dialog<'a>(
                             theme::DIALOG_ROW_GAP_EM * text_size,
                         ));
                     }
-                    body = body.push(render_row(row, &stacks, text_size, open_pick));
+                    body = body.push(render_row(row, &stacks, text_size, open_pick, window_bottom));
                     item_seen = true;
                 }
             }
@@ -792,6 +806,9 @@ pub struct DialogPick<'a> {
     enabled: bool,
     open: bool,
     on_select: Rc<dyn Fn(String) -> Message + 'a>,
+    /// The window's bottom edge in surface coordinates, or
+    /// infinity while unknown. The open menu extends to it.
+    window_bottom: f32,
 }
 
 impl<'a> DialogPick<'a> {
@@ -985,7 +1002,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
             width: bounds.width,
             height: bounds.height,
         };
-        let space_below = (viewport.y + viewport.height - (anchor.y + anchor.height)).max(1.0);
+        // The menu extends to the window bottom edge. The
+        // `viewport` a pick inside a scroller receives is clipped
+        // to the scroller, so it would stop the menu at the dialog
+        // body's bottom edge and show a scrollbar while the window
+        // still has room below the dialog.
+        let viewport_below = viewport.y + viewport.height - (anchor.y + anchor.height);
+        let space_below = if self.window_bottom.is_finite() {
+            (self.window_bottom - (anchor.y + anchor.height)).max(1.0)
+        } else {
+            viewport_below.max(1.0)
+        };
         let item_h = self.height();
         let content_h = (self.choices.len() as f32 * item_h).min(space_below);
         let list = MenuList {
@@ -1119,21 +1146,25 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MenuList<'_> {
                     Background::Color(background),
                 );
             }
-            let label = if is_selected {
-                format!("\u{2713} {choice}")
+            // The selected entry is bold. It carries no mark.
+            let font = if is_selected {
+                iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                }
             } else {
-                choice.clone()
+                iced::Font::DEFAULT
             };
             renderer.fill_text(
                 CoreText {
-                    content: label,
+                    content: choice.clone(),
                     bounds: Size::new(
                         (bounds.width - pad_x).max(0.0),
                         self.line_height(),
                     ),
                     size: iced::Pixels(self.text_size),
                     line_height: core_text::LineHeight::default(),
-                    font: iced::Font::DEFAULT,
+                    font,
                     align_x: core_text::Alignment::Default,
                     align_y: iced::alignment::Vertical::Center,
                     shaping: core_text::Shaping::Basic,
@@ -1289,4 +1320,139 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
             renderer,
         )
     }
+}
+
+/// A modal dialog surface (GUI-SPEC §17.2): the content keeps every
+/// event it handles, and any mouse press, release or wheel event —
+/// and any touch event — over the surface is then captured, so no
+/// click or scroll reaches the page beneath the dialog. Stock
+/// `opaque` captures presses only; releases and wheel events pass
+/// it and can still reach the mixer under a dialog.
+pub fn modal_surface<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    struct ModalSurface<'a> {
+        content: Element<'a, Message>,
+    }
+
+    impl<'a> Widget<Message, iced::Theme, iced::Renderer> for ModalSurface<'a> {
+        fn tag(&self) -> iced::advanced::widget::tree::Tag {
+            self.content.as_widget().tag()
+        }
+
+        fn state(&self) -> iced::advanced::widget::tree::State {
+            self.content.as_widget().state()
+        }
+
+        fn children(&self) -> Vec<Tree> {
+            self.content.as_widget().children()
+        }
+
+        fn diff(&self, tree: &mut Tree) {
+            self.content.as_widget().diff(tree);
+        }
+
+        fn size(&self) -> Size<Length> {
+            self.content.as_widget().size()
+        }
+
+        fn layout(
+            &mut self,
+            tree: &mut Tree,
+            renderer: &iced::Renderer,
+            limits: &layout::Limits,
+        ) -> layout::Node {
+            self.content.as_widget_mut().layout(tree, renderer, limits)
+        }
+
+        fn draw(
+            &self,
+            tree: &Tree,
+            renderer: &mut iced::Renderer,
+            theme: &iced::Theme,
+            style: &iced::advanced::renderer::Style,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            self.content
+                .as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+
+        fn operate(
+            &mut self,
+            tree: &mut Tree,
+            layout: Layout<'_>,
+            renderer: &iced::Renderer,
+            operation: &mut dyn iced::advanced::widget::operation::Operation,
+        ) {
+            self.content
+                .as_widget_mut()
+                .operate(tree, layout, renderer, operation);
+        }
+
+        fn update(
+            &mut self,
+            tree: &mut Tree,
+            event: &Event,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            renderer: &iced::Renderer,
+            clipboard: &mut dyn Clipboard,
+            shell: &mut Shell<'_, Message>,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+            let pointer_event = matches!(
+                event,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(_)
+                        | mouse::Event::ButtonReleased(_)
+                        | mouse::Event::WheelScrolled { .. }
+                ) | Event::Touch(_)
+            );
+            if pointer_event && cursor.is_over(layout.bounds()) {
+                shell.capture_event();
+            }
+        }
+
+        fn mouse_interaction(
+            &self,
+            tree: &Tree,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+            renderer: &iced::Renderer,
+        ) -> mouse::Interaction {
+            let interaction = self
+                .content
+                .as_widget()
+                .mouse_interaction(tree, layout, cursor, viewport, renderer);
+            if interaction == mouse::Interaction::None && cursor.is_over(layout.bounds()) {
+                mouse::Interaction::Idle
+            } else {
+                interaction
+            }
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            tree: &'b mut Tree,
+            layout: Layout<'b>,
+            renderer: &iced::Renderer,
+            viewport: &Rectangle,
+            translation: Vector,
+        ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+            self.content
+                .as_widget_mut()
+                .overlay(tree, layout, renderer, viewport, translation)
+        }
+    }
+
+    Element::new(ModalSurface {
+        content: content.into(),
+    })
 }

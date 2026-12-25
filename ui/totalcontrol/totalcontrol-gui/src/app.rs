@@ -2810,7 +2810,7 @@ pub enum Message {
     /// `theme::ASSIGNED_COLOUR_NAMES`; 0 clears).
     ChannelLayoutColour(ChannelId, u8),
     /// The Channel Layout dialog: confirm the edits and close (OK).
-    ChannelLayoutOk,
+    ChannelLayoutClose,
     /// The Channel Layout dialog: restore the state at open and close
     /// (Cancel).
     ChannelLayoutCancel,
@@ -11362,7 +11362,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ChannelLayoutHideMain(..)
             | Message::ChannelLayoutHideSlot(..)
             | Message::ChannelLayoutColour(..)
-            | Message::ChannelLayoutOk
+            | Message::ChannelLayoutClose
             | Message::ChannelLayoutCancel
             | Message::ToggleFlyout(..)
             | Message::CloseFlyout
@@ -15779,7 +15779,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             state.open_pick = None;
         }
-        Message::ChannelLayoutOk => {
+        Message::ChannelLayoutClose => {
             state.channel_layout_snapshot = None;
             state.show_channel_layout = false;
             state.open_pick = None;
@@ -18768,7 +18768,9 @@ fn centered_dialog<'a>(
         .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
         .style(theme::scrollable);
     let bounded = container(scroller).max_height(max_h);
-    opaque(
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
         mouse_area(
             container(bounded)
                 .center_x(Length::Fill)
@@ -18790,7 +18792,7 @@ fn centered_dialog<'a>(
                 }),
         )
         .on_press(close),
-    )
+    ))
 }
 
 /// A definition-rendered settings dialog (GUI-SPEC §16.11): the
@@ -18811,7 +18813,8 @@ fn definition_dialog<'a>(
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
     let edge = theme::DIALOG_EDGE_PAD * f;
-    let (body, content_w) = dialog::render_dialog(sections, text_size, state.open_pick);
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
+    let (body, content_w) = dialog::render_dialog(sections, text_size, state.open_pick, window_bottom);
     let header = dialog::header(title, text_size + 2.0);
     let footer = dialog::footer(footer_buttons, text_size / 16.0);
     let scale = state.ui_scale;
@@ -18845,7 +18848,9 @@ fn definition_dialog<'a>(
             .height(Length::Shrink)
             .max_height(max_h),
     );
-    opaque(
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
         mouse_area(
             container(card)
                 .center_x(Length::Fill)
@@ -18867,7 +18872,7 @@ fn definition_dialog<'a>(
                 }),
         )
         .on_press(close),
-    )
+    ))
 }
 
 fn Space_height_dialog(height: f32) -> Element<'static, Message> {
@@ -20651,7 +20656,9 @@ fn arc_centered_dialog<'a>(
         .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
         .style(theme::scrollable);
     let bounded = container(scroller).max_height(max_h);
-    opaque(
+    // A modal dialog captures every click and wheel over the
+    // window, so nothing reaches the mixer beneath (§17.2).
+    crate::widgets::dialog::modal_surface(opaque(
         mouse_area(
             container(bounded)
                 .center_x(Length::Fill)
@@ -20673,16 +20680,17 @@ fn arc_centered_dialog<'a>(
                 }),
         )
         .on_press(close),
-    )
+    ))
 }
 
 /// The Channel Layout dialog (Options > Channel Layout): per channel,
 /// the main Mixer/Matrix visibility, the eight controller-slot
 /// visibilities and the assigned strip colour (CONTROLLER-SPEC §9.1).
 /// Framed like the ARC & Function Keys dialog: header band, family
-/// tab strip, tabbed page on the backing, actions at the bottom right
-/// inside the page. Edits apply at once; Cancel (and Escape) restores
-/// the state captured when the dialog opened.
+/// tab strip, tabbed page on the backing, a single `Close` at the
+/// bottom right inside the page. Edits apply at once; `Close` keeps
+/// them, and Escape restores the state captured when the dialog
+/// opened.
 fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
@@ -20849,8 +20857,12 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         DialogSection::new("Hide Channel in", hide_items),
         DialogSection::new("Color (Name Field)", colour_items),
     ];
-    let (right_body, right_w) =
-        crate::widgets::dialog::render_dialog(right_sections, text_size, state.open_pick);
+    let (right_body, right_w) = crate::widgets::dialog::render_dialog(
+        right_sections,
+        text_size,
+        state.open_pick,
+        state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+    );
     // Checkbox rows determine no stack width, but the column must
     // still fit the widest check label.
     let widest_check = [
@@ -20883,8 +20895,7 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
         listing,
         row![
             iced::widget::Space::new().width(Length::Fill),
-            make_button("Cancel", Message::ChannelLayoutCancel),
-            make_button("OK", Message::ChannelLayoutOk),
+            make_button("Close", Message::ChannelLayoutClose),
         ]
         .spacing(theme::SPACE_MD * f),
     ]
@@ -20903,7 +20914,7 @@ fn channel_layout_panel(state: &TotalControl) -> Element<'_, Message> {
     arc_centered_dialog(
         state,
         body.into(),
-        Message::ChannelLayoutOk,
+        Message::ChannelLayoutClose,
         content_width,
     )
 }
@@ -20991,8 +21002,12 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                 columns_row = columns_row.push(iced::widget::rule::vertical(1));
             }
             let sections = arc_column_sections(state, &menu, column, text_size);
-            let (element, column_w) =
-                crate::widgets::dialog::render_dialog(sections, text_size, state.open_pick);
+            let (element, column_w) = crate::widgets::dialog::render_dialog(
+                sections,
+                text_size,
+                state.open_pick,
+                state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+            );
             columns_row = columns_row.push(
                 container(element)
                     .width(Length::Fixed(column_w))
@@ -21032,8 +21047,12 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                     )),
                 ],
             )];
-            let (usb_body, usb_w) =
-                crate::widgets::dialog::render_dialog(usb_sections, text_size, state.open_pick);
+            let (usb_body, usb_w) = crate::widgets::dialog::render_dialog(
+                usb_sections,
+                text_size,
+                state.open_pick,
+                state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY),
+            );
             page_body = page_body.push(
                 container(usb_body)
                     .width(Length::Fixed(usb_w))
@@ -21087,6 +21106,27 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     let check_row = |label: &'static str, value: bool, message: Message| {
         DialogItem::Row(RowDef::check(check(label, value, message)))
     };
+    // A checkbox row whose tooltip stands on the label text after
+    // the box, never on the box itself (§16.11 level 4).
+    let check_row_tip =
+        |label: &'static str, value: bool, message: Message, tip: &'static str| {
+            let elem: Element<'static, Message> = row![
+                checkbox(value)
+                    .text_size(text_size)
+                    .style(theme::checkbox)
+                    .on_toggle(move |_| message.clone()),
+                strip::hint_at(
+                    text(label).color(theme::text_primary()).size(text_size),
+                    tip,
+                    f,
+                    text_size,
+                ),
+            ]
+            .spacing(theme::SPACE_SM * f)
+            .align_y(iced::Alignment::Center)
+            .into();
+            DialogItem::Row(RowDef::check(elem))
+        };
 
     // BACKGROUND
     let mut background_items: Vec<DialogItem<'_>> = Vec::new();
@@ -21152,15 +21192,11 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         }
         _ => "Better audio performance, increases power usage.",
     };
-    let audio_check = strip::hint_at(
-        check(
-            "Keep the audio CPUs awake while streaming",
-            state.audio_performance,
-            Message::SetAudioPerformance(!state.audio_performance),
-        ),
+    let audio_check = check_row_tip(
+        "Keep the audio CPUs awake while streaming",
+        state.audio_performance,
+        Message::SetAudioPerformance(!state.audio_performance),
         audio_tip,
-        f,
-        text_size,
     );
     let sleep_row = row![
         radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
@@ -21179,7 +21215,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_MD * f)
     .align_y(iced::Alignment::Center);
     let audio_items = vec![
-        DialogItem::Row(RowDef::check(audio_check)),
+        audio_check,
         DialogItem::Row(RowDef::labelled(
             "Max sleep time",
             PrimaryDef::Elem {
@@ -21211,12 +21247,9 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     .style(theme::ghost_button)
     .on_press(Message::SetVuRelease(None))
     .into();
-    let default_button: Element<'static, Message> = strip::hint_at(
-        default_inner,
-        "Select the unit's measured TotalMix release rate",
-        f,
-        text_size,
-    );
+    // No tooltip on the button: a tooltip stands on a label,
+    // never on an interactive element (§16.11 level 4).
+    let default_button: Element<'static, Message> = default_inner;
     let vu_items = vec![
         DialogItem::Row(
             RowDef::labelled(
@@ -21271,7 +21304,12 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 crate::widgets::dialog::text_width("s", text_size),
             ),
         ),
-        check_row("RMS +3dB", state.rms_plus_3db, Message::SetRmsPlus3db(!state.rms_plus_3db)),
+        check_row_tip(
+            "RMS +3dB",
+            state.rms_plus_3db,
+            Message::SetRmsPlus3db(!state.rms_plus_3db),
+            "RMS meter reads 3 dB higher.",
+        ),
     ];
 
     // SNAPSHOTS
@@ -28313,9 +28351,10 @@ fn choice_index(choices: &[String], label: &str) -> Option<usize> {
 fn db_control(
     value: f32,
     on_change: fn(f32) -> Message,
-    scale: f32,
+    text_size: f32,
     ctrl_held: bool,
 ) -> Element<'static, Message> {
+    let f = text_size / 14.0;
     let wheel = move |delta: iced::mouse::ScrollDelta| {
         let steps = match delta {
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
@@ -28327,19 +28366,19 @@ fn db_control(
         slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
             .step(0.5_f32)
             .style(theme::db_slider)
-            .width(Length::Fixed(250.0 * scale))
-            .height(24.0 * scale),
+            .width(Length::Fixed(250.0 * f))
+            .height(24.0 * f),
         text(format!("{value:+.1} dB"))
             .color(theme::text_primary())
-            .size(theme::TEXT_DIALOG * scale)
-            .width(Length::Fixed(84.0 * scale)),
+            .size(text_size)
+            .width(Length::Fixed(84.0 * f)),
     ]
-    .spacing(theme::SPACE_MD * scale)
+    .spacing(theme::SPACE_MD * f)
     .align_y(iced::Alignment::Center);
     // The whole row, including its vertical padding, is the wheel
     // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
     let row = container(row)
-        .padding([theme::SPACE_SM * scale, 0.0])
+        .padding([theme::SPACE_SM * f, 0.0])
         .width(Length::Fill);
     if ctrl_held {
         row.into()
@@ -28348,177 +28387,153 @@ fn db_control(
     }
 }
 
-/// The Control Room Settings dialog. It edits a draft only; the live
-/// settings change when `OK` is pressed, and the snapshot is saved there.
+/// The Control Room settings card, anchored above the Control Room
+/// panel. One definition rendered by the shared dialog renderer
+/// (§16.11) at the dialog text size, in the anchored card the
+/// output row stacks over the Control Room panel. Settings apply
+/// as they are made; `Close` dismisses (§1.1).
 fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let draft = &state.control_room;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let content_w = 300.0 * scale;
+    use crate::widgets::dialog::{self, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
 
-    let section = |label: &'static str| -> Element<'static, Message> {
-        container(
-            row![
-                text(label).color(theme::text_primary()).size(text_size),
-                iced::widget::rule::horizontal(1),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        )
-        .padding(iced::Padding {
-            top: (theme::SPACE_XXL + theme::SPACE_SM) * scale,
-            ..iced::Padding::ZERO
-        })
-        .width(Length::Fill)
-        .into()
-    };
-    let label = |text_value: &'static str| -> Element<'static, Message> {
-        text(text_value)
-            .color(theme::text_primary())
-            .size(text_size)
-            .width(Length::Fixed(110.0 * scale))
-            .into()
-    };
-    let row_with = |label_text: &'static str, control: Element<'static, Message>| {
-        row![label(label_text), control]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill)
-    };
+    let draft = &state.control_room;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let edge = theme::DIALOG_EDGE_PAD * f;
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
 
     let mono_choices = mono_input_choices(state);
     let ext_choices = stereo_input_choices(state);
-    let longest = mono_choices
-        .iter()
-        .chain(ext_choices.iter())
-        .map(|choice| choice.chars().count())
-        .max()
-        .unwrap_or(0);
-    let pick_w = ((longest as f32 * 9.0 + 40.0) * scale).min(content_w - 122.0 * scale);
 
-    let tb_choices = mono_choices.clone();
-    let tb_pick = pick_list(
-        tb_choices.clone(),
-        Some(choice_label(&mono_choices, draft.talkback_input)),
-        move |choice| Message::ControlRoomTalkbackInput(choice_index(&tb_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let lb_choices = mono_choices.clone();
-    let lb_pick = pick_list(
-        lb_choices.clone(),
-        Some(choice_label(&mono_choices, draft.listenback_input)),
-        move |choice| Message::ControlRoomListenbackInput(choice_index(&lb_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let ext_pick_choices = ext_choices.clone();
-    let ext_pick = pick_list(
-        ext_pick_choices.clone(),
-        Some(choice_label(&ext_choices, draft.external_input)),
-        move |choice| Message::ControlRoomExternalInput(choice_index(&ext_pick_choices, &choice)),
-    )
-    .style(theme::pick_list)
-    .text_size(text_size)
-    .width(Length::Fixed(pick_w));
-
-    let body = column![
-        text("CONTROL ROOM SETTINGS")
-            .color(theme::text_primary())
-            .size(text_size),
-        section("TALKBACK"),
-        row_with("Input", tb_pick.into()),
-        row_with(
-            "Dim",
-            db_control(
-                draft.talkback_dim_db,
-                Message::ControlRoomTalkbackDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("LISTENBACK"),
-        row_with("Input", lb_pick.into()),
-        row_with(
-            "Dim",
-            db_control(
-                draft.listenback_dim_db,
-                Message::ControlRoomListenbackDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("MAIN OUT"),
-        row_with(
-            "Recall",
-            db_control(
-                draft.recall_db,
-                Message::ControlRoomRecallDb,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        row_with(
-            "Dim",
-            db_control(
-                draft.main_dim_db,
-                Message::ControlRoomMainDim,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        row_with("External Input", ext_pick.into()),
-        row_with(
-            "Gain",
-            db_control(
-                draft.external_gain_db,
-                Message::ControlRoomExternalGain,
-                scale,
-                state.modifiers.control(),
-            ),
-        ),
-        section("SOLO / PFL MODE"),
-        checkbox(draft.pfl_replaces_solo)
-            .label("Live Mode, PFL replaces Solo")
+    let input_row = |label: &'static str,
+                     id: u64,
+                     choices: Vec<String>,
+                     current: Option<usize>,
+                     make: fn(Option<usize>) -> Message| {
+        let selected = choice_label(&choices, current);
+        let for_select = choices.clone();
+        DialogItem::Row(RowDef::labelled(
+            label,
+            PrimaryDef::Pick(PickDef {
+                id,
+                choices,
+                selected,
+                enabled: true,
+                on_select: Rc::new(move |choice: String| {
+                    make(choice_index(&for_select, &choice))
+                }),
+            }),
+        ))
+    };
+    let db_width = 250.0 * f + theme::SPACE_MD * f + 84.0 * f;
+    let db_row = |label: &'static str, value: f32, on_change: fn(f32) -> Message| {
+        DialogItem::Row(RowDef::labelled(
+            label,
+            PrimaryDef::Elem {
+                elem: db_control(value, on_change, text_size, state.modifiers.control()),
+                width: db_width,
+            },
+        ))
+    };
+    let cr_check = |label: &'static str, value: bool, message: Message| {
+        let elem: Element<'static, Message> = checkbox(value)
+            .label(label)
             .text_size(text_size)
-            .width(Length::Fill)
-            .on_toggle(Message::ControlRoomPflReplacesSolo),
-        checkbox(draft.exclusive_solo_pfl)
-            .label("Exclusive Solo/PFL Mode")
-            .text_size(text_size)
-            .width(Length::Fill)
-            .on_toggle(Message::ControlRoomExclusiveSoloPfl),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fill);
+            .style(theme::checkbox)
+            .on_toggle(move |_| message.clone())
+            .into();
+        DialogItem::Row(RowDef::check(elem))
+    };
 
+    let sections = vec![
+        DialogSection::new(
+            "Talkback",
+            vec![
+                input_row(
+                    "Input",
+                    9701,
+                    mono_choices.clone(),
+                    draft.talkback_input,
+                    Message::ControlRoomTalkbackInput,
+                ),
+                db_row("Dim", draft.talkback_dim_db, Message::ControlRoomTalkbackDim),
+            ],
+        ),
+        DialogSection::new(
+            "Listenback",
+            vec![
+                input_row(
+                    "Input",
+                    9702,
+                    mono_choices.clone(),
+                    draft.listenback_input,
+                    Message::ControlRoomListenbackInput,
+                ),
+                db_row("Dim", draft.listenback_dim_db, Message::ControlRoomListenbackDim),
+            ],
+        ),
+        DialogSection::new(
+            "Main Out",
+            vec![
+                db_row("Recall", draft.recall_db, Message::ControlRoomRecallDb),
+                db_row("Dim", draft.main_dim_db, Message::ControlRoomMainDim),
+                input_row(
+                    "External Input",
+                    9703,
+                    ext_choices.clone(),
+                    draft.external_input,
+                    Message::ControlRoomExternalInput,
+                ),
+                db_row("Gain", draft.external_gain_db, Message::ControlRoomExternalGain),
+            ],
+        ),
+        DialogSection::new(
+            "Solo / PFL Mode",
+            vec![
+                cr_check(
+                    "Live Mode, PFL replaces Solo",
+                    draft.pfl_replaces_solo,
+                    Message::ControlRoomPflReplacesSolo(!draft.pfl_replaces_solo),
+                ),
+                cr_check(
+                    "Exclusive Solo/PFL Mode",
+                    draft.exclusive_solo_pfl,
+                    Message::ControlRoomExclusiveSoloPfl(!draft.exclusive_solo_pfl),
+                ),
+            ],
+        ),
+    ];
+    let (body, content_w) = dialog::render_dialog(
+        sections,
+        text_size,
+        state.open_pick,
+        window_bottom,
+    );
+
+    let title = text("Control Room Settings")
+        .color(theme::text_primary())
+        .size(text_size + 2.0);
     let footer = row![
-        hint(
-            button(strip::centered_label_auto("default", text_size))
-                .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-                .style(theme::ghost_button)
-                .on_press(Message::ResetControlRoomSettings),
-            "restore the default values",
-            scale,
-        ),
+        button(strip::centered_label_auto("Default", text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
+            .style(theme::ghost_button)
+            .on_press(Message::ResetControlRoomSettings),
         iced::widget::Space::new().width(Length::Fill),
         button(strip::centered_label_auto("Close", text_size))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::ghost_button)
             .on_press(Message::CloseControlRoomSettings),
     ]
-    .spacing(theme::SPACE_MD * scale)
+    .spacing(theme::SPACE_MD * f)
     .align_y(iced::Alignment::Center)
-    .width(Length::Fill);
+    .width(Length::Fixed(content_w));
 
     let available = state
         .window_size
-        .map(|(_, height)| (height - (strip::STRIP_H + 2.0 * theme::SPACE_XL) * scale).max(220.0))
-        .unwrap_or(520.0 * scale);
+        .map(|(_, height)| {
+            (height - (strip::STRIP_H + 2.0 * theme::SPACE_XL) * state.ui_scale).max(220.0)
+        })
+        .unwrap_or(520.0 * state.ui_scale);
     // The card only: the output row stacks it directly above the Control
     // Room panel (bottom on the CR's top, right edge on the CR's right),
     // so the alignment needs no guessed window padding. Settings apply as
@@ -28526,17 +28541,17 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
     opaque(
         container(
             scrollable(
-                column![body, footer]
-                    .spacing(theme::SPACE_LG * scale)
-                    .width(Length::Fill),
+                column![title, body, footer]
+                    .spacing(text_size)
+                    .width(Length::Fixed(content_w)),
             )
             .height(Length::Shrink)
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar())),
         )
         .max_height(available)
         .style(theme::dialog)
-        .padding(theme::SPACE_XL * scale)
-        .width(Length::Fixed(content_w + 2.0 * theme::SPACE_XL * scale)),
+        .padding(edge)
+        .width(Length::Fixed(content_w + 2.0 * edge)),
     )
 }
 

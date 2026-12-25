@@ -2182,8 +2182,8 @@ that asked. A layout never changes how anything sounds: no fader moves.
 The Channel Layout dialog (Options → Channel Layout) edits channel by
 channel: the `Hide` column for the main screen, and the controller
 columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
-4 — may see the channel). OK keeps the edits. Cancel puts everything
-back as it was when the dialog opened.
+4 — may see the channel). Close keeps the edits. Escape puts
+everything back as it was when the dialog opened.
 
 Controller visibility belongs to the window that sets it. It is saved
 with that window's own settings on its own computer, whether or not it
@@ -3050,8 +3050,8 @@ skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
 colours the selected channel's strip: white (the default), grey, orange,
 red, blue, green, yellow or pink. The strip renders in its colour end to
 end — the card takes the colour as its background and the name takes the
-colour. That colour belongs to the window you set it in. OK keeps the
-edits; Cancel restores them as they were when the dialog opened.
+colour. That colour belongs to the window you set it in. Close keeps
+the edits; Escape restores them as they were when the dialog opened.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
 through the channels.
