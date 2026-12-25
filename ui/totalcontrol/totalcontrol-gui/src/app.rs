@@ -2187,6 +2187,11 @@ impl DeviceHandle {
             DeviceHandle::Mirror(d) => d.info().is_uc,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Uc,
+            // The Babyface-classic hwdep INFO block reports a serial
+            // (BABYFACE-CLASSIC-PROTOCOL-SPEC §6), so it keys by serial
+            // like the UCX. The UC's staging-record serial is volatile
+            // and not the device identity (FIREFFACE-UC-PROTOCOL-SPEC),
+            // which is why the UC keys by model instead.
             #[cfg(feature = "alsa")]
             DeviceHandle::BabyfaceClassic(_) => false,
             DeviceHandle::ControlOnly(_) => false,
@@ -2197,17 +2202,26 @@ impl DeviceHandle {
     /// Whether host changes to the device-group fields (gain, phantom,
     /// pad, instrument, level, references) must be merged into the
     /// saved scene because this backend has no readback for them
-    /// (generic-audit I4). True only for the UCX-class backends today.
+    /// (generic-audit I4). True for the UCX (options word, references
+    /// and switches have no readback) and for the Babyface-classic
+    /// (its protocol has no device readback for input, playback or
+    /// output parameters at all — BABYFACE-CLASSIC-PROTOCOL-SPEC).
     /// A new backend decides here with its readback evidence instead
     /// of silently losing those fields from the saved scene.
     pub fn device_group_host_recorded(&self) -> bool {
         match self {
-            DeviceHandle::Mock(d) => d.is_ucx(),
-            DeviceHandle::Mirror(d) => d.info().is_ucx,
+            DeviceHandle::Mock(d) => d.is_ucx() || d.is_babyface_classic(),
+            DeviceHandle::Mirror(d) => {
+                d.info().is_ucx
+                    || matches!(
+                        d.info().kind,
+                        DeviceKind::BabyfaceClassic | DeviceKind::MockBabyfaceClassic
+                    )
+            }
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Ucx,
             #[cfg(feature = "alsa")]
-            DeviceHandle::BabyfaceClassic(_) => false,
+            DeviceHandle::BabyfaceClassic(_) => true,
             DeviceHandle::ControlOnly(_) => false,
             DeviceHandle::Recorder(_) => false,
         }
@@ -18711,16 +18725,16 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
             }
             body = body.push(grid);
         }
-    } else if !state.device.is_uc_model() {
-        // Retained model check (audit I2 residual): this text shows for
-        // the ALSA-personality backends (Babyface-classic, CC mode) but
-        // not for the UC, whose card is short because it has no DSP.
-        // No capability yet distinguishes those cases (both report
-        // `protocol_features: false` and `class_compliant: false` from
-        // their profiles), so dropping the check would change either
-        // the UC or the Babyface panel sight-unseen. Capture request:
-        // a Babyface-classic panel screenshot showing whether this text
-        // belongs on its card, then a capability can replace the check.
+    } else if !(caps.word_clock_termination && !caps.eq_for_record) {
+        // This text shows for the backends whose card is short without
+        // the DSP surface (Babyface-classic, CC mode) but not for the
+        // UC, which carries word-clock termination and the optical
+        // format without EQ-for-record (its profile globals). The
+        // Babyface-classic carries neither global (clock and sample
+        // rate only), so the listed features are absent there exactly
+        // as the text says; CC backends report no word-clock
+        // termination. The capability pair replaces the old UC model
+        // check with the same truth table (audit I2, decode-based).
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
@@ -29746,9 +29760,11 @@ mod tests {
 
     #[test]
     fn scene_key_and_merge_properties_match_todays_backend_truth_table() {
-        // Generic-audit I1/I4: the property methods reproduce the old
-        // is_uc_model()/is_ucx_model() truth table per mock backend.
-        // Flipping a value needs hardware evidence, not a new default.
+        // Generic-audit I1/I4 property truth table per mock backend.
+        // The Babyface-classic values come from its protocol decode,
+        // not a capture: hwdep INFO reports a serial (serial-keyed,
+        // like the UCX), and no device readback exists for its input,
+        // playback or output parameters (host-recorded, like the UCX).
         let uc = DeviceHandle::open_mock_uc();
         assert!(uc.scene_keyed_without_serial());
         assert!(!uc.device_group_host_recorded());
@@ -29759,7 +29775,13 @@ mod tests {
             totalcontrol_core::MockDevice::open_babyface_classic().expect("mock opens"),
         );
         assert!(!bf.scene_keyed_without_serial());
-        assert!(!bf.device_group_host_recorded());
+        assert!(bf.device_group_host_recorded());
+        // The device-panel CC-text gate (audit I2) keys on the same
+        // capability pair: only the UC suppresses the text.
+        let uc_caps = uc.capabilities();
+        assert!(uc_caps.word_clock_termination && !uc_caps.eq_for_record);
+        let bf_caps = bf.capabilities();
+        assert!(!bf_caps.word_clock_termination && !bf_caps.eq_for_record);
     }
 
     #[test]
