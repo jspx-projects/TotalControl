@@ -1909,10 +1909,12 @@ cannot be unlinked, so the `STEREO` switch in its Settings panel stays
 engaged and does nothing. A split pair is linked when it is assigned. `Set
 all channels mono` leaves the assigned pairs linked.
 
-Control Room channel names are fixed: they are always `Main`, `Speaker B`
-and `Phones 1`–`Phones 4`, regardless of the View → Names setting, and they
-cannot be renamed. The hardware channel feeding each destination is listed
-by its own hardware name in the second menu level.
+Control Room channel names are fixed destination names: in `user` name mode
+they are always `Main`, `Speaker B` and `Phones 1`–`Phones 4`; in `orig.`
+name mode a Control Room strip shows the factory name of the hardware pair
+feeding it, like every other strip. They cannot be renamed. The hardware
+channel feeding each destination is listed by its own hardware name in the
+second menu level.
 
 The Main and Speaker B assignments are TCS-state. They are restored at
 startup. A snapshot does not change them; loading a scene restores the

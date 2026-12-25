@@ -2743,10 +2743,13 @@ empty slots: every hardware output is either assigned in the Control Room or
 unassigned in the Hardware Outputs row.
 
 Control Room channel names are predetermined and are exactly the first six
-Assign names: `Main`, `Speaker B`, `Phones 1`–`Phones 4`. View → Names does
-not change them. They are not user editable; clicking the name selects the
-channel but never opens the rename field. The Assign menu uses those names in
-its first level and pair names under the View → Names law in its second level.
+Assign names: `Main`, `Speaker B`, `Phones 1`–`Phones 4`. They are user-type
+names over the factory channel names: in `user` mode a Control Room strip
+shows its destination name; in `orig.` mode it shows the assigned pair's
+factory channel name. They are not user editable; clicking the name selects
+the channel but never opens the rename field. The Assign menu uses those
+names in its first level and pair names under the View → Names law in its
+second level.
 
 Assigning a pair moves its channel out of the Hardware Outputs row into the
 Control Room section, named for its destination, and the panel widens to hold
@@ -3106,6 +3109,8 @@ policy also covers it. The startup settings set both groups' policies.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   Linked-pair bus labels follow the same law.
+  Control Room strips follow the same law: `user` shows the destination
+  name, `orig.` shows the assigned pair's factory channel name.
   The Assign second-level pair names follow the same law.
   The `user`/`orig.` choice is always selectable.
   The `meters` row carries two independent toggles, `post fx` and
