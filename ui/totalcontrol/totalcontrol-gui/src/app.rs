@@ -4884,11 +4884,11 @@ fn unit_card_id(state: &TotalControl) -> String {
 /// The device key of a listbox device: the unit's ports keep the stable
 /// `device:<i>` key across unit switches; a USB card uses its card id.
 fn controller_device_key(state: &TotalControl, device: &crate::controllers::discover::MidiDevice) -> String {
-    if device.card_id == unit_card_id(state) {
-        format!("device:{}", device.midi)
-    } else {
-        device.key()
-    }
+    crate::controllers::discover::persistence_key(
+        &state.controller_devices,
+        device,
+        &unit_card_id(state),
+    )
 }
 
 /// Start or stop one worker per enabled input port. Option changes apply

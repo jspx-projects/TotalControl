@@ -341,11 +341,8 @@ impl State {
     }
 
     fn controller_key(&self, device: &MidiDevice) -> String {
-        let card_id = self.audio.as_ref().and_then(|a| a.card_id.clone());
-        match card_id {
-            Some(card_id) if device.card_id == card_id => format!("device:{}", device.midi),
-            _ => device.key(),
-        }
+        let card_id = self.audio.as_ref().and_then(|a| a.card_id.clone()).unwrap_or_default();
+        crate::controllers::discover::persistence_key(&self.controllers, device, &card_id)
     }
 
     /// The unit the TotalControl page edits: the open unit when the daemon
