@@ -259,14 +259,22 @@ A snapshot payload carries mixer values only. It excludes the layout
 fields (`0x0030`, `0x0031`, `0x0032` and the computed `0x0033`) and the
 host-only channel trim. A recall preserves the current values of those
 fields. A recall also preserves the current groups and the current
-Record/Play values on input and output channels. The two snapshot
-load preferences turn each preservation off: Load Record/Play with
-Snapshot applies the stored Record/Play values. Load Groups with
-Snapshot applies the stored groups and per-cell group bits. Both
-preferences default to off. Both are GUI-local settings sent as
-parameters of the recall that uses them. They are never snapshot
-content and never TCS-state. A recall with no parameters (a Remote
-recall) uses the defaults.
+Record/Play values on input and output channels. The Include
+Record/Play preference turns the Record/Play preservation off: on, a
+recall applies the stored Record/Play values. The Include Groups
+preference turns the group preservation off: on, a recall applies the
+stored groups and per-cell group bits. The Include Room EQ preference
+works the other way: on (the default), a recall applies the stored
+output Room EQ fields (block 2, properties `0x34`–`0x54`); off, a
+recall preserves the current Room EQ fields. The Do not load preference
+adds a Control Room preservation: `Main Volume` keeps the current Main
+monitor level, `Main/Phones volume` also keeps the current Phones
+monitor levels, and `Control Room settings` keeps all Control Room
+state. Record/Play and Groups default to off. Room EQ defaults to on.
+Do not load defaults to off (`—`, load everything). All four preferences
+are GUI-local settings sent as parameters of the recall that uses them.
+They are never snapshot content and never TCS-state. A recall with no
+parameters (a Remote recall) uses the defaults.
 
 The current snapshot slot is shared TCS-state. A store or a recall from
 any client sets it, and TCS serves it to every GUI. Every GUI reads the
@@ -339,7 +347,10 @@ The GUI config restores the durable presentation state:
 - active layout reference;
 - whether original channel names are shown;
 - Control Room panel open state;
-- the meter VU fallback release rate and the numeric readout source (peak or RMS);
+- the meter VU fallback release rate, the peak-hold time and the RMS
+  +3dB choice, and the numeric readout source (peak or RMS);
+- the snapshot load preferences: Include Record/Play, Include Groups,
+  Include Room EQ and the Do not load level;
 - GUI-owned controller configuration: the USB MIDI ports and ARC USB of
   this GUI's own host, only when this GUI's TCS is remote or absent
   ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1);

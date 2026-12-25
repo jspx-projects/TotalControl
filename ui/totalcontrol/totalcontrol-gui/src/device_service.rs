@@ -1445,7 +1445,7 @@ fn stopped() -> Error {
 ///
 /// `None` for `at` means no meter packet has arrived yet.  The canvases use
 /// `at` to interpolate between snapshots without a UI message.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct MeterSnapshot {
     pub inputs: [f32; 18],
     pub playbacks: [f32; 18],
@@ -1511,6 +1511,48 @@ pub struct MeterSnapshot {
     /// unchanged.  Only the bar release is affected — the peak hold and
     /// peak release keep the device ballistics.
     pub vu_release_db_s: Option<u32>,
+    /// The user's peak-hold time choice in seconds. `None` keeps the
+    /// device ballistics' hold. Published by the app on the bus (the
+    /// `vu_release_db_s` pattern); producers apply it to
+    /// `ballistics.peak_hold_s`.
+    pub peak_hold_s: Option<f32>,
+    /// The user's RMS +3dB choice, published by the app on the bus.
+    /// Producers apply it to `ballistics.rms_plus_3db`. Defaults on.
+    pub rms_plus_3db: bool,
+}
+
+impl Default for MeterSnapshot {
+    fn default() -> Self {
+        Self {
+            inputs: [0.0; 18],
+            playbacks: [0.0; 18],
+            outputs: [0.0; 18],
+            input_peaks: [0.0; 18],
+            playback_peaks: [0.0; 18],
+            output_peaks: [0.0; 18],
+            inputs_post: [0.0; 18],
+            outputs_post: [0.0; 18],
+            input_peaks_post: [0.0; 18],
+            output_peaks_post: [0.0; 18],
+            post_fx_available: false,
+            post_fx: false,
+            input_ovr: None,
+            playback_ovr: None,
+            output_ovr: None,
+            fx: [0.0; 2],
+            fx_overload: [false; 2],
+            connected: false,
+            counters: None,
+            device_rate: None,
+            input_sync: [None; 3],
+            active: false,
+            at: None,
+            ballistics: MeterBallistics::default(),
+            vu_release_db_s: None,
+            peak_hold_s: None,
+            rms_plus_3db: true,
+        }
+    }
 }
 
 /// A level or held peak above this keeps the meter canvases animating.
@@ -1935,7 +1977,12 @@ fn run(
             // clears.
             merge_over(m.playbacks.iter_mut(), over_flags_pb.as_deref());
             merge_over(m.outputs.iter_mut(), over_flags_out.as_deref());
-            m.ballistics = effective_ballistics(device.meter_ballistics(), m.vu_release_db_s);
+            m.ballistics = effective_ballistics(
+                device.meter_ballistics(),
+                m.vu_release_db_s,
+                m.peak_hold_s,
+                m.rms_plus_3db,
+            );
             // The snapshot carries the raw peak words. The peak line's
             // hold and fall live in the canvas (`advance_bus`), the one
             // place every producer's peaks pass through; the numeric
@@ -2074,19 +2121,22 @@ where
 }
 
 /// The ballistics a meter producer publishes: the device's measured
-/// rates with the user's VU-release choice applied to the bar release.
-/// Both producers (the device service and the TCS client) publish
-/// through this one function, so client mode falls at the same rates.
+/// rates with the user's VU-release choice applied to the bar
+/// release, the peak-hold choice applied to the peak hold, and the
+/// RMS +3dB choice. Both producers (the device service and the TCS
+/// client) publish through this one function, so client mode falls
+/// at the same rates.
 pub(crate) fn effective_ballistics(
     base: MeterBallistics,
     vu_release_db_s: Option<u32>,
+    peak_hold_s: Option<f32>,
+    rms_plus_3db: bool,
 ) -> MeterBallistics {
-    match vu_release_db_s {
-        Some(v) => MeterBallistics {
-            bar_release_db_s: v as f32,
-            ..base
-        },
-        None => base,
+    MeterBallistics {
+        bar_release_db_s: vu_release_db_s.map_or(base.bar_release_db_s, |v| v as f32),
+        peak_hold_s: peak_hold_s.unwrap_or(base.peak_hold_s),
+        rms_plus_3db,
+        ..base
     }
 }
 
@@ -2157,11 +2207,15 @@ mod tests {
         // producers moves only the bar release in the ballistics the
         // snapshot carries to it.
         let ballistics = MeterBallistics::TOTALMIX_UCX;
-        let released = effective_ballistics(ballistics, Some(30));
+        let released = effective_ballistics(ballistics, Some(30), None, true);
         assert_eq!(released.bar_release_db_s, 30.0);
         assert_eq!(released.peak_hold_s, ballistics.peak_hold_s);
         assert_eq!(released.peak_release_db_s, ballistics.peak_release_db_s);
-        assert_eq!(effective_ballistics(ballistics, None), ballistics);
+        assert_eq!(effective_ballistics(ballistics, None, None, true), ballistics);
+        let held = effective_ballistics(ballistics, None, Some(0.5), false);
+        assert_eq!(held.peak_hold_s, 0.5);
+        assert!(!held.rms_plus_3db);
+        assert_eq!(held.bar_release_db_s, ballistics.bar_release_db_s);
     }
 
     #[test]

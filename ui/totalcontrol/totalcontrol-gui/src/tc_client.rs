@@ -923,6 +923,8 @@ fn write_meters(
     let ballistics = crate::device_service::effective_ballistics(
         ballistics_base,
         snap.vu_release_db_s,
+        snap.peak_hold_s,
+        snap.rms_plus_3db,
     );
     snap.ballistics = ballistics;
     let now = Instant::now();

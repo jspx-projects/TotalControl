@@ -1202,7 +1202,7 @@ Each meter has two indicators, following the host application:
   versus the bar's RMS" below). It is green below -3 dB, yellow from -3 dB
   to 0 dB and red above 0 dB;
 - the **peak line** has zero attack so a single full-scale sample is
-  visible; it is held for a fixed two seconds and then decays. Its colour
+  visible; it is held for two seconds by default and then decays. Its colour
   follows the same green/yellow/red bands;
 - **overload is the red OVR block** at the top of the meter channel. It
   lights after three consecutive full-scale samples (the global default).
@@ -1217,13 +1217,17 @@ meters for the device:
 | UCX (and devices not yet measured) | 10 dB/s | 2 s | 10 dB/s |
 
 You can change the RMS bar release in **TotalControl settings ▸ VU
-FALLBACK**: pick 10, 15, 20, 25, 30 or 40 dB/s. The **Default** button
+METERS**: pick 10, 15, 20, 25, 30 or 40 dB/s. The **Default** button
 selects the unit's own measured rate in the list, so you can see what it
 is: 25 dB/s on the UC, 10 dB/s on the UCX (and on devices not yet
 measured). A slower release holds the bar up longer (a steadier readout); a
 faster one follows the music more closely. This affects only the RMS bar —
-the peak line keeps its own hold and release. The choice is saved in the GUI
-config.
+the peak line keeps its own hold and release. The **VU METERS** section
+also has the **Peak hold time** field (seconds, 0 to 20; two seconds by
+default) and the **RMS +3dB** switch. RMS +3dB on (the default) shows the
+sine-normalised RMS on the bar and the RMS numeric readout, so a
+full-scale sine reads 0 dB. Off shows the true RMS level. These choices
+are saved in the GUI config.
 
 The meter scale runs from -65 dB at the bottom to +6 dB at the top. The
 whole area above 0 dB is red. The ruler has an unlabelled green tick at
@@ -1265,7 +1269,8 @@ below the top of the bar.
 **True RMS versus the bar's RMS.** The device measures the true RMS of
 the signal. The RMS of a sine wave is its peak divided by √2, which is
 3.01 dB below the peak. A full-scale sine therefore has a true RMS of
--3.01 dBFS. The bar adds 3.01 dB to every true RMS reading. This is
+-3.01 dBFS. With **RMS +3dB** on (the default), the bar adds 3.01 dB to
+every true RMS reading. This is
 sine normalisation, and it is the host application's convention. The
 same full-scale sine then reads 0 dB on the bar, level with its peak.
 Loud programme whose true RMS is within about 3 dB of full scale reads
@@ -1282,7 +1287,8 @@ peak line is not normalised. A full-scale peak sits exactly on the
 peak. The OVR block lights when a peak comes within 0.1 dB of full
 scale.
 
-The meters use a fixed two-second peak hold. The OVR block lights on the
+The meters use a two-second peak hold by default; **TotalControl
+settings ▸ VU METERS ▸ Peak hold time** changes it. The OVR block lights on the
 device's own over feed where it carries one, and on any peak within
 0.1 dB of full scale. The device over trigger is a TCS setting: a count
 of consecutive full-scale samples, three by default.
@@ -2135,18 +2141,25 @@ the active slot is one shared value, and windows cannot disagree about it.
 A snapshot remembers the sound only. It does not remember which strips
 are hidden, which controllers may see a channel, group memberships, or
 trim gains. Recalling a snapshot therefore never changes your strip
-layout, your controller visibility, your groups or your trims. The two
-switches below travel with each recall from the window that makes it.
+layout, your controller visibility, your groups or your trims. The load
+settings in **TotalControl settings ▸ SNAPSHOTS** travel with each recall
+from the window that makes it.
 
-Two switches sit under the slots. They decide two exceptions:
+Four settings decide what a recall applies:
 
-- `Load Rec/Play` off (the usual setting): recalling leaves the
+- **Do not load**: `—` (the default) loads everything. `Main Volume`
+  keeps the current Main monitor level. `Main/Phones volume` also keeps
+  the current Phones levels. `Control Room settings` keeps the whole
+  Control Room across the recall.
+- `Include Room EQ` on (the default): on, the snapshot's Room EQ
+  settings apply. Off: your current Room EQ settings stay.
+- `Include Record/Play` off (the usual setting): recalling leaves the
   record-enable and play switches exactly as they are now. On: the
   snapshot's settings apply.
-- `Load Groups` off (the usual setting): recalling leaves group
+- `Include Groups` off (the usual setting): recalling leaves group
   memberships as they are now. On: the snapshot's groups apply.
 
-Both switches belong to the window they are set in. Changing one in a
+All four belong to the window they are set in. Changing one in a
 window changes only that window. Press a slot twice in quick succession to rename it in
 place: the slot becomes a text field, Enter keeps the name and Escape
 drops it. An empty name restores the default `Mix n` label. TCS saves

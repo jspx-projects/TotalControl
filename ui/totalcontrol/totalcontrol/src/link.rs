@@ -1557,7 +1557,8 @@ pub(crate) fn dispatch_action(
             Some(slot) => {
                 // Per-recall load flags: GUI-local preferences sent
                 // as parameters of this recall only. Absent params
-                // (a Remote recall) default both off. TCS stores
+                // (a Remote recall) default Record/Play and Groups
+                // off, Room EQ on and Do not load off. TCS stores
                 // nothing; the recall consumes the flags.
                 let load_rec_play = request
                     .params
@@ -1569,10 +1570,23 @@ pub(crate) fn dispatch_action(
                     .get("load_groups_with_snapshot")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                backend
-                    .lock()
-                    .unwrap()
-                    .set_snapshot_recall_flags(load_rec_play, load_groups);
+                let load_room_eq = request
+                    .params
+                    .get("load_room_eq_with_snapshot")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let do_not_load = request
+                    .params
+                    .get("snapshot_do_not_load")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(3) as u8;
+                backend.lock().unwrap().set_snapshot_recall_flags(
+                    load_rec_play,
+                    load_groups,
+                    load_room_eq,
+                    do_not_load,
+                );
                 apply_set(vec![(block5_key(0x08, 0x50), totalcontrol_link::record::f32_value(slot as f32))])
             }
             None => (AckOutcome::Refused, Some("snapshot_recall needs slot".into()), None, None, None),
