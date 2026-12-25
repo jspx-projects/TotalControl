@@ -781,10 +781,8 @@ fn Space_height(height: f32) -> Element<'static, Message> {
 /// application state (`TotalControl::open_pick`); the widget state
 /// holds the open menu's tree, diffed afresh against the current
 /// menu content each time the overlay is built, as the stock
-/// pick-list menu does. A fresh tree per frame instead leaves the
-/// menu's scrollable state resetting every frame, and the button
-/// widgets the menu used to contain then receive layouts that do
-/// not match them and panic on update.
+/// pick-list menu does, so the menu's scrollable state persists
+/// across frames.
 pub struct DialogPick<'a> {
     id: u64,
     choices: Vec<String>,
@@ -1237,18 +1235,21 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        if let Some(child) = layout.children().next() {
-            let bounds = layout.bounds();
-            self.content.as_widget().draw(
-                &self.tree,
-                renderer,
-                theme,
-                style,
-                child,
-                cursor,
-                &bounds,
-            );
-        }
+        // `layout` is the content's own node: `layout` above returns
+        // the content layout moved to the menu position, with no
+        // wrapper node of our own. Forward it directly. Forwarding
+        // its first child instead shifts every widget's layout one
+        // level down, and leaf widgets then unwrap a missing child.
+        let bounds = layout.bounds();
+        self.content.as_widget().draw(
+            &self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &bounds,
+        );
     }
 
     fn update(
@@ -1260,19 +1261,17 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
-        if let Some(child) = layout.children().next() {
-            let bounds = layout.bounds();
-            self.content.as_widget_mut().update(
-                &mut self.tree,
-                event,
-                child,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                &bounds,
-            );
-        }
+        let bounds = layout.bounds();
+        self.content.as_widget_mut().update(
+            &mut self.tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            &bounds,
+        );
     }
 
     fn mouse_interaction(
@@ -1281,17 +1280,13 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        if let Some(child) = layout.children().next() {
-            let bounds = layout.bounds();
-            self.content.as_widget().mouse_interaction(
-                &self.tree,
-                child,
-                cursor,
-                &bounds,
-                renderer,
-            )
-        } else {
-            mouse::Interaction::None
-        }
+        let bounds = layout.bounds();
+        self.content.as_widget().mouse_interaction(
+            &self.tree,
+            layout,
+            cursor,
+            &bounds,
+            renderer,
+        )
     }
 }
