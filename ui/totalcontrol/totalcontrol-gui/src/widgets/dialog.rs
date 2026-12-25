@@ -342,6 +342,9 @@ pub struct RowDef<'a> {
     pub span: bool,
     /// The label stands above the primary, in the second stack.
     pub label_above: bool,
+    /// Declared width of a full-width row, for the column width.
+    /// Full rows (a table) carry content no stack measures.
+    pub full_width: f32,
 }
 
 impl<'a> RowDef<'a> {
@@ -354,6 +357,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            full_width: 0.0,
         }
     }
 
@@ -366,6 +370,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            full_width: 0.0,
         }
     }
 
@@ -378,6 +383,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            full_width: 0.0,
         }
     }
 
@@ -403,6 +409,13 @@ impl<'a> RowDef<'a> {
 
     pub fn label_above(mut self) -> Self {
         self.label_above = true;
+        self
+    }
+
+    /// Declare the width of a full-width row so the column is at
+    /// least that wide.
+    pub fn full_width(mut self, width: f32) -> Self {
+        self.full_width = width;
         self
     }
 }
@@ -448,6 +461,7 @@ struct Stacks {
     has_label: bool,
     has_main: bool,
     has_peer: bool,
+    full_w: f32,
 }
 
 impl Stacks {
@@ -466,6 +480,7 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
         has_label: false,
         has_main: false,
         has_peer: false,
+        full_w: 0.0,
     };
     let mut span_needs: Vec<f32> = Vec::new();
     for section in sections {
@@ -480,6 +495,10 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
                     stacks.has_main = true;
                 }
                 DialogItem::Row(row) => {
+                    if matches!(row.primary, RowPrimary::Full(_)) {
+                        stacks.full_w = stacks.full_w.max(row.full_width);
+                        continue;
+                    }
                     let RowPrimary::Field(primary) = &row.primary else {
                         continue;
                     };
@@ -644,7 +663,7 @@ fn stacks_width(stacks: &Stacks, text_size: f32) -> f32 {
     if stacks.has_peer {
         content_w += gap + stacks.peer_w;
     }
-    content_w
+    content_w.max(stacks.full_w)
 }
 
 /// Render one column of a dialog definition: sections of rows at one

@@ -10700,6 +10700,7 @@ fn channel_layout_cancel(state: &mut TotalControl) {
         state.channel_visibility = visibility;
     }
     state.show_channel_layout = false;
+    state.open_pick = None;
 }
 
 /// The row as a strip list: a linked pair is one strip (its left channel)
@@ -13979,8 +13980,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_pending_resize(state);
         }
         Message::EscapePressed => {
-            // Topmost thing first: the modal outranks an in-place edit.
-            if state.group_edit.is_some() {
+            // An open listbox takes the Escape first; the dialog
+            // behind it stays open.
+            if state.open_pick.is_some() {
+                state.open_pick = None;
+            } else if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
                 // Clicks remote as they are made, so discard restores
@@ -15446,7 +15450,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::RemoteUserNameChanged(text) => state.remote_user_name = text,
         Message::RemoteUserTokenChanged(text) => state.remote_user_token = text,
         Message::RemoteUserRights(rights) => state.remote_user_rights = rights,
-        Message::RemoteUserPair(pair) => state.remote_user_pair = Some(pair),
+        Message::RemoteUserPair(pair) => {
+            state.remote_user_pair = Some(pair);
+            state.open_pick = None;
+        }
         Message::RemoteUserEdit(name) => {
             if let Some(user) = state
                 .remote_users
@@ -15562,6 +15569,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // usize::MAX is "None": no controller device.
             if index < state.controller_devices.len() || index == usize::MAX {
                 state.controller_selected_device = index;
+                state.open_pick = None;
                 rebuild_controller_workers(state);
             }
         }
@@ -15598,6 +15606,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .entry(key)
                     .or_default()
                     .protocol = protocol;
+                state.open_pick = None;
                 rebuild_controller_workers(state);
             }
         }
@@ -15627,6 +15636,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     }
                 }
             }
+            state.open_pick = None;
             rebuild_controller_workers(state);
             notify_controllers(state);
         }
@@ -15637,6 +15647,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .entry(protocol)
                 .or_default()
                 .insert(control, action);
+            state.open_pick = None;
             notify_controllers(state);
         }
         Message::ResetControllerKeys(protocol) => {
@@ -15660,6 +15671,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_midi_settings = !state.show_midi_settings;
+            state.open_pick = None;
         }
         Message::OptionsOsc => {
             state.options_menu = OptionsMenu::Closed;
@@ -15672,6 +15684,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_osc_settings = !state.show_osc_settings;
+            state.open_pick = None;
         }
         Message::OptionsRemote => {
             state.options_menu = OptionsMenu::Closed;
@@ -15683,6 +15696,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_remote_settings = !state.show_remote_settings;
+            state.open_pick = None;
         }
         Message::OptionsArcFunctionKeys => {
             state.options_menu = OptionsMenu::Closed;
@@ -15694,6 +15708,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 suspend_mixer_input(state);
             }
             state.show_arc_function_keys = !state.show_arc_function_keys;
+            state.open_pick = None;
         }
         Message::ArcTabSelected(tab) => state.arc_tab = tab,
         Message::OptionsChannelLayout => {
@@ -15767,6 +15782,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ChannelLayoutOk => {
             state.channel_layout_snapshot = None;
             state.show_channel_layout = false;
+            state.open_pick = None;
         }
         Message::ChannelLayoutCancel => channel_layout_cancel(state),
         Message::ArcMenuValueSet { path, value } => {
@@ -16049,6 +16065,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
             }
             state.show_settings = !state.show_settings;
+            state.open_pick = None;
             state.show_device_panel = false;
         }
         Message::ToggleWorkspace => {
@@ -19082,111 +19099,106 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 
 /// Sections of a settings page column, separated by
 /// `theme::DIALOG_SECTION_GAP` (GUI-SPEC §16.11, level 3).
-fn dialog_sections(
-    sections: Vec<Element<'_, Message>>,
-    scale: f32,
-) -> Element<'_, Message> {
-    let mut body = column![]
-        .spacing(theme::DIALOG_SECTION_GAP * scale)
-        .width(Length::Fill);
-    for section in sections {
-        body = body.push(section);
-    }
-    body.into()
-}
-
-/// The MIDI settings page body: the master switches, the controller
-/// listbox, the protocol listbox and the option presentation of the
-/// selected definition (CONTROLLER-SPEC §9). The first block carries
-/// no heading: a heading repeating the dialog title renders nothing
-/// (GUI-SPEC §16.11, level 3).
-fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
+/// The MIDI settings page as one definition (GUI-SPEC §1.4, §16.11):
+/// the master switches, the controller listbox, the protocol
+/// listbox and the selected definition's options. The first block
+/// carries no heading: a heading repeating the dialog title renders
+/// nothing (level 3).
+fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
+    use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let midi_on = state.controller_settings.enabled;
-    let label = |s: &str| {
-        text(s.to_string())
-            .color(theme::text_primary())
-            .size(text_size)
-    };
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'static, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
 
-    let top = column![
-        dialog::check(
-            "Enable MIDI",
-            midi_on,
-            Message::SetControllersEnabled(!midi_on),
-            true,
-            scale,
-        ),
-        dialog::check(
-            "Show MIDI debug log",
-            state.show_controller_log,
-            Message::ToggleControllerLog,
-            midi_on,
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let mut sections: Vec<Element<'_, Message>> = vec![top.into()];
-    let mut part = column![dialog::section_title_tip(
-        "MIDI controller",
-        "Use a MIDI controller to control the mixer.".to_string(),
-        scale,
-    )]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
+    let mut sections = vec![DialogSection::new(
+        "",
+        vec![
+            DialogItem::Row(RowDef::check(check_elem(
+                "Enable MIDI",
+                midi_on,
+                Message::SetControllersEnabled(!midi_on),
+                true,
+            ))),
+            DialogItem::Row(RowDef::check(check_elem(
+                "Show MIDI debug log",
+                state.show_controller_log,
+                Message::ToggleControllerLog,
+                midi_on,
+            ))),
+        ],
+    )];
 
     // The controller listbox: "None" plus one entry per USB MIDI port and
-    // unit port. "None" selects no controller; the device-specific rows below
-    // are then omitted entirely (their height is not predictable, so they are
-    // gone rather than replaced by placeholders).
+    // unit port. "None" selects no controller; the device-specific rows
+    // below are then omitted entirely (their height is not predictable,
+    // so they are gone rather than replaced by placeholders).
     let devices = &state.controller_devices;
     let none_selected = state.controller_selected_device == usize::MAX;
+    let displays: Vec<String> = devices.iter().map(|d| d.display()).collect();
     let mut device_options: Vec<String> = vec!["None".to_string()];
-    device_options.extend(devices.iter().map(|d| d.display()));
+    device_options.extend(displays.iter().cloned());
     let selected_display = if none_selected {
         "None".to_string()
     } else {
         let idx = state
             .controller_selected_device
-            .min(devices.len().saturating_sub(1));
-        devices
-            .get(idx)
-            .map(|d| d.display())
-            .unwrap_or_else(|| "None".to_string())
+            .min(displays.len().saturating_sub(1));
+        displays.get(idx).cloned().unwrap_or_else(|| "None".to_string())
     };
-    let device_pick = pick_list(
-        device_options,
-        Some(selected_display),
-        move |display: String| {
-            if display == "None" {
-                Message::SelectControllerDevice(usize::MAX)
-            } else {
-                let index = devices
-                    .iter()
-                    .position(|d| d.display() == display)
-                    .unwrap_or(0);
-                Message::SelectControllerDevice(index)
-            }
-        },
-    )
-    .style(theme::pick_list)
-    .text_size(text_size);
-    part = part.push(
-        row![label("Controller").width(Length::Fixed(90.0 * scale)), device_pick]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+    let mut controller_items: Vec<DialogItem<'static>> = vec![DialogItem::Row(
+        RowDef::labelled(
+            "Controller",
+            PrimaryDef::Pick(PickDef {
+                id: 9201,
+                choices: device_options,
+                selected: selected_display,
+                enabled: midi_on,
+                on_select: Rc::new(move |display: String| {
+                    if display == "None" {
+                        Message::SelectControllerDevice(usize::MAX)
+                    } else {
+                        let index = displays
+                            .iter()
+                            .position(|d| *d == display)
+                            .unwrap_or(0);
+                        Message::SelectControllerDevice(index)
+                    }
+                }),
+            }),
+        ),
+    )];
     if none_selected {
-        sections.push(part.into());
-        return dialog_sections(sections, scale);
+        sections.push(
+            DialogSection::new("MIDI controller", controller_items)
+                .tip("Use a MIDI controller to control the mixer."),
+        );
+        return sections;
     }
     if devices.is_empty() {
-        part = part.push(dialog::help("No MIDI ports found.", scale));
-        sections.push(part.into());
-        return dialog_sections(sections, scale);
+        controller_items.push(DialogItem::Row(RowDef::full(
+            text("No MIDI ports found.")
+                .color(theme::text_sec())
+                .size(text_size)
+                .into(),
+        )));
+        sections.push(
+            DialogSection::new("MIDI controller", controller_items)
+                .tip("Use a MIDI controller to control the mixer."),
+        );
+        return sections;
     }
     let dev_idx = state.controller_selected_device.min(devices.len() - 1);
     let device = &devices[dev_idx];
@@ -19194,29 +19206,34 @@ fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
     // The selected device's input and output enable.
     let key = controller_device_key(state, device);
     let choice = state.controller_settings.device(&key);
-    let in_check = checkbox(choice.input)
-        .label("MIDI In")
-        .text_size(text_size)
-        .style(theme::checkbox);
-    let in_check = if midi_on {
-        in_check.on_toggle(move |_| Message::SetControllerIn(dev_idx, !choice.input))
-    } else {
-        in_check
+    let in_check = {
+        let mut cb = checkbox(choice.input)
+            .font(iced::Font::DEFAULT)
+            .label("MIDI In")
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if midi_on {
+            cb = cb.on_toggle(move |_| Message::SetControllerIn(dev_idx, !choice.input));
+        }
+        cb
     };
-    let out_check = checkbox(choice.output)
-        .label("MIDI Out")
-        .text_size(text_size)
-        .style(theme::checkbox);
-    let out_check = if midi_on {
-        out_check.on_toggle(move |_| Message::SetControllerOut(dev_idx, !choice.output))
-    } else {
-        out_check
+    let out_check = {
+        let mut cb = checkbox(choice.output)
+            .font(iced::Font::DEFAULT)
+            .label("MIDI Out")
+            .text_size(text_size)
+            .style(theme::checkbox);
+        if midi_on {
+            cb = cb.on_toggle(move |_| Message::SetControllerOut(dev_idx, !choice.output));
+        }
+        cb
     };
-    part = part.push(
+    controller_items.push(DialogItem::Row(RowDef::full(
         row![in_check, out_check]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+            .spacing(theme::SPACE_MD * f)
+            .align_y(iced::Alignment::Center)
+            .into(),
+    )));
 
     // The protocol listbox and the file line.
     let protocol_id = if choice.protocol.is_empty() {
@@ -19227,81 +19244,85 @@ fn midi_controller_part(state: &TotalControl) -> Element<'_, Message> {
     let protocols = &state.controller_protocols;
     // The ARC definition never appears as a generic controller protocol.
     // It runs only through the ARC surface configuration.
-    let protocol_options: Vec<String> = protocols
+    let protocol_pairs: Vec<(String, String)> = protocols
         .iter()
         .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
-        .map(|p| p.name().to_string())
+        .map(|p| (p.name().to_string(), p.id().to_string()))
         .collect();
     let selected_name = protocols
         .iter()
         .find(|p| p.id() == protocol_id)
         .map(|p| p.name().to_string());
-    let protocol_pick = pick_list(
-        protocol_options,
-        selected_name,
-        move |name: String| {
-            let id = protocols
-                .iter()
-                .find(|p| p.map.is_some() && p.name() == name)
-                .map(|p| p.id().to_string())
-                .unwrap_or_default();
-            Message::SetControllerProtocol(dev_idx, id)
-        },
-    )
-    .style(theme::pick_list)
-    .text_size(text_size);
-    part = part.push(
-        row![label("Protocol").width(Length::Fixed(90.0 * scale)), protocol_pick]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
+    let protocol_names: Vec<String> =
+        protocol_pairs.iter().map(|(name, _)| name.clone()).collect();
+    controller_items.push(DialogItem::Row(RowDef::labelled(
+        "Protocol",
+        PrimaryDef::Pick(PickDef {
+            id: 9202,
+            choices: protocol_names,
+            selected: selected_name.unwrap_or_default(),
+            enabled: midi_on,
+            on_select: Rc::new(move |name: String| {
+                let id = protocol_pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, id)| id.clone())
+                    .unwrap_or_default();
+                Message::SetControllerProtocol(dev_idx, id)
+            }),
+        }),
+    )));
     let loaded = protocols.iter().find(|p| p.id() == protocol_id);
     match loaded.filter(|p| p.map.is_some()) {
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
-            sections.push(part.into());
-            let options_block = column![
-                dialog::section_title_tip(
-                    "Controller options",
-                    format!("Defined in {}", loaded.file_name),
-                    scale,
-                ),
-                controller_options_area(state, map, &protocol_id, midi_on),
-            ]
-            .spacing(theme::DIALOG_ROW_GAP * scale)
-            .width(Length::Fill);
-            sections.push(options_block.into());
+            let items = controller_options_items(state, map, &protocol_id, midi_on);
+            sections.push(
+                DialogSection::new("MIDI controller", controller_items)
+                    .tip("Use a MIDI controller to control the mixer."),
+            );
+            sections.push(
+                DialogSection::new("Controller options", items)
+                    .tip(&format!("Defined in {}", loaded.file_name)),
+            );
         }
         None => {
             let reason = loaded
                 .and_then(|p| p.error.as_deref())
                 .unwrap_or("The definition file is missing.");
-            part = part.push(
+            controller_items.push(DialogItem::Row(RowDef::full(
                 text(format!("Unavailable: {reason}"))
                     .color(theme::text_sec())
-                    .size(text_size),
+                    .size(text_size)
+                    .into(),
+            )));
+            sections.push(
+                DialogSection::new("MIDI controller", controller_items)
+                    .tip("Use a MIDI controller to control the mixer."),
             );
-            sections.push(part.into());
         }
     }
-    dialog_sections(sections, scale)
+    sections
 }
 
-/// The option presentation and assignment table of one definition.
-fn controller_options_area<'a>(
+/// The option presentation and assignment table of one definition,
+/// as definition items (GUI-SPEC §16.11, levels 4-5).
+fn controller_options_items(
     state: &TotalControl,
-    map: &'a crate::controllers::map::ControllerMap,
+    map: &crate::controllers::map::ControllerMap,
     protocol_id: &str,
     midi_on: bool,
-) -> Element<'a, Message> {
+) -> Vec<crate::widgets::dialog::DialogItem<'static>> {
     use crate::controllers::map::Form;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
+    use crate::widgets::dialog::{DialogItem, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let values = state.controller_settings.values_for(protocol_id);
-    let mut area = column![].spacing(theme::DIALOG_ROW_GAP * scale).width(Length::Fill);
+    let mut items: Vec<DialogItem<'static>> = Vec::new();
     let mut last_group: Option<String> = None;
     for opt in &map.options {
-        // A group change starts a heading.
+        // A group change starts a subsection heading.
         if let Some(group) = &opt.group {
             if last_group.as_deref() != Some(group.as_str()) {
                 let title = match group.as_str() {
@@ -19312,19 +19333,7 @@ fn controller_options_area<'a>(
                     "feedback" => "Feedback",
                     other => other,
                 };
-                // A subsection heading after the first carries a
-                // little extra space above it (GUI-SPEC §16.11).
-                if last_group.is_some() {
-                    area = area.push(
-                        iced::widget::Space::new()
-                            .height(theme::DIALOG_SUBSECTION_GAP * scale),
-                    );
-                }
-                area = area.push(
-                    text(title.to_string())
-                        .color(theme::text_sec())
-                        .size(text_size),
-                );
+                items.push(DialogItem::Subsection(title.to_string()));
                 last_group = Some(group.clone());
             }
         }
@@ -19338,15 +19347,17 @@ fn controller_options_area<'a>(
         let key = opt.key.clone();
         match opt.form {
             Form::Text => {
-                area = area.push(
+                items.push(DialogItem::Row(RowDef::full(
                     text(opt.label.clone())
                         .color(theme::text_primary())
-                        .size(text_size),
-                );
+                        .size(text_size)
+                        .into(),
+                )));
             }
             Form::Checkbox => {
                 let current = map.option_bool(&values, &opt.key);
                 let mut cb = checkbox(current)
+                    .font(iced::Font::DEFAULT)
                     .label(opt.label.clone())
                     .text_size(text_size)
                     .style(theme::checkbox);
@@ -19358,18 +19369,17 @@ fn controller_options_area<'a>(
                     };
                     cb = cb.on_toggle(move |_| msg.clone());
                 }
-                area = area.push(cb);
+                items.push(DialogItem::Row(RowDef::check(cb.into())));
             }
             Form::Radio => {
                 let current = map.option_choice(&values, &opt.key);
-                let mut r = row![text(opt.label.clone())
-                    .color(theme::text_primary())
-                    .size(text_size)
-                    .width(Length::Fixed(140.0 * scale))]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center);
+                let mut r = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+                let mut width = 0.0f32;
                 for choice in &opt.choices {
                     let selected = current == choice.value;
+                    width += crate::widgets::dialog::text_width(&choice.label, text_size)
+                        + 30.0 * f
+                        + if width == 0.0 { 0.0 } else { theme::SPACE_MD * f };
                     if enabled {
                         let msg = Message::SetControllerOption {
                             protocol: protocol.clone(),
@@ -19380,7 +19390,8 @@ fn controller_options_area<'a>(
                         };
                         r = r.push(
                             radio(choice.label.clone(), true, Some(selected), move |_| msg.clone())
-                                .size(16.0 * scale)
+                                .font(iced::Font::DEFAULT)
+                                .size(16.0 * f)
                                 .text_size(text_size)
                                 .style(theme::radio),
                         );
@@ -19392,7 +19403,13 @@ fn controller_options_area<'a>(
                         );
                     }
                 }
-                area = area.push(r);
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &opt.label,
+                    PrimaryDef::Elem {
+                        elem: r.into(),
+                        width: width.max(1.0),
+                    },
+                )));
             }
             Form::Listbox => {
                 let current = map.option_choice(&values, &opt.key);
@@ -19400,45 +19417,52 @@ fn controller_options_area<'a>(
                     .choices
                     .iter()
                     .find(|c| c.value == current)
-                    .map(|c| c.label.clone());
-                let choices = opt.choices.clone();
-                let pick = pick_list(
-                    opt.choices.iter().map(|c| c.label.clone()).collect::<Vec<_>>(),
-                    current_label,
-                    move |label: String| {
-                        let value = choices
-                            .iter()
-                            .find(|c| c.label == label)
-                            .map(|c| c.value.clone())
-                            .unwrap_or_default();
-                        Message::SetControllerOption {
-                            protocol: protocol.clone(),
-                            key: key.clone(),
-                            value: crate::host_settings::ControllerValue::Choice(value),
-                        }
-                    },
-                )
-                .style(theme::pick_list)
-                .text_size(text_size);
-                area = area.push(
-                    row![
-                        text(opt.label.clone())
-                            .color(theme::text_primary())
-                            .size(text_size)
-                            .width(Length::Fixed(140.0 * scale)),
-                        pick,
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
+                    .map(|c| c.label.clone())
+                    .unwrap_or_default();
+                let pairs: Vec<(String, String)> = opt
+                    .choices
+                    .iter()
+                    .map(|c| (c.label.clone(), c.value.clone()))
+                    .collect();
+                let labels: Vec<String> = pairs.iter().map(|(l, _)| l.clone()).collect();
+                let id = arc_pick_id(&format!("midi:{protocol}:{key}"));
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &opt.label,
+                    PrimaryDef::Pick(PickDef {
+                        id,
+                        choices: labels,
+                        selected: current_label,
+                        enabled,
+                        on_select: Rc::new(move |label: String| {
+                            let value = pairs
+                                .iter()
+                                .find(|(l, _)| *l == label)
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            Message::SetControllerOption {
+                                protocol: protocol.clone(),
+                                key: key.clone(),
+                                value: crate::host_settings::ControllerValue::Choice(value),
+                            }
+                        }),
+                    }),
+                )));
             }
             Form::Button => {
                 let msg = Message::ResetControllerKeys(protocol.clone());
                 let b = button(strip::centered_label_auto(opt.label.clone(), text_size))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+                    .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
                     .style(theme::ghost_button);
                 let b = if enabled { b.on_press(msg) } else { b };
-                area = area.push(b);
+                let w = crate::widgets::dialog::text_width(&opt.label, text_size)
+                    + 2.0 * theme::SPACE_LG * f;
+                items.push(DialogItem::Row(RowDef::labelled(
+                    "",
+                    PrimaryDef::Elem {
+                        elem: b.into(),
+                        width: w.max(1.0),
+                    },
+                )));
             }
         }
     }
@@ -19452,14 +19476,15 @@ fn controller_options_area<'a>(
             .unwrap_or(true);
         if table_on && midi_on {
             let assignments = state.controller_settings.assignments_for(protocol_id);
-            area = area.push(
-                iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-            );
-            area = area.push(
-                text("Key assignment".to_string())
-                    .color(theme::text_sec())
-                    .size(text_size),
-            );
+            items.push(DialogItem::Subsection("Key assignment".to_string()));
+            // Unavailable actions stay listed, marked as such.
+            let display = |a: &str| -> String {
+                if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&a) {
+                    format!("{a} (unavailable)")
+                } else {
+                    a.to_string()
+                }
+            };
             for control_id in &assignment.controls {
                 let Some(control) = map.control_by_id(control_id) else {
                     continue;
@@ -19473,68 +19498,63 @@ fn controller_options_area<'a>(
                 } else {
                     "none".to_string()
                 };
-                // Unavailable actions stay listed, marked as such.
-                let display = |a: &str| -> String {
-                    if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&a) {
-                        format!("{a} (unavailable)")
-                    } else {
-                        a.to_string()
-                    }
-                };
                 let options: Vec<String> =
                     assignment.choices.iter().map(|a| display(a)).collect();
                 let current_label = display(&current_action);
                 let choices = assignment.choices.clone();
                 let protocol = protocol_id.to_string();
                 let control_id = control_id.clone();
-                let pick = pick_list(
-                    options,
-                    Some(current_label),
-                    move |label: String| {
-                        let action = choices
-                            .iter()
-                            .find(|a| display(a) == label)
-                            .cloned()
-                            .unwrap_or_else(|| "none".to_string());
-                        Message::SetControllerAssignment {
-                            protocol: protocol.clone(),
-                            control: control_id.clone(),
-                            action,
-                        }
-                    },
-                )
-                .style(theme::pick_list)
-                .text_size(text_size);
-                area = area.push(
-                    row![
-                        text(control.label.clone())
-                            .color(theme::text_primary())
-                            .size(text_size)
-                            .width(Length::Fixed(180.0 * scale)),
-                        pick,
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
+                let id = arc_pick_id(&format!("midi-assign:{protocol}:{control_id}"));
+                items.push(DialogItem::Row(RowDef::labelled(
+                    &control.label,
+                    PrimaryDef::Pick(PickDef {
+                        id,
+                        choices: options,
+                        selected: current_label,
+                        enabled: true,
+                        on_select: Rc::new(move |label: String| {
+                            let action = choices
+                                .iter()
+                                .find(|a| display(a) == label)
+                                .cloned()
+                                .unwrap_or_else(|| "none".to_string());
+                            Message::SetControllerAssignment {
+                                protocol: protocol.clone(),
+                                control: control_id.clone(),
+                                action,
+                            }
+                        }),
+                    }),
+                )));
             }
         }
     }
-    area.into()
+    items
 }
 
 /// The Remote settings page (Options > Remote): the TCS Remote
 /// server configuration and user management.
 fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("Remote", text_size);
-
-    // ---- Remote (grayed out below its enables) -------------------------
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let remote_on = state.remote_enabled;
     let users_on = remote_on && state.remote_user_mgmt;
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'static, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
     let mut port_input = text_input("7009", &state.remote_port_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     if remote_on {
         port_input = port_input.on_input(Message::RemotePortChanged);
@@ -19547,32 +19567,21 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| pair.to_string())
     };
+    let col_name = 76.0 * f;
+    let col_pw = 76.0 * f;
+    let col_rights = 84.0 * f;
     let table_header = row![
-        text("Name")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(76.0 * scale)),
-        text("Password")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(76.0 * scale)),
-        text("Rights")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(72.0 * scale)),
-        text("Submix")
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fill),
+        text("Name").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_name)),
+        text("Password").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_pw)),
+        text("Rights").color(theme::text_sec()).size(text_size).width(Length::Fixed(col_rights)),
+        text("Submix").color(theme::text_sec()).size(text_size).width(Length::Fill),
     ]
-    .spacing(theme::SPACE_SM * scale)
+    .spacing(theme::SPACE_SM * f)
     .align_y(iced::Alignment::Center);
-    let mut table = column![table_header].spacing(theme::SPACE_SM * scale);
+    let mut table = column![table_header].spacing(theme::SPACE_SM * f);
     if state.remote_users.is_empty() {
         table = table.push(
-            text("—")
-                .color(theme::disabled_text())
-                .size(text_size),
+            text("—").color(theme::disabled_text()).size(text_size),
         );
     }
     for user in &state.remote_users {
@@ -19587,24 +19596,12 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
             .map(|pair| submix_name(*pair))
             .unwrap_or_else(|| "—".to_string());
         let row_el = row![
-            text(user.name.clone())
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(76.0 * scale)),
-            text(if user.has_token { "••••••••" } else { "—" })
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(76.0 * scale)),
-            text(rights)
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fixed(72.0 * scale)),
-            text(submix)
-                .color(theme::text_primary())
-                .size(text_size)
-                .width(Length::Fill),
+            text(user.name.clone()).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_name)),
+            text(if user.has_token { "••••••••" } else { "—" }).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_pw)),
+            text(rights).color(theme::text_primary()).size(text_size).width(Length::Fixed(col_rights)),
+            text(submix).color(theme::text_primary()).size(text_size).width(Length::Fill),
         ]
-        .spacing(theme::SPACE_SM * scale)
+        .spacing(theme::SPACE_SM * f)
         .align_y(iced::Alignment::Center);
         let area = if users_on {
             mouse_area(row_el).on_press(Message::RemoteUserEdit(user.name.clone()))
@@ -19613,64 +19610,86 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         };
         table = table.push(area);
     }
+    // The table's declared width, so the dialog column fits it.
+    let submix_w = state
+        .remote_users
+        .iter()
+        .filter_map(|u| u.pairs.first().map(|pair| submix_name(*pair)))
+        .map(|n| crate::widgets::dialog::text_width(&n, text_size))
+        .fold(crate::widgets::dialog::text_width("Submix", text_size), f32::max);
+    let table_w = col_name + col_pw + col_rights + 3.0 * theme::SPACE_SM * f + submix_w
+        + 2.0 * theme::SPACE_MD * f;
     let users_table = container(table)
         .style(theme::display_face)
-        .padding([theme::SPACE_MD * scale, theme::SPACE_MD * scale])
-        .width(Length::Fill);
+        .padding([theme::SPACE_MD * f, theme::SPACE_MD * f])
+        .width(Length::Fixed(table_w));
     let mut name_input = text_input("Name", &state.remote_user_name)
-        .width(Length::Fixed(140.0 * scale))
+        .width(Length::Fixed(140.0 * f))
         .size(text_size);
     let mut token_input = text_input("Password", &state.remote_user_token)
         .secure(true)
-        .width(Length::Fixed(140.0 * scale))
+        .width(Length::Fixed(140.0 * f))
         .size(text_size);
     if users_on {
         name_input = name_input.on_input(Message::RemoteUserNameChanged);
         token_input = token_input.on_input(Message::RemoteUserTokenChanged);
     }
-    let mut edit_row = column![
-        row![
-            text("Name")
-                .color(theme::text_primary())
-                .size(text_size),
-            name_input,
-            text("Password")
-                .color(theme::text_primary())
-                .size(text_size),
-            token_input,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Rights")
-                .color(theme::text_primary())
-                .size(text_size),
-            dialog::radio_choice(
-                "All",
-                state.remote_user_rights == 0,
-                Message::RemoteUserRights(0),
-                users_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "View",
-                state.remote_user_rights == 1,
-                Message::RemoteUserRights(1),
-                users_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "Submix",
-                state.remote_user_rights == 2,
-                Message::RemoteUserRights(2),
-                users_on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+    // Rights radios: real radios while enabled, marked text while not.
+    let mut rights_row = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+    let mut rights_w = 0.0f32;
+    for (label, value) in [("All", 0u8), ("View", 1), ("Submix", 2)] {
+        let selected = state.remote_user_rights == value;
+        rights_w += crate::widgets::dialog::text_width(label, text_size)
+            + 30.0 * f
+            + if rights_w == 0.0 { 0.0 } else { theme::SPACE_MD * f };
+        if users_on {
+            rights_row = rights_row.push(
+                radio(label, true, Some(selected), move |_| {
+                    Message::RemoteUserRights(value)
+                })
+                .font(iced::Font::DEFAULT)
+                .size(16.0 * f)
+                .text_size(text_size)
+                .style(theme::radio),
+            );
+        } else {
+            rights_row = rights_row.push(
+                text(format!("{} {label}", if selected { "●" } else { "○" }))
+                    .color(theme::disabled_text())
+                    .size(text_size),
+            );
+        }
+    }
+    let mut user_items: Vec<DialogItem<'static>> = vec![
+        DialogItem::Row(RowDef::check(check_elem(
+            "Enable User Management",
+            state.remote_user_mgmt,
+            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
+            remote_on,
+        ))),
+        DialogItem::Row(RowDef::full(users_table.into()).full_width(table_w)),
+        DialogItem::Row(RowDef::labelled(
+            "Name",
+            PrimaryDef::Elem {
+                elem: name_input.into(),
+                width: 140.0 * f,
+            },
+        )),
+        DialogItem::Row(RowDef::labelled(
+            "Password",
+            PrimaryDef::Elem {
+                elem: token_input.into(),
+                width: 140.0 * f,
+            },
+        )),
+        DialogItem::Row(RowDef::labelled(
+            "Rights",
+            PrimaryDef::Elem {
+                elem: rights_row.into(),
+                width: rights_w,
+            },
+        )),
+    ];
     if state.remote_user_rights == 2 {
         let labels: Vec<String> = state
             .remote_submixes
@@ -19681,293 +19700,263 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         let selected = state
             .remote_user_pair
             .and_then(|pair| state.remote_submixes.iter().find(|(p, _)| *p == pair))
-            .map(|(_, n)| n.clone());
-        let pick = pick_list(labels, selected, move |label: String| {
-            let pair = pairs
-                .iter()
-                .find(|(_, n)| *n == label)
-                .map(|(p, _)| *p)
-                .unwrap_or(0);
-            Message::RemoteUserPair(pair)
-        })
-        .style(theme::pick_list)
-        .text_size(text_size);
-        edit_row = edit_row.push(
-            row![
-                text("Submix")
-                    .color(theme::text_primary())
-                    .size(text_size),
-                pick,
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default();
+        user_items.push(DialogItem::Row(RowDef::labelled(
+            "Submix",
+            PrimaryDef::Pick(PickDef {
+                id: 9401,
+                choices: labels,
+                selected,
+                enabled: users_on,
+                on_select: Rc::new(move |label: String| {
+                    let pair = pairs
+                        .iter()
+                        .find(|(_, n)| *n == label)
+                        .map(|(p, _)| *p)
+                        .unwrap_or(0);
+                    Message::RemoteUserPair(pair)
+                }),
+            }),
+        )));
     }
-    let save_button = |label: &'static str, message: Message, enabled: bool| {
-        let b = button(text(label).size(text_size))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+    let ghost_button = |label: &'static str, message: Message, enabled: bool| -> Attached<'static> {
+        let b = button(strip::centered_label_auto(label, text_size))
+            .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
             .style(theme::ghost_button);
-        if enabled {
-            b.on_press(message)
-        } else {
-            b
+        let b = if enabled { b.on_press(message) } else { b };
+        Attached {
+            elem: b.into(),
+            width: crate::widgets::dialog::text_width(label, text_size)
+                + 2.0 * theme::SPACE_LG * f,
         }
     };
     let can_save = users_on
         && !state.remote_user_name.trim().is_empty()
         && (state.remote_user_rights != 2 || state.remote_user_pair.is_some());
-    let mut actions = row![
-        save_button("Save", Message::RemoteUserSave, can_save),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+    let mut actions = vec![ghost_button("Save", Message::RemoteUserSave, can_save)];
     if let Some(editing) = &state.remote_editing_user {
-        actions = actions.push(save_button(
+        actions.push(ghost_button(
             "Remove",
             Message::RemoteUserRemove(editing.clone()),
             users_on,
         ));
     }
-    edit_row = edit_row.push(actions);
+    user_items.push(DialogItem::Buttons(actions));
+
     let clients_text = if state.remote_clients.is_empty() {
         "—".to_string()
     } else {
         state.remote_clients.join(", ")
     };
-    let config_part = column![
-        dialog::section_title("Config", scale),
-        dialog::check(
-            "Enable Remote Server",
-            remote_on,
-            Message::SetRemoteEnabled(!remote_on),
-            true,
-            scale,
-        ),
-        row![
-            text("Our IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(if state.our_ip_text.is_empty() {
-                "—".to_string()
-            } else {
-                state.our_ip_text.clone()
-            })
-            .color(if remote_on {
-                theme::text_sec()
-            } else {
-                theme::disabled_text()
-            })
-            .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Port")
-                .color(theme::text_primary())
-                .size(text_size),
-            port_input,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Clients")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(clients_text)
-                .color(if remote_on {
+    let our_ip = if state.our_ip_text.is_empty() {
+        "—".to_string()
+    } else {
+        state.our_ip_text.clone()
+    };
+    let info = |value: &str, on: bool| -> PrimaryDef<'static> {
+        PrimaryDef::Elem {
+            elem: text(value.to_string())
+                .color(if on {
                     theme::text_sec()
                 } else {
                     theme::disabled_text()
                 })
-                .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let users_part = column![
-        dialog::section_title("User management", scale),
-        dialog::check(
-            "Enable User Management",
-            state.remote_user_mgmt,
-            Message::SetRemoteUserMgmt(!state.remote_user_mgmt),
-            remote_on,
-            scale,
+                .size(text_size)
+                .into(),
+            width: crate::widgets::dialog::text_width(value, text_size).max(1.0),
+        }
+    };
+    let sections = vec![
+        DialogSection::new(
+            "Config",
+            vec![
+                DialogItem::Row(RowDef::check(check_elem(
+                    "Enable Remote Server",
+                    remote_on,
+                    Message::SetRemoteEnabled(!remote_on),
+                    true,
+                ))),
+                DialogItem::Row(RowDef::labelled("Our IP", info(&our_ip, remote_on))),
+                DialogItem::Row(RowDef::labelled(
+                    "Port",
+                    PrimaryDef::Elem {
+                        elem: port_input.into(),
+                        width: 70.0 * f,
+                    },
+                )),
+                DialogItem::Row(RowDef::labelled("Clients", info(&clients_text, remote_on))),
+            ],
         ),
-        iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-        users_table,
-        iced::widget::Space::new().height(theme::DIALOG_SUBSECTION_GAP * scale),
-        edit_row,
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-    let remote_part = column![config_part, users_part]
-        .spacing(theme::DIALOG_SECTION_GAP * scale)
-        .width(Length::Fill);
-
-    let body = column![
-        header,
-        remote_part,
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleRemoteSettings,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleRemoteSettings, 520.0)
+        DialogSection::new("User management", user_items),
+    ];
+    definition_dialog(
+        state,
+        "Remote",
+        sections,
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleRemoteSettings,
+            text_size / 16.0,
+        )],
+        Message::ToggleRemoteSettings,
+    )
 }
 
 /// The MIDI settings page (Options > MIDI): the generic MIDI
 /// controller configuration and the ARC USB surface enable.
 fn midi_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("MIDI", text_size);
-
-    // ---- MIDI controller (grayed out until Enable MIDI) --------------
-    let midi_part = midi_controller_part(state);
-
-    let body = column![
-        header,
-        dialog_sections(vec![midi_part], scale),
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleMidi,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleMidi, 520.0)
+    definition_dialog(
+        state,
+        "MIDI",
+        midi_sections(state),
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleMidi,
+            state.dialog_text_size / 16.0,
+        )],
+        Message::ToggleMidi,
+    )
 }
 
 /// The OSC settings page (Options > OSC): the TCS OSC listener
 /// configuration. The page has one section, so it carries no section
 /// heading (GUI-SPEC §16.11, level 3).
 fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
-    use crate::widgets::dialog;
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = dialog::header("OSC", text_size);
-
-    // ---- OSC (grayed out until enabled) -------------------------------
+    use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
     let osc_on = state.osc_enabled;
+    let check_elem =
+        |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'_, Message> {
+            let mut cb = checkbox(value)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(text_size)
+                .style(theme::checkbox);
+            if enabled {
+                cb = cb.on_toggle(move |_| message.clone());
+            }
+            cb.into()
+        };
+    // Protocol radios: real radios while enabled, marked text while not.
+    let mut protocol_row = row![].spacing(theme::SPACE_MD * f).align_y(iced::Alignment::Center);
+    let mut protocol_w = 0.0f32;
+    for (label, dialect) in [
+        ("RME 1.96", crate::osc::OscDialect::Classic),
+        ("RME Global", crate::osc::OscDialect::Global),
+    ] {
+        let selected = state.osc_dialect == dialect;
+        protocol_w += crate::widgets::dialog::text_width(label, text_size)
+            + 30.0 * f
+            + if protocol_w == 0.0 { 0.0 } else { theme::SPACE_MD * f };
+        if osc_on {
+            protocol_row = protocol_row.push(
+                radio(label, true, Some(selected), move |_| {
+                    Message::SetOscMode(dialect)
+                })
+                .font(iced::Font::DEFAULT)
+                .size(16.0 * f)
+                .text_size(text_size)
+                .style(theme::radio),
+            );
+        } else {
+            protocol_row = protocol_row.push(
+                text(format!("{} {label}", if selected { "●" } else { "○" }))
+                    .color(theme::disabled_text())
+                    .size(text_size),
+            );
+        }
+    }
     let mut recv_input = text_input("7001", &state.osc_recv_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     let mut send_input = text_input("9001", &state.osc_send_text)
-        .width(Length::Fixed(70.0 * scale))
+        .width(Length::Fixed(70.0 * f))
         .size(text_size);
     let mut host_input = text_input("127.0.0.1", &state.osc_send_host_text)
-        .width(Length::Fixed(130.0 * scale))
+        .width(Length::Fixed(130.0 * f))
         .size(text_size);
     if osc_on {
         recv_input = recv_input.on_input(Message::OscRecvPortChanged);
         send_input = send_input.on_input(Message::OscSendPortChanged);
         host_input = host_input.on_input(Message::OscSendHostChanged);
     }
-    let osc_part = column![
-        dialog::check(
-            "Enable OSC",
-            osc_on,
-            Message::SetOscEnabled(!osc_on),
-            true,
-            scale,
-        ),
-        dialog::check(
-            "Show OSC debug log",
-            state.show_osc_log,
-            Message::ToggleOscLog,
-            osc_on,
-            scale,
-        ),
-        row![
-            text("Protocol")
-                .color(theme::text_primary())
-                .size(text_size),
-            dialog::radio_choice(
-                "RME 1.96",
-                state.osc_dialect == crate::osc::OscDialect::Classic,
-                Message::SetOscMode(crate::osc::OscDialect::Classic),
+    let our_ip = if state.our_ip_text.is_empty() {
+        "—".to_string()
+    } else {
+        state.our_ip_text.clone()
+    };
+    let sections = vec![DialogSection::new(
+        "",
+        vec![
+            DialogItem::Row(RowDef::check(check_elem(
+                "Enable OSC",
                 osc_on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "RME Global",
-                state.osc_dialect == crate::osc::OscDialect::Global,
-                Message::SetOscMode(crate::osc::OscDialect::Global),
+                Message::SetOscEnabled(!osc_on),
+                true,
+            ))),
+            DialogItem::Row(RowDef::check(check_elem(
+                "Show OSC debug log",
+                state.show_osc_log,
+                Message::ToggleOscLog,
                 osc_on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Our IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            text(if state.our_ip_text.is_empty() {
-                "—".to_string()
-            } else {
-                state.our_ip_text.clone()
-            })
-            .color(if osc_on {
-                theme::text_sec()
-            } else {
-                theme::disabled_text()
-            })
-            .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Input port")
-                .color(theme::text_primary())
-                .size(text_size),
-            recv_input,
-            text("Output port")
-                .color(theme::text_primary())
-                .size(text_size),
-            send_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Remote controller IP")
-                .color(theme::text_primary())
-                .size(text_size),
-            host_input,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::DIALOG_ROW_GAP * scale)
-    .width(Length::Fill);
-
-    let body = column![
-        header,
-        osc_part,
-        dialog::footer(
-            vec![dialog::action_button(
-                "Close",
-                Message::ToggleOsc,
-                scale
-            )],
-            scale,
-        ),
-    ]
-    .spacing(theme::DIALOG_SECTION_GAP * scale)
-    .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleOsc, 520.0)
+            ))),
+            DialogItem::Row(RowDef::labelled(
+                "Protocol",
+                PrimaryDef::Elem {
+                    elem: protocol_row.into(),
+                    width: protocol_w,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Our IP",
+                PrimaryDef::Elem {
+                    elem: text(our_ip.clone())
+                        .color(if osc_on {
+                            theme::text_sec()
+                        } else {
+                            theme::disabled_text()
+                        })
+                        .size(text_size)
+                        .into(),
+                    width: crate::widgets::dialog::text_width(&our_ip, text_size).max(1.0),
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Input port",
+                PrimaryDef::Elem {
+                    elem: recv_input.into(),
+                    width: 70.0 * f,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Output port",
+                PrimaryDef::Elem {
+                    elem: send_input.into(),
+                    width: 70.0 * f,
+                },
+            )),
+            DialogItem::Row(RowDef::labelled(
+                "Remote controller IP",
+                PrimaryDef::Elem {
+                    elem: host_input.into(),
+                    width: 130.0 * f,
+                },
+            )),
+        ],
+    )];
+    definition_dialog(
+        state,
+        "OSC",
+        sections,
+        vec![crate::widgets::dialog::action_button(
+            "Close",
+            Message::ToggleOsc,
+            text_size / 16.0,
+        )],
+        Message::ToggleOsc,
+    )
 }
 
 /// One value at a dotted page path (`assignments_device.0.command`).
