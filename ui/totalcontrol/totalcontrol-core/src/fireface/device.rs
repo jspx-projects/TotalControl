@@ -2334,7 +2334,16 @@ impl Fireface {
 
     fn uc_set_talkback_with_inner(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
-            return Ok(());
+            if !on {
+                return Ok(());
+            }
+            // Already engaged: restore the saved monitor levels and
+            // re-engage below with the new config, instead of dropping
+            // a dim/source change made while Talkback is on.
+            if let Some(saved) = self.uc_monitor_saved.take() {
+                self.uc_monitor_restore(&saved)?;
+            }
+            self.talkback_active = false;
         }
         if !on {
             if let Some(saved) = self.uc_monitor_saved.take() {
@@ -4842,7 +4851,15 @@ impl Fireface {
 
     fn set_talkback_with_ucx(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
-            return Ok(());
+            if !on {
+                return Ok(());
+            }
+            // Already engaged: run the OFF burst with the stored config
+            // and re-engage below with the new config, instead of
+            // dropping a dim/source change made while Talkback is on.
+            let stored = self.talkback_config;
+            self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, &stored)?;
+            self.talkback_active = false;
         }
         if !on {
             self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, config)?;

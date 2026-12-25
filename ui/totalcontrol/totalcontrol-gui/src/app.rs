@@ -6238,20 +6238,23 @@ fn apply_control_room_settings(state: &mut TotalControl) {
     if let Err(e) = state.device.set_recall_amount(state.control_room.recall_db) {
         fail(state, "recall amount", &e);
     }
-    if !state.device.talkback_active().unwrap_or(false) {
-        let config = talkback_config(state);
-        if let Err(e) = state.device.set_talkback_with(false, &config) {
-            fail(state, "talkback config", &e);
-        }
+    // The config travels whether or not the action is engaged: while
+    // engaged, the setter re-applies the routing with the new values
+    // (the served-state law re-engages Talkback on a config record).
+    // Skipping the write while engaged would leave the served values
+    // stale and the next publication would revert the local edit.
+    let talkback_on = state.device.talkback_active().unwrap_or(false);
+    let config = talkback_config(state);
+    if let Err(e) = state.device.set_talkback_with(talkback_on, &config) {
+        fail(state, "talkback config", &e);
     }
-    if !state.device.settings().external_input {
-        if let Err(e) = state.device.set_external_input(
-            false,
-            state.control_room.external_input,
-            state.control_room.external_gain_db,
-        ) {
-            fail(state, "external input config", &e);
-        }
+    let external_on = state.device.settings().external_input;
+    if let Err(e) = state.device.set_external_input(
+        external_on,
+        state.control_room.external_input,
+        state.control_room.external_gain_db,
+    ) {
+        fail(state, "external input config", &e);
     }
     if let Err(e) = state
         .device
