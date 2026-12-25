@@ -11536,7 +11536,11 @@ fn apply_totalcontrol_mismatch(state: &mut TotalControl, mismatch: &StartupMisma
                 fail(state, "use TotalControl gain", &e);
             }
         }
-    } else {
+    } else if state.device.is_uc_model() {
+        // The readable-state writes below are UC protocol registers
+        // (generic-audit I8): only the UC takes them. Any other backend
+        // already had the scene applied at connect, so it takes nothing
+        // here instead of UC writes it cannot honour.
         let scene = &mismatch.totalcontrol_scene;
         if let Err(e) = state.device.set_clock_source(&scene.settings.clock_source) {
             fail(state, "set_clock_source", &e);

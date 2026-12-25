@@ -914,11 +914,13 @@ impl Device {
     pub fn default_name(&self) -> String {
         match self {
             Device::Mock(device) => {
-                if device.is_ucx() {
-                    "Fireface UCX (1)".to_string()
-                } else {
-                    "Fireface UC (1)".to_string()
-                }
+                // The profile's canonical name (generic-audit I14): a
+                // non-UCX mock must not be reported as a UC.
+                let name = device
+                    .profile_id()
+                    .map(|id| totalcontrol_core::profiles::profile(id).model_name)
+                    .unwrap_or_else(|| device.model_name());
+                format!("{name} (1)")
             }
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => format!("{} (1)", device.info().name),

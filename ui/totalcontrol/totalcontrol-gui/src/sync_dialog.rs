@@ -80,11 +80,17 @@ pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
                      adopts those decoded values on the unit and in TotalControl. The \
                      options word and host-only names and trims stay at the TotalControl \
                      scene."
-                } else {
+                } else if state.device.is_uc_model() {
                     "The UC stores its matrix, faders and loopback, but only the clock, \
                      optical format, 48 V, PAD and Inst registers can be read back. \
                      Choosing Device -> TotalControl applies the readable values; the matrix, \
                      faders and loopback stay at the TotalControl scene."
+                } else {
+                    // Generic-audit I9: no other backend raises this
+                    // dialog today; do not describe UC registers to it.
+                    "Choosing Use device settings adopts the readable device values. \
+                     Writing TotalControl settings applies the TotalControl scene to \
+                     the unit."
                 })
                 .color(theme::text_sec())
                 .size(text_size),

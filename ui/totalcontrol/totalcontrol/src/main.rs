@@ -775,7 +775,16 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let is_uc = model.contains("Fireface UC") && !model.contains("Fireface UCX");
+    // Exact profile resolution (generic-audit U7): the class split is
+    // the UC profile ids, never a substring of the model name — a
+    // substring test also matched "Fireface UC II".
+    let is_uc = totalcontrol_core::profiles::by_model_name(model).is_some_and(|profile| {
+        matches!(
+            profile.id,
+            totalcontrol_core::profile::ProfileId::UcPc
+                | totalcontrol_core::profile::ProfileId::UcAp
+        )
+    });
     let mut change = serde_json::Map::new();
     for key in [
         "clock_source",
