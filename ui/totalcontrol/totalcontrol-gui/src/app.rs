@@ -401,6 +401,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             return d.set_talkback_receive(output, on);
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_talkback_receive(output, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_talkback_receive(output, on);
@@ -1843,6 +1846,9 @@ impl DeviceHandle {
             d.set_line_in_ref(code);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_in_ref(code);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_line_in_ref(code);
@@ -1854,6 +1860,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_line_out_ref(code);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_out_ref(code);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1867,6 +1876,9 @@ impl DeviceHandle {
             d.set_phones_ref(code);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_phones_ref(code);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_phones_ref(code);
@@ -1878,6 +1890,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_line_in_ref_58(code);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_line_in_ref_58(code);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1891,6 +1906,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_spdif_professional(on);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_spdif_professional(on);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1910,6 +1928,9 @@ impl DeviceHandle {
             d.set_word_clock_single_speed(on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_word_clock_single_speed(on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_word_clock_single_speed(on);
@@ -1924,6 +1945,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_word_clock_termination(on);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_word_clock_termination(on);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -1944,6 +1968,9 @@ impl DeviceHandle {
             d.set_input_ms_proc(idx, on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_input_ms_proc(idx, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_input_ms_proc(idx, on);
@@ -1963,6 +1990,9 @@ impl DeviceHandle {
             d.set_playback_ms_proc(idx, on);
             return Ok(());
         }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_playback_ms_proc(idx, on);
+        }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
             return d.set_playback_ms_proc(idx, on);
@@ -1981,6 +2011,9 @@ impl DeviceHandle {
         if let DeviceHandle::Mirror(d) = self {
             d.set_talkback_with(on, config);
             return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_talkback_with(on, config);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {

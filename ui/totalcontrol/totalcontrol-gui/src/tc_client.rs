@@ -1811,6 +1811,87 @@ mod tests {
     }
 
     #[test]
+    fn talkback_config_through_the_device_handle_records_all_five_chan3_fields() {
+        // The Control Room Settings path: Mirror queues set_talkback_with
+        // onto a Recorder handle. The handle must forward to the
+        // Recorder so source, dims and listenback reach the server
+        // instead of being dropped by the inherent dispatch.
+        let config = totalcontrol_core::TalkbackConfig {
+            source: Some(2),
+            dim_db: -12.0,
+            listenback: Some(4),
+            listenback_dim_db: -9.0,
+        };
+        let mut handle = DeviceHandle::Recorder(Recorder::new("Fireface UCX"));
+        handle.set_talkback_with(true, &config).unwrap();
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
+        let expected = |property: u16, value: f32| {
+            totalcontrol_link::payload::block3_record(property, value)
+        };
+        assert_eq!(
+            rec.records,
+            [
+                expected(0x0028, 2.0),
+                expected(0x002a, -12.0),
+                expected(0x0029, 4.0),
+                expected(0x002b, -9.0),
+                expected(0x0027, 1.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn handwritten_setters_through_the_device_handle_reach_the_recorder() {
+        // The remaining hand-written DeviceHandle setters follow the
+        // same law as talkback: a Recorder handle forwards, never drops.
+        let mut handle = DeviceHandle::Recorder(Recorder::new("Fireface UCX"));
+        handle.set_input_ms_proc(1, true).unwrap();
+        handle.set_playback_ms_proc(2, false).unwrap();
+        handle.set_talkback_receive(0, true).unwrap();
+        handle.set_line_in_ref(3).unwrap();
+        handle.set_line_out_ref(4).unwrap();
+        handle.set_phones_ref(5).unwrap();
+        handle.set_line_in_ref_58(6).unwrap();
+        handle.set_spdif_professional(true).unwrap();
+        handle.set_word_clock_single_speed(true).unwrap();
+        handle.set_word_clock_termination(false).unwrap();
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
+        assert_eq!(
+            rec.records[0],
+            totalcontrol_link::payload::channel_record(0, 1, 0x0008, 1.0)
+        );
+        assert_eq!(
+            rec.records[1],
+            totalcontrol_link::payload::channel_record(1, 2, 0x0008, 0.0)
+        );
+        assert_eq!(
+            rec.records[2],
+            totalcontrol_link::payload::channel_record(2, 6, 0x0011, 0.0)
+        );
+        assert_eq!(rec.records.len(), 3);
+        let audio: Vec<_> = rec
+            .actions
+            .iter()
+            .map(|a| match a {
+                RecorderAction::AudioSetting(v) => v.clone(),
+                _ => panic!("audio-setting action expected"),
+            })
+            .collect();
+        assert_eq!(
+            audio,
+            [
+                serde_json::json!({ "line_in_ref": 3 }),
+                serde_json::json!({ "line_out_ref": 4 }),
+                serde_json::json!({ "phones_ref": 5 }),
+                serde_json::json!({ "line_in_ref_58": 6 }),
+                serde_json::json!({ "spdif_professional": true }),
+                serde_json::json!({ "word_clock_single_speed": true }),
+                serde_json::json!({ "word_clock_termination": false }),
+            ]
+        );
+    }
+
+    #[test]
     fn gui_output_writes_use_display_channels() {
         // Internal pair 0 (Phones) is display pair 3 on the UCX.
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
