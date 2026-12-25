@@ -18703,7 +18703,8 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         // `protocol_features: false` and `class_compliant: false` from
         // their profiles), so dropping the check would change either
         // the UC or the Babyface panel sight-unseen. Capture request:
-        // docs/work/GENERIC-AUDIT-20261225.md §E.
+        // a Babyface-classic panel screenshot showing whether this text
+        // belongs on its card, then a capability can replace the check.
         // Say why the card is shorter rather than leaving two knobs and
         // five toggles silently missing: on the class-compliant personality
         // everything below the sample rate lives in RME's own protocol.
