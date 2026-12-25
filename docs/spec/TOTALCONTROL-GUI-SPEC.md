@@ -48,6 +48,11 @@ FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its logical width is fixed at 162 px; Ctrl+wheel over the
 sidebar zooms it independently of the mixer. It has its own collapse toggle
 at the bottom-right corner, below the panels. The column carries no title.
+The toggle slides the column between its expanded width and the collapsed
+rail width.
+The slide runs at the constant-speed width tween the strip panels use.
+A toggle pressed mid-slide redirects the slide from the width on screen.
+The collapsed rail shows only after a closing slide settles.
 The column's left and right borders are equal (`SPACE_MD`); panel content
 shares them, with no extra left indent. The Options caption column is a
 fixed 40 px, sized to the longest caption (`routing`); the segmented controls

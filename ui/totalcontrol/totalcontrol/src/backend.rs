@@ -349,6 +349,21 @@ pub trait Backend: Send {
         [false; 6]
     }
 
+    /// The layout slot last recalled (1-based), 0 when no layout has
+    /// been recalled this session.  Echoed on the status plane so a
+    /// GUI's pending recall adopts only the hide set of the slot it
+    /// asked for, never an earlier recall's set that lands late.
+    fn active_layout(&self) -> u8 {
+        0
+    }
+
+    /// The records that clear PFL on every channel that has it on.
+    /// One master transition: the caller applies them as one batch,
+    /// so the cancel is one journal entry for every client.
+    fn pfl_cancel_records(&self) -> Vec<Record> {
+        Vec::new()
+    }
+
     /// Apply records and return the ones that actually changed, plus
     /// the served value of any written key whose served value differs
     /// from what was requested — a law that substituted the value or

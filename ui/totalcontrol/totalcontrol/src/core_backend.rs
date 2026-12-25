@@ -665,6 +665,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     snapshots: Vec<Option<Vec<u8>>>,
     /// The one-based slot last recalled; served as block-3 `0x0000`.
     snapshot_current: u32,
+    /// The one-based layout slot last recalled, 0 when none this
+    /// session.  Echoed on the status plane (`active_layout`) so a
+    /// GUI adopts a recall's hide set only for the slot it asked for.
+    layout_current: u32,
     /// Cache for `snapshot_dirty`: (generation, current slot, payload
     /// hash, dirty). The projection is rebuilt only when one changes.
     snapshot_dirty_cache: std::sync::Mutex<Option<(u64, u8, u64, bool)>>,
@@ -1290,6 +1294,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
             snapshot_current: 0,
+            layout_current: 0,
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
             load_groups_with_snapshot: false,
@@ -5649,6 +5654,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(slot) = recall_layout_slot(value) else {
             return false;
         };
+        // Echo the recalled slot even when it is empty: a GUI waiting
+        // on this recall must adopt (the unchanged hide set) and clear
+        // its pending state, or the slot-blind adoption returns.
+        self.layout_current = (slot + 1) as u32;
         let Some(members) = self.layouts[slot].clone() else {
             return false;
         };
@@ -8890,6 +8899,38 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn layout_occupied(&self) -> [bool; 6] {
         std::array::from_fn(|slot| self.layouts[slot].is_some())
+    }
+
+    fn active_layout(&self) -> u8 {
+        self.layout_current as u8
+    }
+
+    fn pfl_cancel_records(&self) -> Vec<Record> {
+        // Property 0x000a is PFL (mixer_model FieldId::Pfl).  Every
+        // input and playback with PFL on gets one clear record; the
+        // caller applies them as one batch (one journal entry).
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let mut records = Vec::new();
+        let mut collect = |block: u8, index: usize, id: Option<crate::mixer_model::ChannelId>| {
+            let Some(id) = id else { return };
+            if self.model_bool(id, FieldId::Pfl).unwrap_or(false) {
+                records.push((
+                    crate::state_map::channel_key(block, index as u8, 0x000a, 0),
+                    f32_value(0.0),
+                ));
+            }
+        };
+        for index in 0..self.device.inputs().len() {
+            collect(0, index, mixer_projection::family_id(profile, Family::Input, index));
+        }
+        for index in 0..self.device.playbacks().len() {
+            collect(
+                1,
+                index,
+                mixer_projection::family_id(profile, Family::Playback, index),
+            );
+        }
+        records
     }
 
     fn channel_trims(&self) -> Vec<(u8, usize, f32)> {
@@ -25811,6 +25852,57 @@ mod tests {
             "the stored slot reports occupied though its mask bit is clear"
         );
         assert!(backend.layouts[0].is_some());
+    }
+
+    #[test]
+    fn a_layout_recall_echoes_the_recalled_slot_even_when_empty() {
+        // The status-plane echo (`active_layout`) is how a GUI matches
+        // a pending recall to the hide set it adopts.  An empty slot
+        // echoes too: the adoption then adopts the unchanged set and
+        // clears the pending recall instead of waiting forever.
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert_eq!(backend.active_layout(), 0, "no recall this session");
+        backend
+            .layout_store_with_hide(0, &[(0, 0)])
+            .expect("layout store applies");
+        backend.apply(&[(block5_key(0x000f), f32_value(0.0))]);
+        assert_eq!(backend.active_layout(), 1, "slot 1 recalled");
+        backend.apply(&[(block5_key(0x000f), f32_value(3.0))]);
+        assert_eq!(backend.active_layout(), 4, "empty slot 4 still echoes");
+        backend.apply(&[(block5_key(0x000f), f32_value(6.0))]);
+        assert_eq!(backend.active_layout(), 4, "an invalid slot does not echo");
+    }
+
+    #[test]
+    fn pfl_cancel_records_clear_only_the_channels_with_pfl_on() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pfl_in = channel_key(0, 0, 0x000a, 0);
+        let pfl_pb = channel_key(1, 0, 0x000a, 0);
+        backend.apply(&[(pfl_in, f32_value(1.0)), (pfl_pb, f32_value(1.0))]);
+        let records = backend.pfl_cancel_records();
+        // Both written pairs are linked in the mock model, so the
+        // partner channel carries PFL too and clears with its pair:
+        // one clear per channel with PFL on, inputs 0-1 and playbacks 0-1.
+        let expected = [
+            pfl_in,
+            channel_key(0, 1, 0x000a, 0),
+            pfl_pb,
+            channel_key(1, 1, 0x000a, 0),
+        ];
+        assert_eq!(records.len(), 4, "one clear per channel with PFL on");
+        for (key, value) in &records {
+            assert!(expected.contains(key), "clear for an unexpected channel");
+            assert_eq!(value_f32(value), 0.0);
+        }
+        // Applied as one batch, both clear; a second cancel is empty.
+        backend.apply(&records);
+        assert!(backend.pfl_cancel_records().is_empty());
     }
 
     #[test]
