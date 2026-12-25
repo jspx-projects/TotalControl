@@ -17018,6 +17018,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomTalkbackInput(input) => {
             state.control_room.talkback_input = input;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomTalkbackDim(db) => {
             state.control_room.talkback_dim_db = round_half_db(db);
@@ -17026,6 +17027,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomListenbackInput(input) => {
             state.control_room.listenback_input = input;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomListenbackDim(db) => {
             state.control_room.listenback_dim_db = round_half_db(db);
@@ -17042,6 +17044,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ControlRoomExternalInput(pair) => {
             state.control_room.external_input = pair;
             apply_control_room_settings(state);
+            state.open_pick = None;
         }
         Message::ControlRoomExternalGain(db) => {
             state.control_room.external_gain_db = round_half_db(db);

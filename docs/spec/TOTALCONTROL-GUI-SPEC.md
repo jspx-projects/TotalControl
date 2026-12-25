@@ -3533,6 +3533,8 @@ A change to a template value changes every settings dialog.
   A section title carries no rule line.
   The space above a section heading is 1.5 dialog-text line heights.
   The space below a section heading is 0.1 dialog-text line heights.
+  The space below a heading is measured to the label of the row below it.
+  The label stands at the top of its row when the row's element is taller.
   A section heading renders at the dialog text size.
   The multiples are with respect to the heading's point size.
   The larger space sits above the heading.
@@ -3625,9 +3627,10 @@ A checkbox row determines no stack width.
 A heading determines no stack width.
 A full-width row determines no stack width.
 All listboxes in one stack have the same width.
-That width shows the longest entry in the stack.
+That width shows the longest entry among the stack's listboxes.
+A wider non-listbox primary does not stretch the listboxes.
 Entry widths are measured in the rendered font.
-A listbox width is the widest entry plus one chrome constant.
+A listbox width is the widest entry in its stack plus one chrome constant.
 The chrome constant is the left padding plus the handle zone plus the right padding.
 The chrome constant is a multiple of the dialog text size.
 `DIALOG_PICK_CHROME_EM` is the chrome constant in theme.

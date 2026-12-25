@@ -690,11 +690,15 @@ pub fn db_slider(
     _status: slider::Status,
 ) -> slider::Style {
     let fill = Background::Color(text_primary());
+    // The channel recedes: the filled part is a mid gray, well below
+    // the white handle.
+    let rail_fill = Background::Color(blend(text_primary(), bg_deep(), 0.55));
     slider::Style {
         rail: Rail {
             // The empty part is the same near-black slot as a channel
-            // fader; the filled part and handle carry the white chrome.
-            backgrounds: (Background::Color(bg_deep()), fill),
+            // fader; the filled part is a dim gray and the handle
+            // carries the white chrome.
+            backgrounds: (Background::Color(bg_deep()), rail_fill),
             width: 6.0,
             border: Border {
                 color: bg_deep(),

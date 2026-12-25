@@ -296,6 +296,18 @@ impl<'a> PrimaryDef<'a> {
         }
     }
 
+    /// The primary's height where the definition knows it without
+    /// rendering: a listbox's, from its line height and padding.
+    /// `None` for a free element.
+    fn height_hint(&self, text_size: f32) -> Option<f32> {
+        match self {
+            PrimaryDef::Pick(_) => Some(
+                text_size * 1.3 + 2.0 * theme::SPACE_SM * (text_size / 14.0),
+            ),
+            PrimaryDef::Elem { .. } => None,
+        }
+    }
+
     fn build(
         self,
         width: f32,
@@ -306,9 +318,9 @@ impl<'a> PrimaryDef<'a> {
         match self {
             PrimaryDef::Pick(pick) => Element::new(DialogPick {
                 id: pick.id,
+                width,
                 choices: pick.choices,
                 selected: pick.selected,
-                width,
                 text_size,
                 enabled: pick.enabled,
                 open: pick.enabled && open_pick == Some(pick.id),
@@ -464,6 +476,9 @@ impl<'a> DialogSection<'a> {
 struct Stacks {
     label_w: f32,
     main_w: f32,
+    /// The widest listbox in the main stack: every listbox in the
+    /// stack takes this width (§16.11.1).
+    pick_w: f32,
     peer_w: f32,
     has_label: bool,
     has_main: bool,
@@ -483,6 +498,7 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
     let mut stacks = Stacks {
         label_w: 0.0,
         main_w: 0.0,
+        pick_w: 0.0,
         peer_w: 0.0,
         has_label: false,
         has_main: false,
@@ -510,6 +526,9 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
                         continue;
                     };
                     let primary_w = primary.measured_width(text_size);
+                    if matches!(primary, PrimaryDef::Pick(_)) {
+                        stacks.pick_w = stacks.pick_w.max(primary_w);
+                    }
                     if row.span {
                         let mut need = primary_w;
                         if row.label_above {
@@ -563,6 +582,7 @@ fn render_row<'a>(
     text_size: f32,
     open_pick: Option<u64>,
     window_bottom: f32,
+    first_in_section: bool,
 ) -> Element<'a, Message> {
     let gap = Stacks::stack_gap(text_size);
     match row.primary {
@@ -578,7 +598,16 @@ fn render_row<'a>(
             } else {
                 stacks.main_w
             };
-            let primary_elem = primary.build(cell_w, text_size, open_pick, window_bottom);
+            let primary_h = primary.height_hint(text_size);
+            // Every listbox in the stack takes the widest listbox's
+            // width, clamped to its cell; a wider non-listbox
+            // primary does not stretch it (§16.11.1).
+            let build_w = if matches!(primary, PrimaryDef::Pick(_)) {
+                stacks.pick_w.min(cell_w)
+            } else {
+                cell_w
+            };
+            let primary_elem = primary.build(build_w, text_size, open_pick, window_bottom);
             let primary_elem = if label_above {
                 let label_text = text(row.label.clone().unwrap_or_default())
                     .color(theme::text_primary())
@@ -612,7 +641,24 @@ fn render_row<'a>(
                                 ),
                                 None => label_text,
                             };
-                            container(label_elem).width(stacks.label_w).into()
+                            // The first row under a section heading
+                            // keeps the heading's distance to its
+                            // label: the label stands at the top of
+                            // the row when the element is taller
+                            // (§16.11 level 3).
+                            if first_in_section && !label_above {
+                                if let Some(h) = primary_h {
+                                    container(label_elem)
+                                        .width(stacks.label_w)
+                                        .height(h)
+                                        .align_y(Alignment::Start)
+                                        .into()
+                                } else {
+                                    container(label_elem).width(stacks.label_w).into()
+                                }
+                            } else {
+                                container(label_elem).width(stacks.label_w).into()
+                            }
                         }
                         None => container(iced::widget::Space::new())
                             .width(stacks.label_w)
@@ -637,7 +683,7 @@ fn render_row<'a>(
                 };
                 let spacer = (base - group_w).max(0.0) + gap;
                 cells.push(Space_width(spacer));
-                cells.push(peer.build(peer_w, text_size, open_pick, window_bottom));
+                cells.push(peer.build(stacks.peer_w.max(peer_w), text_size, open_pick, window_bottom));
             }
             let mut r = row![];
             for cell in cells {
@@ -724,6 +770,7 @@ pub fn render_dialog<'a>(
         let _ = first_section;
         first_section = false;
         let mut item_seen = section_started;
+        let mut started_items = false;
         for item in items {
             match item {
                 DialogItem::Subsection(title) => {
@@ -770,8 +817,10 @@ pub fn render_dialog<'a>(
                             theme::DIALOG_ROW_GAP_EM * text_size,
                         ));
                     }
-                    body = body.push(render_row(row, &stacks, text_size, open_pick, window_bottom));
+                    let first_in_section = section_started && !started_items;
+                    body = body.push(render_row(row, &stacks, text_size, open_pick, window_bottom, first_in_section));
                     item_seen = true;
+                    started_items = true;
                 }
             }
         }
