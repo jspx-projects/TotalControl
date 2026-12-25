@@ -3085,7 +3085,7 @@ see the device protocol specifications.
 OSC is opt-in and runs in TotalControl itself, so it works with no window
 open and every window shares one OSC configuration. In the OSC part, turn
 on `Enable` and choose `OSC 1.96` or `Global`. The input port (default
-7001), output port (default 9001) and the `Remote controller IP` apply as
+7001), output port (default 9001) and the `Remote IP` apply as
 soon as their content is valid and are saved with the other TotalControl
 settings. The line above the ports shows the TotalControl computer's IP
 address and host name — the address to point the controller at. Disabling

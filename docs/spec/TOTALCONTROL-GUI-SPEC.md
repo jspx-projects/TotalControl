@@ -567,7 +567,7 @@ It carries no section heading.
 | Our IP | read-only line: the TCS host's IP address and host name |
 | Input port | text field, default 7001 |
 | Output port | text field, default 9001 |
-| Remote controller IP | text field, default 127.0.0.1 |
+| Remote IP | text field, default 127.0.0.1 |
 
 The OSC listener runs in TCS, not in this GUI.
 The OSC page edits TCS settings over the settings plane.

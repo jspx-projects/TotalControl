@@ -19985,7 +19985,7 @@ fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
                 },
             )),
             DialogItem::Row(RowDef::labelled(
-                "Remote controller IP",
+                "Remote IP",
                 PrimaryDef::Elem {
                     elem: host_input.into(),
                     width: 130.0 * f,
