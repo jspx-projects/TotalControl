@@ -200,11 +200,13 @@ mod tests {
         config.vu_release_db_s = Some(20);
         config.workspace_last_dir = Some(PathBuf::from("/tmp"));
         config.load_rec_play_with_snapshot = true;
+        config.dialog_text_size = 18.0;
         save(&path, &config).unwrap();
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.view.view, View::Matrix);
         assert_eq!(loaded.window_size, Some((1280.0, 800.0)));
         assert_eq!(loaded.vu_release_db_s, Some(20));
+        assert_eq!(loaded.dialog_text_size, 18.0);
         assert!(loaded.load_rec_play_with_snapshot);
         assert!(!loaded.load_groups_with_snapshot);
         let _ = std::fs::remove_dir_all(&dir);

@@ -1974,6 +1974,13 @@ and `Reset Mix`, in that order. `Control Room` is shown for models whose
 Control Room path is implemented; the UC and Babyface-classic currently omit it
 until their monitoring writes are mapped.
 
+`TotalControl` opens the app settings dialog. Its **BACKGROUND** section
+has a **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
+default. The choice sets the text size in every settings dialog — MIDI,
+OSC, Remote, ARC & Function Keys, Channel Layout and this dialog — and
+takes effect at once. It does not change the mixer zoom. The choice is
+saved in the GUI config, so each window keeps its own size.
+
 `Reset Mix` lists the standard mixes:
 
 | Entry | Effect |
