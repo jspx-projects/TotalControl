@@ -2950,6 +2950,13 @@ pub enum Message {
     SetLoadRoomEqWithSnapshot(bool),
     /// Do not load on snapshot recall, 0..3 (settings SNAPSHOTS section).
     SetSnapshotDoNotLoad(u8),
+    /// Settings-dialog text size in points (TotalControl settings,
+    /// BACKGROUND section). One value drives every settings dialog.
+    SetDialogTextSize(f32),
+    /// Toggle the open definition-dialog listbox with this pick id.
+    /// A second toggle of the same id closes it; selecting an entry
+    /// clears `open_pick` in the selection handler.
+    DialogPickToggle(u64),
     /// Typing in a slot cell's in-place name field (snapshot or layout;
     /// a second press on the cell opened it).  Enter commits
     /// (`SlotNameCommit`).
@@ -3501,6 +3508,12 @@ pub struct TotalControl {
     /// Sine RMS correction (+3 dB) on meter bars and the RMS numeric
     /// readout. Defaults on, as in TotalMix FX.
     pub rms_plus_3db: bool,
+    /// Settings-dialog text size in points (GUI config). One value
+    /// drives every settings dialog (GUI-SPEC §16.11.1).
+    pub dialog_text_size: f32,
+    /// The currently open definition-dialog listbox, by pick id.
+    /// `DialogPickToggle` sets it; a selection clears it.
+    pub open_pick: Option<u64>,
     /// Classic RME OSC navigation state: bus, bank, selected channel and
     /// page.  Kept on the UI thread so feedback and `Toggle` resolution see
     /// the same state as the parser.
@@ -4511,6 +4524,8 @@ fn new_with_device_handle(
         peak_hold_s: None,
         peak_hold_buf: "2.0".to_string(),
         rms_plus_3db: true,
+        dialog_text_size: theme::DIALOG_TEXT_DEFAULT,
+        open_pick: None,
         rme: crate::osc_rme::RmeState::default(),
         osc_tx: None,
         osc_log: VecDeque::new(),
@@ -5228,6 +5243,7 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
         vu_release_db_s: state.vu_release_db_s,
         peak_hold_s: state.peak_hold_s,
         rms_plus_3db: state.rms_plus_3db,
+        dialog_text_size: state.dialog_text_size,
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
         load_groups_with_snapshot: state.load_groups_with_snapshot,
@@ -5414,6 +5430,7 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
         .filter(|v| v.is_finite() && (0.0..=20.0).contains(v));
     state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
     state.rms_plus_3db = config.rms_plus_3db;
+    state.dialog_text_size = theme::dialog_text_size(config.dialog_text_size);
     apply_vu_release(state);
     apply_meter_post_fx(state);
     state.workspace_last_dir = config.workspace_last_dir.clone();
@@ -11384,6 +11401,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetPeakHold
             | Message::PeakHoldInput(_)
             | Message::SetRmsPlus3db(_)
+            | Message::SetDialogTextSize(_)
             | Message::SetLoadRoomEqWithSnapshot(_)
             | Message::SetSnapshotDoNotLoad(_)
             | Message::LineInRefSelected(_)
@@ -16175,6 +16193,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 Some(v) if workspaces::VU_RELEASE_CHOICES.contains(&v) => Some(v),
                 _ => None,
             };
+            state.open_pick = None;
             apply_vu_release(state);
         }
         Message::PeakHoldInput(text) => {
@@ -16197,6 +16216,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.rms_plus_3db = on;
             apply_vu_release(state);
         }
+        Message::SetDialogTextSize(size) => {
+            state.dialog_text_size = theme::dialog_text_size(size);
+            state.open_pick = None;
+        }
+        Message::DialogPickToggle(id) => {
+            if state.open_pick == Some(id) {
+                state.open_pick = None;
+            } else {
+                state.open_pick = Some(id);
+            }
+        }
         Message::SetOvrSamples(samples) => {
             state.ovr_samples = samples.clamp(
                 crate::host_settings::OVR_SAMPLES_MIN,
@@ -16205,6 +16235,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(service) = state.device_service.as_ref() {
                 service.set_ovr_samples(state.ovr_samples);
             }
+            state.open_pick = None;
         }
         Message::ToggleAbout => {
             close_top_menus(state);
@@ -17190,6 +17221,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SetSnapshotDoNotLoad(level) => {
             state.snapshot_do_not_load = level.min(3);
+            state.open_pick = None;
         }
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
@@ -18740,6 +18772,87 @@ fn centered_dialog<'a>(
         )
         .on_press(close),
     )
+}
+
+/// A definition-rendered settings dialog (GUI-SPEC §16.11): the
+/// standard header band, the definition body and the footer in one
+/// card. The title stands two points over the dialog text size. The
+/// card is as wide as the definition requires at the dialog text
+/// size. Nothing in the card scales with the mixer scale. A body
+/// taller than the window scrolls inside the card; the title and
+/// footer stay.
+fn definition_dialog<'a>(
+    state: &'a TotalControl,
+    title: &'static str,
+    sections: Vec<crate::widgets::dialog::DialogSection<'a>>,
+    footer_buttons: Vec<Element<'static, Message>>,
+    close: Message,
+) -> Element<'a, Message> {
+    use crate::widgets::dialog;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let edge = theme::DIALOG_EDGE_PAD * f;
+    let (body, content_w) = dialog::render_dialog(sections, text_size, state.open_pick);
+    let header = dialog::header(title, text_size + 2.0);
+    let footer = dialog::footer(footer_buttons, text_size / 16.0);
+    let scale = state.ui_scale;
+    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * scale;
+    let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
+    let max_h = (window_h - top - theme::SPACE_XL * scale).max(200.0 * scale);
+    let scroller = scrollable(
+        container(body)
+            .width(Length::Fixed(content_w))
+            .align_x(iced::Alignment::Start),
+    )
+    .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+    .style(theme::scrollable)
+    .width(Length::Fill)
+    .height(Length::Shrink);
+    // A spacer after the header offsets the first section (§16.11 level 3).
+    let column_body = column![
+        header,
+        Space_height_dialog(text_size),
+        scroller,
+        Space_height_dialog(text_size),
+        footer,
+    ]
+    .spacing(0.0)
+    .width(Length::Fixed(content_w));
+    let card = opaque(
+        container(column_body)
+            .style(theme::dialog)
+            .padding(edge)
+            .width(Length::Fixed(content_w + 2.0 * edge))
+            .height(Length::Shrink)
+            .max_height(max_h),
+    );
+    opaque(
+        mouse_area(
+            container(card)
+                .center_x(Length::Fill)
+                .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    top,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme: &iced::Theme| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.55,
+                        ..Color::BLACK
+                    })),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(close),
+    )
+}
+
+fn Space_height_dialog(height: f32) -> Element<'static, Message> {
+    iced::widget::Space::new().height(height).into()
 }
 
 /// A refused device write, as a small card at the foot of the window. It
@@ -21144,87 +21257,128 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// The app's own settings (as opposed to the device's): how TotalControl behaves
-/// around its window, not what the card does.
+/// around its window, not what the card does. One definition
+/// (GUI-SPEC §1.3, §16.11) rendered by the shared dialog renderer.
 fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let section = |label: &'static str| {
-        row![
-            text(label).color(theme::text_sec()).size(text_size),
-            iced::widget::rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-    };
-    let check = |label: &'static str, value: bool, message: Message| {
-        checkbox(value)
+    use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let check = |label: &'static str, value: bool, message: Message| -> Element<'static, Message> {
+        let cb: Element<'static, Message> = checkbox(value)
             .label(label)
             .text_size(text_size)
+            .style(theme::checkbox)
             .on_toggle(move |_| message.clone())
+            .into();
+        cb
     };
-    let radio_choice = |label: &'static str, selected: bool, message: Message| {
-        iced::widget::radio(label, true, Some(selected), move |_| message.clone())
-            .size(16.0 * scale)
-            .text_size(text_size)
+    let check_row = |label: &'static str, value: bool, message: Message| {
+        DialogItem::Row(RowDef::check(check(label, value, message)))
     };
-    let help = |text_value: &'static str| text(text_value).color(theme::text_sec()).size(text_size);
-    let header = crate::widgets::dialog::header("TotalControl settings", text_size);
 
-    let mut background = column![section("BACKGROUND")]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill);
+    // BACKGROUND
+    let mut background_items: Vec<DialogItem<'_>> = Vec::new();
     if state.tray_active {
-        background = background.push(check(
+        background_items.push(check_row(
             "Keep running in the tray when closed",
             state.keep_in_tray,
             Message::SetKeepInTray(!state.keep_in_tray),
         ));
     } else {
-        background = background.push(help("No system tray found: closing the window quits."));
+        background_items.push(DialogItem::Row(RowDef::full(
+            text("No system tray found: closing the window quits.")
+                .color(theme::text_sec())
+                .size(text_size)
+                .into(),
+        )));
     }
-    background = background.push(check(
+    background_items.push(check_row(
         "Start with the session, hidden in the tray",
         state.autostart,
         Message::SetAutostart(!state.autostart),
     ));
+    let size_choices: Vec<String> = theme::DIALOG_TEXT_SIZES
+        .iter()
+        .map(|v| format!("{v:.0} pt"))
+        .collect();
+    let size_selected = format!("{:.0} pt", text_size);
+    background_items.push(DialogItem::Row(RowDef::labelled(
+        "Dialog text size",
+        PrimaryDef::Pick(PickDef {
+            id: 9101,
+            choices: size_choices,
+            selected: size_selected,
+            enabled: true,
+            on_select: Rc::new(|label: String| {
+                let size = label.trim_end_matches(" pt").parse::<f32>().unwrap_or(14.0);
+                Message::SetDialogTextSize(size)
+            }),
+        }),
+    ).tip("Settings-dialog text size in every settings dialog")));
 
-    let mut sync = column![strip::hint_at(
-        section("DEVICE HANDLING"),
-        "What TotalControl writes to the device on connect.",
-        scale,
-        text_size,
-    )]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill);
+    // DEVICE HANDLING
+    let mut device_items: Vec<DialogItem<'_>> = Vec::new();
     if !state.device.is_uc_model() {
-        sync = sync.push(check(
+        device_items.push(check_row(
             "Always init the device with TotalControl settings",
             state.always_init_device,
             Message::SetAlwaysInitDevice(!state.always_init_device),
         ));
     }
 
-    let surround = column![
-        strip::hint_at(
-            section("SURROUND"),
-            "Virtual 5.1/7.1 outputs while TotalControl runs.",
-            scale,
-            text_size,
-        ),
-        check(
-            "Virtual 5.1 output",
-            state.surround_51,
-            Message::SetSurround51(!state.surround_51),
-        ),
-        check(
-            "Virtual 7.1 output",
-            state.surround_71,
-            Message::SetSurround71(!state.surround_71),
-        ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+    // SURROUND
+    let surround_items = vec![
+        check_row("Virtual 5.1 output", state.surround_51, Message::SetSurround51(!state.surround_51)),
+        check_row("Virtual 7.1 output", state.surround_71, Message::SetSurround71(!state.surround_71)),
+    ];
 
+    // AUDIO PERFORMANCE
+    let audio_tip = match state.audio_perf_status {
+        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
+        crate::audio_perf::Status::Unavailable => {
+            "This kernel does not expose /dev/cpu_dma_latency."
+        }
+        _ => "Better audio performance, increases power usage.",
+    };
+    let audio_check = strip::hint_at(
+        check(
+            "Keep the audio CPUs awake while streaming",
+            state.audio_performance,
+            Message::SetAudioPerformance(!state.audio_performance),
+        ),
+        audio_tip,
+        f,
+        text_size,
+    );
+    let sleep_row = row![
+        radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
+            Message::SetAudioPerfMaxSleep(10)
+        })
+        .size(16.0 * f)
+        .text_size(text_size)
+        .style(theme::radio),
+        radio("0 \u{b5}s", true, Some(state.audio_perf_us == 0), |_| {
+            Message::SetAudioPerfMaxSleep(0)
+        })
+        .size(16.0 * f)
+        .text_size(text_size)
+        .style(theme::radio),
+    ]
+    .spacing(theme::SPACE_MD * f)
+    .align_y(iced::Alignment::Center);
+    let audio_items = vec![
+        DialogItem::Row(RowDef::check(audio_check)),
+        DialogItem::Row(RowDef::labelled(
+            "Max sleep time",
+            PrimaryDef::Elem {
+                elem: sleep_row.into(),
+                width: 170.0 * f,
+            },
+        )),
+    ];
+
+    // VU METERS
     let device_rate = state.device.meter_ballistics().bar_release_db_s.round() as u32;
     let mut vu_rates: Vec<u32> = workspaces::VU_RELEASE_CHOICES.to_vec();
     if !vu_rates.contains(&device_rate) {
@@ -21233,132 +21387,83 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     vu_rates.sort_unstable();
     let vu_options: Vec<String> = vu_rates.iter().map(|v| format!("{v} dB/s")).collect();
     let vu_selected = format!("{} dB/s", state.vu_release_db_s.unwrap_or(device_rate));
-    let vu_rates_for_pick = vu_rates.clone();
-    let ovr_options: Vec<String> = (crate::host_settings::OVR_SAMPLES_MIN
-        ..=crate::host_settings::OVR_SAMPLES_MAX)
-        .map(|n| n.to_string())
-        .collect();
-    let ovr_selected = state.ovr_samples.to_string();
-    let vu = column![
-        section("VU METERS"),
-        row![
-            text("RMS bar release")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                pick_list(vu_options, Some(vu_selected), move |label| {
-                    let rate = vu_rates_for_pick
-                        .iter()
-                        .find(|v| format!("{v} dB/s") == label)
-                        .copied();
-                    Message::SetVuRelease(rate)
-                })
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(text_size),
-                "How fast the RMS bar falls; the peak line is unaffected",
-                scale,
-                text_size,
+    let peak_input: Element<'_, Message> = text_input("2.0", &state.peak_hold_buf)
+        .width(Length::Fixed(70.0 * f))
+        .size(text_size)
+        .on_input(Message::PeakHoldInput)
+        .on_submit(Message::SetPeakHold)
+        .into();
+    let default_inner: Element<'static, Message> = iced::widget::button(
+        strip::centered_label_auto("Default", text_size),
+    )
+    .padding([theme::SPACE_TIGHT * f, theme::SPACE_MD * f])
+    .style(theme::ghost_button)
+    .on_press(Message::SetVuRelease(None))
+    .into();
+    let default_button: Element<'static, Message> = strip::hint_at(
+        default_inner,
+        "Select the unit's measured TotalMix release rate",
+        f,
+        text_size,
+    );
+    let vu_items = vec![
+        DialogItem::Row(
+            RowDef::labelled(
+                "RMS bar release",
+                PrimaryDef::Pick(PickDef {
+                    id: 9102,
+                    choices: vu_options,
+                    selected: vu_selected,
+                    enabled: true,
+                    on_select: Rc::new(move |label: String| {
+                        let rate = vu_rates
+                            .iter()
+                            .find(|v| format!("{v} dB/s") == label)
+                            .copied();
+                        Message::SetVuRelease(rate)
+                    }),
+                }),
+            )
+            .tip("How fast the RMS bar falls; the peak line is unaffected")
+            .attached(
+                default_button,
+                crate::widgets::dialog::text_width("Default", text_size)
+                    + 2.0 * theme::SPACE_MD * f,
             ),
-            strip::hint_at(
-                iced::widget::button(strip::centered_label_auto("Default", text_size))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .style(theme::ghost_button)
-                    .on_press(Message::SetVuRelease(None)),
-                "Select the unit's measured TotalMix release rate",
-                scale,
-                text_size,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("OVR samples")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                pick_list(ovr_options, Some(ovr_selected), |label| {
+        ),
+        DialogItem::Row(RowDef::labelled(
+            "OVR samples",
+            PrimaryDef::Pick(PickDef {
+                id: 9103,
+                choices: (crate::host_settings::OVR_SAMPLES_MIN
+                    ..=crate::host_settings::OVR_SAMPLES_MAX)
+                    .map(|n| n.to_string())
+                    .collect(),
+                selected: state.ovr_samples.to_string(),
+                enabled: true,
+                on_select: Rc::new(|label: String| {
                     Message::SetOvrSamples(label.parse().unwrap_or(3))
-                })
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(text_size),
-                "Consecutive full-scale samples that light the over indicator",
-                scale,
-                text_size,
+                }),
+            }),
+        ).tip("Consecutive full-scale samples that light the over indicator")),
+        DialogItem::Row(
+            RowDef::labelled(
+                "Peak hold time",
+                PrimaryDef::Elem {
+                    elem: peak_input,
+                    width: 70.0 * f,
+                },
+            )
+            .tip("Seconds a peak line stays before it falls")
+            .attached(
+                text("s").color(theme::text_sec()).size(text_size).into(),
+                crate::widgets::dialog::text_width("s", text_size),
             ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            text("Peak hold time")
-                .color(theme::text_primary())
-                .size(text_size),
-            strip::hint_at(
-                text_input("2.0", &state.peak_hold_buf)
-                    .width(Length::Fixed(70.0 * scale))
-                    .size(text_size)
-                    .on_input(Message::PeakHoldInput)
-                    .on_submit(Message::SetPeakHold),
-                "Seconds a peak line stays before it falls",
-                scale,
-                text_size,
-            ),
-            text("s").color(theme::text_sec()).size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        check(
-            "RMS +3dB",
-            state.rms_plus_3db,
-            Message::SetRmsPlus3db(!state.rms_plus_3db),
         ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+        check_row("RMS +3dB", state.rms_plus_3db, Message::SetRmsPlus3db(!state.rms_plus_3db)),
+    ];
 
-    let audio_tip = match state.audio_perf_status {
-        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
-        crate::audio_perf::Status::Unavailable => {
-            "This kernel does not expose /dev/cpu_dma_latency."
-        }
-        _ => "Better audio performance, increases power usage.",
-    };
-    let audio = column![
-        section("AUDIO PERFORMANCE"),
-        strip::hint_at(
-            check(
-                "Keep the audio CPUs awake while streaming",
-                state.audio_performance,
-                Message::SetAudioPerformance(!state.audio_performance),
-            ),
-            audio_tip,
-            scale,
-            text_size,
-        ),
-        row![
-            text("Max sleep time")
-                .color(theme::text_sec())
-                .size(text_size),
-            radio_choice(
-                "10 \u{b5}s",
-                state.audio_perf_us == 10,
-                Message::SetAudioPerfMaxSleep(10),
-            ),
-            radio_choice(
-                "0 \u{b5}s",
-                state.audio_perf_us == 0,
-                Message::SetAudioPerfMaxSleep(0),
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
-
+    // SNAPSHOTS
     let do_not_load_options: Vec<String> = [
         "\u{2014}",
         "Main Volume",
@@ -21368,64 +21473,69 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let do_not_load_selected = do_not_load_options[state.snapshot_do_not_load.min(3) as usize].clone();
-    let snapshots = column![
-        section("SNAPSHOTS"),
-        row![
-            text("Do not load")
-                .color(theme::text_primary())
-                .size(text_size),
-            pick_list(do_not_load_options.clone(), Some(do_not_load_selected), move |label| {
-                let level = [
-                    "\u{2014}",
-                    "Main Volume",
-                    "Main/Phones volume",
-                    "Control Room settings",
-                ]
-                .iter()
-                .position(|o| *o == label)
-                .unwrap_or(0) as u8;
-                Message::SetSnapshotDoNotLoad(level)
-            })
-            .style(theme::pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .text_size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        check(
+    let do_not_load_selected =
+        do_not_load_options[state.snapshot_do_not_load.min(3) as usize].clone();
+    let snapshots_items = vec![
+        DialogItem::Row(RowDef::labelled(
+            "Do not load",
+            PrimaryDef::Pick(PickDef {
+                id: 9104,
+                choices: do_not_load_options,
+                selected: do_not_load_selected,
+                enabled: true,
+                on_select: Rc::new(|label: String| {
+                    let level = [
+                        "\u{2014}",
+                        "Main Volume",
+                        "Main/Phones volume",
+                        "Control Room settings",
+                    ]
+                    .iter()
+                    .position(|o| *o == label)
+                    .unwrap_or(0) as u8;
+                    Message::SetSnapshotDoNotLoad(level)
+                }),
+            }),
+        )),
+        check_row(
             "Include Room EQ",
             state.load_room_eq_with_snapshot,
             Message::SetLoadRoomEqWithSnapshot(!state.load_room_eq_with_snapshot),
         ),
-        check(
+        check_row(
             "Include Groups",
             state.load_groups_with_snapshot,
             Message::SetLoadGroupsWithSnapshot(!state.load_groups_with_snapshot),
         ),
-        check(
+        check_row(
             "Include Record/Play",
             state.load_rec_play_with_snapshot,
             Message::SetLoadRecPlayWithSnapshot(!state.load_rec_play_with_snapshot),
         ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+    ];
 
-    let footer = crate::widgets::dialog::footer(
-        vec![crate::widgets::dialog::action_button(
-            "Close",
-            Message::ToggleSettings,
-            scale,
-        )],
-        scale,
-    );
-
-    let body = column![header, background, sync, surround, audio, vu, snapshots, footer]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fill);
-    centered_dialog(state, body.into(), Message::ToggleSettings, 520.0)
+    let sections = vec![
+        DialogSection::new("BACKGROUND", background_items),
+        DialogSection::new("DEVICE HANDLING", device_items)
+            .tip("What TotalControl writes to the device on connect."),
+        DialogSection::new("SURROUND", surround_items)
+            .tip("Virtual 5.1/7.1 outputs while TotalControl runs."),
+        DialogSection::new("AUDIO PERFORMANCE", audio_items),
+        DialogSection::new("VU METERS", vu_items),
+        DialogSection::new("SNAPSHOTS", snapshots_items),
+    ];
+    let footer = vec![crate::widgets::dialog::action_button(
+        "Close",
+        Message::ToggleSettings,
+        text_size / 16.0,
+    )];
+    definition_dialog(
+        state,
+        "TotalControl settings",
+        sections,
+        footer,
+        Message::ToggleSettings,
+    )
 }
 
 /// The rate the graph/card is actually running at, with the device model as

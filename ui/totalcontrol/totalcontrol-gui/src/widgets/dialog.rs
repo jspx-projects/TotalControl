@@ -21,8 +21,26 @@
 //!   edges. A dialog whose card already pads its body gets the same
 //!   distance from the card padding and uses [`footer`] plain.
 
-use iced::widget::{button, checkbox, container, radio, row, text};
-use iced::{Alignment, Element, Length, Padding};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
+
+use iced::advanced::layout;
+use iced::advanced::mouse;
+use iced::advanced::overlay;
+use iced::advanced::renderer as core_renderer;
+use iced::advanced::text::{self as core_text, Text as CoreText};
+use iced::advanced::widget::tree::Tree;
+use iced::advanced::{Clipboard, Layout, Overlay, Shell, Widget};
+use iced::event::Event;
+use iced::widget::{button, checkbox, column, container, radio, row, scrollable, text};
+use iced::{
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size,
+    Vector,
+};
+
+use iced::advanced::renderer::Renderer as _;
+use iced::advanced::text::Renderer as _;
 
 use crate::app::Message;
 use crate::theme;
@@ -186,4 +204,893 @@ pub fn guarded_footer(
         })
         .width(Length::Fill)
         .into()
+}
+
+// ---------------------------------------------------------------------------
+// Definition renderer (GUI-SPEC §16.11 levels 3-5, §16.11.1)
+//
+// One central definition drives every settings dialog: sections of
+// rows, each row a label, a primary element, an optional peer element
+// in the third stack and optional attached elements hugging the
+// primary. Widths come from the rendered font: the first stack is as
+// wide as its widest determining label, each stack is as wide as its
+// widest entry, and listboxes in one stack share one width.
+
+/// Measure text at a dialog text size in the rendered (default) font.
+pub fn text_width(text: &str, text_size: f32) -> f32 {
+    use std::collections::HashMap;
+    if text.is_empty() {
+        return 0.0;
+    }
+    static CACHE: OnceLock<Mutex<(cosmic_text::FontSystem, HashMap<(u32, String), f32>)>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new((cosmic_text::FontSystem::new(), HashMap::new()))
+    });
+    let key = (text_size.to_bits(), text.to_string());
+    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(width) = guard.1.get(&key) {
+        return *width;
+    }
+    let (font_system, widths) = &mut *guard;
+    let mut buffer = cosmic_text::Buffer::new(
+        font_system,
+        cosmic_text::Metrics::new(text_size, text_size * 1.25),
+    );
+    buffer.set_size(font_system, None, None);
+    buffer.set_text(
+        font_system,
+        text,
+        &cosmic_text::Attrs::new().family(cosmic_text::Family::SansSerif),
+        cosmic_text::Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(font_system, true);
+    let mut width = buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0f32, f32::max);
+    if width == 0.0 {
+        width = text.chars().count() as f32 * text_size * 0.5;
+    }
+    widths.insert(key, width);
+    width
+}
+
+/// The closed listbox width for a choice list at a dialog text size:
+/// the widest entry measured in the rendered font, plus the chrome
+/// constant (GUI-SPEC §16.11.1).
+pub fn pick_width(choices: &[String], text_size: f32) -> f32 {
+    let longest = choices
+        .iter()
+        .map(|choice| text_width(choice, text_size))
+        .fold(0.0f32, f32::max);
+    longest + theme::dialog_pick_chrome(text_size)
+}
+
+/// A listbox primary or peer definition.
+pub struct PickDef<'a> {
+    /// Stable id of this listbox; `Message::DialogPickToggle` opens it.
+    pub id: u64,
+    pub choices: Vec<String>,
+    pub selected: String,
+    pub enabled: bool,
+    pub on_select: Rc<dyn Fn(String) -> Message + 'a>,
+}
+
+/// One primary (or peer) element of a row.
+pub enum PrimaryDef<'a> {
+    Pick(PickDef<'a>),
+    /// A pre-built element with its declared width.
+    Elem {
+        elem: Element<'a, Message>,
+        width: f32,
+    },
+}
+
+impl<'a> PrimaryDef<'a> {
+    fn measured_width(&self, text_size: f32) -> f32 {
+        match self {
+            PrimaryDef::Pick(pick) => pick_width(&pick.choices, text_size),
+            PrimaryDef::Elem { width, .. } => *width,
+        }
+    }
+
+    fn build(self, width: f32, text_size: f32, open_pick: Option<u64>) -> Element<'a, Message> {
+        match self {
+            PrimaryDef::Pick(pick) => Element::new(DialogPick {
+                id: pick.id,
+                choices: pick.choices,
+                selected: pick.selected,
+                width,
+                text_size,
+                enabled: pick.enabled,
+                open: pick.enabled && open_pick == Some(pick.id),
+                on_select: pick.on_select,
+            }),
+            PrimaryDef::Elem { elem, .. } => elem,
+        }
+    }
+}
+
+/// An element subordinate to a primary: a unit, a side-action button
+/// or a readout. It hugs the primary and widens no stack.
+pub struct Attached<'a> {
+    pub elem: Element<'a, Message>,
+    pub width: f32,
+}
+
+/// What a row carries besides label, peer and attached elements.
+pub enum RowPrimary<'a> {
+    /// Label in the first stack, primary in the second.
+    Field(PrimaryDef<'a>),
+    /// Checkbox with box and label together in the first stack.
+    Check(Element<'a, Message>),
+    /// A full-width row (help text, a table, a radio group already
+    /// carrying its label element).
+    Full(Element<'a, Message>),
+}
+
+/// One settings row.
+pub struct RowDef<'a> {
+    pub label: Option<String>,
+    pub tip: Option<String>,
+    pub primary: RowPrimary<'a>,
+    pub peer: Option<PrimaryDef<'a>>,
+    pub attached: Vec<Attached<'a>>,
+    /// The primary listbox spans the first and second stacks.
+    pub span: bool,
+    /// The label stands above the primary, in the second stack.
+    pub label_above: bool,
+}
+
+impl<'a> RowDef<'a> {
+    pub fn labelled(label: &str, primary: PrimaryDef<'a>) -> Self {
+        Self {
+            label: Some(label.to_string()),
+            tip: None,
+            primary: RowPrimary::Field(primary),
+            peer: None,
+            attached: Vec::new(),
+            span: false,
+            label_above: false,
+        }
+    }
+
+    pub fn check(elem: Element<'a, Message>) -> Self {
+        Self {
+            label: None,
+            tip: None,
+            primary: RowPrimary::Check(elem),
+            peer: None,
+            attached: Vec::new(),
+            span: false,
+            label_above: false,
+        }
+    }
+
+    pub fn full(elem: Element<'a, Message>) -> Self {
+        Self {
+            label: None,
+            tip: None,
+            primary: RowPrimary::Full(elem),
+            peer: None,
+            attached: Vec::new(),
+            span: false,
+            label_above: false,
+        }
+    }
+
+    pub fn tip(mut self, tip: &str) -> Self {
+        self.tip = Some(tip.to_string());
+        self
+    }
+
+    pub fn peer(mut self, peer: PrimaryDef<'a>) -> Self {
+        self.peer = Some(peer);
+        self
+    }
+
+    pub fn attached(mut self, elem: Element<'a, Message>, width: f32) -> Self {
+        self.attached.push(Attached { elem, width });
+        self
+    }
+
+    pub fn span(mut self) -> Self {
+        self.span = true;
+        self
+    }
+
+    pub fn label_above(mut self) -> Self {
+        self.label_above = true;
+        self
+    }
+}
+
+/// One item inside a section.
+pub enum DialogItem<'a> {
+    Subsection(String),
+    Row(RowDef<'a>),
+    /// A row of buttons centred in the second stack.
+    Buttons(Vec<Attached<'a>>),
+}
+
+/// One section of a dialog definition.
+pub struct DialogSection<'a> {
+    pub title: Option<String>,
+    pub tip: Option<String>,
+    pub items: Vec<DialogItem<'a>>,
+}
+
+impl<'a> DialogSection<'a> {
+    pub fn new(title: &str, items: Vec<DialogItem<'a>>) -> Self {
+        Self {
+            title: if title.is_empty() {
+                None
+            } else {
+                Some(title.to_string())
+            },
+            tip: None,
+            items,
+        }
+    }
+
+    pub fn tip(mut self, tip: &str) -> Self {
+        self.tip = Some(tip.to_string());
+        self
+    }
+}
+
+struct Stacks {
+    label_w: f32,
+    main_w: f32,
+    peer_w: f32,
+    has_label: bool,
+    has_main: bool,
+    has_peer: bool,
+}
+
+impl Stacks {
+    fn stack_gap(text_size: f32) -> f32 {
+        theme::DIALOG_STACK_GAP_EM * text_size
+    }
+}
+
+/// The stack widths one column of sections needs.
+fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
+    let gap = Stacks::stack_gap(text_size);
+    let mut stacks = Stacks {
+        label_w: 0.0,
+        main_w: 0.0,
+        peer_w: 0.0,
+        has_label: false,
+        has_main: false,
+        has_peer: false,
+    };
+    let mut span_needs: Vec<f32> = Vec::new();
+    for section in sections {
+        for item in &section.items {
+            match item {
+                DialogItem::Subsection(_) => {}
+                DialogItem::Buttons(buttons) => {
+                    let total: f32 = buttons.iter().map(|b| b.width).sum::<f32>()
+                        + theme::SPACE_XL * (text_size / 14.0)
+                            * buttons.len().saturating_sub(1) as f32;
+                    stacks.main_w = stacks.main_w.max(total);
+                    stacks.has_main = true;
+                }
+                DialogItem::Row(row) => {
+                    let RowPrimary::Field(primary) = &row.primary else {
+                        continue;
+                    };
+                    let primary_w = primary.measured_width(text_size);
+                    if row.span {
+                        let mut need = primary_w;
+                        if row.label_above {
+                            if let Some(label) = &row.label {
+                                need = need.max(text_width(label, text_size));
+                            }
+                        }
+                        span_needs.push(need);
+                        stacks.has_label = true;
+                        stacks.has_main = true;
+                    } else if row.label_above {
+                        if let Some(label) = &row.label {
+                            stacks.main_w =
+                                stacks.main_w.max(text_width(label, text_size));
+                        }
+                        stacks.main_w = stacks.main_w.max(primary_w);
+                        stacks.has_label = true;
+                        stacks.has_main = true;
+                    } else {
+                        if let Some(label) = &row.label {
+                            stacks.label_w =
+                                stacks.label_w.max(text_width(label, text_size));
+                            stacks.has_label = true;
+                        }
+                        stacks.main_w = stacks.main_w.max(primary_w);
+                        stacks.has_main = true;
+                    }
+                    if let Some(peer) = &row.peer {
+                        stacks.peer_w =
+                            stacks.peer_w.max(peer.measured_width(text_size));
+                        stacks.has_peer = true;
+                    }
+                }
+            }
+        }
+    }
+    if !span_needs.is_empty() {
+        // A spanning listbox owes the primary stack only the width
+        // beyond the first stack and the gap (GUI-SPEC §16.11.1).
+        stacks.label_w = stacks.label_w.max(0.29 * text_size);
+        for need in span_needs {
+            stacks.main_w = stacks.main_w.max(need - stacks.label_w - gap);
+        }
+    }
+    stacks
+}
+
+fn render_row<'a>(
+    row: RowDef<'a>,
+    stacks: &Stacks,
+    text_size: f32,
+    open_pick: Option<u64>,
+) -> Element<'a, Message> {
+    let gap = Stacks::stack_gap(text_size);
+    match row.primary {
+        RowPrimary::Check(elem) => row![elem].into(),
+        RowPrimary::Full(elem) => row![elem].width(Length::Fill).into(),
+        RowPrimary::Field(primary) => {
+            let span = row.span;
+            let label_above = row.label_above;
+            let primary_w = primary.measured_width(text_size);
+            // The width the primary element itself takes in this row.
+            let cell_w = if span {
+                stacks.label_w + gap + stacks.main_w
+            } else {
+                stacks.main_w
+            };
+            let primary_elem = primary.build(cell_w, text_size, open_pick);
+            let primary_elem = if label_above {
+                let label_text = text(row.label.clone().unwrap_or_default())
+                    .color(theme::text_primary())
+                    .size(text_size);
+                column![label_text, primary_elem]
+                    .spacing(theme::SPACE_SM * (text_size / 14.0))
+                    .into()
+            } else {
+                primary_elem
+            };
+            let mut group_w = if span {
+                cell_w.max(primary_w)
+            } else {
+                cell_w.max(primary_w)
+            };
+            let mut cells: Vec<Element<'a, Message>> = Vec::new();
+            if !span {
+                if stacks.has_label {
+                    let label_elem: Element<'a, Message> = match &row.label {
+                        Some(label) => {
+                            let label_text = text(label.clone())
+                                .color(theme::text_primary())
+                                .size(text_size)
+                                .into();
+                            let label_elem = match &row.tip {
+                                Some(tip) => strip::hint_at(
+                                    label_text,
+                                    tip.clone(),
+                                    text_size / 14.0,
+                                    text_size,
+                                ),
+                                None => label_text,
+                            };
+                            container(label_elem).width(stacks.label_w).into()
+                        }
+                        None => container(iced::widget::Space::new())
+                            .width(stacks.label_w)
+                            .into(),
+                    };
+                    cells.push(label_elem);
+                    cells.push(Space_width(gap));
+                }
+            }
+            cells.push(primary_elem);
+            for attached in row.attached {
+                group_w += gap + attached.width;
+                cells.push(Space_width(gap));
+                cells.push(attached.elem);
+            }
+            if let Some(peer) = row.peer {
+                let peer_w = peer.measured_width(text_size);
+                let base = if span {
+                    stacks.label_w + gap + stacks.main_w
+                } else {
+                    stacks.main_w
+                };
+                let spacer = (base - group_w).max(0.0) + gap;
+                cells.push(Space_width(spacer));
+                cells.push(peer.build(peer_w, text_size, open_pick));
+            }
+            let mut r = row![];
+            for cell in cells {
+                r = r.push(cell);
+            }
+            r.align_y(Alignment::Center).into()
+        }
+    }
+}
+
+fn Space_width(width: f32) -> Element<'static, Message> {
+    iced::widget::Space::new().width(width).into()
+}
+
+/// Render one column of a dialog definition: sections of rows at one
+/// dialog text size. Returns the body and its content width.
+pub fn render_dialog<'a>(
+    sections: Vec<DialogSection<'a>>,
+    text_size: f32,
+    open_pick: Option<u64>,
+) -> (Element<'a, Message>, f32) {
+    let stacks = compute_stacks(&sections, text_size);
+    let gap = Stacks::stack_gap(text_size);
+    let mut content_w = 0.0f32;
+    if stacks.has_label {
+        content_w += stacks.label_w;
+    }
+    if stacks.has_main {
+        content_w += (if content_w > 0.0 { gap } else { 0.0 }) + stacks.main_w;
+    }
+    if stacks.has_peer {
+        content_w += gap + stacks.peer_w;
+    }
+    let mut body = column![].spacing(0.0).width(Length::Shrink);
+    let mut heading_seen = false;
+    let mut first_section = true;
+    for section in sections {
+        let DialogSection { title, tip, items } = section;
+        let mut section_started = false;
+        if let Some(title) = &title {
+            if !title.is_empty() {
+                if heading_seen {
+                    body = body.push(Space_height(theme::DIALOG_SECTION_GAP_EM * text_size));
+                }
+                let mut heading: Element<'a, Message> = text(title.to_uppercase())
+                    .color(theme::text_sec())
+                    .size(text_size)
+                    .into();
+                if let Some(tip) = &tip {
+                    heading = strip::hint_at(
+                        heading,
+                        tip.clone(),
+                        text_size / 14.0,
+                        text_size,
+                    );
+                }
+                body = body.push(heading);
+                body = body.push(Space_height(
+                    theme::DIALOG_SECTION_BELOW_EM * text_size,
+                ));
+                heading_seen = true;
+                section_started = true;
+            }
+        }
+        let _ = first_section;
+        first_section = false;
+        let mut item_seen = section_started;
+        for item in items {
+            match item {
+                DialogItem::Subsection(title) => {
+                    if item_seen {
+                        body = body.push(Space_height(
+                            theme::DIALOG_SUBSECTION_GAP_EM * text_size,
+                        ));
+                    }
+                    body = body.push(
+                        text(title)
+                            .color(theme::text_primary())
+                            .size(text_size),
+                    );
+                    item_seen = true;
+                }
+                DialogItem::Buttons(buttons) => {
+                    if item_seen {
+                        body = body.push(Space_height(
+                            theme::DIALOG_ROW_GAP_EM * text_size,
+                        ));
+                    }
+                    let mut brow = row![
+                        Space_width(stacks.label_w + gap),
+                        container({
+                            let mut inner = row![]
+                                .spacing(theme::SPACE_XL * (text_size / 14.0))
+                                .align_y(Alignment::Center);
+                            for button in buttons {
+                                inner = inner.push(button.elem);
+                            }
+                            inner
+                        })
+                        .width(stacks.main_w)
+                        .align_x(Alignment::Center),
+                    ]
+                    .align_y(Alignment::Center);
+                    let _ = &mut brow;
+                    body = body.push(brow);
+                    item_seen = true;
+                }
+                DialogItem::Row(row) => {
+                    if item_seen {
+                        body = body.push(Space_height(
+                            theme::DIALOG_ROW_GAP_EM * text_size,
+                        ));
+                    }
+                    body = body.push(render_row(row, &stacks, text_size, open_pick));
+                    item_seen = true;
+                }
+            }
+        }
+    }
+    (body.into(), content_w)
+}
+
+fn Space_height(height: f32) -> Element<'static, Message> {
+    iced::widget::Space::new().height(height).into()
+}
+
+// ---------------------------------------------------------------------------
+// The definition-dialog listbox (GUI-SPEC §16.11.1)
+//
+// A closed listbox: the selected entry and a handle. Open, it shows
+// its menu downward from the closed box, at the closed box's width,
+// extending to the window bottom edge and scrolling inside itself.
+// It never opens upward.
+
+/// The listbox widget. Stateless: the open state is the pick id in
+/// the application state (`TotalControl::open_pick`).
+pub struct DialogPick<'a> {
+    id: u64,
+    choices: Vec<String>,
+    selected: String,
+    width: f32,
+    text_size: f32,
+    enabled: bool,
+    open: bool,
+    on_select: Rc<dyn Fn(String) -> Message + 'a>,
+}
+
+impl<'a> DialogPick<'a> {
+    fn pad_x(&self) -> f32 {
+        theme::DIALOG_PICK_PAD_EM * self.text_size
+    }
+
+    fn pad_y(&self) -> f32 {
+        theme::SPACE_SM * (self.text_size / 14.0)
+    }
+
+    fn line_height(&self) -> f32 {
+        self.text_size * 1.3
+    }
+
+    fn height(&self) -> f32 {
+        self.line_height() + 2.0 * self.pad_y()
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
+    fn size(&self) -> Size<Length> {
+        Size {
+            width: Length::Fixed(self.width),
+            height: Length::Shrink,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let intrinsic = Size::new(self.width, self.height());
+        layout::Node::new(limits.resolve(
+            Length::Fixed(self.width),
+            Length::Shrink,
+            intrinsic,
+        ))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let hovered = self.enabled && cursor.is_over(bounds);
+        let border_color = if !self.enabled {
+            theme::border()
+        } else if self.open || hovered {
+            theme::FADER
+        } else {
+            theme::border()
+        };
+        renderer.fill_quad(
+            core_renderer::Quad {
+                bounds,
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: theme::RADIUS_SM.into(),
+                },
+                ..core_renderer::Quad::default()
+            },
+            Background::Color(theme::surface()),
+        );
+        let text_color = if self.enabled {
+            theme::text_primary()
+        } else {
+            theme::disabled_text()
+        };
+        let handle_color = if self.enabled {
+            theme::text_sec()
+        } else {
+            theme::disabled_text()
+        };
+        let font = iced::Font::DEFAULT;
+        renderer.fill_text(
+            CoreText {
+                content: self.selected.clone(),
+                bounds: Size::new(
+                    (bounds.width - self.pad_x()).max(0.0),
+                    self.line_height(),
+                ),
+                size: iced::Pixels(self.text_size),
+                line_height: core_text::LineHeight::default(),
+                font,
+                align_x: core_text::Alignment::Default,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: core_text::Shaping::Basic,
+                wrapping: core_text::Wrapping::default(),
+            },
+            Point::new(bounds.x + self.pad_x(), bounds.center_y()),
+            text_color,
+            *viewport,
+        );
+        renderer.fill_text(
+            CoreText {
+                content: <iced::Renderer as core_text::Renderer>::ARROW_DOWN_ICON.to_string(),
+                bounds: Size::new(bounds.width, self.line_height()),
+                size: iced::Pixels(self.text_size),
+                line_height: core_text::LineHeight::default(),
+                font: <iced::Renderer as core_text::Renderer>::ICON_FONT,
+                align_x: core_text::Alignment::Right,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: core_text::Shaping::Basic,
+                wrapping: core_text::Wrapping::default(),
+            },
+            Point::new(bounds.x + bounds.width - self.pad_x(), bounds.center_y()),
+            handle_color,
+            *viewport,
+        );
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        );
+        if pressed && (cursor.is_over(layout.bounds()) || self.open) {
+            shell.publish(Message::DialogPickToggle(self.id));
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if self.enabled && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        _tree: &'b mut Tree,
+        layout: Layout<'b>,
+        _renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        if !self.open || !self.enabled || self.choices.is_empty() {
+            return None;
+        }
+        let bounds = layout.bounds();
+        let anchor = Rectangle {
+            x: bounds.x + translation.x,
+            y: bounds.y + translation.y,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        let space_below = (viewport.y + viewport.height - (anchor.y + anchor.height)).max(1.0);
+        let item_h = self.height();
+        let content_h = (self.choices.len() as f32 * item_h).min(space_below);
+        let pad_x = self.pad_x();
+        let pad_y = self.pad_y();
+        let text_size = self.text_size;
+        let mut menu = column![].spacing(0.0).width(Length::Fill);
+        for choice in &self.choices {
+            let is_selected = *choice == self.selected;
+            let label = if is_selected {
+                format!("\u{2713} {choice}")
+            } else {
+                choice.clone()
+            };
+            let message = (self.on_select)(choice.clone());
+            menu = menu.push(
+                button(
+                    text(label)
+                        .color(theme::text_primary())
+                        .size(text_size)
+                        .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([pad_y, pad_x])
+                .style(move |_theme, status| button::Style {
+                    background: Some(Background::Color(
+                        if is_selected {
+                            theme::ACCENT_DIM
+                        } else if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            theme::surface()
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )),
+                    text_color: theme::text_primary(),
+                    border: Border::default(),
+                    shadow: iced::Shadow::default(),
+                    snap: false,
+                })
+                .on_press(message),
+            );
+        }
+        let content: Element<'b, Message> = container(
+            scrollable(menu)
+                .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .style(theme::dialog_pick_menu)
+        .width(Length::Fixed(anchor.width))
+        .height(Length::Fixed(content_h))
+        .into();
+        let tree = Tree::new(content.as_widget());
+        Some(overlay::Element::new(Box::new(PickOverlay {
+            content,
+            tree,
+            position: Point::new(anchor.x, anchor.y + anchor.height),
+            width: anchor.width,
+            max_height: space_below,
+        })))
+    }
+}
+
+/// The open listbox menu: the choice list placed below its closed
+/// box, clamped to the space to the window bottom edge.
+struct PickOverlay<'a> {
+    content: Element<'a, Message>,
+    tree: Tree,
+    position: Point,
+    width: f32,
+    max_height: f32,
+}
+
+impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
+    fn layout(
+        &mut self,
+        renderer: &iced::Renderer,
+        bounds: Size,
+    ) -> layout::Node {
+        let limits = layout::Limits::new(
+            Size::ZERO,
+            Size::new(self.width.min(bounds.width), self.max_height),
+        )
+        .width(Length::Fixed(self.width));
+        let mut node = self
+            .content
+            .as_widget_mut()
+            .layout(&mut self.tree, renderer, &limits);
+        node.move_to(self.position)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        if let Some(child) = layout.children().next() {
+            let bounds = layout.bounds();
+            self.content.as_widget().draw(
+                &self.tree,
+                renderer,
+                theme,
+                style,
+                child,
+                cursor,
+                &bounds,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if let Some(child) = layout.children().next() {
+            let bounds = layout.bounds();
+            self.content.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                child,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                &bounds,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if let Some(child) = layout.children().next() {
+            let bounds = layout.bounds();
+            self.content.as_widget().mouse_interaction(
+                &self.tree,
+                child,
+                cursor,
+                &bounds,
+                renderer,
+            )
+        } else {
+            mouse::Interaction::None
+        }
+    }
 }

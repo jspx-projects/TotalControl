@@ -1160,6 +1160,53 @@ pub const DIALOG_SUBSECTION_GAP: f32 = SPACE_LG;
 /// dialog.
 pub const DIALOG_ROW_GAP: f32 = SPACE_MD;
 
+/// The dialog text sizes offered in TotalControl settings (points).
+/// One value drives every settings dialog (GUI-SPEC §16.11.1).
+pub const DIALOG_TEXT_SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+
+/// The default settings-dialog text size in points.
+pub const DIALOG_TEXT_DEFAULT: f32 = 14.0;
+
+/// Clamp a stored dialog text size to the offered sizes: the nearest
+/// offered size, or the default when the value is not finite.
+pub fn dialog_text_size(value: f32) -> f32 {
+    if !value.is_finite() {
+        return DIALOG_TEXT_DEFAULT;
+    }
+    DIALOG_TEXT_SIZES
+        .iter()
+        .copied()
+        .min_by_key(|size| ((*size - value).abs() * 100.0) as i32)
+        .unwrap_or(DIALOG_TEXT_DEFAULT)
+}
+
+/// Settings-dialog spacing as multiples of the dialog text size
+/// (GUI-SPEC §16.11, levels 3-4). One line above a section heading
+/// (never above the first), half a line below it, half a line above
+/// a subsection heading (never above the first in a section), and
+/// half a line between rows.
+pub const DIALOG_SECTION_GAP_EM: f32 = 1.0;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.5;
+pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
+pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
+
+/// The gap between two stacks, as a multiple of the dialog text
+/// size (GUI-SPEC §16.11.1). 24 px at the 14 pt default.
+pub const DIALOG_STACK_GAP_EM: f32 = 24.0 / 14.0;
+
+/// The listbox chrome beyond the longest entry, as multiples of the
+/// dialog text size (GUI-SPEC §16.11.1): left padding, the handle
+/// zone and right padding. The closed listbox width is the longest
+/// entry plus this chrome; there is no other minimum width.
+pub const DIALOG_PICK_PAD_EM: f32 = 0.5;
+pub const DIALOG_PICK_HANDLE_EM: f32 = 1.0;
+pub const DIALOG_PICK_CHROME_EM: f32 = 2.0 * DIALOG_PICK_PAD_EM + DIALOG_PICK_HANDLE_EM;
+
+/// The listbox chrome width in px at dialog text size `ts`.
+pub fn dialog_pick_chrome(text_size: f32) -> f32 {
+    DIALOG_PICK_CHROME_EM * text_size
+}
+
 /// The card of a menu dialog: the deep background with a thin
 /// gray outline around the whole tabbed area. The gray surface
 /// stands only in the header band on top (`menu_header`); the
@@ -1813,6 +1860,23 @@ pub fn scrollable(
             shadow: Shadow::default(),
             icon: text_primary(),
         },
+    }
+}
+
+/// The container face of the definition-dialog listbox menu
+/// (GUI-SPEC §16.11.1): the same surface and outline as the stock
+/// pick-list menu (`menu`).
+pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
     }
 }
 

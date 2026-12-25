@@ -19,6 +19,10 @@ fn default_scale() -> f32 {
     1.0
 }
 
+fn default_dialog_text_size() -> f32 {
+    14.0
+}
+
 /// The presentation half of GUI config: everything a window shows and
 /// remembers, nothing the mixer owns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +137,10 @@ pub struct GuiConfig {
     /// 1 = keep Main level, 2 = keep Main+Phones levels,
     /// 3 = keep all Control Room settings.
     pub snapshot_do_not_load: u8,
+    /// Settings-dialog text size in points (GUI-SPEC §16.11.1).
+    /// One value drives every settings dialog. Defaults to 14.
+    #[serde(default = "default_dialog_text_size")]
+    pub dialog_text_size: f32,
 }
 
 impl Default for GuiConfig {
@@ -148,6 +156,7 @@ impl Default for GuiConfig {
             load_groups_with_snapshot: false,
             load_room_eq_with_snapshot: true,
             snapshot_do_not_load: 0,
+            dialog_text_size: default_dialog_text_size(),
         }
     }
 }
