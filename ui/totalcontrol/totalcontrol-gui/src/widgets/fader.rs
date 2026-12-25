@@ -577,6 +577,10 @@ pub struct MeterBallistics {
     pub bar_release_db_s: f32,
     pub peak_hold_s: f32,
     pub peak_release_db_s: f32,
+    /// Sine RMS correction (+3 dB) on the RMS bar fill and the RMS
+    /// numeric readout. The user's RMS +3dB setting; devices measure
+    /// with it on, as TotalMix FX defaults.
+    pub rms_plus_3db: bool,
 }
 
 impl MeterBallistics {
@@ -586,6 +590,7 @@ impl MeterBallistics {
         bar_release_db_s: 10.0,
         peak_hold_s: 2.0,
         peak_release_db_s: 10.0,
+        rms_plus_3db: true,
     };
     /// TotalMix FX on a UC (firmware 133, Windows, screen capture against
     /// the USB meter pages): the RMS bar falls 25 dB/s, the rate of the
@@ -595,6 +600,7 @@ impl MeterBallistics {
         bar_release_db_s: 25.0,
         peak_hold_s: 2.0,
         peak_release_db_s: 15.0,
+        rms_plus_3db: true,
     };
 }
 
@@ -1243,6 +1249,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
         // one). Redrawn every time.
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if self.show_meter {
+            let rms_plus_3db = self
+                .bus
+                .as_ref()
+                .map(|(bus, _)| bus.lock().unwrap().ballistics.rms_plus_3db)
+                .unwrap_or(true);
             let (meter_rect, _) = meter_column(meter_x, bounds.height, self.scale);
             draw_meter(
                 &mut frame,
@@ -1261,6 +1272,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     )
                 }),
                 BAR_GAP * self.scale,
+                rms_plus_3db,
             );
         }
         if let Some(label) = &self.label {
@@ -1395,12 +1407,15 @@ const SINE_NORM_LINEAR: f32 = std::f32::consts::SQRT_2;
 
 /// The one RMS display law: a bus level (true RMS linear amplitude)
 /// becomes the level every RMS display derives from — the VU bar and
-/// the strips' numeric readout in RMS mode alike. TotalMix draws both
-/// from the sine-normalised RMS word, so both read a full-scale sine
-/// at 0 dB; neither re-derives the normalisation on its own. The peak
-/// display level needs no conversion: it is the raw peak word.
-pub(crate) fn rms_display_level(level: f32) -> f32 {
-    (level.clamp(0.0, 2.0) * SINE_NORM_LINEAR).clamp(0.0, 2.0)
+/// the strips' numeric readout in RMS mode alike. With the RMS +3dB
+/// setting on, TotalMix draws both from the sine-normalised RMS
+/// word, so both read a full-scale sine at 0 dB; with it off, both
+/// read the true RMS level. Neither display re-derives the
+/// normalisation on its own. The peak display level needs no
+/// conversion: it is the raw peak word.
+pub(crate) fn rms_display_level(level: f32, rms_plus_3db: bool) -> f32 {
+    let factor = if rms_plus_3db { SINE_NORM_LINEAR } else { 1.0 };
+    (level.clamp(0.0, 2.0) * factor).clamp(0.0, 2.0)
 }
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
 /// the green tick; it has no number.  The numbered ticks are in
@@ -1586,11 +1601,12 @@ fn draw_meter(
     ovr: Option<bool>,
     right: Option<(f32, f32, bool, Option<bool>)>,
     bar_gap: f32,
+    rms_plus_3db: bool,
 ) {
     let (left, right_rect) = meter_split(r, scale, right.is_some(), bar_gap);
-    draw_meter_bar(frame, left, level, peak, scale, available, ovr);
+    draw_meter_bar(frame, left, level, peak, scale, available, ovr, rms_plus_3db);
     if let (Some(r2), Some((level2, peak2, available2, ovr2))) = (right_rect, right) {
-        draw_meter_bar(frame, r2, level2, peak2, scale, available2, ovr2);
+        draw_meter_bar(frame, r2, level2, peak2, scale, available2, ovr2, rms_plus_3db);
     }
 }
 
@@ -1602,13 +1618,14 @@ fn draw_meter_bar(
     scale: f32,
     available: bool,
     ovr: Option<bool>,
+    rms_plus_3db: bool,
 ) {
     if !available {
         // The dark well and the N/A dashes are static and come from
         // `draw_meter_chrome`.
         return;
     }
-    let l = rms_display_level(level);
+    let l = rms_display_level(level, rms_plus_3db);
     let fill_w = r.width;
     let clip_h = CLIP_H * scale;
 
@@ -2188,6 +2205,11 @@ impl<Message> canvas::Program<Message> for VuMeter {
             BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
+        let rms_plus_3db = self
+            .bus
+            .as_ref()
+            .map(|(bus, _)| bus.lock().unwrap().ballistics.rms_plus_3db)
+            .unwrap_or(true);
         draw_meter(
             &mut frame,
             meter_rect,
@@ -2205,6 +2227,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
                 )
             }),
             BAR_GAP * self.scale,
+            rms_plus_3db,
         );
         vec![frame.into_geometry()]
     }
@@ -2332,6 +2355,11 @@ impl<Message> canvas::Program<Message> for FxMeter {
         );
         let (in_rect, out_rect) = meter_split(meter_rect, scale, true, BAR_GAP * scale);
         let out_rect = out_rect.expect("a stereo meter has a right bar");
+        let rms_plus_3db = self
+            .bus
+            .as_ref()
+            .map(|bus| bus.lock().unwrap().ballistics.rms_plus_3db)
+            .unwrap_or(true);
         for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
             draw_meter_bar_chrome(
                 &mut frame,
@@ -2360,6 +2388,7 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 scale,
                 true,
                 Some(overloads[i]),
+                rms_plus_3db,
             );
         }
         draw_level_stripes(
@@ -2775,13 +2804,15 @@ mod tests {
     fn the_rms_bar_is_sine_normalised_like_totalmix() {
         // A full-scale sine (true RMS -3.01 dB) reads 0 dB on the bar.
         let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
-        assert!((rms_display_level(sine_rms) - 1.0).abs() < 1e-4);
+        assert!((rms_display_level(sine_rms, true) - 1.0).abs() < 1e-4);
         // Programme at true RMS -1.6 dB (the desk tone) reads +1.4 dB:
         // inside the red section above 0 dB, as in TotalMix.
         let desk = 10f32.powf(-1.6 / 20.0);
-        let shown_db = 20.0 * rms_display_level(desk).log10();
+        let shown_db = 20.0 * rms_display_level(desk, true).log10();
         assert!((shown_db - 1.4).abs() < 0.05, "desk tone bar read {shown_db} dB");
-        assert_eq!(rms_display_level(0.0), 0.0);
+        assert_eq!(rms_display_level(0.0, true), 0.0);
+        // RMS +3dB off: the true RMS level, unscaled.
+        assert!((rms_display_level(sine_rms, false) - sine_rms).abs() < 1e-4);
     }
 
     #[test]

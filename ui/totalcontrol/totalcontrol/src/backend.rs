@@ -307,13 +307,17 @@ pub trait Backend: Send {
     }
 
     /// Set the snapshot load flags for the next recall only:
-    /// (Load Record/Play with Snapshot, Load Groups with Snapshot).
+    /// (Load Record/Play with Snapshot, Load Groups with Snapshot,
+    /// Load Room EQs with Snapshot, Do not load level 0..3).
     /// These are per-recall parameters from the calling GUI, never
-    /// persisted state. Both default off, as in the RME host.
+    /// persisted state. Record/Play and Groups default off, Room EQ
+    /// defaults on, Do not load defaults off, as in the RME host.
     fn set_snapshot_recall_flags(
         &mut self,
         _load_rec_play_with_snapshot: bool,
         _load_groups_with_snapshot: bool,
+        _load_room_eq_with_snapshot: bool,
+        _do_not_load: u8,
     ) {
     }
 

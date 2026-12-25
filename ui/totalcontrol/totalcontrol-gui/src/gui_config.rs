@@ -106,15 +106,50 @@ impl Default for GuiView {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiConfig {
     pub view: GuiView,
     pub window_size: Option<(f32, f32)>,
     pub vu_release_db_s: Option<u32>,
+    /// Peak-hold time override in seconds. `None` keeps the 2.0 s
+    /// TotalMix default.
+    pub peak_hold_s: Option<f32>,
+    /// Sine RMS correction (+3 dB) on meter bars and the RMS numeric
+    /// readout. Defaults on, as in TotalMix FX.
+    #[serde(default = "default_true")]
+    pub rms_plus_3db: bool,
     pub workspace_last_dir: Option<PathBuf>,
     pub load_rec_play_with_snapshot: bool,
     pub load_groups_with_snapshot: bool,
+    /// Load Room EQs with Snapshot. Defaults on, as in TotalMix FX.
+    #[serde(default = "default_true")]
+    pub load_room_eq_with_snapshot: bool,
+    /// Do not load on snapshot recall: 0 = load everything,
+    /// 1 = keep Main level, 2 = keep Main+Phones levels,
+    /// 3 = keep all Control Room settings.
+    pub snapshot_do_not_load: u8,
+}
+
+impl Default for GuiConfig {
+    fn default() -> Self {
+        Self {
+            view: GuiView::default(),
+            window_size: None,
+            vu_release_db_s: None,
+            peak_hold_s: None,
+            rms_plus_3db: true,
+            workspace_last_dir: None,
+            load_rec_play_with_snapshot: false,
+            load_groups_with_snapshot: false,
+            load_room_eq_with_snapshot: true,
+            snapshot_do_not_load: 0,
+        }
+    }
 }
 
 pub fn load(path: &Path) -> Result<GuiConfig, String> {

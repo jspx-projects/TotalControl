@@ -2857,6 +2857,13 @@ pub enum Message {
     SetSurround51(bool),
     SetSurround71(bool),
     SetVuRelease(Option<u32>),
+    /// Apply the peak-hold field's text (`peak_hold_buf`) as the new
+    /// peak-hold time, clamped to 0..20 s.
+    SetPeakHold,
+    /// Typing in the peak-hold field; applied on submit (`SetPeakHold`).
+    PeakHoldInput(String),
+    /// Sine RMS correction (+3 dB) on meter bars and the RMS readout.
+    SetRmsPlus3db(bool),
     /// Consecutive full-scale samples that trigger OVR (1–9).
     SetOvrSamples(u8),
     /// First level: open and pin that destination's second level.
@@ -2939,6 +2946,10 @@ pub enum Message {
     SetLoadRecPlayWithSnapshot(bool),
     /// The sidebar Snapshots panel's Load Groups with Snapshot toggle.
     SetLoadGroupsWithSnapshot(bool),
+    /// Load Room EQs with Snapshot toggle (settings SNAPSHOTS section).
+    SetLoadRoomEqWithSnapshot(bool),
+    /// Do not load on snapshot recall, 0..3 (settings SNAPSHOTS section).
+    SetSnapshotDoNotLoad(u8),
     /// Typing in a slot cell's in-place name field (snapshot or layout;
     /// a second press on the cell opened it).  Enter commits
     /// (`SlotNameCommit`).
@@ -3481,6 +3492,15 @@ pub struct TotalControl {
     /// User override of the RMS bar release ("VU fallback"), in dB/s.
     /// `None` keeps each device's measured bar release.
     pub vu_release_db_s: Option<u32>,
+    /// User override of the peak-hold time in seconds. `None` keeps
+    /// TotalMix's 2.0 s default.
+    pub peak_hold_s: Option<f32>,
+    /// The peak-hold field's edit buffer; submitted text becomes
+    /// `peak_hold_s` on Enter.
+    pub peak_hold_buf: String,
+    /// Sine RMS correction (+3 dB) on meter bars and the RMS numeric
+    /// readout. Defaults on, as in TotalMix FX.
+    pub rms_plus_3db: bool,
     /// Classic RME OSC navigation state: bus, bank, selected channel and
     /// page.  Kept on the UI thread so feedback and `Toggle` resolution see
     /// the same state as the parser.
@@ -3710,6 +3730,16 @@ pub struct TotalControl {
     /// also applies the stored groups. GUI-local, persisted in GUI
     /// config and sent as a recall parameter.
     pub load_groups_with_snapshot: bool,
+    /// Load Room EQs with Snapshot: a recall also applies the stored
+    /// output Room EQ fields. Defaults on, as in TotalMix FX.
+    /// GUI-local, persisted in GUI config and sent as a recall
+    /// parameter.
+    pub load_room_eq_with_snapshot: bool,
+    /// Do not load on snapshot recall, 0..3: 1 keeps the Main level,
+    /// 2 also the Phones levels, 3 keeps all Control Room settings.
+    /// GUI-local, persisted in GUI config and sent as a recall
+    /// parameter.
+    pub snapshot_do_not_load: u8,
     /// See `RowMode`.
     pub row_mode: RowMode,
     /// First-connect direction, persisted in the GUI prefs.  The default
@@ -4164,7 +4194,7 @@ impl MeterAnim {
     /// with, and what the tests step by.
     #[cfg(test)]
     fn step(&mut self, target: f32) {
-        self.step_for(target, METER_TICK_MS);
+        self.step_for(target, METER_TICK_MS, METER_PEAK_HOLD_MS);
     }
 
     /// Steps by the time really elapsed since the last step. The attack
@@ -4172,12 +4202,12 @@ impl MeterAnim {
     /// slower (the UI ticks at 30 Hz with a signal, 2 Hz at rest) must not
     /// make a meter rise or fall faster or slower, so the factor is raised
     /// to the elapsed/nominal ratio.
-    fn step_elapsed(&mut self, target: f32) {
+    fn step_elapsed(&mut self, target: f32, peak_hold_ms: f32) {
         let dt = self.last_step_at.elapsed().as_secs_f32() * 1000.0;
-        self.step_for(target, dt.clamp(1.0, 250.0));
+        self.step_for(target, dt.clamp(1.0, 250.0), peak_hold_ms);
     }
 
-    fn step_for(&mut self, target: f32, dt_ms: f32) {
+    fn step_for(&mut self, target: f32, dt_ms: f32, peak_hold_ms: f32) {
         self.prev_value = self.value;
         let ratio = dt_ms / METER_TICK_MS;
         let eff = |alpha: f32| 1.0 - (1.0 - alpha).powf(ratio);
@@ -4194,7 +4224,7 @@ impl MeterAnim {
             self.peak_release_ms = 0.0;
         } else {
             self.peak_hold_ms += dt_ms;
-            if self.peak_hold_ms >= METER_PEAK_HOLD_MS {
+            if self.peak_hold_ms >= peak_hold_ms {
                 // The old ease-out is deliberately kept for the peak
                 // marker: the bar snaps down fast, while the little peak
                 // line glides down like an analog peak-hold.
@@ -4478,6 +4508,9 @@ fn new_with_device_handle(
         remote_pending_change: None,
         osc_cli,
         vu_release_db_s: None,
+        peak_hold_s: None,
+        peak_hold_buf: "2.0".to_string(),
+        rms_plus_3db: true,
         rme: crate::osc_rme::RmeState::default(),
         osc_tx: None,
         osc_log: VecDeque::new(),
@@ -4575,6 +4608,8 @@ fn new_with_device_handle(
         snapshot_dirty: false,
         load_rec_play_with_snapshot: false,
         load_groups_with_snapshot: false,
+        load_room_eq_with_snapshot: true,
+        snapshot_do_not_load: 0,
         row_mode: RowMode::Three,
         sync_direction,
         sidebar_panels_open: sidebar::PanelsOpen::default(),
@@ -5104,6 +5139,10 @@ fn apply_vu_release(state: &TotalControl) {
             m.vu_release_db_s = state
                 .vu_release_db_s
                 .filter(|v| workspaces::VU_RELEASE_CHOICES.contains(v));
+            m.peak_hold_s = state
+                .peak_hold_s
+                .filter(|v| v.is_finite() && (0.0..=20.0).contains(v));
+            m.rms_plus_3db = state.rms_plus_3db;
         }
     }
 }
@@ -5187,9 +5226,13 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
         },
         window_size: persisted_window_size(state),
         vu_release_db_s: state.vu_release_db_s,
+        peak_hold_s: state.peak_hold_s,
+        rms_plus_3db: state.rms_plus_3db,
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
         load_groups_with_snapshot: state.load_groups_with_snapshot,
+        load_room_eq_with_snapshot: state.load_room_eq_with_snapshot,
+        snapshot_do_not_load: state.snapshot_do_not_load.min(3),
     }
 }
 
@@ -5366,11 +5409,18 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
     state.meter_post_fx = view.meter_post_fx;
     state.matrix_mono = view.matrix_mono;
     state.vu_release_db_s = config.vu_release_db_s;
+    state.peak_hold_s = config
+        .peak_hold_s
+        .filter(|v| v.is_finite() && (0.0..=20.0).contains(v));
+    state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
+    state.rms_plus_3db = config.rms_plus_3db;
     apply_vu_release(state);
     apply_meter_post_fx(state);
     state.workspace_last_dir = config.workspace_last_dir.clone();
     state.load_rec_play_with_snapshot = config.load_rec_play_with_snapshot;
     state.load_groups_with_snapshot = config.load_groups_with_snapshot;
+    state.load_room_eq_with_snapshot = config.load_room_eq_with_snapshot;
+    state.snapshot_do_not_load = config.snapshot_do_not_load.min(3);
     state.window_position = view.window_position;
     state.fullscreen = view.fullscreen;
     state.workspace_scroll = view.scroll;
@@ -7211,9 +7261,13 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetSurround51(_)
             | Message::SetSurround71(_)
             | Message::SetVuRelease(_)
+            | Message::SetPeakHold
+            | Message::SetRmsPlus3db(_)
             | Message::SetOvrSamples(_)
             | Message::SetLoadRecPlayWithSnapshot(_)
             | Message::SetLoadGroupsWithSnapshot(_)
+            | Message::SetLoadRoomEqWithSnapshot(_)
+            | Message::SetSnapshotDoNotLoad(_)
     )
 }
 
@@ -11327,6 +11381,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetSurround51(_)
             | Message::SetSurround71(_)
             | Message::SetVuRelease(_)
+            | Message::SetPeakHold
+            | Message::PeakHoldInput(_)
+            | Message::SetRmsPlus3db(_)
+            | Message::SetLoadRoomEqWithSnapshot(_)
+            | Message::SetSnapshotDoNotLoad(_)
             | Message::LineInRefSelected(_)
             | Message::LineInRef58Selected(_)
             | Message::LineOutRefSelected(_)
@@ -13257,8 +13316,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 vec![0.0; state.device.inputs().len()]
             };
             let in_levels = trim_meter_levels(&raw_input, &input_trims);
+            let peak_hold_ms = state
+                .peak_hold_s
+                .filter(|v| v.is_finite())
+                .map(|v| (v.clamp(0.0, 20.0) * 1000.0))
+                .unwrap_or(METER_PEAK_HOLD_MS);
             for (i, m) in state.input_meters.iter_mut().enumerate() {
-                m.step_elapsed(in_levels.get(i).copied().unwrap_or(0.0));
+                m.step_elapsed(in_levels.get(i).copied().unwrap_or(0.0), peak_hold_ms);
             }
             // UCX: use the device's own 0x85 meter words for inputs and
             // playback.  Hardware-output post-fader meters come from the
@@ -13308,10 +13372,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let out_levels = device_output
                 .unwrap_or_else(|| state.device.output_meters_from(&in_levels, &pb_levels));
             for (i, m) in state.playback_meters.iter_mut().enumerate() {
-                m.step_elapsed(pb_levels.get(i).copied().unwrap_or(0.0));
+                m.step_elapsed(pb_levels.get(i).copied().unwrap_or(0.0), peak_hold_ms);
             }
             for (i, m) in state.output_meters.iter_mut().enumerate() {
-                m.step_elapsed(out_levels.get(i).copied().unwrap_or(0.0));
+                m.step_elapsed(out_levels.get(i).copied().unwrap_or(0.0), peak_hold_ms);
             }
             let fx_levels = if state.connected {
                 state
@@ -13323,7 +13387,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 [0.0, 0.0]
             };
             for (i, m) in state.fx_meters.iter_mut().enumerate() {
-                m.step_elapsed(fx_levels[i]);
+                m.step_elapsed(fx_levels[i], peak_hold_ms);
             }
             state.fx_overload = state.device.fx_overload().unwrap_or([false, false]);
             // The numerical strength fields read the tick's snapshot.  The
@@ -13401,7 +13465,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         let norm = |levels: &[f32]| {
                             levels
                                 .iter()
-                                .map(|&level| crate::widgets::fader::rms_display_level(level))
+                                .map(|&level| {
+                                    crate::widgets::fader::rms_display_level(
+                                        level,
+                                        state.rms_plus_3db,
+                                    )
+                                })
                                 .collect()
                         };
                         (norm(&in_levels), norm(&pb_rms), norm(&out_levels))
@@ -15957,6 +16026,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             close_top_menus(state);
             if !state.show_settings {
                 suspend_mixer_input(state);
+                state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
             }
             state.show_settings = !state.show_settings;
             state.show_device_panel = false;
@@ -16105,6 +16175,26 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 Some(v) if workspaces::VU_RELEASE_CHOICES.contains(&v) => Some(v),
                 _ => None,
             };
+            apply_vu_release(state);
+        }
+        Message::PeakHoldInput(text) => {
+            state.peak_hold_buf = text;
+        }
+        Message::SetPeakHold => {
+            match state.peak_hold_buf.trim().parse::<f32>() {
+                Ok(value) if value.is_finite() => {
+                    let value = value.clamp(0.0, 20.0);
+                    state.peak_hold_s = Some(value);
+                    state.peak_hold_buf = format!("{value:.1}");
+                }
+                _ => {
+                    state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
+                }
+            }
+            apply_vu_release(state);
+        }
+        Message::SetRmsPlus3db(on) => {
+            state.rms_plus_3db = on;
             apply_vu_release(state);
         }
         Message::SetOvrSamples(samples) => {
@@ -16958,13 +17048,99 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         "slot": n as usize - 1,
                         "load_rec_play_with_snapshot": state.load_rec_play_with_snapshot,
                         "load_groups_with_snapshot": state.load_groups_with_snapshot,
+                        "load_room_eq_with_snapshot": state.load_room_eq_with_snapshot,
+                        "snapshot_do_not_load": state.snapshot_do_not_load.min(3),
                     }),
                 );
                 return Task::none();
             }
             state.active_snapshot = Some(n as usize);
             state.snapshot_dirty = false;
-            let scene = state.snapshots.get(n as usize - 1).cloned().flatten();
+            let mut scene = state.snapshots.get(n as usize - 1).cloned().flatten();
+            // Honour the recall preferences locally: mutate the stored
+            // scene with the current values the preferences preserve,
+            // before it applies. Room EQ and groups are not part of a
+            // standalone scene, so those preferences already preserve
+            // them.
+            let do_not_load = state.snapshot_do_not_load.min(3);
+            if let Some(scene) = scene.as_mut() {
+                if !state.load_rec_play_with_snapshot || do_not_load >= 1 {
+                    let pre = state.device.capture_scene();
+                    if !state.load_rec_play_with_snapshot {
+                        for (dst, src) in scene.inputs.iter_mut().zip(pre.inputs.iter()) {
+                            dst.record = src.record;
+                            dst.autoset = src.autoset;
+                        }
+                        for (dst, src) in scene.outputs.iter_mut().zip(pre.outputs.iter()) {
+                            dst.record = src.record;
+                        }
+                    }
+                    if do_not_load >= 1 {
+                        let mut pairs: Vec<usize> = Vec::new();
+                        if let Some(pair) = pre.settings.main_out {
+                            pairs.push(pair);
+                        }
+                        if let Some(pair) = pre.settings.main_b_out {
+                            pairs.push(pair);
+                        }
+                        if do_not_load >= 2 {
+                            let order = state.device.output_display_order();
+                            for channel in [
+                                pre.settings.phones_out,
+                                pre.settings.phones_2_out,
+                                pre.settings.phones_3_out,
+                                pre.settings.phones_4_out,
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                pairs.push(order.get(channel / 2).copied().unwrap_or(channel / 2));
+                            }
+                        }
+                        for pair in pairs {
+                            for side in 0..2 {
+                                let idx = pair * 2 + side;
+                                if let (Some(dst), Some(src)) =
+                                    (scene.outputs.get_mut(idx), pre.outputs.get(idx))
+                                {
+                                    dst.volume = src.volume;
+                                    dst.strip_level = src.strip_level;
+                                }
+                            }
+                        }
+                    }
+                    if do_not_load >= 3 {
+                        let src = &pre.settings;
+                        let dst = &mut scene.settings;
+                        dst.main_out = src.main_out;
+                        dst.main_b_out = src.main_b_out;
+                        dst.phones_out = src.phones_out;
+                        dst.phones_2_out = src.phones_2_out;
+                        dst.phones_3_out = src.phones_3_out;
+                        dst.phones_4_out = src.phones_4_out;
+                        dst.speaker_b = src.speaker_b;
+                        dst.speaker_b_linked = src.speaker_b_linked;
+                        dst.mono = src.mono;
+                        dst.dim = src.dim;
+                        dst.dim_amount_db = src.dim_amount_db;
+                        dst.dim_saved = src.dim_saved.clone();
+                        dst.mute_fx = src.mute_fx;
+                        dst.external_input = src.external_input;
+                        dst.external_input_channel = src.external_input_channel;
+                        dst.external_input_gain_db = src.external_input_gain_db;
+                        dst.recall_db = src.recall_db;
+                        dst.cue_target = src.cue_target;
+                        dst.cue_target_pair = src.cue_target_pair;
+                        dst.pfl_mode = src.pfl_mode;
+                        dst.pfl_exclusive = src.pfl_exclusive;
+                        dst.talkback_active = src.talkback_active;
+                        dst.talk_channel = src.talk_channel;
+                        dst.listen_channel = src.listen_channel;
+                        dst.talkback_dim_db = src.talkback_dim_db;
+                        dst.listenback_dim_db = src.listenback_dim_db;
+                    }
+                }
+            }
             if let Some(scene) = scene {
                 if let Err(e) = state.device.apply_scene(&scene) {
                     fail(state, "snapshot", &e);
@@ -17008,6 +17184,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SetLoadGroupsWithSnapshot(on) => {
             state.load_groups_with_snapshot = on;
+        }
+        Message::SetLoadRoomEqWithSnapshot(on) => {
+            state.load_room_eq_with_snapshot = on;
+        }
+        Message::SetSnapshotDoNotLoad(level) => {
+            state.snapshot_do_not_load = level.min(3);
         }
         Message::GroupEditToggle => match state.group_edit.take() {
             Some(edit) => {
@@ -21007,7 +21189,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     ));
 
     let mut sync = column![strip::hint_at(
-        section("STARTUP SYNC"),
+        section("DEVICE HANDLING"),
         "What TotalControl writes to the device on connect.",
         scale,
         text_size,
@@ -21110,6 +21292,29 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center),
+        row![
+            text("Peak hold time")
+                .color(theme::text_primary())
+                .size(text_size),
+            strip::hint_at(
+                text_input("2.0", &state.peak_hold_buf)
+                    .width(Length::Fixed(70.0 * scale))
+                    .size(text_size)
+                    .on_input(Message::PeakHoldInput)
+                    .on_submit(Message::SetPeakHold),
+                "Seconds a peak line stays before it falls",
+                scale,
+                text_size,
+            ),
+            text("s").color(theme::text_sec()).size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        check(
+            "RMS +3dB",
+            state.rms_plus_3db,
+            Message::SetRmsPlus3db(!state.rms_plus_3db),
+        ),
     ]
     .spacing(theme::SPACE_SM * scale)
     .width(Length::Fill);
@@ -21154,6 +21359,60 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_SM * scale)
     .width(Length::Fill);
 
+    let do_not_load_options: Vec<String> = [
+        "\u{2014}",
+        "Main Volume",
+        "Main/Phones volume",
+        "Control Room settings",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let do_not_load_selected = do_not_load_options[state.snapshot_do_not_load.min(3) as usize].clone();
+    let snapshots = column![
+        section("SNAPSHOTS"),
+        row![
+            text("Do not load")
+                .color(theme::text_primary())
+                .size(text_size),
+            pick_list(do_not_load_options.clone(), Some(do_not_load_selected), move |label| {
+                let level = [
+                    "\u{2014}",
+                    "Main Volume",
+                    "Main/Phones volume",
+                    "Control Room settings",
+                ]
+                .iter()
+                .position(|o| *o == label)
+                .unwrap_or(0) as u8;
+                Message::SetSnapshotDoNotLoad(level)
+            })
+            .style(theme::pick_list)
+            .menu_style(theme::menu)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .text_size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        check(
+            "Include Room EQ",
+            state.load_room_eq_with_snapshot,
+            Message::SetLoadRoomEqWithSnapshot(!state.load_room_eq_with_snapshot),
+        ),
+        check(
+            "Include Groups",
+            state.load_groups_with_snapshot,
+            Message::SetLoadGroupsWithSnapshot(!state.load_groups_with_snapshot),
+        ),
+        check(
+            "Include Record/Play",
+            state.load_rec_play_with_snapshot,
+            Message::SetLoadRecPlayWithSnapshot(!state.load_rec_play_with_snapshot),
+        ),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .width(Length::Fill);
+
     let footer = crate::widgets::dialog::footer(
         vec![crate::widgets::dialog::action_button(
             "Close",
@@ -21163,7 +21422,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         scale,
     );
 
-    let body = column![header, background, sync, surround, audio, vu, footer]
+    let body = column![header, background, sync, surround, audio, vu, snapshots, footer]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fill);
     centered_dialog(state, body.into(), Message::ToggleSettings, 520.0)
@@ -34999,11 +35258,11 @@ mod tests {
             let mut m = MeterAnim::new();
             let n = (1000.0 / dt_ms) as usize;
             for _ in 0..n {
-                m.step_for(1.0, dt_ms);
+                m.step_for(1.0, dt_ms, 2000.0);
             }
             let held = m.value;
             for _ in 0..n {
-                m.step_for(0.0, dt_ms);
+                m.step_for(0.0, dt_ms, 2000.0);
             }
             (held, m.value)
         };

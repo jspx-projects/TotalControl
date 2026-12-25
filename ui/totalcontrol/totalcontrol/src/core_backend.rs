@@ -683,6 +683,17 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// recall applies the stored groups and per-cell group bits
     /// instead of preserving the current ones.
     load_groups_with_snapshot: bool,
+    /// Load Room EQs with Snapshot for the next snapshot recall only:
+    /// a per-recall parameter from the calling GUI. When clear, the
+    /// recall preserves the current output Room EQ fields (block 2,
+    /// properties `0x34..0x54`) instead of applying the stored ones.
+    load_room_eq_with_snapshot: bool,
+    /// Do not load for the next snapshot recall only, 0..3: a
+    /// per-recall parameter from the calling GUI. 1 preserves the
+    /// Main monitor level, 2 also the Phones levels, 3 preserves all
+    /// Control Room state (monitor paths and globals, block-3 host
+    /// fields and the ExtIn/Cue runtime fields).
+    snapshot_do_not_load: u8,
     /// Device operations and read-back confirmations collected for one
     /// semantic write.
     action: Option<WriteAction>,
@@ -1298,6 +1309,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
             load_groups_with_snapshot: false,
+            load_room_eq_with_snapshot: true,
+            snapshot_do_not_load: 0,
             action: None,
             batch_action: false,
             current_key: None,
@@ -5317,6 +5330,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             std::mem::replace(&mut self.load_rec_play_with_snapshot, false);
         let load_groups_with_snapshot =
             std::mem::replace(&mut self.load_groups_with_snapshot, false);
+        let load_room_eq_with_snapshot =
+            std::mem::replace(&mut self.load_room_eq_with_snapshot, true);
+        let do_not_load = std::mem::replace(&mut self.snapshot_do_not_load, 0);
         let slot = value as i64;
         if !(0..8).contains(&slot) {
             return true;
@@ -5355,6 +5371,46 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // host settings, never snapshot content.
         if !load_groups_with_snapshot {
             host.groups = current.groups;
+        }
+        // Load Room EQs with Snapshot clear: the current output Room
+        // EQ fields (block 2, properties `0x34..0x54`) stay across
+        // the load instead of the stored ones.
+        if !load_room_eq_with_snapshot {
+            host.host_fields.retain(|field| {
+                !(field.block == 2 && (0x34..=0x54).contains(&field.property))
+            });
+            host.host_fields.extend(
+                current
+                    .host_fields
+                    .iter()
+                    .filter(|field| {
+                        field.block == 2 && (0x34..=0x54).contains(&field.property)
+                    })
+                    .cloned(),
+            );
+        }
+        // Do not load level 3 (Control Room settings): every block-3
+        // host field, the Mute/Solo Global masters and the ExtIn/Cue
+        // runtime fields stay across the load. The monitor paths and
+        // globals swap in the typed mixer below.
+        if do_not_load >= 3 {
+            host.host_fields.retain(|field| field.block != 3);
+            host.host_fields.extend(
+                current
+                    .host_fields
+                    .iter()
+                    .filter(|field| field.block == 3)
+                    .cloned(),
+            );
+            host.global_mute_enabled = current.global_mute_enabled;
+            host.global_mute_members = current.global_mute_members.clone();
+            host.global_solo_enabled = current.global_solo_enabled;
+            host.global_solo_members = current.global_solo_members.clone();
+            host.runtime.ext_in_on = current.runtime.ext_in_on;
+            host.runtime.ext_in_source = current.runtime.ext_in_source;
+            host.runtime.ext_in_gain = current.runtime.ext_in_gain;
+            host.runtime.pfl_mode = current.runtime.pfl_mode;
+            host.runtime.pfl_exclusive = current.runtime.pfl_exclusive;
         }
         host.global_fader_members = current.global_fader_members;
         host.global_fader_enabled = current.global_fader_enabled;
@@ -5435,6 +5491,71 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     })
                     .collect()
             };
+        // Do not load monitor levels: capture the current path
+        // levels (level 1: Main paths; level 2: also Phones paths)
+        // and, at level 3, also the mutes, the assignments and the
+        // monitor globals. The load derives path levels from the
+        // device outputs, so restoring the typed fields alone would
+        // be overwritten; the restore below writes the device.
+        let monitor_in_scope = |kind: crate::mixer_model::MonitorPath| match kind {
+            crate::mixer_model::MonitorPath::Main | crate::mixer_model::MonitorPath::MainB => {
+                do_not_load >= 1
+            }
+            crate::mixer_model::MonitorPath::Phones => do_not_load >= 2,
+            crate::mixer_model::MonitorPath::Other => do_not_load >= 3,
+        };
+        let monitor_levels_now: Vec<(crate::mixer_model::PathId, f32)> = self
+            .state
+            .monitor
+            .paths
+            .iter()
+            .filter(|(path, _)| monitor_in_scope(path.kind))
+            .filter_map(|(path, channel)| {
+                channel
+                    .fields
+                    .get(&FieldId::MonitorLevel)
+                    .and_then(|field| match field.value {
+                        Value::Number(level) => Some((*path, level)),
+                        _ => None,
+                    })
+            })
+            .collect();
+        let monitor_mutes_now: Vec<(crate::mixer_model::PathId, bool)> = if do_not_load >= 3 {
+            self.state
+                .monitor
+                .paths
+                .iter()
+                .filter_map(|(path, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::MonitorMute)
+                        .and_then(|field| match field.value {
+                            Value::Bool(on) => Some((*path, on)),
+                            _ => None,
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let monitor_assignments_now = if do_not_load >= 3 {
+            let settings = self.device.settings();
+            Some((
+                settings.main_out,
+                settings.main_b_out,
+                settings.phones_out,
+                settings.phones_2_out,
+                settings.phones_3_out,
+                settings.phones_4_out,
+            ))
+        } else {
+            None
+        };
+        let monitor_global_now = if do_not_load >= 3 {
+            Some(self.state.monitor.global.clone())
+        } else {
+            None
+        };
         // Names are excluded from snapshot content (capture-verified):
         // preserve the current served names across the load.
         let label_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
@@ -5449,6 +5570,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
                 .collect();
         let names_now = self.name_buffers.clone();
+        // Do not load level 3 swaps the whole typed monitor state
+        // into the payload before the load, so the monitor globals
+        // apply from the current values. Monitor levels are derived
+        // from the device outputs during the load, so the levels,
+        // mutes and assignments restore onto the device after it
+        // (below), like the Record/Play values.
+        if do_not_load >= 3 {
+            match crate::live_state::decode_mixer(document.mixer.clone()) {
+                Ok(mut mixer) => {
+                    mixer.monitor = self.state.monitor.clone();
+                    document.mixer = crate::live_state::encode_mixer(&mixer);
+                }
+                Err(error) => {
+                    log::warn!("snapshot slot {slot} do-not-load swap failed: {error}");
+                }
+            }
+        }
         let bytes = match serde_json::to_vec(&document) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -5552,6 +5690,108 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             channel.autoset = on;
                         }
                     }
+                }
+                // Do not load: restore the captured assignments,
+                // levels and mutes onto the device and the typed
+                // paths. The pair for a path is the assignment in
+                // force after the load (restored first at level 3).
+                if let Some((main, main_b, phones_1, phones_2, phones_3, phones_4)) =
+                    monitor_assignments_now
+                {
+                    let settings = self.device.settings_mut();
+                    settings.main_out = main;
+                    settings.main_b_out = main_b;
+                    settings.phones_out = phones_1;
+                    settings.phones_2_out = phones_2;
+                    settings.phones_3_out = phones_3;
+                    settings.phones_4_out = phones_4;
+                    let paths: Vec<crate::mixer_model::PathId> =
+                        self.state.monitor.paths.keys().copied().collect();
+                    for path in paths {
+                        let pair = self.monitor_pair_for_path(path);
+                        let channel = self
+                            .state
+                            .monitor
+                            .paths
+                            .entry(path)
+                            .or_default();
+                        channel.fields.insert(
+                            FieldId::MonitorAssignment,
+                            FieldValue {
+                                value: Value::Number(
+                                    pair.map(|pair| pair as f32).unwrap_or(-1.0),
+                                ),
+                                meta: ValueMeta::new(
+                                    Authority::Device,
+                                    Sync::InSync,
+                                    Storage::Primary,
+                                    Persistence::Snapshot,
+                                ),
+                            },
+                        );
+                    }
+                }
+                for (path, db) in &monitor_levels_now {
+                    if let Some(pair) = self.monitor_pair_for_path(*path) {
+                        let linear = 10f32.powf(db / 20.0);
+                        for side in 0..2 {
+                            if let Some(output) =
+                                self.device.outputs_mut().get_mut(pair * 2 + side)
+                            {
+                                output.volume = linear;
+                            }
+                        }
+                    }
+                    self.state
+                        .monitor
+                        .paths
+                        .entry(*path)
+                        .or_default()
+                        .fields
+                        .insert(
+                            FieldId::MonitorLevel,
+                            FieldValue {
+                                value: Value::Number(*db),
+                                meta: ValueMeta::new(
+                                    Authority::Device,
+                                    Sync::InSync,
+                                    Storage::Primary,
+                                    Persistence::Snapshot,
+                                ),
+                            },
+                        );
+                }
+                for (path, on) in &monitor_mutes_now {
+                    if let Some(pair) = self.monitor_pair_for_path(*path) {
+                        for side in 0..2 {
+                            if let Some(output) =
+                                self.device.outputs_mut().get_mut(pair * 2 + side)
+                            {
+                                output.mute = *on;
+                            }
+                        }
+                    }
+                    self.state
+                        .monitor
+                        .paths
+                        .entry(*path)
+                        .or_default()
+                        .fields
+                        .insert(
+                            FieldId::MonitorMute,
+                            FieldValue {
+                                value: Value::Bool(*on),
+                                meta: ValueMeta::new(
+                                    Authority::Device,
+                                    Sync::InSync,
+                                    Storage::Primary,
+                                    Persistence::Snapshot,
+                                ),
+                            },
+                        );
+                }
+                if let Some(global) = monitor_global_now {
+                    self.state.monitor.global = global;
                 }
                 self.name_buffers = names_now;
                 self.snapshot_current = slot as u32 + 1;
@@ -8976,9 +9216,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         &mut self,
         load_rec_play_with_snapshot: bool,
         load_groups_with_snapshot: bool,
+        load_room_eq_with_snapshot: bool,
+        do_not_load: u8,
     ) {
         self.load_rec_play_with_snapshot = load_rec_play_with_snapshot;
         self.load_groups_with_snapshot = load_groups_with_snapshot;
+        self.load_room_eq_with_snapshot = load_room_eq_with_snapshot;
+        self.snapshot_do_not_load = do_not_load.min(3);
     }
 
     fn group_set_members(
@@ -30166,6 +30410,121 @@ mod tests {
     }
 
     #[test]
+    fn room_eq_preference_gates_room_eq_on_recall() {
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        let room_eq = channel_key(2, 0, 0x0034, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Room EQ fields are host fields on this host; seed the store
+        // directly because the UCX model has no Room EQ field write.
+        backend.host_fields.insert(room_eq, 5.0);
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+        backend.host_fields.insert(room_eq, 9.0);
+        // Default recall loads Room EQ with the snapshot.
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(
+            backend.host_fields.get(&room_eq).copied(),
+            Some(5.0),
+            "default recall restores the stored Room EQ field"
+        );
+        backend.host_fields.insert(room_eq, 9.0);
+        backend.load_room_eq_with_snapshot = false;
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(
+            backend.host_fields.get(&room_eq).copied(),
+            Some(9.0),
+            "Room EQ off preserves the current Room EQ field"
+        );
+        assert!(
+            backend.load_room_eq_with_snapshot,
+            "the recall consumed the flag back to its default"
+        );
+    }
+
+    #[test]
+    fn do_not_load_gates_monitor_levels_on_recall() {
+        use crate::mixer_model::{MonitorPath, PathId};
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().phones_out = Some(4);
+        backend
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link output 0/1");
+        backend.refresh_state();
+        let main = PathId {
+            kind: MonitorPath::Main,
+            index: 0,
+        };
+        let phones = PathId {
+            kind: MonitorPath::Phones,
+            index: 0,
+        };
+        let level = |backend: &CoreBackend<MockDevice>, path: PathId| {
+            match backend.state.monitor.paths[&path].fields[&FieldId::MonitorLevel].value {
+                Value::Number(value) => value,
+                _ => panic!("monitor level is not a number"),
+            }
+        };
+        assert_eq!(backend.set_monitor_level(main, -20.0), WriteOutcome::Acked);
+        assert_eq!(
+            backend.set_monitor_level(phones, -20.0),
+            WriteOutcome::Acked,
+            "Phones path needs an assignment"
+        );
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+
+        // Level 1: Main level preserved, Phones level loads.
+        backend.set_monitor_level(main, -5.0);
+        backend.set_monitor_level(phones, -5.0);
+        backend.snapshot_do_not_load = 1;
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(level(&backend, main), -5.0, "level 1 keeps the Main level");
+        assert_eq!(
+            level(&backend, phones),
+            -20.0,
+            "level 1 loads the Phones level"
+        );
+        assert_eq!(backend.snapshot_do_not_load, 0, "the recall consumed the level");
+
+        // Level 2: Main and Phones levels preserved.
+        backend.set_monitor_level(main, -7.0);
+        backend.set_monitor_level(phones, -7.0);
+        backend.snapshot_do_not_load = 2;
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(level(&backend, main), -7.0, "level 2 keeps the Main level");
+        assert_eq!(
+            level(&backend, phones),
+            -7.0,
+            "level 2 keeps the Phones level"
+        );
+
+        // Level 0: stored levels load.
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(level(&backend, main), -20.0, "level 0 loads the Main level");
+        assert_eq!(
+            level(&backend, phones),
+            -20.0,
+            "level 0 loads the Phones level"
+        );
+
+        // Level 3: levels and mutes preserved (all Control Room).
+        backend.set_monitor_level(main, -3.0);
+        backend.set_monitor_mute(main, true);
+        backend.snapshot_do_not_load = 3;
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        assert_eq!(level(&backend, main), -3.0, "level 3 keeps the Main level");
+        match backend.state.monitor.paths[&main].fields[&FieldId::MonitorMute].value {
+            Value::Bool(on) => assert!(on, "level 3 keeps the Main mute"),
+            _ => panic!("monitor mute is not a bool"),
+        }
+    }
+
+    #[test]
     fn status_plane_state_round_trips_trim_and_recall_flags() {
         use crate::backend::Backend as _;
         use crate::record::f32_value;
@@ -30192,7 +30551,7 @@ mod tests {
         );
         // The recall flags are per-recall parameters, not state:
         // set them, recall (empty slot), and they are consumed.
-        backend.set_snapshot_recall_flags(true, true);
+        backend.set_snapshot_recall_flags(true, true, true, 0);
         assert!(backend.load_rec_play_with_snapshot);
         assert!(backend.load_groups_with_snapshot);
         let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);

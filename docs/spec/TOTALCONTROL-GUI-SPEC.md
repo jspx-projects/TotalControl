@@ -439,10 +439,12 @@ not stretch to a fixed width. A dialog taller than the space between the top
 bar and the window bottom scrolls its body inside the card, and the card
 reserves the thin scrollbar's width on the right so an appearing bar neither
 moves the content nor overlays it. Tooltips use the same text size as the
-dialog's text. The app settings dialog holds BACKGROUND, SURROUND and VU
-METERS sections — settings specific to the TotalControl GUI itself. STARTUP
-SYNC, AUDIO PERFORMANCE and the OVR full-scale sample count are TCS settings
-and are edited in the TCS settings window (§16). Remote control has its own
+dialog's text. The app settings dialog holds BACKGROUND, DEVICE HANDLING,
+SURROUND, AUDIO PERFORMANCE, VU METERS and SNAPSHOTS sections, in that
+order. BACKGROUND, VU METERS and SNAPSHOTS are settings specific to the
+TotalControl GUI itself. DEVICE HANDLING, AUDIO PERFORMANCE and the OVR
+full-scale sample count are TCS settings and are edited in the TCS settings
+window (§16). Remote control has its own
 dialog (§1.4). Independent options are checkboxes, one-of-many options are
 radio buttons, and the only footer action is `Close`.
 The dialog name stands in the standard header band (§16.11).
@@ -452,8 +454,10 @@ checked output creates a PipeWire sink while TCS runs and removes it when TCS
 exits. The setting is TCS-state. The sinks follow the selected Fireface/MR18
 Pro Audio device and bridge to the first six or eight SW playback channels.
 
-AUDIO PERFORMANCE and STARTUP SYNC are TCS settings. The TCS settings window
-(§16) owns their controls.
+AUDIO PERFORMANCE is a TCS setting. DEVICE HANDLING holds the always-init
+checkbox as its only option; the checkbox is hidden on UC models. The TCS
+settings window (§16) owns the device handling and audio performance
+controls.
 
 Section headers that would otherwise need a paragraph carry a short
 tooltip instead: SURROUND ("Virtual 5.1/7.1 outputs while TotalControl
@@ -464,10 +468,28 @@ VU METERS has an `RMS bar release` dropdown (10, 15, 20, 25, 30, 40 dB/s
 plus the unit's measured rate if different) and a `Default` button. The
 choice sets the RMS bar release rate; the `Default` button selects the
 unit's measured rate (2.7.1) in the dropdown, so the user sees what the
-default is. The peak line keeps its own hold and release. The dropdown and
-button carry tooltips; the section has no help text. The choice is GUI config
-(STATE-SPEC §6.1). The OVR full-scale sample count is a TCS setting, not a
-GUI preference.
+default is. The peak line keeps its own release. VU METERS then has a
+`Peak hold time` text field in seconds, followed by the `OVR samples`
+dropdown. Submitting the field applies the value, clamped to 0–20 s. The
+default is the unit's measured hold, 2 s. VU METERS ends with the `RMS
++3dB` checkbox. The checkbox is on by default. On, the RMS bar and the RMS
+numeric readout show the sine-normalised RMS level. Off, both show the
+true RMS level. The dropdown, field and button carry tooltips; the section
+has no help text. These choices are GUI config (STATE-SPEC §6.1). The OVR
+full-scale sample count is a TCS setting, not a GUI preference.
+
+SNAPSHOTS has a `Do not load` listbox and three include checkboxes. The
+listbox entries are `—` (the default), `Main Volume`, `Main/Phones volume`
+and `Control Room settings`. `—` loads everything. `Main Volume` keeps the
+current Main monitor level across a recall. `Main/Phones volume` also
+keeps the current Phones monitor levels. `Control Room settings` keeps all
+Control Room state across a recall. The include checkboxes are `Include
+Room EQ` (on by default), `Include Groups` and `Include Record/Play` (both
+off by default). Off, a recall leaves the named values unchanged. On, a
+recall applies the stored values. All four preferences are GUI-local in
+every mode. Changing one affects only this window. A recall from this
+window sends the preferences to TCS as parameters of that recall. TCS
+stores none of them.
 
 ### 1.4 MIDI and OSC settings pages
 
@@ -975,7 +997,8 @@ marks.
 
 Peak hold applies only to the peak line. The RMS bar is never held; it
 continues to follow the RMS value. The whole region above 0 dB is red. The
-bar follows TotalMix's sine-normalised RMS: a full-scale sine reads 0 dB
+bar follows TotalMix's sine-normalised RMS with the `RMS +3dB` setting
+on (1.3): a full-scale sine reads 0 dB
 on the bar, and programme whose true RMS is within about 3 dB of full
 scale enters the red section above 0 dB. The peak line follows the true
 peak word and reaches 0 dB at full scale. There is no separate red guide
@@ -983,11 +1006,13 @@ across the meter bar.
 
 The numeric strength readout derives from the same display levels as
 the bar and the peak line, through the one conversion in
-`rms_display_level`: in `rms` mode it prints the sine-normalised RMS
-level the bar draws; in `peak` mode it prints the raw peak word. The
-snapshot carries true RMS and the raw peak word; no producer applies
-its own normalisation or hold. The peak line's hold and fall are the
-canvas's law (`advance_bus`), applied to the raw peak word.
+`rms_display_level`: in `rms` mode it prints the RMS display level the
+bar draws; in `peak` mode it prints the raw peak word. With the `RMS
++3dB` setting on (1.3), the RMS display level is the sine-normalised
+RMS level. With the setting off, it is the true RMS level. The snapshot
+carries true RMS and the raw peak word; no producer applies its own
+normalisation or hold. The peak line's hold and fall are the canvas's
+law (`advance_bus`), applied to the raw peak word.
 
 The ballistics follow the host application's meters for the device,
 measured on its own screen:
@@ -1000,12 +1025,13 @@ measured on its own screen:
 On the UC the bar's 25 dB/s is the rate of the device's own RMS
 integrator; the reference keeps that rate below the RMS word's floor.
 The RMS bar release is user-configurable through the VU fallback setting
-(1.3); the peak hold and peak line release are not configurable. The OVR
+(1.3). The peak hold is user-configurable through the `Peak hold time`
+field (1.3); the table gives its default per device. The peak line release
+is not configurable. The OVR
 segment lights after the configured number of consecutive full-scale samples.
 The OVR sample count is a TCS setting (1–15, default three), not a dB
 threshold and not a per-channel value. The device's OVR count field spans
 0–15; TotalControl exposes 1–15, while the host application exposes only 1–10.
-There is no configurable hold time.
 The OVR flag itself is one generic law applied unconditionally by every
 meter producer, on every device and backend: the device's own over feed
 when the backend carries one, or a peak at or above -0.1 dBFS. No producer
@@ -3118,7 +3144,7 @@ policy also covers it. The startup settings set both groups' policies.
   height. Both choices are GUI-local presentation state.
   The `rms` toggle selects the source of the strips' numeric strength
   readout: off reads the peak word; on reads the RMS display level
-  (the sine-normalised RMS word, the same level the bar draws;
+  (the same level the bar draws, under the `RMS +3dB` setting;
   §2.7.1). The meter bars always follow RMS.
   The `post fx` toggle, shown only when the backend carries both
   meter taps, selects the post-effects tap for bars and numeric
@@ -3168,13 +3194,13 @@ policy also covers it. The startup settings set both groups' policies.
   recall restores it in the GUI that asked.
 - A snapshot recall changes mixer values only. It leaves hidden
   strips, controller visibility and channel trims unchanged.
-- The Snapshots panel carries two toggles, `Load Rec/Play` and
-  `Load Groups`. Both are off by default. Off, a recall leaves
-  Record/Play and group memberships unchanged. On, a recall applies
-  the stored values. Both toggles are GUI-local in every mode.
-  Changing one affects only this window. A recall from this window
-  sends its toggles to TCS as parameters of that recall. TCS stores
-  neither toggle.
+- The Snapshots panel carries the slot grid and the store action only.
+  The snapshot load preferences live in the settings SNAPSHOTS section
+  (1.3): `Include Record/Play` and `Include Groups` are off by default,
+  `Include Room EQ` is on by default, and `Do not load` defaults to `—`.
+  All four preferences are GUI-local in every mode. Changing one affects
+  only this window. A recall from this window sends the preferences to
+  TCS as parameters of that recall. TCS stores none of them.
 - Channel trims are server state in tc-client mode. Every TC GUI
   shows the server's trims. The remote-controls masks are GUI-local
   in every mode: a publication never overwrites them, and a dialog
