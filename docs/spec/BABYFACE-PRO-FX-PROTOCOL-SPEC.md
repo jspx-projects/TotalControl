@@ -143,11 +143,16 @@ No input/output-cell replay runs for this product.
 No per-product clock table is assigned to USB product `0x3f87`.
 TMFX carries no clock-source list for the CUSBH19 class.
 TMFX mirrors the device-uploaded clock word only.
-The Windows Settings applet popup for this device type lists Optical In and Internal.
-The applet names the type Babyface Pro II in version 1.277.
+The Windows Settings applet assigns this PID to device type `0x2b`.
+The applet log name for the type is Babyface Pro II.
+The driver 1.277 INF names the same PID Babyface Pro II.
 The driver 1.284 INF renames the same PID to Babyface Pro FX.
-The profile lists Internal, ADAT In, SPDIF In (sibling-derived).
-This list is provisional.
+The applet clock popup for type `0x2b` lists Optical In and Internal.
+Selecting Optical In writes SyncRef 4.
+Selecting Internal writes SyncRef 0.
+These SyncRef values differ from the Babyface classic and Babyface Pro values.
+The profile lists Internal and Optical In.
+Hardware lock confirmation remains open.
 
 ## 8. Metering
 

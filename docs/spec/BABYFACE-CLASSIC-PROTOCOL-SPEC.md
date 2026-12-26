@@ -502,16 +502,25 @@ The backend exposes no loopback operation for this model.
   ioctl; the kernel then writes the DDS and family words (§4.2).
   The Windows driver writes the DDS `0x1b` words and the combined
   options+family `0x10` word in its rate path (§4.2).
-- Clock source: Internal, ADAT In and SPDIF In. The field is bits 1..2
-  of the `0x10` options word: `wValue = field << 1`, `wIndex` mask
-  `0x0006`. Field values: Internal 0, SPDIF In 1, ADAT In 2. The backend
-  writes that word and stores the source in the host model. The unit
-  has no clock-source readback. Request `0x1c` is the firmware-revision
-  IN read and carries no clock write. The Windows driver's clock
-  consumer writes request `0x10` with mask `0x5ff` and OR value
-  `field << 1` for source indices 0..3. That confirms the field
-  position and encoding. The backend writes only the clock bits
-  (mask `0x0006`).
+- Clock source: Internal and Optical In. The Windows Settings applet
+  offers exactly these two entries for this device type.
+  The field is bits 1..2 of the `0x10` options word:
+  `wValue = field << 1`, `wIndex` mask `0x0006`.
+  Field values: Internal 0, Optical In 2.
+  The profile lists Internal and Optical In.
+  The backend writes that word and stores the source in the host model.
+  The unit has no clock-source readback. Request `0x1c` is the
+  firmware-revision IN read and carries no clock write.
+  The Windows driver clock consumer maps the applet SyncRef index
+  through a fixed OR table into request `0x10` with mask `0x5ff`.
+  SyncRef 2 (Optical In) ORs value 4, which is field 2.
+  SyncRef 8 (Internal) ORs value 1 for this model, which sets bit 0
+  and leaves the clock field at 0.
+  The driver table also carries SyncRef 1 at OR value 2 (field 1).
+  The applet never offers SyncRef 1 for this device type.
+  The backend still resolves the legacy stored names SPDIF In
+  (field 1) and ADAT In (field 2) so older settings keep working.
+  The backend writes only the clock bits (mask `0x0006`).
 
 Open item: hardware verification of the clock field on this device is
 outstanding.
@@ -540,11 +549,12 @@ A forced full write clears the sent caches and re-sends the whole model.
   The CUCBF patcher writes no DSP-loop descriptors for the class.
   The CUCBF flush writes no EQ, low-cut or dynamics register.
   TMFX therefore gates no EQ operation in for the Babyface Pro.
-- Clock consumer decoded: the Windows driver consumes the clock
-  source index in its `0x10` options-word builder (mask `0x5ff`, OR
-  value `field << 1`). The `0x17` flush clock encoding separately
-  skips models 1 and `0xd`. Hardware lock confirmation is Q14 in the
-  work note.
+- Clock consumer decoded: the Windows driver consumes the applet
+  SyncRef index in its `0x10` options-word builder (mask `0x5ff`,
+  fixed OR table). The applet offers Optical In (SyncRef 2, field 2)
+  and Internal (SyncRef 8, bit 0 set, field 0) for this device.
+  The `0x17` flush clock encoding separately skips models 1 and
+  `0xd`. Hardware lock confirmation is Q14 in the work note.
 - Interface 3: the Windows driver dispatch and pipe helpers carry no
   model gate, so the driver can drive `0x09`/`0x88` on this model.
   Whether the firmware exposes interface 3 is open. The kernel claims

@@ -17,8 +17,10 @@
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
 //!   bit 1 = Mic 2;
 //! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
-//!   `0x0006`), `wValue = field << 1`; field Internal 0, SPDIF In 1,
-//!   ADAT In 2. Request `0x1c` is the firmware-revision IN read, not a
+//!   `0x0006`), `wValue = field << 1`; field Internal 0, Optical In 2
+//!   (the Windows applet names for this device). The driver table
+//!   also carries field 1; stored settings may still name it.
+//!   Request `0x1c` is the firmware-revision IN read, not a
 //!   clock write.
 //!
 //! Nothing is written at open.  The first full write (matrix, masters, mic
@@ -121,6 +123,10 @@ fn mixer_word(level: u32) -> (u16, u16) {
 fn clock_field(source: &str) -> Result<u16, Error> {
     match source {
         "Internal" => Ok(0),
+        "Optical In" => Ok(2),
+        // Legacy stored-setting names. The Windows applet offers
+        // only Optical In (field 2) for this device; field 1 is
+        // never offered. Kept so older stored settings resolve.
         "SPDIF In" => Ok(1),
         "ADAT In" => Ok(2),
         _ => Err(Error::InvalidChannel(format!(
@@ -1401,6 +1407,7 @@ mod tests {
     #[test]
     fn clock_fields_match_the_options_word_law() {
         assert_eq!(clock_field("Internal").unwrap(), 0);
+        assert_eq!(clock_field("Optical In").unwrap(), 2);
         assert_eq!(clock_field("SPDIF In").unwrap(), 1);
         assert_eq!(clock_field("ADAT In").unwrap(), 2);
         assert!(clock_field("Word Clock").is_err());
