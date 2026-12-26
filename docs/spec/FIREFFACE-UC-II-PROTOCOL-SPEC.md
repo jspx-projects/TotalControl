@@ -9,6 +9,13 @@ The UC II uses the USBH19 model class.
 defines the class laws (cell setter, flush word forms).
 This document states the UC II differences.
 The UC II takes the shared-tail descriptor set, not the UCX II set.
+The name Fireface UC II is the device identity in the RME USB driver INF
+and in TotalMix FX.
+RME lists no retail product under that name.
+Product `0x24` is not the UC2 board revision.
+The firmware 138 Hw Rev 6 unit speaks the UC options-word protocol
+([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+This product speaks the USBH19 descriptor protocol.
 
 ## Contents
 
@@ -240,4 +247,3 @@ The profile carries hardware meters and playback meters.
    The UC2 revision (Hw Rev 6, UCX board) carries termination in software
    at options-word bit 0
    ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
-   Whether product `0x24` is the UC2 revision or a separate model is open.

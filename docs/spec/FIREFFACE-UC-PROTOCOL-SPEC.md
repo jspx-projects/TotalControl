@@ -854,9 +854,11 @@ Open items:
    bit 0 on UC2 firmware at or above `0x85`.
    The measured boundary is firmware 138 (Hw Rev 6); firmware 128 to 137
    is unmeasured on hardware.
-   The relation of the UC2 revision to TotalMix FX product `0x24`
-   (Fireface UC II, [`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md))
-   is open.
+   TotalMix FX product `0x24` is a separate device identity on the
+   USBH19 descriptor protocol
+   ([`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md)).
+   It is not the UC2 revision, whose unit speaks the options-word
+   protocol of this section.
 
 ## 10. Host-side mixer operations
 
