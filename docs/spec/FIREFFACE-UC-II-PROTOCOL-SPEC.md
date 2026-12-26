@@ -235,7 +235,9 @@ The profile carries hardware meters and playback meters.
 2. Word clock termination on product `0x24`.
    The profile inherits the termination global from the sibling set.
    Software control of termination on this product is unverified.
-   The original UC board terminates word clock by a manual push switch.
-   UC2 firmware at or above `0x85` carries termination at options-word
-   bit 0 ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+   The original UC board (Hw Rev 3) terminates word clock by a manual
+   push switch.
+   The UC2 revision (Hw Rev 6, UCX board) carries termination in software
+   at options-word bit 0
+   ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
    Whether product `0x24` is the UC2 revision or a separate model is open.

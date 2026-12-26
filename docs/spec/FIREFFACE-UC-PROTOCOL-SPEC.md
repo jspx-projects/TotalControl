@@ -704,13 +704,19 @@ rate (§9.1).
 The options word at `wIndex 1487` carries clock source (bits 1–3),
 word-clock single-speed (bit 6), SPDIF professional (bit 7) and optical
 output format (bit 10; set for SPDIF, clear for ADAT).
-On UC2 firmware at or above `0x85` the word also carries word clock input
-termination at bit 0.
-On the original UC board word clock termination is manual.
-A push switch beside the word clock input activates the internal 75 ohm
-termination.
+The UC has two main-board revisions.
+The earlier board (Hw Rev 3, Fireface 400 board, firmware 127) terminates
+word clock with a rear mechanical push switch.
+The switch activates the internal 75 ohm termination.
 The yellow LED beside the switch lights when termination is active.
-All bits clear is Internal clock, termination off on UC2 firmware, SPDIF
+On that board options-word bit 0 is inert: it writes and reads back as
+written, and it neither drives the termination LED nor mirrors the switch.
+The later board (Hw Rev 6, UCX board, firmware 138) implements word clock
+termination in software at bit 0.
+Firmware 128 to 137 is unmeasured.
+The host treats firmware below 138 as the earlier revision and reports no
+software termination control there.
+All bits clear is Internal clock, termination off on Hw Rev 6, SPDIF
 Consumer and optical ADAT.
 `SPDIF In TMS` is host-side and has no bit in this word.
 
@@ -844,10 +850,10 @@ Open items:
 4. Mac UC state-word fields. The macOS settings decode reads rate fields
    at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
    Its relation to the top-byte internal-clock index above is open.
-5. UC2 board revision. The settings-app alias distinguishes UC2 firmware
-   at or above `0x85` by the termination bit position.
-   Whether options-word bit 0 actuates the termination resistor on UC2
-   hardware is unverified.
+5. UC2 firmware threshold. The settings-app alias places termination at
+   bit 0 on UC2 firmware at or above `0x85`.
+   The measured boundary is firmware 138 (Hw Rev 6); firmware 128 to 137
+   is unmeasured on hardware.
    The relation of the UC2 revision to TotalMix FX product `0x24`
    (Fireface UC II, [`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md))
    is open.
