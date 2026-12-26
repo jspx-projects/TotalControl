@@ -230,6 +230,21 @@ The marker dword at output `+0x180` selects the block.
 
 Any other marker value skips the packet.
 The destination block stride is `0x3870` bytes.
+The reader is one class method for every product of `CCardIOUCX`.
+The product field is read at exactly two places in the reader.
+One read selects the meter-kind field shift for product `0x06`.
+One read selects the product-`0x2b` record extraction branch.
+The marker table carries no product read.
+Each marker selects the same bank on every product of the class.
+The Fireface UCX specification states the same bank table.
+
+| Marker | Bank |
+|---|---|
+| `0x11111111` | input, post-effects |
+| `0x55555555` | input, pre-effects |
+| `0x22222222` | software playback |
+| `0x33333333` | output, pre-effects |
+| `0x66666666` | output, post-effects |
 The input layout is 32 u64 slots at `+0x00`, 32 u32 slots at
 `+0x100`, and the marker at `+0x180`.
 The product-`0x2b` branch writes 14 records.
@@ -252,8 +267,7 @@ The profile carries `meter_len: None`.
 ## 9. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Meter block family assignment.
-   Which marker block is input, output or playback is unproven.
+2. Destination records 12 and 13.
    The meaning of destination records 12 and 13 is unknown.
 3. Reference-level code values and groups.
    Array index equals code is unconfirmed.
