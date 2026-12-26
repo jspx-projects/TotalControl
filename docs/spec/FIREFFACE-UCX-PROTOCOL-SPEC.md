@@ -667,6 +667,23 @@ Level values:
 Gain is reported back when the physical encoder moves: the IF1 state stream
 carries `NN07` in 0.1 dB. AN1/2 step in 1 dB; AN3/4 step in 0.5 dB, stored as
 raw half-dB units 0..24. 48 V, Level and Inst have no observed readback.
+
+The TotalMix FX range law for this product sets the maximum to 65 dB
+on inputs 1 and 2.
+The range law sets the maximum to 12 dB on inputs 3 and 4.
+The range-law step is 1.0 dB by default.
+The range-law step is 0.5 dB when the maximum is below 30 dB.
+The flush multiplies the cell value by the field-5 descriptor factor.
+The flush adds 0.5 and truncates toward zero to form the code.
+The field-5 descriptor factor is 10.0.
+One code is therefore 0.1 dB at the `NN07` register layer.
+The analog step on inputs 1 and 2 is 1 dB.
+The analog step on inputs 3 and 4 is 0.5 dB.
+The Fireface UCX manual states the same steps.
+The manual range is 10 to 65 dB in 1 dB steps plus a 0 dB setting on
+inputs 1 and 2.
+The manual range is 0 to 12 dB in 0.5 dB steps on inputs 3 and 4.
+
 TotalMix FX marks these fields `device_read` at the model layer.  No wire
 readback was observed for them.
 

@@ -557,6 +557,22 @@ Input gain uses `0x1a` with 1 dB steps for inputs 1/2 and 0.5 dB steps
 1..4. Whether one gain change rewrites all four preamp words is open.
 The implemented path writes the one changed preamp word.
 
+The TotalMix FX range law for this product sets the maximum to 65 dB
+on inputs 1 and 2.
+The range law sets the maximum to 18 dB on inputs 3 and 4.
+The range-law step is 1.0 dB by default.
+The range-law step is 0.5 dB when the maximum is below 30 dB.
+The product-3 flush branch truncates the cell value to an integer
+code on inputs 1 and 2.
+The product-3 flush branch doubles the cell value on inputs 3 and 4
+before truncating to an integer code.
+One code is therefore 1 dB on inputs 1 and 2.
+One code is 0.5 dB on inputs 3 and 4.
+The Fireface UC manual states the same steps.
+The manual range is 10 to 65 dB in 1 dB steps plus a 0 dB setting on
+inputs 1 and 2.
+The manual range is 0 to 18 dB in 0.5 dB steps on inputs 3 and 4.
+
 ## 6. Switches and references
 
 Request `0x17` is a 16-bit register:

@@ -526,6 +526,10 @@ The backend exposes no loopback operation for this model.
   No Hi-Z term appears in the flush branch.
   No Hi-Z term appears in the cell-value adjustment switch.
   The grid above holds identically for input 1 and input 2.
+  The Babyface manual states the same grid.
+  The manual range is 9 to 60 dB in steps of 3 dB plus a 0 dB setting.
+  The manual states that smaller gain steps are not possible from
+  the Babyface hardware.
   The Windows flush sends `0x1a` at `wIndex` 0 and 1 only on this
   model.
   Request `0x1a` carries
