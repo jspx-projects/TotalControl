@@ -232,3 +232,10 @@ The profile carries hardware meters and playback meters.
 
 1. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.
+2. Word clock termination on product `0x24`.
+   The profile inherits the termination global from the sibling set.
+   Software control of termination on this product is unverified.
+   The original UC board terminates word clock by a manual push switch.
+   UC2 firmware at or above `0x85` carries termination at options-word
+   bit 0 ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+   Whether product `0x24` is the UC2 revision or a separate model is open.

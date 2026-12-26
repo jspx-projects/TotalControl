@@ -701,11 +701,18 @@ write the options word.  Verified across all nine rates on the UC
 follows the rate sequence, and the state-word index matches the running
 rate (§9.1).
 
-The options word at `wIndex 1487` carries word clock input termination
-(bit 0), clock source (bits 1–3), word-clock single-speed (bit 6), SPDIF
-professional (bit 7) and optical output format (bit 10; set for SPDIF, clear
-for ADAT).  All bits clear is Internal clock, termination off, SPDIF Consumer
-and optical ADAT.  `SPDIF In TMS` is host-side and has no bit in this word.
+The options word at `wIndex 1487` carries clock source (bits 1–3),
+word-clock single-speed (bit 6), SPDIF professional (bit 7) and optical
+output format (bit 10; set for SPDIF, clear for ADAT).
+On UC2 firmware at or above `0x85` the word also carries word clock input
+termination at bit 0.
+On the original UC board word clock termination is manual.
+A push switch beside the word clock input activates the internal 75 ohm
+termination.
+The yellow LED beside the switch lights when termination is active.
+All bits clear is Internal clock, termination off on UC2 firmware, SPDIF
+Consumer and optical ADAT.
+`SPDIF In TMS` is host-side and has no bit in this word.
 
 The macOS settings app writes an alias form.  Its `wIndex` is `0x46cf` on
 the UC and `0x47cf` on the UCX.  The alias encodes internal clock as 1,
@@ -717,8 +724,10 @@ Bits 9 and 14 have no known meaning.
 
 The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
-after every rate-family write.  It never reads `0x10`.  Measured writes, one
-setting changed at a time:
+after every rate-family write.  It never reads `0x10`.
+Firmware 138 is at or above `0x85`.
+The measured writes below are on UC2 firmware.
+Measured writes, one setting changed at a time:
 
 | Change | Other settings | Options commit |
 |---|---|---|
@@ -835,6 +844,13 @@ Open items:
 4. Mac UC state-word fields. The macOS settings decode reads rate fields
    at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
    Its relation to the top-byte internal-clock index above is open.
+5. UC2 board revision. The settings-app alias distinguishes UC2 firmware
+   at or above `0x85` by the termination bit position.
+   Whether options-word bit 0 actuates the termination resistor on UC2
+   hardware is unverified.
+   The relation of the UC2 revision to TotalMix FX product `0x24`
+   (Fireface UC II, [`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md))
+   is open.
 
 ## 10. Host-side mixer operations
 
