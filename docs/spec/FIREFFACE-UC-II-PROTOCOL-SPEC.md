@@ -95,7 +95,7 @@ version `0x19`.
 The step is 0.5 dB on both branches.
 The mask grants the gain bit on inputs 2..7.
 The mask grants the instrument bit on inputs 2..3.
-The mask grants the AutoSet bit on inputs 2..3 only.
+The mask grants the AutoSet bit on inputs 0..3.
 Phantom and PAD are absent on inputs 2..7.
 The level switch is present on inputs 2..3 only.
 The version word comes from upload word `0x3080`.
@@ -109,10 +109,10 @@ Operation masks at version 1000:
 
 | Family | Channels | Mask |
 |---|---|---|
-| Input | 0..1 | `0x8200388` |
-| Input | 2..3 | `0x601390` |
-| Input | 4..7 | `0x401380` |
-| Input | >= 8 | `0x380` |
+| Input | 0..1 | `0x8200108` |
+| Input | 2..3 | `0x601110` |
+| Input | 4..7 | `0x4001100` |
+| Input | >= 8 | `0x100` |
 | Playback | all | 0 |
 | Output | 0..5 | `0x90100` |
 | Output | 6 | `0x180100` |
@@ -240,7 +240,7 @@ The profile carries hardware meters and playback meters.
 1. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.
 2. Word clock termination on product `0x24`.
-   The profile inherits the termination global from the sibling set.
+   The profile carries no termination global.
    Software control of termination on this product is unverified.
    The original UC board (Hw Rev 3) terminates word clock by a manual
    push switch.

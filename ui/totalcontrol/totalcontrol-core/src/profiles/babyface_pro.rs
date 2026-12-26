@@ -189,7 +189,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     channel_width: false,
     dsp: false,
     record_arm: false,
-    balance_derived: false,
+    balance_derived: true,
     line_in_ref_split: true,
     ref_level_without_input_level: false,
     equal_power_pan_only: false,
