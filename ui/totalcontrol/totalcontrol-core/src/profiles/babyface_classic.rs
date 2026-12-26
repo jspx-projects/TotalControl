@@ -161,7 +161,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     output_strip_level_is_ref_code: false,
     // One logical MIDI port (BABYFACE-CLASSIC-PROTOCOL-SPEC §2.1).
     midi_ports: 1,
-    phones_paths: 0,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

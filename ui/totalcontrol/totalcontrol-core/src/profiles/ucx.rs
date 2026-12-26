@@ -240,7 +240,7 @@ pub const IF0: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     device_layout: Some(5),
-    main_display_pairs: Some(7),
+    main_display_pairs: Some([9, 7, 6]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -308,7 +308,7 @@ mod tests {
         // The captured unit reports layout 5 (`model+0xc`); that row scans
         // output pairs 0..6.
         assert_eq!(super::IF0.device_layout, Some(5));
-        assert_eq!(super::IF0.main_display_pairs, Some(7));
+        assert_eq!(super::IF0.main_display_pairs, Some([9, 7, 6]));
     }
 
     #[test]
