@@ -109,7 +109,7 @@ fn project_input<D: RmeDevice>(
             continue;
         }
         let value = if spec.id == FieldId::ReferenceLevel
-            && !driver_map::is_uc_profile(profile)
+            && driver_map::is_ucx_profile(profile)
             && (4..8).contains(&index)
         {
             // Inputs 5-8 are one reference group.  The group setting is the
@@ -217,9 +217,9 @@ fn project_output<D: RmeDevice>(
                     // The UC output property 0x0004 is the raw Chan Level
                     // strip leaf, stored per channel.
                     Some(Value::Number(channel.strip_level))
-                } else if index < 2 {
+                } else if driver_map::is_ucx_profile(profile) && index < 2 {
                     Some(Value::Number(device.settings().phones_ref as f32))
-                } else if index < 8 {
+                } else if driver_map::is_ucx_profile(profile) && index < 8 {
                     Some(Value::Number(device.settings().line_out_ref as f32))
                 } else {
                     channel_value(

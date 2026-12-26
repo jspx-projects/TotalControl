@@ -212,6 +212,8 @@ impl ControlSink for HwdepSink {
 pub struct BabyfaceClassic {
     state: MockDevice,
     hw: Arc<Mutex<Hwdep>>,
+    /// Kernel card index this handle was opened on.
+    card: i32,
     /// Shared control-I/O worker (H4); vendor writes queue here.
     worker: Option<Arc<AsyncWriter>>,
     firmware: Option<u32>,
@@ -328,17 +330,53 @@ impl BabyfaceClassic {
 
     /// Open the first Babyface-classic the kernel driver exposes.
     pub fn open_first() -> Result<Self, Error> {
+        Self::open_identity(None)
+    }
+
+    /// Open the Babyface-classic with `serial`, or the first one when
+    /// `serial` is `None` or empty.
+    pub fn open_identity(serial: Option<&str>) -> Result<Self, Error> {
+        let wanted = serial.filter(|serial| !serial.is_empty());
         for card in 0..32 {
             let Ok(hw) = Hwdep::open(card) else {
                 continue;
             };
-            if hw.info().is_ok_and(|i| is_babyface_classic(i.product)) {
-                return Self::with_hwdep(hw);
+            let Ok(info) = hw.info() else {
+                continue;
+            };
+            if !is_babyface_classic(info.product) {
+                continue;
             }
+            if wanted.is_some_and(|wanted| info.serial_str() != wanted) {
+                continue;
+            }
+            return Self::with_hwdep(hw);
         }
         Err(Error::DeviceNotFound {
             model: MODEL.into(),
         })
+    }
+
+    /// Every Babyface-classic the kernel driver exposes, as
+    /// `(card, serial)` pairs.
+    pub fn discover() -> Vec<(i32, String)> {
+        let mut found = Vec::new();
+        for card in 0..32 {
+            let Ok(hw) = Hwdep::open(card) else {
+                continue;
+            };
+            if let Ok(info) = hw.info() {
+                if is_babyface_classic(info.product) {
+                    found.push((card, info.serial_str()));
+                }
+            }
+        }
+        found
+    }
+
+    /// Kernel card index of the opened handle.
+    pub fn card(&self) -> i32 {
+        self.card
     }
 
     /// Firmware revision reported by the driver, when available.
@@ -353,6 +391,7 @@ impl BabyfaceClassic {
 
     fn with_hwdep(hw: Hwdep) -> Result<Self, Error> {
         let info = hw.info().ok();
+        let card = info.as_ref().map_or(-1, |info| info.card as i32);
         let firmware = info
             .as_ref()
             .and_then(|info| (info.firmware > 0).then_some(info.firmware));
@@ -396,6 +435,7 @@ impl BabyfaceClassic {
             state,
             meters: RefCell::new(DspMeters::default()),
             hw,
+            card,
             worker,
             firmware,
             serial,
@@ -770,6 +810,11 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn write_full_mixer(&mut self) -> Result<(), Error> {
+        // An explicit full write arms the backend: the loaded model is
+        // realised on the unit now.  This is the server startup path
+        // (load, then write the full mixer); without it `sync` would
+        // stay disarmed and nothing would reach the unit.
+        self.armed.set(true);
         // The diff caches record queued writes; clearing them makes the
         // next sync re-send the whole model, preamps included.
         self.sent.borrow_mut().clear();

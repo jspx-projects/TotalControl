@@ -683,11 +683,63 @@ struct Opened {
     sync_error: Option<String>,
 }
 
+/// The identity of a unit TCS can serve, by served profile.  The
+/// UC/UCX keep the core `DeviceIdentity`; the Babyface-classic has no
+/// core transport model, so its identity is its serial alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ServedIdentity {
+    Fireface(totalcontrol_core::fireface::device::DeviceIdentity),
+    BabyfaceClassic { serial: String },
+}
+
+impl ServedIdentity {
+    fn serial(&self) -> &str {
+        match self {
+            ServedIdentity::Fireface(identity) => &identity.serial,
+            ServedIdentity::BabyfaceClassic { serial } => serial,
+        }
+    }
+
+    /// The canonical model name (`Model::name` for a Fireface, the
+    /// profile's model name for the Babyface-classic).
+    fn model_name(&self) -> String {
+        match self {
+            ServedIdentity::Fireface(identity) => identity.model.name().to_string(),
+            ServedIdentity::BabyfaceClassic { .. } => totalcontrol_core::profiles::profile(
+                totalcontrol_core::profile::ProfileId::BabyfaceClassic,
+            )
+            .model_name
+            .to_string(),
+        }
+    }
+
+    /// The served profile's label.
+    fn profile_label(&self) -> &'static str {
+        match self {
+            ServedIdentity::Fireface(identity) => identity.model.profile_id().label(),
+            ServedIdentity::BabyfaceClassic { .. } => {
+                totalcontrol_core::profile::ProfileId::BabyfaceClassic.label()
+            }
+        }
+    }
+
+    /// The `--model` switch argument naming this identity.
+    fn switch_model(&self) -> &'static str {
+        match self {
+            ServedIdentity::Fireface(identity) => match identity.model {
+                totalcontrol_core::fireface::device::Model::Uc => "uc",
+                totalcontrol_core::fireface::device::Model::Ucx => "ucx",
+            },
+            ServedIdentity::BabyfaceClassic { .. } => "babyface-classic",
+        }
+    }
+}
+
 /// The ground-truth identity of one held unit.
 #[derive(Clone, Debug)]
 struct UnitPresence {
     card: i32,
-    identity: totalcontrol_core::fireface::device::DeviceIdentity,
+    identity: ServedIdentity,
 }
 
 /// Whether a unit's ground-truth identity still matches the held unit.
@@ -715,20 +767,21 @@ fn unit_present(unit: &UnitPresence) -> bool {
 ///
 /// A non-empty serial is the stable identity. The product id is the fallback
 /// for a unit that reports no serial.
-fn identity_matches(
-    identity: &totalcontrol_core::fireface::device::DeviceIdentity,
-    serial: &str,
-    product: u32,
-) -> bool {
-    if !identity.serial.is_empty() {
-        return identity.serial == serial;
+fn identity_matches(identity: &ServedIdentity, serial: &str, product: u32) -> bool {
+    if !identity.serial().is_empty() {
+        return identity.serial() == serial;
     }
-    match identity.model {
-        totalcontrol_core::fireface::device::Model::Uc => {
-            totalcontrol_core::fireface::abi::is_uc(product)
-        }
-        totalcontrol_core::fireface::device::Model::Ucx => {
-            totalcontrol_core::fireface::abi::is_ucx(product)
+    match identity {
+        ServedIdentity::Fireface(identity) => match identity.model {
+            totalcontrol_core::fireface::device::Model::Uc => {
+                totalcontrol_core::fireface::abi::is_uc(product)
+            }
+            totalcontrol_core::fireface::device::Model::Ucx => {
+                totalcontrol_core::fireface::abi::is_ucx(product)
+            }
+        },
+        ServedIdentity::BabyfaceClassic { .. } => {
+            totalcontrol_core::fireface::abi::is_babyface_classic(product)
         }
     }
 }
@@ -743,16 +796,25 @@ fn is_config_error(error: &str) -> bool {
 
 /// Open a core unit and load its state.  The same path serves startup and a
 /// switch, so both reach the same verified state.
-/// Build the default TCS-state for a model without touching a unit.
+/// Build the default TCS-state for a served profile without touching
+/// a unit.
 fn default_state_blob(
-    model: totalcontrol_core::fireface::device::Model,
+    profile: totalcontrol_core::profile::ProfileId,
 ) -> Result<Vec<u8>, String> {
-    let mock = match model {
-        totalcontrol_core::fireface::device::Model::Ucx => {
+    use totalcontrol_core::profile::ProfileId;
+    let mock = match profile {
+        ProfileId::UcxIf0 | ProfileId::UcxIf5 => {
             totalcontrol_core::mock::MockDevice::open_ucx()
         }
-        totalcontrol_core::fireface::device::Model::Uc => {
-            totalcontrol_core::mock::MockDevice::open_uc()
+        ProfileId::UcPc | ProfileId::UcAp => totalcontrol_core::mock::MockDevice::open_uc(),
+        ProfileId::BabyfaceClassic => {
+            totalcontrol_core::mock::MockDevice::open_babyface_classic()
+        }
+        other => {
+            return Err(format!(
+                "no default TCS-state for profile {}",
+                other.label()
+            ));
         }
     }
     .map_err(|error| error.to_string())?;
@@ -785,6 +847,29 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
                 | totalcontrol_core::profile::ProfileId::UcAp
         )
     });
+    // The Babyface-classic's device section is the clock source only:
+    // it has no reference levels, word-clock or optical-out settings,
+    // and its setters for those return unsupported.  Re-applying the
+    // snapshot's other keys would surface a spurious sync error.
+    let is_babyface_classic =
+        totalcontrol_core::profiles::by_model_name(model).is_some_and(|profile| {
+            profile.id == totalcontrol_core::profile::ProfileId::BabyfaceClassic
+        });
+    if is_babyface_classic {
+        let mut change = serde_json::Map::new();
+        if let Some(value) = snapshot.get("clock_source") {
+            if !value.is_null() {
+                change.insert("clock_source".to_string(), value.clone());
+            }
+        }
+        if change.is_empty() {
+            return Ok(());
+        }
+        return backend
+            .apply_audio(&Value::Object(change))
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    }
     let mut change = serde_json::Map::new();
     for key in [
         "clock_source",
@@ -1144,13 +1229,19 @@ fn open_core_unit(
     info!("device: {kind}");
     let opened_name = device.default_name();
     let unit_key = device.unit_key();
-    let unit_model = device.fireface_model().ok_or_else(|| {
-        format!(
-            "unsupported unit profile {:?} for {kind}",
-            device.profile_id().map(|id| id.label())
-        )
+    let unit_profile = device.profile_id().ok_or_else(|| {
+        format!("unsupported unit profile for {kind}")
     })?;
-    let unit_is_uc = unit_model == totalcontrol_core::fireface::device::Model::Uc;
+    let unit_is_uc = matches!(
+        unit_profile,
+        totalcontrol_core::profile::ProfileId::UcPc
+            | totalcontrol_core::profile::ProfileId::UcAp
+    );
+    let unit_is_ucx = matches!(
+        unit_profile,
+        totalcontrol_core::profile::ProfileId::UcxIf0
+            | totalcontrol_core::profile::ProfileId::UcxIf5
+    );
     let state_path = totalcontrol_core::workspace::state_path(&unit_key);
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
@@ -1214,7 +1305,14 @@ fn open_core_unit(
         #[cfg(feature = "alsa")]
         CoreDevice::Fireface(device) => Some(UnitPresence {
             card: device.info().card,
-            identity: device.identity(),
+            identity: ServedIdentity::Fireface(device.identity()),
+        }),
+        #[cfg(feature = "alsa")]
+        CoreDevice::BabyfaceClassic(device) => Some(UnitPresence {
+            card: device.card(),
+            identity: ServedIdentity::BabyfaceClassic {
+                serial: device.serial().unwrap_or_default().to_string(),
+            },
         }),
     };
     let served_name = match (device_override, presence.is_some()) {
@@ -1250,7 +1348,7 @@ fn open_core_unit(
                 "state: {} is not a TCS-state document; using the default TCS-state",
                 state_path.display()
             );
-            (default_state_blob(unit_model)?, StateSource::Default)
+            (default_state_blob(unit_profile)?, StateSource::Default)
         }
     } else if let Some(path) = legacy_paths
         .iter()
@@ -1261,7 +1359,7 @@ fn open_core_unit(
             .map_err(|error| format!("cannot read state {}: {error}", path.display()))?;
         (blob, StateSource::Legacy(path))
     } else {
-        (default_state_blob(unit_model)?, StateSource::Default)
+        (default_state_blob(unit_profile)?, StateSource::Default)
     };
     let mut backend = device.backend_with(extra.clone());
     if reset_balance_pan {
@@ -1276,13 +1374,13 @@ fn open_core_unit(
     let mut write_failed = false;
     // The UC chosen scene, for the post-write settings comparison.
     let mut uc_chosen_scene: Option<totalcontrol_core::Scene> = None;
-    let changed = if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
+    let changed = if unit_is_ucx {
         loop {
             let comparison = match pre_connect.clone() {
                 Some(words) => {
-                    UcxComparison::new_with_dump(unit_model, &blob, words)
+                    UcxComparison::new_with_dump(totalcontrol_core::fireface::device::Model::Ucx, &blob, words)
                 }
-                None => UcxComparison::new(unit_model, &blob),
+                None => UcxComparison::new(totalcontrol_core::fireface::device::Model::Ucx, &blob),
             };
             match comparison {
                 Ok(mut comparison) => {
@@ -1294,7 +1392,7 @@ fn open_core_unit(
                             .unwrap_or_default();
                         let serial_text = presence
                             .as_ref()
-                            .map(|presence| presence.identity.serial.clone())
+                            .map(|presence| presence.identity.serial().to_string())
                             .unwrap_or_default();
                         // The pre-choice document carries the seed-only
                         // dump adoptions (links, effects, live leaves) but
@@ -1357,7 +1455,7 @@ fn open_core_unit(
                         "state: {} could not be loaded: {error}; using the default TCS-state",
                         source.label()
                     );
-                    blob = default_state_blob(unit_model)?;
+                    blob = default_state_blob(unit_profile)?;
                     source = StateSource::Default;
                     recovered = true;
                 }
@@ -1374,7 +1472,7 @@ fn open_core_unit(
                 }
             }
         }
-    } else if unit_model == totalcontrol_core::fireface::device::Model::Uc {
+    } else if unit_is_uc {
         // The UC has no mixer readback; its device-settings group is the
         // startup comparison. The chosen document (TCS-state or adopted
         // device settings) is then loaded through the same transition as
@@ -1391,7 +1489,7 @@ fn open_core_unit(
             .unwrap_or_default();
         let serial_text = presence
             .as_ref()
-            .map(|presence| presence.identity.serial.clone())
+            .map(|presence| presence.identity.serial().to_string())
             .unwrap_or_default();
         // Drained front-panel gains are adopted into the comparison
         // before any answer; the seeded pre-choice document carries
@@ -1414,6 +1512,10 @@ fn open_core_unit(
         backend.journal_seed_startup(&seeded);
         changed
     } else {
+        // Dump-less profiles (the Babyface-classic): no readback and
+        // no startup comparison exists.  The loaded TCS-state (saved,
+        // seed or default) is realised by the full-mixer write below,
+        // which is also what arms the classic backend.
         backend.reseed_dump_volumes();
         match backend.load_live_state(&blob) {
             Ok(changed) => {
@@ -1481,8 +1583,7 @@ fn open_core_unit(
             sync_error = Some(text);
         }
     }
-    if unit_model == totalcontrol_core::fireface::device::Model::Uc
-        && sync_error.is_none()
+    if unit_is_uc && sync_error.is_none()
     {
         // Confirm the device settings the chosen document claims: re-read
         // the group and compare it with the chosen scene. An unreadable
@@ -1514,10 +1615,9 @@ fn open_core_unit(
             }
         }
     }
-    if unit_model == totalcontrol_core::fireface::device::Model::Ucx
-        && sync_error.is_none()
+    if unit_is_ucx && sync_error.is_none()
     {
-        match ucx_remaining(&mut *backend, unit_model) {
+        match ucx_remaining(&mut *backend, totalcontrol_core::fireface::device::Model::Ucx) {
             Ok(Some(remaining)) => {
                 let text = format!(
                     "the unit still differs from TCS-state after the chosen write:\n{}",
@@ -1546,7 +1646,7 @@ fn open_core_unit(
     } else if source.needs_write()
         || recovered
         || adopted
-        || unit_model == totalcontrol_core::fireface::device::Model::Ucx
+        || unit_is_ucx
     {
         match write_state_atomic(&state_path, &backend.persist_live_state()) {
             Ok(()) => info!("state: wrote {}", state_path.display()),
@@ -1737,8 +1837,8 @@ fn switch_unit(
     if let Some(unit) = presence.lock().ok().and_then(|slot| slot.clone()) {
         if let Ok(mut state) = settings.lock() {
             state.set_selected_unit(
-                unit.identity.model.name(),
-                Some(&unit.identity.serial),
+                &unit.identity.model_name(),
+                Some(unit.identity.serial()),
             );
             if let Err(error) = state.save() {
                 warn!("cannot save the selected unit: {error}");
@@ -2556,24 +2656,24 @@ fn spawn_state_saver(
 /// A candidate TD may open while it waits for a unit.
 #[derive(Clone, Debug)]
 struct Candidate {
-    model: totalcontrol_core::fireface::device::Model,
-    serial: String,
+    identity: ServedIdentity,
 }
 
 impl Candidate {
-    fn identity(&self) -> totalcontrol_core::fireface::device::DeviceIdentity {
-        totalcontrol_core::fireface::device::DeviceIdentity {
-            model: self.model,
-            serial: self.serial.clone(),
-        }
+    fn serial(&self) -> &str {
+        self.identity.serial()
     }
 }
 
-fn model_arg(model: totalcontrol_core::fireface::device::Model) -> &'static str {
-    match model {
-        totalcontrol_core::fireface::device::Model::Uc => "uc",
-        totalcontrol_core::fireface::device::Model::Ucx => "ucx",
-    }
+fn model_arg(identity: &ServedIdentity) -> &'static str {
+    identity.switch_model()
+}
+
+/// Whether `candidate` is the unit `want` names: same served class,
+/// and the serial matches when `want` carries one.
+fn candidate_matches(want: &ServedIdentity, candidate: &ServedIdentity) -> bool {
+    want.switch_model() == candidate.switch_model()
+        && (want.serial().is_empty() || want.serial() == candidate.serial())
 }
 
 /// Replace the port of a `host:port` listener address.
@@ -2589,23 +2689,32 @@ fn with_listener_port(address: &str, port: u16) -> String {
 /// An unknown `--model` value is an error, never a silent fallthrough
 /// to stored or tray selection (generic-audit §C.2). `auto` and an
 /// absent value both mean no concrete request.
-fn requested_identity(
-    config: &Config,
-) -> Result<Option<totalcontrol_core::fireface::device::DeviceIdentity>, String> {
-    let model = match config.model.as_deref() {
+fn requested_identity(config: &Config) -> Result<Option<ServedIdentity>, String> {
+    let serial = config.serial.clone().unwrap_or_default();
+    let identity = match config.model.as_deref() {
         None | Some("auto") => return Ok(None),
-        Some("uc") => totalcontrol_core::fireface::device::Model::Uc,
-        Some("ucx") => totalcontrol_core::fireface::device::Model::Ucx,
+        Some("uc") => ServedIdentity::Fireface(
+            totalcontrol_core::fireface::device::DeviceIdentity {
+                model: totalcontrol_core::fireface::device::Model::Uc,
+                serial,
+            },
+        ),
+        Some("ucx") => ServedIdentity::Fireface(
+            totalcontrol_core::fireface::device::DeviceIdentity {
+                model: totalcontrol_core::fireface::device::Model::Ucx,
+                serial,
+            },
+        ),
+        Some("babyface_classic" | "babyface-classic") => {
+            ServedIdentity::BabyfaceClassic { serial }
+        }
         Some(other) => {
             return Err(format!(
-                "unknown --model {other:?}: expected ucx, uc or auto"
+                "unknown --model {other:?}: expected ucx, uc, babyface_classic or auto"
             ));
         }
     };
-    Ok(Some(totalcontrol_core::fireface::device::DeviceIdentity {
-        model,
-        serial: config.serial.clone().unwrap_or_default(),
-    }))
+    Ok(Some(identity))
 }
 
 /// Select one unit from the present units.
@@ -2615,40 +2724,52 @@ fn requested_identity(
 /// the tray's last-requested hint, then the only present unit.  A host
 /// with several unselected units waits for a user choice.
 fn choose_candidate(
-    last_identity: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
-    requested: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
+    last_identity: Option<&ServedIdentity>,
+    requested: Option<&ServedIdentity>,
     stored: Option<&totalcontrol::tcs_settings::SelectedUnit>,
 ) -> Option<Candidate> {
-    let found: Vec<Candidate> = totalcontrol_core::fireface::device::Fireface::enumerate()
+    let mut found: Vec<Candidate> = totalcontrol_core::fireface::device::Fireface::enumerate()
         .into_iter()
         .map(|info| Candidate {
-            model: info.model,
-            serial: info.serial,
+            identity: ServedIdentity::Fireface(
+                totalcontrol_core::fireface::device::DeviceIdentity {
+                    model: info.model,
+                    serial: info.serial,
+                },
+            ),
         })
         .collect();
+    #[cfg(feature = "alsa")]
+    found.extend(
+        totalcontrol_core::BabyfaceClassic::discover()
+            .into_iter()
+            .map(|(_card, serial)| Candidate {
+                identity: ServedIdentity::BabyfaceClassic { serial },
+            }),
+    );
     if let Some(last) = last_identity {
-        if let Some(candidate) = found.iter().find(|candidate| {
-            candidate.model == last.model
-                && (last.serial.is_empty() || candidate.serial == last.serial)
-        }) {
+        if let Some(candidate) = found
+            .iter()
+            .find(|candidate| candidate_matches(last, &candidate.identity))
+        {
             return Some(candidate.clone());
         }
     }
     if let Some(requested) = requested {
-        if let Some(candidate) = found.iter().find(|candidate| {
-            candidate.model == requested.model
-                && (requested.serial.is_empty() || candidate.serial == requested.serial)
-        }) {
+        if let Some(candidate) = found
+            .iter()
+            .find(|candidate| candidate_matches(requested, &candidate.identity))
+        {
             return Some(candidate.clone());
         }
     }
     if let Some(stored) = stored {
         if let Some(candidate) = found.iter().find(|candidate| {
-            candidate.model.name() == stored.model
+            candidate.identity.model_name() == stored.model
                 && stored
                     .serial
                     .as_deref()
-                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial)
+                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial())
         }) {
             return Some(candidate.clone());
         }
@@ -2656,11 +2777,11 @@ fn choose_candidate(
     let selection = totalcontrol_core::tray_config::load();
     if let Some(model) = selection.model.as_deref() {
         if let Some(candidate) = found.iter().find(|candidate| {
-            candidate.model.name() == model
+            candidate.identity.model_name() == model
                 && selection
                     .serial
                     .as_deref()
-                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial)
+                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial())
         }) {
             return Some(candidate.clone());
         }
@@ -2733,7 +2854,7 @@ fn spawn_supervisor(
     switching: Arc<AtomicBool>,
     sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
-    requested: Option<totalcontrol_core::fireface::device::DeviceIdentity>,
+    requested: Option<ServedIdentity>,
     switch: totalcontrol::settings::SwitchFn,
     served_mock: Arc<AtomicBool>,
     units: Arc<totalcontrol::link::UnitsSlot>,
@@ -2764,13 +2885,11 @@ fn spawn_supervisor(
                 } else {
                     held_now.as_ref().map(|unit| {
                         totalcontrol_link::payload::DeviceIdentity {
-                            model: unit.identity.model.name().to_string(),
-                            serial: unit.identity.serial.clone(),
+                            model: unit.identity.model_name(),
+                            serial: unit.identity.serial().to_string(),
                             mock: false,
                             incompatible: false,
-                            profile_id: Some(
-                                unit.identity.model.profile_id().label().to_string(),
-                            ),
+                            profile_id: Some(unit.identity.profile_label().to_string()),
                         }
                     })
                 };
@@ -2785,6 +2904,27 @@ fn spawn_supervisor(
                             profile_id: Some(info.model.profile_id().label().to_string()),
                         })
                         .collect();
+                #[cfg(feature = "alsa")]
+                present_list.extend(
+                    totalcontrol_core::BabyfaceClassic::discover()
+                        .into_iter()
+                        .map(|(_card, serial)| {
+                            totalcontrol_link::payload::DeviceIdentity {
+                                model: ServedIdentity::BabyfaceClassic {
+                                    serial: serial.clone(),
+                                }
+                                .model_name(),
+                                serial,
+                                mock: false,
+                                incompatible: false,
+                                profile_id: Some(
+                                    totalcontrol_core::profile::ProfileId::BabyfaceClassic
+                                        .label()
+                                        .to_string(),
+                                ),
+                            }
+                        }),
+                );
                 present_list.push(totalcontrol::link::mock_identity());
                 units.set(totalcontrol::link::UnitsData {
                     present: present_list,
@@ -2818,8 +2958,8 @@ fn spawn_supervisor(
                 }
                 warn!(
                     "served {} {} is no longer present; waiting",
-                    unit.identity.model.name(),
-                    unit.identity.serial
+                    unit.identity.model_name(),
+                    unit.identity.serial()
                 );
                 last_identity = Some(unit.identity);
                 let released = release_unit(
@@ -2857,11 +2997,11 @@ fn spawn_supervisor(
                 retry_at = Instant::now() + Duration::from_secs(1);
                 continue;
             };
-            let model = model_arg(candidate.model);
-            match switch(model, Some(&candidate.serial)) {
+            let model = model_arg(&candidate.identity);
+            match switch(model, Some(candidate.serial())) {
                 Ok(()) => {
                     misses = 0;
-                    last_identity = Some(candidate.identity());
+                    last_identity = Some(candidate.identity.clone());
                     if let Ok(mut error) = last_error.lock() {
                         *error = None;
                     }
@@ -2869,8 +3009,8 @@ fn spawn_supervisor(
                 Err(switch_error) => {
                     warn!(
                         "cannot serve {} {}: {switch_error}",
-                        candidate.model.name(),
-                        candidate.serial
+                        candidate.identity.model_name(),
+                        candidate.serial()
                     );
                     if let Ok(mut slot) = last_error.lock() {
                         *slot = Some(switch_error);
@@ -3280,14 +3420,14 @@ mod presence_tests {
         apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
         identity_matches, is_config_error, legacy_state_path, open_core_unit,
         poll_device_changes, release_unit, requested_identity,
-        Answer, Config, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison,
-        UcxComparison, UnitPresence,
+        Answer, Config, Device, MismatchSlot, ServedIdentity, StartupSync, TcsSettings,
+        UcComparison, UcxComparison, UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::{Arc, Mutex, MutexGuard, RwLock};
-    use totalcontrol_core::fireface::abi::{PRODUCT_UCX, PRODUCT_UC_PC};
+    use totalcontrol_core::fireface::abi::{PRODUCT_BABYFACE_CLASSIC, PRODUCT_UCX, PRODUCT_UC_PC};
     use totalcontrol_core::fireface::device::{DeviceIdentity, Model};
     use totalcontrol::backend::{Backend, BlobBackend};
     use totalcontrol::http::ControlRegistry;
@@ -3368,6 +3508,29 @@ mod presence_tests {
         assert!(expected.is_file(), "default TCS-state was not written");
         let bytes = std::fs::read(&expected).expect("read TCS-state");
         assert!(bytes.starts_with(b"{"), "the TCS-state is not JSON");
+    }
+
+    #[test]
+    fn a_babyface_classic_first_run_opens_dump_less_and_writes_its_state() {
+        let _temp = TempData::new("babyface-first-run");
+        let opened = open_mock("mock", Some("babyface_classic"))
+            .expect("the mock Babyface-classic serves");
+        assert_eq!(opened.served_name, "Babyface-classic (1)");
+        let snapshot = opened
+            .backend
+            .audio_snapshot()
+            .expect("the served Babyface-classic reports its model");
+        // The snapshot model is the mock's display name; the canonical
+        // profile name is the same name without the suffix.
+        assert_eq!(
+            snapshot.get("model").and_then(|value| value.as_str()),
+            Some("Babyface-classic (mock)")
+        );
+        let key =
+            totalcontrol_core::workspace::unit_key("Babyface-classic (mock)", None);
+        let expected = totalcontrol_core::workspace::state_path(&key);
+        assert_eq!(opened.state_path.as_deref(), Some(expected.as_path()));
+        assert!(expected.is_file(), "default TCS-state was not written");
     }
 
     #[test]
@@ -3663,27 +3826,37 @@ mod presence_tests {
 
     #[test]
     fn a_unit_is_matched_by_its_serial() {
-        let identity = DeviceIdentity {
+        let identity = ServedIdentity::Fireface(DeviceIdentity {
             model: Model::Ucx,
+            serial: "unit".into(),
+        });
+        assert!(identity_matches(&identity, "unit", 0));
+        assert!(!identity_matches(&identity, "other", PRODUCT_UCX));
+        let identity = ServedIdentity::BabyfaceClassic {
             serial: "unit".into(),
         };
         assert!(identity_matches(&identity, "unit", 0));
-        assert!(!identity_matches(&identity, "other", PRODUCT_UCX));
+        assert!(!identity_matches(&identity, "other", PRODUCT_BABYFACE_CLASSIC));
     }
 
     #[test]
     fn a_unit_without_a_serial_is_matched_by_its_product() {
-        let identity = DeviceIdentity {
+        let identity = ServedIdentity::Fireface(DeviceIdentity {
             model: Model::Ucx,
             serial: String::new(),
-        };
+        });
         assert!(identity_matches(&identity, "", PRODUCT_UCX));
         assert!(!identity_matches(&identity, "", PRODUCT_UC_PC));
-        let identity = DeviceIdentity {
+        let identity = ServedIdentity::Fireface(DeviceIdentity {
             model: Model::Uc,
             serial: String::new(),
-        };
+        });
         assert!(identity_matches(&identity, "", PRODUCT_UC_PC));
+        assert!(!identity_matches(&identity, "", PRODUCT_UCX));
+        let identity = ServedIdentity::BabyfaceClassic {
+            serial: String::new(),
+        };
+        assert!(identity_matches(&identity, "", PRODUCT_BABYFACE_CLASSIC));
         assert!(!identity_matches(&identity, "", PRODUCT_UCX));
     }
 
@@ -3755,10 +3928,10 @@ mod presence_tests {
         let control = Arc::new(Mutex::new(ControlRegistry::new()));
         let presence = Arc::new(Mutex::new(Some(UnitPresence {
             card: 0,
-            identity: DeviceIdentity {
+            identity: ServedIdentity::Fireface(DeviceIdentity {
                 model: Model::Ucx,
                 serial: "unit".into(),
-            },
+            }),
         })));
         let present = Arc::new(AtomicBool::new(true));
         let switching = Arc::new(AtomicBool::new(false));
@@ -3814,8 +3987,19 @@ mod presence_tests {
         let uc = Config::parse(["--core", "fireface", "--model", "uc"].into_iter().map(str::to_string))
             .expect("parse");
         assert_eq!(
-            requested_identity(&uc).expect("uc").expect("identity").model,
-            Model::Uc
+            requested_identity(&uc).expect("uc").expect("identity"),
+            ServedIdentity::Fireface(DeviceIdentity {
+                model: Model::Uc,
+                serial: String::new(),
+            })
+        );
+        let bf = Config::parse(["--core", "fireface", "--model", "babyface_classic"].into_iter().map(str::to_string))
+            .expect("parse");
+        assert_eq!(
+            requested_identity(&bf).expect("bf").expect("identity"),
+            ServedIdentity::BabyfaceClassic {
+                serial: String::new()
+            }
         );
     }
 }

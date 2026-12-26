@@ -554,6 +554,16 @@ every fader, pan, mute, solo and master, and the backend sends only the `0x12`
 addresses whose level changed since the last write.
 The same diff rule covers mic gain, 48 V and Hi-Z.
 A forced full write clears the sent caches and re-sends the whole model.
+A forced full write also arms the backend: no `0x12` write happens before
+the first scene apply, the first full write, or metering begin.
+
+TCS serves this backend in the server process. Its startup is the
+dump-less load in
+[`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md): there is no
+pre-connect capture and no comparison for this device. The server's
+driver rows for the classic mark the implemented fields (mic gain,
++48 V, Hi-Z, matrix cells, output masters) as device-owned and every
+other channel field unsupported.
 
 ## 13. Open items
 
