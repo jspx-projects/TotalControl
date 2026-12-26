@@ -298,7 +298,7 @@ Room EQ band-type code meanings remain open in
 | `operations` | Host operations for the input, playback and output rows |
 | `globals` | Host-operable device-wide controls |
 | `clock_sources` | Clock sources offered by the clock-source control, in order |
-| `preamps` | Per-input type, gain range and step, switches, references and read policy |
+| `preamps` | Per-input type, gain range and step, switches, references and read policy. The gain maximum is fixed or version-gated (§8) |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
 | `settings_class` | Reference-host settings class, derived from the product id |
@@ -419,6 +419,17 @@ front-panel step.
 A switch with read policy `host` is host-written from the scene, and the GUI
 shows it as host-held.
 
+The gain maximum of a row is fixed or version-gated.
+A version-gated maximum carries a threshold version, a below value and an
+at-or-above value.
+The resolved maximum is the below value under the threshold.
+The resolved maximum is the at-or-above value from the threshold.
+Resolution uses the reported version word (`HwdepInfo.firmware`).
+No reported version resolves to the at-or-above value.
+Both branches share the row's step and switches.
+Row presence does not depend on the version.
+Only the maximum depends on the version.
+
 Reference levels for line inputs, line outputs and phones are profile data.
 The group setting is TCS-state. The profile supplies the group membership,
 codes and labels; the protocol supplies the read and write path.
@@ -464,7 +475,18 @@ Kind 1 is the 2x presence row.
 Kind 2 is the 4x presence row.
 Kind 3 is unreachable from the decoded status mappings.
 
-`main_display_pairs` carries the present output-pair count at 1x, 2x and 4x.
+A rate band is single, double or quad.
+Single is rates under 88200 Hz.
+Double is 88200 Hz to under 176400 Hz.
+Quad is 176400 Hz and above.
+Present counts are stated per band.
+Present output pairs follow the presence table.
+Present inputs drop the ADAT pairs the band makes inactive under S/MUX.
+The active ADAT-pair limit is two pairs at double rate and one pair at quad rate.
+ADAT pairs are counted in input order over ADAT-typed inputs.
+Present playback pairs equal the present output-pair count.
+`main_display_pairs` carries the present output-pair count per band, indexed
+single, double, quad.
 A profile without a characterised value scans every output pair at every rate.
 Presence is a per-product table in TMFX.
 The Digiface Dante and Digiface Ravenna profiles carry no characterised value.

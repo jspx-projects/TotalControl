@@ -78,17 +78,23 @@ ADAT 3/4, ADAT 5/6, ADAT 7/8.
 | Input | Gain range | Step | Phantom | Instrument |
 |---|---|---|---|---|
 | 0..1 | 0..75 dB | 1 dB | yes | no |
+| 2..3 | 0..12 dB below version `0x19`; 0..24 dB from version `0x19` | 0.5 dB | no | yes |
+| 4..7 | 0..12 dB below version `0x19`; 0..24 dB from version `0x19` | 0.5 dB | no | no |
 
-Inputs 2..7 have range-law values (max 12 step 0.5 below version `0x19`,
-max 24 step 0.5 from `0x19`) but no profile preamp rows.
+Inputs 2..7 carry version-gated profile preamp rows.
+The gain maximum on inputs 2..7 is 12 dB below version `0x19` and 24 dB from
+version `0x19`.
+The step is 0.5 dB on both branches.
 The mask grants the gain bit on inputs 2..7.
 The mask grants the instrument bit on inputs 2..3.
+The mask grants the AutoSet bit on inputs 2..3 only.
+Phantom and PAD are absent on inputs 2..7.
+The level switch is present on inputs 2..3 only.
 The version word comes from upload word `0x3080`.
 The stored version is `(value >> 8) & 0xff`.
 The version word starts at 1000 when no upload has been parsed.
 Gain presence on inputs 2..7 does not depend on the version.
 Only the gain maximum depends on the version.
-The profile reuses the UCX II preamp rows (inputs 0..1 only), because a static row cannot carry the version-gated maximum.
 Instrument is false: the channel 0..1 mask has no bit 4.
 
 Operation masks at version 1000:
@@ -223,7 +229,5 @@ The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
-1. Preamp rows on inputs 2..7: presence is proven.
-   The profile schema has no version-gated row mechanism.
-2. Reference-level input-side groups.
+1. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.

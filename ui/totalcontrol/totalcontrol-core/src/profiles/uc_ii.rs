@@ -6,7 +6,8 @@
 //! head of 4, DSP loop of 15, settings tail of 5; no output-DSP
 //! block and no field-15 entry), not the UCX II set. Channel names
 //! are the TotalMix FX factory display names. Preamp rows are the
-//! UCX II rows (inputs 0..1, max 75). Operations are the UCX sibling set
+//! UCX II rows (inputs 0..1 max 75 fixed; inputs 2..7 version-gated
+//! 12/24). Operations are the UCX sibling set
 //! minus the fields the product masks exclude.
 //! Output masks carry no dynamics or FX-return bit.
 //! Playback mask is zero, so playback carries no FX send.

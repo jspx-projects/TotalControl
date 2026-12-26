@@ -69,16 +69,19 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
 };
 
-/// Preamp rows for the two mic/line inputs. Gain range from the TMFX
-/// range law `FUN_14005dc90` (case 0x24/0x25: ch 0-1 max 75 step 1;
-/// ch 2-7 carry a 12/24 step-0.5 range law but no preamp presence is
-/// asserted for them yet). The input mask carries the phantom bit
-/// (field 13) but no instrument bit (field 14).
+/// Preamp rows for the eight analog inputs. Gain range from the TMFX
+/// range law `FUN_14005dc90` (case 0x24/0x25: ch 0-1 max 75 step 1,
+/// unconditional; ch 2-7 max 12 step 0.5 below version 0x19 and max
+/// 24 step 0.5 from version 0x19, a version-gated maximum). The
+/// ch 0-1 input mask carries the phantom bit (field 13) but no
+/// instrument bit (field 14). The ch 2-3 mask carries the instrument
+/// bit and the autoset bit (field 6); the ch 4-7 mask carries
+/// neither. No row carries phantom or pad beyond ch 0-1.
 pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,
-        gain_max: 75.0,
+        gain_max: crate::profile::GainMax::Fixed(75.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -90,13 +93,109 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 1,
         gain_min: 0.0,
-        gain_max: 75.0,
+        gain_max: crate::profile::GainMax::Fixed(75.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
         instrument: false,
         level: false,
         autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: true,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: true,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 4,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 5,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 6,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 7,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        },
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
         read: ReadPolicy::Device,
     },
 ];
@@ -157,5 +256,45 @@ mod tests {
         assert_eq!(CHANNELS.input_count(), 20);
         assert_eq!(CHANNELS.output_pair_count(), 10);
         assert_eq!(CHANNELS.playback_pairs.len(), 10);
+    }
+
+    #[test]
+    fn preamp_rows_cover_eight_analog_inputs() {
+        assert_eq!(super::PROFILE.preamps.len(), 8);
+        // Inputs 0-1: fixed 75 dB on every version.
+        for input in [0usize, 1] {
+            for version in [None, Some(0x10), Some(0x40)] {
+                assert_eq!(super::PROFILE.preamp_at(input, version).unwrap().gain_max_at(version), 75.0);
+            }
+        }
+        // Inputs 2-7: gated at version 0x19 (12 below, 24 from).
+        for input in 2..8usize {
+            assert_eq!(
+                super::PROFILE.preamp_at(input, Some(0x18)).unwrap().gain_max_at(Some(0x18)),
+                12.0,
+                "input {input}"
+            );
+            assert_eq!(
+                super::PROFILE.preamp_at(input, Some(0x19)).unwrap().gain_max_at(Some(0x19)),
+                24.0,
+                "input {input}"
+            );
+            // No reported version resolves to the at-or-above branch.
+            assert_eq!(
+                super::PROFILE.preamp_at(input, None).unwrap().gain_max_at(None),
+                24.0,
+                "input {input}"
+            );
+            assert_eq!(super::PROFILE.preamp_at(input, None).unwrap().gain_step, 0.5, "input {input}");
+        }
+        // Instrument and autoset live on inputs 2-3 only.
+        for input in 2..4usize {
+            let row = super::PROFILE.preamp_at(input, None).unwrap();
+            assert!(row.instrument && row.autoset, "input {input}");
+        }
+        for input in 4..8usize {
+            let row = super::PROFILE.preamp_at(input, None).unwrap();
+            assert!(!row.instrument && !row.autoset, "input {input}");
+        }
     }
 }
