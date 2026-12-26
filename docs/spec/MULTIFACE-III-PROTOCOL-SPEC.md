@@ -96,6 +96,31 @@ Operation masks at version 1000:
 | Output | 24 (first phones channel) | `0x100100` |
 | Output | >= 25 | `0x100` |
 
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The gate term is `(mask & 0x130000) != 0`.
+Bit 18 gates other slots.
+Bit 18 does not gate the combo.
+Bit 19 gates slot `+0x68`.
+Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
+That assignment applies only on products `0x28` and 8.
+Bit 20 set assigns the items `["Low", "High"]`.
+Bit 16 set assigns the items `[" +4dBu", " +13dBu", " +19dBu"]`.
+That assignment applies on products `0x22`, `0x23`, `0x24`, `0x25`, `0x26` and `0x28`.
+The default item cluster is `[" -10dBV", "+4dBu", "Hi Gain", "+24dBu"]`.
+The input-side default items are `[" -10dBV", " +4dBu", " Lo Gain"]`.
+
+On this product output channels 0..7 carry bit 16.
+Those channels show the three-item list.
+Output channel 24 carries bit 20.
+Channel 24 shows Low and High.
+All other outputs show no reference-level combo.
+Field `0x04` flushes to register `0x05` in both heads.
+The factor is 1.0 in both heads.
+The input items are overwritten in the caps branch for this product.
+The overwrite assigns `[" +13dBu", " +19dBu"]`.
+
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
@@ -150,6 +175,20 @@ The applet setter writes SyncRef 3 for Optical 2.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
 
+The Windows MADIface driver 1.041 write handler reads config
+field `0x3c` and config field `0x44`.
+The driver writes config field `0x3c` to the registry value
+"Sync Ref".
+The driver writes config field `0x44` to the registry value
+"Div Wclk".
+Config field `0x44` is read as a whole dword.
+Every use of config field `0x44` is a nonzero test.
+Config fields `0x68`, `0x7c` and `0x80` are never read on the
+write path.
+Those three fields are dropped on the write path.
+For this product type config field `0x44` becomes a boolean.
+That boolean occupies bit `0x80` of EP0 request `0x10`.
+
 ## 8. Metering
 
 The macOS driver geometry for this product is 5 pages of 392 bytes.
@@ -178,7 +217,8 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 9. Open items
 
-1. Driver handling of the applet SyncRef values on this product.
-2. FX-inclusive direction of the alternative meter groups.
-3. Windows driver model code and handler bodies for this product.
-4. Reference-level codes and groups for this product.
+1. FX-inclusive direction of the alternative meter groups.
+2. Windows driver model code and handler bodies for this product.
+3. Reference-level code values and groups.
+   Array index equals code is unconfirmed.
+   Input-side grouping beyond the linked-pair mirror is unconfirmed.

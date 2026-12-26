@@ -137,6 +137,20 @@ The first dword carries the shared tick/error semantics of the driver
 family. The packet therefore reports hardware-originated state,
 including front-panel mic-gain changes, back to the host.
 
+The driver completion routine tests first-dword bit 29 first.
+Bit 29 set marks a rate-word packet.
+The rate word is the low 16 bits of the second dword.
+Bits 31..30 equal to 00 select the status-packet path above.
+No distinct clock-lock bit exists in the model-1 status parser.
+Lock and rate state reach TotalMix FX only as the composed fields
+above and as the request `0x11` IN dword.
+That dword sits at query output `+0xc0`.
+TotalMix FX extracts bits 24..27 of that dword.
+Those bits map to codes 0..8.
+The rate family code is 6 above sample rate 100000.
+The rate family code is 8 above sample rate 50000.
+The rate family code is 12 otherwise.
+
 The transfer size for this model is 8 bytes. The driver model table
 assigns model 1 the 8-byte class. The two mic-gain fields carry the
 raw `0x1a` index. The driver copies the mic-gain shadows verbatim in
@@ -219,6 +233,16 @@ firmware-revision read, then the composed `0x10` options word
 further `0x10` word with `wValue 0` and `wIndex 0x3000`.
 No fixed `0x0800` / `0xb800` init pair exists in the Windows stack.
 That pair is the Mac/kernel form above.
+
+The classic firmware blob carries no identifiable EP0 request
+handler.
+Its structure identifies no instruction set.
+Necessity of the `0x16` writes for the firmware is not statically
+determinable from the blob.
+Request `0x16` is sent during device bring-up paths in the Windows
+driver.
+Request `0x20` is sent from several initialization-adjacent paths in
+the Windows driver.
 
 Open item: whether the unit requires the `0x16` writes, and which
 `wValue` form (Windows 0, Mac/kernel 1) the firmware needs.
@@ -491,6 +515,21 @@ The backend exposes no loopback operation for this model.
   (9..60 dB).
   TotalMix FX converts with the inverse law `(raw + 2) · 3` and
   writes the raw value verbatim through the driver flush.
+  The flush computes `raw = round(dB / 3) - 2`.
+  A cell value at or below 0.1 leaves `raw = 0`.
+  Rounding is integer truncation after ±0.5.
+  The display formatter shows the cell float with `"%1.1f dB"`.
+  The displayed text is therefore exactly the cell float rounded to
+  one decimal.
+  No Hi-Z term appears in the formatter for this descriptor.
+  No Hi-Z term appears in the gain-range law.
+  No Hi-Z term appears in the flush branch.
+  No Hi-Z term appears in the cell-value adjustment switch.
+  The grid above holds identically for input 1 and input 2.
+  The Babyface manual states the same grid.
+  The manual range is 9 to 60 dB in steps of 3 dB plus a 0 dB setting.
+  The manual states that smaller gain steps are not possible from
+  the Babyface hardware.
   The Windows flush sends `0x1a` at `wIndex` 0 and 1 only on this
   model.
   Request `0x1a` carries
@@ -601,6 +640,15 @@ other channel field unsupported.
   drives these indices on this model (loop count 2, mic gains only),
   and the TotalMix FX flush gates its output-level indices 6 and 7
   out for this product before any write.
+  Indices 6 and 7 encode as `round(float)` unchanged.
+  Indices below 6 encode as `round(2 · float + 243)`.
+  The IOCTL sender emits only when the record index is below 4.
+  The threshold rises to 8 only for product `0x1b`.
+  Indices 6 and 7 therefore produce no IOCTL on this path.
+  Their only effects are the encoded local record and the
+  mixer-side stored integers.
+  The driver IOCTL `0x226048` handler never receives indices 6 or 7
+  from this path.
   The driver IOCTL `0x226048` does reach wire indices 2..5
   (logical 0..3) at the driver-API level, with a
   `2 · float + 243` encoding in TotalMix FX.
@@ -608,7 +656,7 @@ other channel field unsupported.
   dB value through its curve and the factor `0.15652`, truncated toward
   zero to an integer first.
   The packer passes that float unchanged at indices 6 and above.
-  Whether those indices are analog output reference levels, and
+  Whether wire indices 2..5 are analog output reference levels, and
   their scale, is open. Driving logical 0..3 on a unit and
   measuring the output level decides it.
 - Request `0x20` necessity: the encoding is the Mac/kernel global
