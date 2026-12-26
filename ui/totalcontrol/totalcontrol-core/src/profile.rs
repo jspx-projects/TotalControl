@@ -564,11 +564,13 @@ impl ProfileId {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
+                window_ticks: 69,
             }),
             0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3e04, 0x67cd),
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
+                window_ticks: 169,
             }),
             // The remaining settings classes have no decoded startup
             // transfer yet. They state no words of another class;
@@ -596,6 +598,22 @@ pub struct WordDumpSpec {
     /// The smallest word count a complete dump carries. Zero states
     /// no count law; sentinel and stability decide alone.
     pub minimum_words: usize,
+    /// The reference host's receive-window ticks after the request
+    /// (its finish call runs at countdown 1). One tick is about
+    /// 15.625 ms there. This states the window only; it never decides
+    /// completion.
+    pub window_ticks: u32,
+}
+
+impl WordDumpSpec {
+    /// The liveness bound on one capture: the reference window plus
+    /// an extra 50% margin. Reaching it ends the wait as an incomplete
+    /// capture; it accepts nothing. A healthy capture finishes its
+    /// proof well inside it.
+    pub fn capture_outer_bound(&self) -> std::time::Duration {
+        // Ticks are 15.625 ms (15_625 µs); the bound is 3/2 of the window.
+        std::time::Duration::from_micros(u64::from(self.window_ticks) * 15_625 * 3 / 2)
+    }
 }
 
 /// How one profile's unit reports its stored state before the first
@@ -1540,6 +1558,7 @@ mod dsp_load_tests {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
+                window_ticks: 69,
             })
         );
         // The classic is verified dump-less.
@@ -1555,6 +1574,7 @@ mod dsp_load_tests {
                 request: (0x3e04, 0x67cd),
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
+                window_ticks: 169,
             })
         );
         // Every word-dump class states within its own settings class:

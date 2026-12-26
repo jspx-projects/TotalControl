@@ -4556,9 +4556,20 @@ impl Fireface {
 
     pub fn capture_state_dump(&mut self) -> Result<(), Error> {
         self.begin_startup_state_dump()?;
+        let bound = self.capture_outer_bound();
+        let started = std::time::Instant::now();
         while self.startup_dump_pending() {
             self.poll_events()?;
             if self.startup_dump_pending() {
+                if bound.is_some_and(|limit| started.elapsed() >= limit) {
+                    // The class liveness bound ended the wait without
+                    // proof. This direct capture reports it as an
+                    // error; the shared startup law keeps the partial
+                    // words and marks them incomplete instead.
+                    return Err(Error::Io(std::io::Error::other(
+                        "state dump capture exceeded its outer bound",
+                    )));
+                }
                 self.wait_for_connect_capture()?;
             }
         }
@@ -10766,6 +10777,10 @@ impl RmeDevice for Fireface {
 
     fn connect_capture_words(&self) -> std::collections::HashMap<u16, u16> {
         self.pre_connect_words().clone()
+    }
+
+    fn capture_outer_bound(&self) -> Option<std::time::Duration> {
+        self.word_dump_spec().map(|spec| spec.capture_outer_bound())
     }
 
     fn wait_for_connect_capture(&mut self) -> Result<(), Error> {

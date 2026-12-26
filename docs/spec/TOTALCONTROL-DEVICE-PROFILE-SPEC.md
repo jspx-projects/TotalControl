@@ -277,8 +277,11 @@ word dump and the transport reports the word capability. A capture is
 complete when its words satisfy the class spec — the sentinel is present
 and the word count reaches the stated minimum — and two consecutive
 drained batches add no new distinct address. No elapsed-time deadline
-decides completion; a transport error ends the capture. The state
-heartbeat cadence (100 ms) is the unit's session pacing, not
+decides completion. Elapsed time only bounds the wait: the class states
+its reference window in ticks (69 on UcxUfx, 169 on UsbH19, one tick
+about 15.625 ms), and at 150% of that window the capture ends
+incomplete with no retry. A transport error also ends the capture. The
+state heartbeat cadence (100 ms) is the unit's session pacing, not
 synchronization.
 
 ### 4.2 Reverb generation

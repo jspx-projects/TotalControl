@@ -1672,8 +1672,10 @@ The host treats a dump as complete when it carries over 1500 unique words
 and word `0x3d46`, and two consecutive polls add no new distinct word.
 The repeating live cycle follows the dump and adds no new distinct
 address. No elapsed-time bound decides completion: the sentinel and the
-stability of drained batches decide it, and a transport error ends the
-capture. The request word, sentinel and minimum count above are the
+stability of drained batches decide it. Elapsed time only bounds the
+wait at 150% of the reference window (about 1.6 s here); reaching it
+ends the capture incomplete, and a transport error ends it the same
+way. The request word, sentinel and minimum count above are the
 verified instance for this product; another class states its own words in
 the profile store (`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`, startup capture).
 

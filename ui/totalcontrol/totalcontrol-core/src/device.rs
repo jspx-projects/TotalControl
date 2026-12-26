@@ -2595,25 +2595,42 @@ pub trait RmeDevice {
     /// here; the default does nothing. This wait is pacing, never
     /// synchronization: capture completion is decided by the backend's
     /// own ground truth (`connect_capture_pending`), not by elapsed
-    /// time, and no deadline or sleep in the capture law decides it.
+    /// time.
     fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
         let _ = self;
         Ok(())
     }
 
+    /// The liveness bound on one capture, when the backend's class
+    /// states one. Reaching it ends the wait with the words collected
+    /// so far; the caller decides completeness from those words. The
+    /// bound accepts nothing and proves nothing. `None` states no
+    /// bound: the loop then ends only on ground truth or a transport
+    /// error.
+    fn capture_outer_bound(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Request the pre-connect capture and collect it in full, before
     /// any state write. `None` when the backend has no capture. The
-    /// loop ends only on the backend's completion ground truth or a
-    /// transport error; there is no fixed deadline and no fixed delay.
+    /// loop ends on the backend's completion ground truth, on a
+    /// transport error, or when the class liveness bound is reached
+    /// (the words collected so far are returned incomplete). No fixed
+    /// delay decides completion.
     fn capture_connect_state(
         &mut self,
     ) -> Result<Option<std::collections::HashMap<u16, u16>>, Error> {
         if !self.begin_connect_capture()? {
             return Ok(None);
         }
+        let bound = self.capture_outer_bound();
+        let started = std::time::Instant::now();
         while self.connect_capture_pending() {
             self.poll_events()?;
             if self.connect_capture_pending() {
+                if bound.is_some_and(|limit| started.elapsed() >= limit) {
+                    break;
+                }
                 self.wait_for_connect_capture()?;
             }
         }
