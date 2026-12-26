@@ -20,7 +20,8 @@ The clock table in §7 is the Settings-app table for that ID.
 - [6. Flush law](#6-flush-law)
 - [7. Clock sources](#7-clock-sources)
 - [8. Metering](#8-metering)
-- [9. Open items](#9-open-items)
+- [9. Startup dump](#9-startup-dump)
+- [10. Open items](#10-open-items)
 
 ## 1. Terms
 
@@ -260,7 +261,36 @@ The profile carries meter layout `UcxIiRing`.
 The profile carries hardware meters and playback meters.
 The macOS driver geometry is 5 pages of 272 bytes.
 
-## 9. Open items
+## 9. Startup dump
+
+The reference host requests the stored state with the packed word
+`0x3e0467cd` through device vtable `+0xa8` (register `0x3e04`, value
+`0x67cd`). The send runs at countdown `0xaa` of the receiver's tick
+window (maximum below `0xb5`); the finish call, device vtable
+`+0xf8` with arguments `(0, 0, 1)`, runs at countdown 1. A matrix
+overflow during the upload sets the countdown to 2.
+
+In the UsbH19 receive path the stream word carries the address in
+bits 16..30, the value in the low 16 bits and parity in bit 31. The
+globals occupy `0x3000..0x317f`. The version word is `0x3080`; the
+stored version is `(value >> 8) & 0xff`, and it starts at 1000 when no
+upload has been parsed (§4).
+
+The reference host ends the receive on the countdown. It tests no
+sentinel word and counts no words. TotalControl's completion evidence
+for this class is the sentinel `0x3080` plus drained-batch stability,
+with no minimum word count stated
+([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md),
+startup capture). Both hosts receive the same finite dump; they differ
+in what counts as proof that it ended.
+
+This section is decoded from the reference host binary. No unit dump
+has been measured for this class yet.
+
+## 10. Open items
 
 1. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.
+2. Measured startup dump.
+   A unit capture of the class dump verifying the end-of-dump point and
+   the word count behind the `0x3080` sentinel of §9.

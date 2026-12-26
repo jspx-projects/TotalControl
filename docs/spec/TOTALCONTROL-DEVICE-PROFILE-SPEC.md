@@ -31,6 +31,8 @@ protocol specifications.
 | Profile data | A value supplied by the profile. |
 | Settings class | `SettingsClass` | The reference host's settings class of the profile. |
 | Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
+| Startup capture | `StartupCapture` | How the unit reports its stored state before the first device write. |
+| Word-dump spec | `WordDumpSpec` | The named request, completion sentinel and minimum word count of one word-dump class. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
 
@@ -63,6 +65,10 @@ the code. It contains one entry per supported profile.
 | `digiface_ravenna` | `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
 | `multiface_iii` | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
 | `multiface_dante` | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
+| `madiface_xt` | `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
+| `digiface_avb` | `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
+| `rme_usb_io` | `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
+| `usb_madi` | `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -72,7 +78,8 @@ control surface; the application labels the device as experimental.
 
 The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UFX+, Fireface 802,
 UCX II, UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
-Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
+Digiface Dante, Digiface Ravenna, Multiface III, Multiface Dante,
+MADIface XT, Digiface AVB, RME USB.IO and USB.MADI
 profiles are experimental. No kernel driver binds these models yet. No
 hardware backend serves them yet. The profile table carries their topology
 only. The mock simulation selects them. Hardware selection reaches them
@@ -232,7 +239,8 @@ accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
 The UFX, UFX II, UFX III, UFX+ and UCX II profiles carry `true`. The Babyface Pro,
 Babyface Pro FX, Fireface 802, UC II, MADIface Pro, MADIface USB, Digiface USB,
-Digiface AES, Multiface III and Multiface Dante profiles carry `false`.
+Digiface AES, Multiface III, Multiface Dante, MADIface XT, Digiface AVB,
+RME USB.IO and USB.MADI profiles carry `false`.
 The Digiface Dante and Digiface Ravenna record-arm values are unknown and
 carry `false`. The new-model
 values match the three TotalMix FX record-enable gates.  The gates are
@@ -243,6 +251,35 @@ first-generation UCX both lack.
 
 A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
+
+Every profile declares exactly one startup capture. The declaration is
+derived from the product id in one place, following the reference host's
+per-class upload receivers, in the same pattern as the settings class and
+the serving connection class. Call sites read the declared words from this
+store; no call site carries the literals.
+
+| Capture | Products | Transfer |
+|---|---|---|
+| Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |
+| Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
+| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Decoded from the reference host's UcxUfx receive dispatcher; measured on the UCX only. |
+| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. Decoded from the reference host's UsbH19 receive dispatcher and its version-word site; no unit has measured the dump yet. |
+| Undetermined | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x27`, `0x28`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
+| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
+
+The reference host ends its receive window on a tick countdown and
+tests neither the sentinel nor a word count of its class spec. The
+completion evidence below is TotalControl's. Both hosts receive the
+same finite dump; they differ in what counts as proof that it ended.
+
+A backend begins a word-dump capture only when the profile declares a
+word dump and the transport reports the word capability. A capture is
+complete when its words satisfy the class spec — the sentinel is present
+and the word count reaches the stated minimum — and two consecutive
+drained batches add no new distinct address. No elapsed-time deadline
+decides completion; a transport error ends the capture. The state
+heartbeat cadence (100 ms) is the unit's session pacing, not
+synchronization.
 
 ### 4.2 Reverb generation
 
@@ -272,6 +309,10 @@ The Digiface Dante profile maps to product 0x21.
 The Digiface Ravenna profile maps to product 0x27.
 The Multiface III profile maps to product 0x22.
 The Multiface Dante profile maps to product 0x23.
+The MADIface XT profile maps to product 0x08.
+The Digiface AVB profile maps to product 0x1e.
+The RME USB.IO profile maps to product 0x29.
+The USB.MADI profile maps to product 0x2c.
 The new-model mappings carry no version-word source yet.
 The default-current rule applies to them.
 An unmapped model name maps to product 0.
@@ -552,3 +593,9 @@ The implementation is checked by hardware-free tests:
 The equivalence test covers `uc_pc` against `uc_ap`, and `ucx_if0` against
 `ucx_if5`. A new field must be classified as transport-specific before it may
 differ between the two.
+
+## 13. Open items
+
+| Item | Missing |
+|---|---|
+| Startup transfer of the UfxP, Df and Hm classes | A decode of each class's receive dispatcher in the reference host, checked against a measured unit dump. The UsbH19 words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |

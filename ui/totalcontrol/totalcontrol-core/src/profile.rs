@@ -399,10 +399,14 @@ pub enum ProfileId {
     DigifaceRavenna,
     MultifaceIii,
     MultifaceDante,
+    MadifaceXt,
+    DigifaceAvb,
+    RmeUsbIo,
+    UsbMadi,
 }
 
 impl ProfileId {
-    pub const ALL: [ProfileId; 22] = [
+    pub const ALL: [ProfileId; 26] = [
         ProfileId::UcPc,
         ProfileId::UcAp,
         ProfileId::UcxIf0,
@@ -425,6 +429,10 @@ impl ProfileId {
         ProfileId::DigifaceRavenna,
         ProfileId::MultifaceIii,
         ProfileId::MultifaceDante,
+        ProfileId::MadifaceXt,
+        ProfileId::DigifaceAvb,
+        ProfileId::RmeUsbIo,
+        ProfileId::UsbMadi,
     ];
 
     pub fn label(self) -> &'static str {
@@ -451,6 +459,10 @@ impl ProfileId {
             ProfileId::DigifaceRavenna => "digiface_ravenna",
             ProfileId::MultifaceIii => "multiface_iii",
             ProfileId::MultifaceDante => "multiface_dante",
+            ProfileId::MadifaceXt => "madiface_xt",
+            ProfileId::DigifaceAvb => "digiface_avb",
+            ProfileId::RmeUsbIo => "rme_usb_io",
+            ProfileId::UsbMadi => "usb_madi",
         }
     }
 
@@ -487,6 +499,10 @@ impl ProfileId {
             ProfileId::DigifaceRavenna => 0x27,
             ProfileId::MultifaceIii => 0x22,
             ProfileId::MultifaceDante => 0x23,
+            ProfileId::MadifaceXt => 0x08,
+            ProfileId::DigifaceAvb => 0x1e,
+            ProfileId::RmeUsbIo => 0x29,
+            ProfileId::UsbMadi => 0x2c,
         }
     }
 
@@ -501,8 +517,8 @@ impl ProfileId {
             0x04 | 0x06 | 0x0a => SettingsClass::UcxUfx,
             0x1c | 0x1f | 0x28 => SettingsClass::UfxP,
             0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => SettingsClass::UsbH19,
-            0x21 | 0x27 => SettingsClass::Df,
-            0x09 | 0x20 => SettingsClass::Hm,
+            0x1e | 0x21 | 0x27 | 0x29 => SettingsClass::Df,
+            0x08 | 0x09 | 0x20 | 0x2c => SettingsClass::Hm,
             product => unreachable!("no settings class for product {product:#x}"),
         }
     }
@@ -520,12 +536,83 @@ impl ProfileId {
             0x05 | 0x1b => IoClass::Bf,
             0x06 | 0x24 | 0x25 | 0x2b => IoClass::Ucx,
             0x0a => IoClass::Ff802,
-            0x09 | 0x1c | 0x1d | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27 | 0x28 => {
-                IoClass::MfxtUsb3
-            }
+            0x08 | 0x09 | 0x1c | 0x1d | 0x1e | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27
+            | 0x28 | 0x29 | 0x2c => IoClass::MfxtUsb3,
             product => unreachable!("no IO class for product {product:#x}"),
         }
     }
+
+    /// How the unit reports its stored state at connect. Derived from
+    /// the product id in this one place, following the reference
+    /// host's per-class upload receivers: each settings class has one
+    /// startup state transfer. The word values are stated once here,
+    /// as named protocol-class data; call sites read them from this
+    /// store and never carry the literals themselves.
+    pub fn startup_capture(self) -> StartupCapture {
+        match self.tmfx_product() {
+            // Fireface UC: no state dump; the device-settings group is
+            // read strictly from its register words before any write.
+            0x03 => StartupCapture::DeviceSettings,
+            // The word-transport settings classes receive the stored
+            // state as a requested word dump. The UcxUfx class is
+            // verified on the UCX (request, sentinel, word count);
+            // the UsbH19 class carries the words its reference-host
+            // receive dispatcher decodes, with no word count stated
+            // until a unit measures one (sentinel plus drained-batch
+            // stability decides).
+            0x04 | 0x06 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3f99, 0x0812),
+                completion_sentinel: 0x3d46,
+                minimum_words: 1500,
+            }),
+            0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3080,
+                minimum_words: 0,
+            }),
+            // The remaining settings classes have no decoded startup
+            // transfer yet. They state no words of another class;
+            // their receive dispatchers are the deciding evidence.
+            0x1c | 0x1f | 0x28 | 0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
+                StartupCapture::Undetermined
+            }
+            // Babyface-classic, Babyface Pro and MADIface Pro: no
+            // startup state transfer is decoded. The classic is
+            // verified dump-less; the others keep `None` until a
+            // capture decides their transfer.
+            0x05 | 0x1b | 0x1d => StartupCapture::None,
+            product => unreachable!("no startup capture for product {product:#x}"),
+        }
+    }
+}
+
+/// The named words of a requested word-dump startup transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordDumpSpec {
+    /// The `(register, value)` write that requests the dump.
+    pub request: (u16, u16),
+    /// A global word present only at the end of a complete dump.
+    pub completion_sentinel: u16,
+    /// The smallest word count a complete dump carries. Zero states
+    /// no count law; sentinel and stability decide alone.
+    pub minimum_words: usize,
+}
+
+/// How one profile's unit reports its stored state before the first
+/// device write. The shared startup flow branches on this outcome,
+/// never on a model or product name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupCapture {
+    /// The unit emits its stored state as a word dump on request.
+    WordDump(WordDumpSpec),
+    /// The unit reports a device-settings group by register reads;
+    /// there is no dump and no mixer readback.
+    DeviceSettings,
+    /// The unit reports no stored state at connect.
+    None,
+    /// The class's startup state transfer is not yet decoded. The
+    /// profile states no words; no other class's words are borrowed.
+    Undetermined,
 }
 
 /// A reference-host settings class. The variants name the class by
@@ -541,9 +628,11 @@ pub enum SettingsClass {
     /// `CUSBH19DevSettings`: Multiface III, Multiface Dante, UC II,
     /// UCX II, Digiface AES, Babyface Pro FX.
     UsbH19,
-    /// `CDFDevSettings`: Digiface Dante, Digiface Ravenna.
+    /// `CDFDevSettings`: Digiface AVB, Digiface Dante, Digiface
+    /// Ravenna, RME USB.IO.
     Df,
-    /// `CHMDevSettings`: MADIface USB, Digiface USB.
+    /// `CHMDevSettings`: MADIface XT, MADIface USB, Digiface USB,
+    /// USB.MADI.
     Hm,
 }
 
@@ -883,6 +972,11 @@ impl DeviceProfile {
     /// The reference host's serving connection class of this profile.
     pub fn io_class(&self) -> IoClass {
         self.id.io_class()
+    }
+
+    /// How the unit reports its stored state at connect.
+    pub fn startup_capture(&self) -> StartupCapture {
+        self.id.startup_capture()
     }
 
     pub fn input_count(&self) -> usize {
@@ -1426,6 +1520,68 @@ mod dsp_load_tests {
             ),
             100
         );
+    }
+
+    #[test]
+    fn every_profile_declares_its_startup_capture() {
+        for id in ProfileId::ALL {
+            let profile = profile(id);
+            assert_eq!(profile.startup_capture(), id.startup_capture());
+        }
+        // Verified transfers: the UC reads its device-settings group;
+        // the UCX-class dump carries the named request and sentinel.
+        assert_eq!(
+            ProfileId::UcPc.startup_capture(),
+            StartupCapture::DeviceSettings
+        );
+        assert_eq!(
+            ProfileId::UcxIf0.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3f99, 0x0812),
+                completion_sentinel: 0x3d46,
+                minimum_words: 1500,
+            })
+        );
+        // The classic is verified dump-less.
+        assert_eq!(
+            ProfileId::BabyfaceClassic.startup_capture(),
+            StartupCapture::None
+        );
+        // The UsbH19 class carries its decoded request and version
+        // word; it states no word count (sentinel and stability decide).
+        assert_eq!(
+            ProfileId::UcxIi.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3080,
+                minimum_words: 0,
+            })
+        );
+        // Every word-dump class states within its own settings class:
+        // the UcxUfx words on the UcxUfx products and the UsbH19 words
+        // on the UsbH19 products; only the verified class states a
+        // word count. The remaining classes state no borrowed words.
+        for id in ProfileId::ALL {
+            let expected = match id.settings_class() {
+                SettingsClass::UcxUfx => Some((0x3f99, 0x0812, 0x3d46)),
+                SettingsClass::UsbH19 => Some((0x3e04, 0x67cd, 0x3080)),
+                _ => None,
+            };
+            match id.startup_capture() {
+                StartupCapture::WordDump(spec) => {
+                    let (register, value, sentinel) = expected
+                        .unwrap_or_else(|| panic!("{id:?} states a word dump outside its class"));
+                    assert_eq!(spec.request, (register, value), "{id:?}");
+                    assert_eq!(spec.completion_sentinel, sentinel, "{id:?}");
+                }
+                StartupCapture::Undetermined => {
+                    assert!(expected.is_none(), "{id:?} is in a decoded class");
+                }
+                StartupCapture::None | StartupCapture::DeviceSettings => {
+                    assert!(expected.is_none(), "{id:?} is in a decoded class");
+                }
+            }
+        }
     }
 
     #[test]

@@ -851,35 +851,15 @@ impl Device {
     }
 
     fn open_mock(model: Option<&str>) -> io::Result<Device> {
-        let device = match model.unwrap_or("ucx") {
-            "ucx" => MockDevice::open_ucx(),
-            "uc" => MockDevice::open_uc(),
-            "babyface_classic" => MockDevice::open_babyface_classic(),
-            "babyface_pro" => MockDevice::open_babyface_pro(),
-            "babyface_pro_fx" => MockDevice::open_babyface_pro_fx(),
-            "ufx" => MockDevice::open_ufx(),
-            "ufx_ii" => MockDevice::open_ufx_ii(),
-            "ufx_iii" => MockDevice::open_ufx_iii(),
-            "ucx_ii" => MockDevice::open_ucx_ii(),
-            "ufx_plus" => MockDevice::open_ufx_plus(),
-            "fireface_802" => MockDevice::open_fireface_802(),
-            "uc_ii" => MockDevice::open_uc_ii(),
-            "madiface_pro" => MockDevice::open_madiface_pro(),
-            "madiface_usb" => MockDevice::open_madiface_usb(),
-            "digiface_usb" => MockDevice::open_digiface_usb(),
-            "digiface_aes" => MockDevice::open_digiface_aes(),
-            "digiface_dante" => MockDevice::open_digiface_dante(),
-            "digiface_ravenna" => MockDevice::open_digiface_ravenna(),
-            "multiface_iii" => MockDevice::open_multiface_iii(),
-            "multiface_dante" => MockDevice::open_multiface_dante(),
-            other => {
-                return Err(io::Error::new(
+        let slug = model.unwrap_or("ucx");
+        let device = MockDevice::open_for_slug(slug)
+            .ok_or_else(|| {
+                io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("unknown mock model {other}"),
-                ))
-            }
-        }
-        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
+                    format!("unknown mock model {slug}"),
+                )
+            })?
+            .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
         Ok(Device::Mock(device))
     }
 
@@ -1022,7 +1002,11 @@ impl Device {
                 | ProfileId::DigifaceDante
                 | ProfileId::DigifaceRavenna
                 | ProfileId::MultifaceIii
-                | ProfileId::MultifaceDante,
+                | ProfileId::MultifaceDante
+                | ProfileId::MadifaceXt
+                | ProfileId::DigifaceAvb
+                | ProfileId::RmeUsbIo
+                | ProfileId::UsbMadi,
             )
             | None => None,
         }
@@ -1041,11 +1025,22 @@ impl Device {
         totalcontrol_core::workspace::unit_key(model, serial)
     }
 
+    /// Whether `words` satisfy this unit class's named dump words.
+    fn word_dump_complete(&self, words: &HashMap<u16, u16>) -> bool {
+        match self.profile_id().map(|id| id.startup_capture()) {
+            Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                totalcontrol_core::fireface::device::dump_is_complete(words, &spec)
+            }
+            _ => false,
+        }
+    }
+
     /// Request and collect the unit's pre-connect state, before any write.
     ///
-    /// The UCX returns its requested full dump.  The UC has no full
-    /// readback, so it returns `None`; its device-settings group is
-    /// captured separately by `capture_uc_device_settings`.
+    /// A unit whose profile class reports its stored state as a word
+    /// dump returns that dump.  A unit without that transfer returns
+    /// `None`; its device-settings group, when the class has one, is
+    /// captured separately by `capture_device_settings`.
     pub fn capture_pre_connect(
         &mut self,
     ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
@@ -1053,23 +1048,13 @@ impl Device {
             Device::Mock(_) => Ok(None),
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => {
-                if !device
-                    .begin_connect_capture()
+                let Some(words) = device
+                    .capture_connect_state()
                     .map_err(|error| error.to_string())?
-                {
+                else {
                     return Ok(None);
-                }
-                let deadline = Instant::now() + Duration::from_secs(4);
-                while device.connect_capture_pending() {
-                    device.poll_events().map_err(|error| error.to_string())?;
-                    if Instant::now() >= deadline {
-                        return Err("the unit's pre-connect state dump timed out".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                let words = device.connect_capture_words();
-                let complete =
-                    totalcontrol_core::fireface::device::dump_is_complete(&words);
+                };
+                let complete = self.word_dump_complete(&words);
                 Ok(Some((words, complete)))
             }
             #[cfg(feature = "alsa")]
@@ -1083,7 +1068,7 @@ impl Device {
     /// Capture the UC's readable device settings before any write: the
     /// options word and the switches/references register, read strictly.
     /// `None` for backends without that readback (the UCX here).
-    pub fn capture_uc_device_settings(
+    pub fn capture_device_settings(
         &mut self,
     ) -> Result<
         Option<totalcontrol_core::fireface::device::ReadableState>,
@@ -1091,15 +1076,15 @@ impl Device {
     > {
         match self {
             Device::Mock(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
         }
     }
@@ -7662,6 +7647,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The leaf store already carries the served display value, including the
     /// link/split offset, so no second conversion is applied here.
     fn sync_cell(&mut self, family: Family, index: usize, dest: usize) {
+        let profile = &mixer_profile::for_device(self.device.as_device());
+        let source = mixer_projection::family_id(profile, family, index);
+        let destination = self.model_destination(dest);
+        self.sync_cell_mapped(family, index, dest, source, destination);
+    }
+
+    /// One cell sync with its source and destination already resolved.
+    ///
+    /// `reconcile_cells` resolves every source and destination once for
+    /// the whole matrix instead of per cell.
+    fn sync_cell_mapped(
+        &mut self,
+        family: Family,
+        index: usize,
+        dest: usize,
+        resolved_source: Option<crate::mixer_model::ChannelId>,
+        resolved_destination: Option<Destination>,
+    ) {
         let block = match family {
             Family::Input => serialize::BLOCK_SOURCE_INPUT,
             Family::Playback => serialize::BLOCK_SOURCE_PLAYBACK,
@@ -7682,14 +7685,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return;
         };
-        let profile = &mixer_profile::for_device(self.device.as_device());
-        let Some(source) = mixer_projection::family_id(profile, family, index) else {
+        let Some(source) = resolved_source else {
             return;
         };
         if !self.id_present(&source) {
             return;
         }
-        let Some(destination) = self.model_destination(dest) else {
+        let Some(destination) = resolved_destination else {
             return;
         };
         let key = (Source::Channel(source), destination);
@@ -8141,13 +8143,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// after a device poll so a reset, a load or a client write is reflected.
     fn reconcile_cells(&mut self) {
         let outputs = self.device.outputs().len();
+        let profile = &mixer_profile::for_device(self.device.as_device());
+        let destinations: Vec<Option<Destination>> =
+            (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs)
+                .map(|dest| self.model_destination(dest))
+                .collect();
         for (family, count) in [
             (Family::Input, self.device.inputs().len()),
             (Family::Playback, self.device.playbacks().len()),
         ] {
-            for index in 0..count {
-                for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
-                    self.sync_cell(family, index, dest);
+            let sources: Vec<Option<crate::mixer_model::ChannelId>> = (0..count)
+                .map(|index| mixer_projection::family_id(profile, family, index))
+                .collect();
+            for (index, source) in sources.iter().enumerate() {
+                for (offset, destination) in destinations.iter().enumerate() {
+                    self.sync_cell_mapped(
+                        family,
+                        index,
+                        HARDWARE_DESTINATION_BASE + offset,
+                        *source,
+                        *destination,
+                    );
                 }
             }
         }
@@ -8156,24 +8172,43 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the model-owned matrix cells over the legacy leaf store.
     fn overlay_cells(&self, records: &mut Vec<Record>) {
         let profile = &mixer_profile::for_device(self.device.as_device());
+        // Resolve every channel index and record position once for the
+        // whole matrix. The per-cell scans they replace were quadratic
+        // in the channel count on the large profiles.
+        let mut index_by_channel: std::collections::BTreeMap<
+            crate::mixer_model::ChannelId,
+            usize,
+        > = std::collections::BTreeMap::new();
+        for family in [Family::Input, Family::Playback] {
+            let count = match family {
+                Family::Input => self.device.inputs().len(),
+                Family::Playback => self.device.playbacks().len(),
+                Family::Output => continue,
+            };
+            for index in 0..count {
+                if let Some(channel) = mixer_projection::family_id(profile, family, index) {
+                    index_by_channel.entry(channel).or_insert(index);
+                }
+            }
+        }
+        let mut record_positions: std::collections::BTreeMap<Key, usize> =
+            std::collections::BTreeMap::new();
+        for (position, (key, _)) in records.iter().enumerate() {
+            record_positions.entry(*key).or_insert(position);
+        }
         for ((source, destination), cell) in &self.state.cells {
             let Source::Channel(channel) = source else {
                 continue;
             };
-            let (block, count) = match channel.family {
-                Family::Input => (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
-                Family::Playback => (
-                    serialize::BLOCK_SOURCE_PLAYBACK,
-                    self.device.playbacks().len(),
-                ),
+            let block = match channel.family {
+                Family::Input => serialize::BLOCK_SOURCE_INPUT,
+                Family::Playback => serialize::BLOCK_SOURCE_PLAYBACK,
                 Family::Output => continue,
             };
             if cell.level.meta.sync != Sync::InSync {
                 continue;
             }
-            let Some(index) = (0..count).find(|&index| {
-                mixer_projection::family_id(profile, channel.family, index) == Some(*channel)
-            }) else {
+            let Some(&index) = index_by_channel.get(channel) else {
                 continue;
             };
             let Some(dest) = self.wire_destination(destination) else {
@@ -8210,10 +8245,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ] {
                 let key =
                     crate::state_map::cell_key(index as u8, dest as u8, field, block);
-                if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
-                    record.1 = f32_value(value);
-                } else {
-                    records.push((key, f32_value(value)));
+                match record_positions.get(&key) {
+                    Some(&position) => {
+                        records[position].1 = f32_value(value);
+                    }
+                    None => {
+                        record_positions.insert(key, records.len());
+                        records.push((key, f32_value(value)));
+                    }
                 }
             }
         }
@@ -9578,26 +9617,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn capture_pre_connect(
         &mut self,
     ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
-        if !self
+        let Some(words) = self
             .device
-            .begin_connect_capture()
+            .capture_connect_state()
             .map_err(|error| error.to_string())?
-        {
+        else {
             return Ok(None);
-        }
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while self.device.connect_capture_pending() {
-            self.device
-                .poll_events()
-                .map_err(|error| error.to_string())?;
-            if Instant::now() >= deadline {
-                return Err("the unit's pre-connect state dump timed out".into());
+        };
+        let profile = self.device.profile_id();
+        let complete = match profile.map(|id| id.startup_capture()) {
+            Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                totalcontrol_core::fireface::device::dump_is_complete(&words, &spec)
             }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let words = self.device.connect_capture_words();
-        let complete =
-            totalcontrol_core::fireface::device::dump_is_complete(&words);
+            _ => false,
+        };
         Ok(Some((words, complete)))
     }
 
@@ -9605,7 +9638,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         &mut self,
     ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, String> {
         self.device
-            .readable_uc_device_settings()
+            .readable_device_settings()
             .map_err(|error| error.to_string())
     }
 
@@ -19575,7 +19608,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
@@ -19601,7 +19634,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
@@ -19618,7 +19651,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);

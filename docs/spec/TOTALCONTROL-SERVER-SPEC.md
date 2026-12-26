@@ -250,7 +250,8 @@ publishes the pending mismatch and does not advertise the unit. A first run
 or an invalid TCS-state builds the default TCS-state and runs the same
 comparison; TotalControl does not write the default before a choice is received.
 
-The comparison is decoded from the unit's requested state dump. The channel
+On a word-dump class the comparison is decoded from the unit's requested
+state dump. The channel
 and FX group is offered first. The hardware-input mixer-send group is offered
 second, after the channel choice establishes the link, trim and No-Trim
 predicates. Both groups compare against the typed state and are persisted.
@@ -306,24 +307,25 @@ Undo and redo replay the full mixer to the device.
 A failed chosen load restores the pre-choice document before the error
 propagates.
 
-The UC has no state dump and no mixer readback. Its startup comparison
-covers the device-settings group only: the input switches and reference
-levels, read strictly from the unit before any write. A failed or short
-read aborts the open. The unit's startup policy answers the group without
-publishing a question. Front-panel gain and output-level moves queued
-while TotalControl was closed are adopted into the loaded state. The UC
-options fields (clock, optical, S/PDIF, word clock) are device-owned: they
-are read at open and written back, never compared and never persisted.
-After the chosen state is applied, the group is re-read and compared; a
-remaining difference is reported as `sync_error`, and a failed re-read
-counts as an unconfirmed write.
+A device-settings class has no state dump and no mixer readback. Its
+startup comparison covers the device-settings group only: the input
+switches and reference levels, read strictly from the unit before any
+write. A failed or short read aborts the open. The unit's startup policy
+answers the group without publishing a question. Front-panel gain and
+output-level moves queued while TotalControl was closed are adopted into
+the loaded state. The options fields (clock, optical, S/PDIF, word clock)
+are device-owned: they are read at open and written back, never compared
+and never persisted. After the chosen state is applied, the group is
+re-read and compared; a remaining difference is reported as `sync_error`,
+and a failed re-read counts as an unconfirmed write.
 
-The Babyface-classic has no state dump, no mixer readback and no readable
-device settings. Its startup is a dump-less load: the loaded TCS-state (saved,
-seed or default) is realised by a full-mixer write, with no startup
-comparison and no mismatch question. A load failure aborts the open and
-leaves the state file untouched. The clock-source section is re-applied
-after the load; it is the only device setting the classic accepts back.
+A class with no startup transfer has no state dump, no mixer readback
+and no readable device settings. Its startup is a direct load: the loaded
+TCS-state (saved, seed or default) is realised by a full-mixer write,
+with no startup comparison and no mismatch question. A load failure
+aborts the open and leaves the state file untouched. For the
+Babyface-classic, the clock-source section is re-applied after the load;
+it is the only device setting the classic accepts back.
 
 After the chosen state is applied, TotalControl requests a fresh dump and compares it
 again. A remaining difference is reported as `sync_error` in the settings
@@ -336,11 +338,14 @@ It is reported as `sync_error`.
 The startup save is skipped while it is unconfirmed.
 
 A full-mixer write that is not acknowledged is reported as a write failure,
-not as a state difference. A dump that ends on its timeout with a partial word
-set is not compared and does not seed the model; the comparison runs only on
-a complete dump. With an incomplete dump and no TCS-state (first run or an
-invalid file), the open aborts instead of writing the default state; the
-retry captures again.
+not as a state difference. Capture completion is decided by the class
+completion words and by drained-batch stability — two consecutive drained
+batches with no new distinct address — never by elapsed time. A transport
+error ends a capture. A capture whose words do not satisfy the class
+completion words is not compared and does not seed the model; the
+comparison runs only on a complete dump. With an incomplete dump and no
+TCS-state (first run or an invalid file), the open aborts instead of
+writing the default state; the retry captures again.
 
 A typed store owns its field. A legacy opaque record for a field that a typed
 store owns is not replayed; it cannot override the saved link, cell, monitor
@@ -415,7 +420,7 @@ belongs to an older epoch.
 | Per-unit startup policy in TCS settings | implemented |
 | Channel and FX startup group | implemented |
 | Hardware-input mixer-send startup group | implemented: normal and split record shapes; both split sides adopted |
-| UC device-settings startup group | implemented: switches and references compared; drained front-panel gains adopted; options fields device-owned |
-| Babyface-classic serving | implemented: dump-less load, no comparison; clock-source section re-applied (experimental until hardware proof of the server path) |
+| Device-settings startup group (device-settings classes) | implemented: switches and references compared; drained front-panel gains adopted; options fields device-owned |
+| No-transfer serving (Babyface-classic today) | implemented: direct load, no comparison; clock-source section re-applied (experimental until hardware proof of the server path) |
 | One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented (STATE-SPEC §9, §11) |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

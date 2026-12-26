@@ -2548,11 +2548,11 @@ pub trait RmeDevice {
     /// Read the full hardware state into a [`Scene`].
     fn capture_scene(&self) -> Scene;
 
-    /// Re-read the UC device-settings group (`0x10` options plus the
-    /// `0x17` switches/references) as a readable snapshot. Backends
-    /// without that readback return `None`. A failed or short read is
+    /// Re-read the device-settings group (options word and
+    /// switches/references) as a readable snapshot. Backends without
+    /// that readback return `None`. A failed or short read is
     /// an error; callers must not compare from partial settings.
-    fn readable_uc_device_settings(
+    fn readable_device_settings(
         &mut self,
     ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
         let _ = self;
@@ -2588,6 +2588,36 @@ pub trait RmeDevice {
     /// The captured pre-connect words, empty when the device has no capture.
     fn connect_capture_words(&self) -> std::collections::HashMap<u16, u16> {
         std::collections::HashMap::new()
+    }
+
+    /// Wait for the next capture progress opportunity. A backend whose
+    /// events arrive on a blocking transport waits on the transport
+    /// here; the default does nothing. This wait is pacing, never
+    /// synchronization: capture completion is decided by the backend's
+    /// own ground truth (`connect_capture_pending`), not by elapsed
+    /// time, and no deadline or sleep in the capture law decides it.
+    fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
+        let _ = self;
+        Ok(())
+    }
+
+    /// Request the pre-connect capture and collect it in full, before
+    /// any state write. `None` when the backend has no capture. The
+    /// loop ends only on the backend's completion ground truth or a
+    /// transport error; there is no fixed deadline and no fixed delay.
+    fn capture_connect_state(
+        &mut self,
+    ) -> Result<Option<std::collections::HashMap<u16, u16>>, Error> {
+        if !self.begin_connect_capture()? {
+            return Ok(None);
+        }
+        while self.connect_capture_pending() {
+            self.poll_events()?;
+            if self.connect_capture_pending() {
+                self.wait_for_connect_capture()?;
+            }
+        }
+        Ok(Some(self.connect_capture_words()))
     }
 
     // ── Meters ───────────────────────────────────────────────────

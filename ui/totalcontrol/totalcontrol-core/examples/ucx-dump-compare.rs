@@ -6,7 +6,6 @@
 
 #[cfg(feature = "alsa")]
 fn main() {
-    use std::time::Duration;
     use totalcontrol_core::fireface::{Fireface, Model, UcxDump};
     use totalcontrol_core::scene::Scene;
 
@@ -18,7 +17,7 @@ fn main() {
         .find(|info| info.card == card && info.model == Model::Ucx)
         .expect("no UCX on that card");
     let mut dev = Fireface::open_identity(&found.identity()).expect("open UCX");
-    dev.capture_state_dump(Duration::from_millis(2500))
+    dev.capture_state_dump()
         .expect("state dump");
     let mut scene = Scene::from_json(&std::fs::read_to_string(&path).expect("read scene"))
         .expect("parse scene");

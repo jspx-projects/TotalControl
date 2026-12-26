@@ -99,12 +99,21 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
         self.device.set_program_keys(config);
     }
 
-    /// Re-read the UC device-settings group. Lifecycle read, not a
+    /// Request and collect the pre-connect capture on the wrapped
+    /// device, in full and with no deadline of its own. Lifecycle,
+    /// not a mixer write; see `begin_connect_capture`.
+    pub fn capture_connect_state(
+        &mut self,
+    ) -> Result<Option<std::collections::HashMap<u16, u16>>, Error> {
+        self.device.capture_connect_state()
+    }
+
+    /// Re-read the device-settings group. Lifecycle read, not a
     /// mixer write; see `begin_connect_capture`.
-    pub fn readable_uc_device_settings(
+    pub fn readable_device_settings(
         &mut self,
     ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, Error> {
-        self.device.readable_uc_device_settings()
+        self.device.readable_device_settings()
     }
 
     /// The mutable input model. Passthrough: the typed model is mutated

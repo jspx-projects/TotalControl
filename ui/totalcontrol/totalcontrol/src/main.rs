@@ -29,7 +29,7 @@ use totalcontrol::http::{self, Device};
 use totalcontrol::live_state;
 use totalcontrol::mismatch::{
     log_items, Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
-    Slot as MismatchSlot, UcComparison, UcxComparison,
+    SettingsComparison, DumpComparison, Slot as MismatchSlot,
 };
 use totalcontrol::record::{parse_key, Key};
 use totalcontrol::remote_client::{Client, ProbeStep};
@@ -801,23 +801,8 @@ fn is_config_error(error: &str) -> bool {
 fn default_state_blob(
     profile: totalcontrol_core::profile::ProfileId,
 ) -> Result<Vec<u8>, String> {
-    use totalcontrol_core::profile::ProfileId;
-    let mock = match profile {
-        ProfileId::UcxIf0 | ProfileId::UcxIf5 => {
-            totalcontrol_core::mock::MockDevice::open_ucx()
-        }
-        ProfileId::UcPc | ProfileId::UcAp => totalcontrol_core::mock::MockDevice::open_uc(),
-        ProfileId::BabyfaceClassic => {
-            totalcontrol_core::mock::MockDevice::open_babyface_classic()
-        }
-        other => {
-            return Err(format!(
-                "no default TCS-state for profile {}",
-                other.label()
-            ));
-        }
-    }
-    .map_err(|error| error.to_string())?;
+    let mock = totalcontrol_core::mock::MockDevice::open_for_profile(profile)
+        .map_err(|error| error.to_string())?;
     let mut backend = totalcontrol::core_backend::CoreBackend::new(mock);
     apply_default_state(&mut backend);
     Ok(backend.persist_live_state())
@@ -985,14 +970,14 @@ fn wait_pending_answer(
     }
 }
 
-/// Offer the UC device-settings group and apply the answer.
+/// Offer the device-settings group and apply the answer.
 ///
 /// The mixer has no readback and is always written from TCS-state; only
 /// the device-settings group (options word, switches, references) is
 /// compared. The unit's single startup policy answers without asking.
 #[allow(clippy::too_many_arguments)]
-fn apply_uc_choice(
-    comparison: &mut UcComparison,
+fn apply_settings_choice(
+    comparison: &mut SettingsComparison,
     mismatch: &MismatchSlot,
     presence: Option<&UnitPresence>,
     shutdown: &AtomicBool,
@@ -1056,14 +1041,14 @@ fn apply_uc_choice(
     Ok(adopted)
 }
 
-/// Offer the two UCX comparison groups and apply the answers.
+/// Offer the two dump comparison groups and apply the answers.
 ///
 /// The channel group comes first because it settles the input link state,
 /// which decides how the device stores each mixer send.  A stored policy
 /// answers the group without publishing a question.
 #[allow(clippy::too_many_arguments)]
-fn apply_ucx_choice(
-    comparison: &mut UcxComparison,
+fn apply_dump_choice(
+    comparison: &mut DumpComparison,
     mismatch: &MismatchSlot,
     presence: Option<&UnitPresence>,
     shutdown: &AtomicBool,
@@ -1157,9 +1142,9 @@ fn apply_ucx_choice(
 /// the confirmation capture failed, the dump was incomplete, or the
 /// comparison could not be built. An unconfirmed write is reported as a
 /// sync error, never served as clean.
-fn ucx_remaining(
+fn dump_remaining(
     backend: &mut dyn Backend,
-    model: totalcontrol_core::fireface::device::Model,
+    profile: totalcontrol_core::profile::ProfileId,
 ) -> Result<Option<Vec<String>>, String> {
     let (fresh, complete) = match backend.capture_pre_connect() {
         Ok(Some(captured)) => captured,
@@ -1177,7 +1162,7 @@ fn ucx_remaining(
         ));
     }
     let document = backend.persist_live_state();
-    let mut comparison = UcxComparison::new_with_dump(model, &document, fresh).map_err(|error| {
+    let mut comparison = DumpComparison::new_with_dump(profile, &document, fresh).map_err(|error| {
         format!(
             "the confirmation comparison could not be built after the chosen write: {error}"
         )
@@ -1232,19 +1217,20 @@ fn open_core_unit(
     let unit_profile = device.profile_id().ok_or_else(|| {
         format!("unsupported unit profile for {kind}")
     })?;
-    let unit_is_uc = matches!(
-        unit_profile,
-        totalcontrol_core::profile::ProfileId::UcPc
-            | totalcontrol_core::profile::ProfileId::UcAp
+    // The startup flow branches on the profile class's declared
+    // capture transfer, never on a model or product name.
+    let startup_capture = unit_profile.startup_capture();
+    let dump_path_taken = matches!(
+        startup_capture,
+        totalcontrol_core::profile::StartupCapture::WordDump(_)
     );
-    let unit_is_ucx = matches!(
-        unit_profile,
-        totalcontrol_core::profile::ProfileId::UcxIf0
-            | totalcontrol_core::profile::ProfileId::UcxIf5
+    let settings_path_declared = matches!(
+        startup_capture,
+        totalcontrol_core::profile::StartupCapture::DeviceSettings
     );
     let state_path = totalcontrol_core::workspace::state_path(&unit_key);
     // The pre-connect capture is the first thing after the open and before
-    // any state write.  The UCX is asked for its stored state here.
+    // any state write.  A word-dump class is asked for its stored state here.
     let pre_connect = device.capture_pre_connect()?;
     // An attempted-but-incomplete dump differs from an unsupported
     // capture (mock backend): only the former may abort a default write.
@@ -1258,17 +1244,16 @@ fn open_core_unit(
         }
         None => (None, false),
     };
-    // The UC's device-settings group is captured before any write, like
-    // the UCX dump above. A failed or short read aborts the open: the
+    // A device-settings class's group is captured before any write,
+    // like the dump above. A failed or short read aborts the open: the
     // startup comparison must never run on partial settings, and the
     // saved state is not written over a unit whose settings are unknown.
-    let uc_snapshot = if unit_is_uc {
-        match device.capture_uc_device_settings()? {
+    let settings_snapshot = if settings_path_declared {
+        match device.capture_device_settings()? {
             Some(snapshot) => Some(snapshot),
             None => {
                 return Err(
-                    "the UC device settings could not be read before connecting"
-                        .into(),
+                    "the device settings could not be read before connecting".into(),
                 );
             }
         }
@@ -1278,7 +1263,7 @@ fn open_core_unit(
     if let Some(words) = &pre_connect {
         let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
         info!(
-            "UCX stored input mix: {} record(s) {:?}",
+            "stored input mix: {} record(s) {:?}",
             dump.stored_input_mix().len(),
             dump.stored_input_mix()
         );
@@ -1372,15 +1357,16 @@ fn open_core_unit(
     // would then hold requested rather than actual device state, so the
     // startup save is skipped while the difference stays visible.
     let mut write_failed = false;
-    // The UC chosen scene, for the post-write settings comparison.
-    let mut uc_chosen_scene: Option<totalcontrol_core::Scene> = None;
-    let changed = if unit_is_ucx {
+    // The settings-class chosen scene, for the post-write comparison.
+    let mut settings_chosen_scene: Option<totalcontrol_core::Scene> = None;
+    let settings_path_taken = settings_snapshot.is_some();
+    let changed = if dump_path_taken {
         loop {
             let comparison = match pre_connect.clone() {
                 Some(words) => {
-                    UcxComparison::new_with_dump(totalcontrol_core::fireface::device::Model::Ucx, &blob, words)
+                    DumpComparison::new_with_dump(unit_profile, &blob, words)
                 }
-                None => UcxComparison::new(totalcontrol_core::fireface::device::Model::Ucx, &blob),
+                None => DumpComparison::new(unit_profile, &blob),
             };
             match comparison {
                 Ok(mut comparison) => {
@@ -1401,7 +1387,7 @@ fn open_core_unit(
                         // must not revert device state the dialog never
                         // offered.
                         let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
-                        let (adopted_choice, after_channel_group) = apply_ucx_choice(
+                        let (adopted_choice, after_channel_group) = apply_dump_choice(
                             &mut comparison,
                             mismatch,
                             presence.as_ref(),
@@ -1435,7 +1421,7 @@ fn open_core_unit(
                         break changed;
                     }
                     // No dump: the unit has no readable state to compare.
-                    // A loaded TCS-state is written, as the UC path does.
+                    // A loaded TCS-state is written, as on every other path.
                     // The default state is never written without a
                     // comparison: abort and let the retry capture again.
                     if dump_incomplete && matches!(source, StateSource::Default) {
@@ -1472,14 +1458,14 @@ fn open_core_unit(
                 }
             }
         }
-    } else if unit_is_uc {
-        // The UC has no mixer readback; its device-settings group is the
-        // startup comparison. The chosen document (TCS-state or adopted
-        // device settings) is then loaded through the same transition as
-        // every other start. A comparison build failure aborts the open
-        // with no device write and no file change.
-        let snapshot = uc_snapshot.expect("UC snapshot captured above");
-        let mut comparison = UcComparison::new(&blob, snapshot).map_err(|error| {
+    } else if settings_snapshot.is_some() {
+        // This capture kind has no mixer readback; its device-settings
+        // group is the startup comparison. The chosen document
+        // (TCS-state or adopted device settings) is then loaded through
+        // the same transition as every other start. A comparison build
+        // failure aborts the open with no device write and no file change.
+        let snapshot = settings_snapshot.expect("settings snapshot captured above");
+        let mut comparison = SettingsComparison::new(unit_profile, &blob, snapshot).map_err(|error| {
             format!("cannot load state from {}: {error}", source.label())
         })?;
         let policy = settings
@@ -1495,7 +1481,7 @@ fn open_core_unit(
         // before any answer; the seeded pre-choice document carries
         // them, so undoing the settings choice keeps them.
         let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
-        adopted = apply_uc_choice(
+        adopted = apply_settings_choice(
             &mut comparison,
             mismatch,
             presence.as_ref(),
@@ -1506,13 +1492,13 @@ fn open_core_unit(
             &serial_text,
             settings,
         )?;
-        uc_chosen_scene = Some(comparison.scene().clone());
+        settings_chosen_scene = Some(comparison.scene().clone());
         let document = comparison.document()?;
         let changed = load_chosen(&mut *backend, &document, &blob)?;
         backend.journal_seed_startup(&seeded);
         changed
     } else {
-        // Dump-less profiles (the Babyface-classic): no readback and
+        // Capture-less profiles: no readback and
         // no startup comparison exists.  The loaded TCS-state (saved,
         // seed or default) is realised by the full-mixer write below,
         // which is also what arms the classic backend.
@@ -1583,15 +1569,15 @@ fn open_core_unit(
             sync_error = Some(text);
         }
     }
-    if unit_is_uc && sync_error.is_none()
+    if settings_path_taken && sync_error.is_none()
     {
         // Confirm the device settings the chosen document claims: re-read
         // the group and compare it with the chosen scene. An unreadable
         // group counts as unconfirmed, like a failed write.
         match backend.capture_device_settings() {
             Ok(Some(fresh)) => {
-                if let Some(scene) = &uc_chosen_scene {
-                    let remaining = fresh.uc_device_setting_differences(scene);
+                if let Some(scene) = &settings_chosen_scene {
+                    let remaining = fresh.device_setting_differences(scene);
                     if !remaining.is_empty() {
                         let text = format!(
                             "the unit device settings still differ from TCS-state after the chosen write:\n{}",
@@ -1615,9 +1601,9 @@ fn open_core_unit(
             }
         }
     }
-    if unit_is_ucx && sync_error.is_none()
+    if dump_path_taken && sync_error.is_none()
     {
-        match ucx_remaining(&mut *backend, totalcontrol_core::fireface::device::Model::Ucx) {
+        match dump_remaining(&mut *backend, unit_profile) {
             Ok(Some(remaining)) => {
                 let text = format!(
                     "the unit still differs from TCS-state after the chosen write:\n{}",
@@ -1646,7 +1632,7 @@ fn open_core_unit(
     } else if source.needs_write()
         || recovered
         || adopted
-        || unit_is_ucx
+        || dump_path_taken
     {
         match write_state_atomic(&state_path, &backend.persist_live_state()) {
             Ok(()) => info!("state: wrote {}", state_path.display()),
@@ -3417,11 +3403,11 @@ fn main() {
 #[cfg(test)]
 mod presence_tests {
     use super::{
-        apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
+        apply_default_state, apply_dump_choice, apply_settings_choice, begin_transition,
         identity_matches, is_config_error, legacy_state_path, open_core_unit,
         poll_device_changes, release_unit, requested_identity,
-        Answer, Config, Device, MismatchSlot, ServedIdentity, StartupSync, TcsSettings,
-        UcComparison, UcxComparison, UnitPresence,
+        Answer, Config, Device, DumpComparison, MismatchSlot, ServedIdentity,
+        SettingsComparison, StartupSync, TcsSettings, UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -3429,6 +3415,7 @@ mod presence_tests {
     use std::sync::{Arc, Mutex, MutexGuard, RwLock};
     use totalcontrol_core::fireface::abi::{PRODUCT_BABYFACE_CLASSIC, PRODUCT_UCX, PRODUCT_UC_PC};
     use totalcontrol_core::fireface::device::{DeviceIdentity, Model};
+    use totalcontrol_core::profile::ProfileId;
     use totalcontrol::backend::{Backend, BlobBackend};
     use totalcontrol::http::ControlRegistry;
     use totalcontrol::core_backend::CoreBackend;
@@ -3482,9 +3469,31 @@ mod presence_tests {
         kind: &str,
         model: Option<&str>,
     ) -> Result<super::Opened, String> {
-        let mismatch = MismatchSlot::new();
+        let mismatch = Arc::new(MismatchSlot::new());
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
-        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false)
+        // A first run can publish a startup mismatch (the UC
+        // device-settings comparison does against the Total Reset
+        // default). No operator answers in a test, so answer every
+        // pending question with the TCS-state side, as a first run
+        // that writes its default state does.
+        let stop = Arc::new(AtomicBool::new(false));
+        let answerer = {
+            let mismatch = Arc::clone(&mismatch);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Some(pending) = mismatch.current() {
+                        let _ = mismatch.answer(Answer::TotalControl, pending.generation);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })
+        };
+        let opened =
+            open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = answerer.join();
+        opened
     }
 
     #[test]
@@ -3531,6 +3540,25 @@ mod presence_tests {
         let expected = totalcontrol_core::workspace::state_path(&key);
         assert_eq!(opened.state_path.as_deref(), Some(expected.as_path()));
         assert!(expected.is_file(), "default TCS-state was not written");
+    }
+
+    #[test]
+    #[ignore = "long-running all-profile mock loop; run on request with --ignored"]
+    fn every_profile_first_run_opens_as_a_mock_and_writes_its_state() {
+        // `--core mock --model <slug>` serves any profile with no
+        // device contact: the mock opener and the default-state
+        // builder resolve through the profile table, so every slug
+        // must reach a written state file.
+        for profile in totalcontrol_core::profile::ProfileId::ALL {
+            let slug = profile.label();
+            let _temp = TempData::new(&format!("mock-first-run-{slug}"));
+            let opened = open_mock("mock", Some(slug))
+                .unwrap_or_else(|error| panic!("mock {slug} serves: {error}"));
+            assert!(
+                opened.state_path.as_ref().is_some_and(|p| p.is_file()),
+                "mock {slug}: default TCS-state was not written"
+            );
+        }
     }
 
     #[test]
@@ -3584,7 +3612,7 @@ mod presence_tests {
         let mut words = std::collections::HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-60));
         words.insert(0x12a1, 0);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words.clone())
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words.clone())
             .expect("comparison");
         assert!(
             !comparison.mixer_differences().is_empty(),
@@ -3592,7 +3620,7 @@ mod presence_tests {
         );
         comparison.apply_mixer_device();
         let document = comparison.document().expect("document");
-        let mut check = UcxComparison::new_with_dump(Model::Ucx, &document, words)
+        let mut check = DumpComparison::new_with_dump(ProfileId::UcxIf0, &document, words)
             .expect("reload");
         let remaining = check.mixer_differences();
         assert!(
@@ -3608,7 +3636,7 @@ mod presence_tests {
         let state = source.persist_live_state();
         let mut words = std::collections::HashMap::new();
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let slot = MismatchSlot::new();
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
@@ -3623,7 +3651,7 @@ mod presence_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
-        apply_ucx_choice(
+        apply_dump_choice(
             &mut comparison,
             &waiting,
             None,
@@ -3650,7 +3678,7 @@ mod presence_tests {
         let mut words = std::collections::HashMap::new();
         words.insert(0x0007, 0);
         let mut comparison =
-            UcxComparison::new_with_dump(Model::Ucx, &state, words).expect("comparison");
+            DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words).expect("comparison");
         let waiting = Arc::new(MismatchSlot::new());
         let answers = Arc::clone(&waiting);
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
@@ -3663,7 +3691,7 @@ mod presence_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
-        apply_ucx_choice(
+        apply_dump_choice(
             &mut comparison,
             &waiting,
             None,
@@ -3688,12 +3716,12 @@ mod presence_tests {
         let blob = source.persist_live_state();
         let saved_ref = source.device().settings().line_out_ref;
         let device = totalcontrol_core::fireface::device::ReadableState {
-            ucx: false,
+            from_word_dump: false,
             clock_source: "Optical".into(),
             line_out_ref: (saved_ref + 1) % 4,
             ..Default::default()
         };
-        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        let mut comparison = SettingsComparison::new(ProfileId::UcPc, &blob, device).expect("comparison");
         let waiting = Arc::new(MismatchSlot::new());
         let answers = Arc::clone(&waiting);
         let seen_group = Arc::new(Mutex::new(String::new()));
@@ -3711,7 +3739,7 @@ mod presence_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
-        let adopted = apply_uc_choice(
+        let adopted = apply_settings_choice(
             &mut comparison,
             &waiting,
             None,
@@ -3738,11 +3766,11 @@ mod presence_tests {
         let blob = source.persist_live_state();
         let saved_ref = source.device().settings().line_out_ref;
         let device = totalcontrol_core::fireface::device::ReadableState {
-            ucx: false,
+            from_word_dump: false,
             line_out_ref: (saved_ref + 1) % 4,
             ..Default::default()
         };
-        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        let mut comparison = SettingsComparison::new(ProfileId::UcPc, &blob, device).expect("comparison");
         let waiting = Arc::new(MismatchSlot::new());
         let answers = Arc::clone(&waiting);
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
@@ -3755,7 +3783,7 @@ mod presence_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         });
-        let adopted = apply_uc_choice(
+        let adopted = apply_settings_choice(
             &mut comparison,
             &waiting,
             None,

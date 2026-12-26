@@ -200,6 +200,14 @@ Authoritative files:
   patcher, flush law, open items.
 - `docs/spec/DIGIFACE-RAVENNA-PROTOCOL-SPEC.md` — Digiface Ravenna (CDF)
   patcher, flush law, open items.
+- `docs/spec/MADIFACE-XT-PROTOCOL-SPEC.md` — MADIface XT differences
+  from Digiface USB.
+- `docs/spec/DIGIFACE-AVB-PROTOCOL-SPEC.md` — Digiface AVB (CDF)
+  patcher, flush law, open items.
+- `docs/spec/RME-USB-IO-PROTOCOL-SPEC.md` — RME USB.IO (CDF)
+  patcher, flush law, open items.
+- `docs/spec/USB-MADI-PROTOCOL-SPEC.md` — USB.MADI (CHM)
+  topology, clocks, open items.
 - `docs/DEVELOPMENT-TOOLS.md` — development-only backends and tools.
 
 ## UI rules

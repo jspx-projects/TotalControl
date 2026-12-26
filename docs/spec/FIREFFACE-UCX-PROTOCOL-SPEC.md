@@ -1671,7 +1671,25 @@ Word `0x3f50` recurs in the live cycle.
 The host treats a dump as complete when it carries over 1500 unique words
 and word `0x3d46`, and two consecutive polls add no new distinct word.
 The repeating live cycle follows the dump and adds no new distinct
-address. A capture timeout remains as a safety bound.
+address. No elapsed-time bound decides completion: the sentinel and the
+stability of drained batches decide it, and a transport error ends the
+capture. The request word, sentinel and minimum count above are the
+verified instance for this product; another class states its own words in
+the profile store (`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`, startup capture).
+
+The reference host receives the dump in its UcxUfx dispatcher. The
+dispatcher decodes each word by address page and element through the
+class tables and stores it in the model. The `0xa0`/`0xc0`/`0xe0`
+element families go to the input-mix receiver. The globals page is
+`0x3f`; the version word is `0x3f00`.
+
+The reference host ends the receive on a countdown in its tick handler:
+the request is sent at countdown `0x46` and the finish call runs at
+countdown 1. The reference host tests neither word `0x3d46` nor a word
+count. The sentinel, the minimum count and drained-batch stability
+above are TotalControl's completion evidence. Both hosts receive the
+same finite dump; they differ in what counts as proof that it ended.
+
 An incomplete dump is not compared.
 An incomplete dump does not seed the model.
 In 25 repeated captures each complete dump carried exactly 1636 unique
