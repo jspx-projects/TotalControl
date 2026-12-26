@@ -534,10 +534,10 @@ impl MockDevice {
             self.drained_volumes.iter().map(|(&i, &v)| (i, v)).collect();
         output_volume.sort_unstable_by_key(|(i, _)| *i);
         crate::fireface::device::ReadableState {
-            // The `ucx` flag names the readable format: a DSP unit's
+            // The dump flag names the readable format: a DSP unit's
             // full-dump format, versus the sparse format this snapshot
             // carries for a unit without the DSP surface.
-            ucx: self.profile.dsp,
+            from_word_dump: self.profile.dsp,
             clock_source: self.settings.clock_source.clone(),
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
@@ -2205,7 +2205,7 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
-    fn readable_uc_device_settings(
+    fn readable_device_settings(
         &mut self,
     ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
         // The sparse readable path exists only on a unit without the

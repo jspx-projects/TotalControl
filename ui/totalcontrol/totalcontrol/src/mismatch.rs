@@ -6,8 +6,8 @@
 //! applies it before the unit is advertised.
 //!
 //! The comparison itself is owned here so every start and switch path uses
-//! the same decoded view.  The UCX comparison is decoded from the binary
-//! dump by `totalcontrol_core::fireface::UcxDump`; the host keeps no second
+//! the same decoded view.  The dump comparison is decoded from the binary
+//! dump; the host keeps no second
 //! copy of the device values.
 
 use std::collections::HashMap;
@@ -15,7 +15,8 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::json;
 
-use totalcontrol_core::fireface::device::{Model, ReadableState};
+use totalcontrol_core::fireface::device::ReadableState;
+use totalcontrol_core::profile::ProfileId;
 use totalcontrol_core::fireface::UcxDump;
 use totalcontrol_core::{MockDevice, RmeDevice, Scene};
 
@@ -286,11 +287,12 @@ impl Default for Slot {
     }
 }
 
-/// The decoded UCX comparison over one pre-connect dump.
+/// The decoded word-dump comparison over one pre-connect dump.
 ///
-/// The saved TCS-state is loaded into an offline mock of the same model, so
-/// the comparison reads the saved values without touching the real unit.
-pub struct UcxComparison {
+/// The saved TCS-state is loaded into an offline mock of the same
+/// profile, so the comparison reads the saved values without touching
+/// the real unit.
+pub struct DumpComparison {
     dump: UcxDump,
     base: Scene,
     backend: CoreBackend<MockDevice>,
@@ -299,13 +301,13 @@ pub struct UcxComparison {
     mixer_adopted: bool,
 }
 
-impl UcxComparison {
+impl DumpComparison {
     /// Build the comparison from a saved TCS-state document.
     ///
     /// `state` may be a typed document or a legacy record blob.  An empty
     /// state starts from the factory model of the same unit.
-    pub fn new(model: Model, state: &[u8]) -> Result<Self, String> {
-        Self::build(model, state, None)
+    pub fn new(profile: ProfileId, state: &[u8]) -> Result<Self, String> {
+        Self::build(profile, state, None)
     }
 
     /// Build the comparison with the captured pre-connect dump.
@@ -314,29 +316,25 @@ impl UcxComparison {
     /// A field the document does not carry therefore keeps the unit value;
     /// a field the document carries keeps the saved value.
     pub fn new_with_dump(
-        model: Model,
+        profile: ProfileId,
         state: &[u8],
         words: HashMap<u16, u16>,
     ) -> Result<Self, String> {
-        Self::build(model, state, Some(words))
+        Self::build(profile, state, Some(words))
     }
 
     fn build(
-        model: Model,
+        profile: ProfileId,
         state: &[u8],
         words: Option<HashMap<u16, u16>>,
     ) -> Result<Self, String> {
-        let mock = match model {
-            Model::Ucx => MockDevice::open_ucx(),
-            Model::Uc => MockDevice::open_uc(),
-        }
-        .map_err(|error| error.to_string())?;
+        let mock = MockDevice::open_for_profile(profile).map_err(|error| error.to_string())?;
         let dump = words.map(UcxDump::new).unwrap_or_default();
         let mut backend = CoreBackend::new(mock);
         let seed = if dump.words.is_empty() || state.is_empty() {
             None
         } else {
-            Some(seed_mixer(model, &dump)?)
+            Some(seed_mixer(profile, &dump)?)
         };
         if !state.is_empty() {
             backend.load_live_state_seeded(state, seed.as_ref())?;
@@ -451,24 +449,28 @@ impl UcxComparison {
     }
 }
 
-/// The UC comparison over the captured device-settings snapshot.
+/// The settings comparison over the captured device-settings snapshot.
 ///
-/// The UC has no mixer readback: the mixer is host-owned and always
+/// This capture kind has no mixer readback: the mixer is host-owned and always
 /// written from TCS-state. Only the device-settings group (options word,
 /// switches, references) is readable on request, stored in the unit,
 /// and compared. Front-panel gain and output-level moves drained at
 /// open are device-originated changes: they are adopted into the base
 /// scene before anything is compared or written, exactly as a live
 /// front-panel event after the open would be.
-pub struct UcComparison {
+pub struct SettingsComparison {
     device: ReadableState,
     base: Scene,
     backend: CoreBackend<MockDevice>,
 }
 
-impl UcComparison {
-    pub fn new(state: &[u8], device: ReadableState) -> Result<Self, String> {
-        let mock = MockDevice::open_uc().map_err(|error| error.to_string())?;
+impl SettingsComparison {
+    pub fn new(
+        profile: ProfileId,
+        state: &[u8],
+        device: ReadableState,
+    ) -> Result<Self, String> {
+        let mock = MockDevice::open_for_profile(profile).map_err(|error| error.to_string())?;
         let mut backend = CoreBackend::new(mock);
         if !state.is_empty() {
             backend
@@ -496,7 +498,7 @@ impl UcComparison {
 
     /// The device-settings differences against the loaded document.
     pub fn differences(&self) -> Vec<String> {
-        self.device.uc_device_setting_differences(&self.base)
+        self.device.device_setting_differences(&self.base)
     }
 
     /// Adopt the captured switches and references into the base scene.
@@ -538,14 +540,10 @@ impl UcComparison {
 
 /// Project the unit state described by the dump into the mixer model.
 fn seed_mixer(
-    model: Model,
+    profile: ProfileId,
     dump: &UcxDump,
 ) -> Result<crate::mixer_model::MixerState, String> {
-    let mock = match model {
-        Model::Ucx => MockDevice::open_ucx(),
-        Model::Uc => MockDevice::open_uc(),
-    }
-    .map_err(|error| error.to_string())?;
+    let mock = MockDevice::open_for_profile(profile).map_err(|error| error.to_string())?;
     let mut backend = CoreBackend::new(mock);
     let mut scene = backend.device().capture_scene();
     dump.apply_to_scene(&mut scene);
@@ -669,14 +667,14 @@ mod tests {
         let saved_ref = source.device().settings().line_out_ref;
         let saved_pad = source.device().inputs()[2].pad;
         let device = ReadableState {
-            ucx: false,
+            from_word_dump: false,
             clock_source: "Optical".into(),
             line_out_ref: (saved_ref + 1) % 4,
             pad: [!saved_pad, false],
             input_gain: vec![(0, 30)],
             ..Default::default()
         };
-        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        let mut comparison = SettingsComparison::new(ProfileId::UcPc, &blob, device).expect("comparison");
         // The drained gain is adopted at build: it is not a difference.
         assert_eq!(comparison.scene().inputs[0].gain, Some(30));
         let diffs = comparison.differences();
@@ -706,7 +704,7 @@ mod tests {
         let source = CoreBackend::new(MockDevice::open_uc().expect("mock"));
         let blob = source.persist_live_state();
         let device = source.device().readable_state();
-        let comparison = UcComparison::new(&blob, device).expect("comparison");
+        let comparison = SettingsComparison::new(ProfileId::UcPc, &blob, device).expect("comparison");
         assert!(comparison.differences().is_empty());
     }
 
@@ -716,7 +714,7 @@ mod tests {
         let path = std::env::var("TOTALCONTROL_STATE_FILE").expect("state file");
         let state = std::fs::read(path).expect("read state");
         let mut comparison =
-            UcxComparison::new(Model::Ucx, &state).expect("comparison");
+            DumpComparison::new(ProfileId::UcxIf0, &state).expect("comparison");
         eprintln!(
             "input0 volumes {:?} pans {:?}",
             &comparison.base.inputs[0].volumes,
@@ -746,7 +744,7 @@ mod tests {
         let mut words = HashMap::new();
         // The unit reports the Phones 7/8 pair linked.
         words.insert(0x1804, 1);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
@@ -767,7 +765,7 @@ mod tests {
 
         let mut words = HashMap::new();
         words.insert(0x3c02, 200);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
@@ -799,7 +797,7 @@ mod tests {
         let mut words = HashMap::new();
         words.insert(0x3c02, 200);
         words.insert(0x3c22, 25);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
@@ -825,7 +823,7 @@ mod tests {
         let mut words = HashMap::new();
         words.insert(0x3c02, 200);
         let mut comparison =
-            UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
                 .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
@@ -847,7 +845,7 @@ mod tests {
         let mut words = HashMap::new();
         // Device AN1 gain reads 0 dB; the saved state has 12 dB.
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
@@ -885,7 +883,7 @@ mod tests {
         words.insert(0x0208, InputLevel::LoGain.code());
         words.insert(0x0308, InputLevel::LoGain.code());
 
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         let items = comparison.channel_differences();
         assert_eq!(
@@ -934,7 +932,7 @@ mod tests {
         let state = source.persist_live_state();
         let mut words = HashMap::new();
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &state, words)
             .expect("comparison");
         assert!(!comparison.channel_differences().is_empty());
         comparison.apply_channel_device();
@@ -972,7 +970,7 @@ mod tests {
         let mut words = HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-180));
         words.insert(0x12a1, 0);
-        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &saved, words)
+        let mut comparison = DumpComparison::new_with_dump(ProfileId::UcxIf0, &saved, words)
             .expect("comparison");
         let items = comparison.mixer_differences();
         assert!(
@@ -1004,7 +1002,7 @@ mod tests {
             .expect("set gain");
         let state = source.persist_live_state();
         let mut comparison =
-            UcxComparison::new(Model::Ucx, &state).expect("comparison");
+            DumpComparison::new(ProfileId::UcxIf0, &state).expect("comparison");
         // With no dump, both groups agree with the saved state.
         assert!(comparison.channel_differences().is_empty());
         assert!(comparison.mixer_differences().is_empty());

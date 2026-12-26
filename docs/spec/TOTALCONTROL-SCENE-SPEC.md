@@ -153,10 +153,11 @@ applied.
 
 TCS compares TCS-state with the unit where the unit can report state.
 
-| Model | Comparison | Prompt |
+| Startup capture | Comparison | Prompt |
 |---|---|---|
-| UC | No mixer readback. Compare the captured device settings (input switches and reference levels) with TCS-state. Queued front-panel gain and output-level moves are adopted. Write TCS-state. | Show the mismatch dialog when the device settings differ. |
-| UCX | Compare the decoded pre-connect dump subset with TCS-state. | Show the mismatch dialog when the subset differs. |
+| Device settings | No mixer readback. Compare the captured device settings (input switches and reference levels) with TCS-state. Queued front-panel gain and output-level moves are adopted. Write TCS-state. | Show the mismatch dialog when the device settings differ. |
+| Word dump | Compare the decoded pre-connect dump subset with TCS-state. | Show the mismatch dialog when the subset differs. |
+| None | No comparison. The loaded TCS-state is realised by a full-mixer write. | No dialog. |
 
 If TCS-state is missing or invalid, TCS builds the default TCS-state before
 the comparison. It does not write that default before a choice is received.
@@ -175,8 +176,9 @@ writes TCS-state to the unit.
 
 The channel and FX group is implemented. The hardware-input mixer-send group
 is decoded from the same dump; its typed cell comparison is implemented.
-On the UC the compared group is the device settings (switches and
-references). The UC options fields (clock, optical, S/PDIF, word clock) are
+On a device-settings class the compared group is the device settings
+(switches and references). The options fields (clock, optical, S/PDIF,
+word clock) are
 device-owned and never document-carried; they are read at open and written
 back without a choice.
 

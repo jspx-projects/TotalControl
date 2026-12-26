@@ -31,6 +31,8 @@ protocol specifications.
 | Profile data | A value supplied by the profile. |
 | Settings class | `SettingsClass` | The reference host's settings class of the profile. |
 | Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
+| Startup capture | `StartupCapture` | How the unit reports its stored state before the first device write. |
+| Word-dump spec | `WordDumpSpec` | The named request, completion sentinel and minimum word count of one word-dump class. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
 
@@ -249,6 +251,29 @@ first-generation UCX both lack.
 
 A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
+
+Every profile declares exactly one startup capture. The declaration is
+derived from the product id in one place, following the reference host's
+per-class upload receivers, in the same pattern as the settings class and
+the serving connection class. Call sites read the declared words from this
+store; no call site carries the literals.
+
+| Capture | Products | Transfer |
+|---|---|---|
+| Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |
+| Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
+| Word dump | `0x04`, `0x0a` | The same named request and sentinel are stated; no minimum word count is stated. Hypothesis until a per-product capture verifies the request, sentinel and count. |
+| Word dump | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2b`, `0x2c` | The same named request and sentinel are stated; no minimum word count is stated. Hypothesis. Inert until a backend exists for the profile. |
+| None | `0x05`, `0x1b`, `0x1d` | No startup transfer is decoded. `0x05` is verified dump-less. The others state no transfer until a capture decides one. |
+
+A backend begins a word-dump capture only when the profile declares a
+word dump and the transport reports the word capability. A capture is
+complete when its words satisfy the class spec — the sentinel is present
+and the word count reaches the stated minimum — and two consecutive
+drained batches add no new distinct address. No elapsed-time deadline
+decides completion; a transport error ends the capture. The state
+heartbeat cadence (100 ms) is the unit's session pacing, not
+synchronization.
 
 ### 4.2 Reverb generation
 
@@ -562,3 +587,9 @@ The implementation is checked by hardware-free tests:
 The equivalence test covers `uc_pc` against `uc_ap`, and `ucx_if0` against
 `ucx_if5`. A new field must be classified as transport-specific before it may
 differ between the two.
+
+## 13. Open items
+
+| Item | Missing |
+|---|---|
+| Word-dump words for products other than `0x06` | A per-product capture verifying the request word, the completion sentinel and the word count for each class that states them by hypothesis. Until then only `0x06` carries a minimum word count. |

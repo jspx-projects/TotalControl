@@ -797,6 +797,11 @@ pub mod ucx {
         /// deltas (including the front-panel Phones volume) while this is
         /// being refreshed.
         pub const HEARTBEAT: u16 = 0x3f00;
+        /// How often the host refreshes the heartbeat while the state
+        /// endpoint is active. This is the unit's session cadence, not
+        /// a synchronization delay: capture completion never keys on it.
+        pub const HEARTBEAT_INTERVAL: std::time::Duration =
+            std::time::Duration::from_millis(100);
     }
 
     pub const MINUS_INF_TENTHS: i16 = -650;

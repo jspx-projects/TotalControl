@@ -1025,11 +1025,22 @@ impl Device {
         totalcontrol_core::workspace::unit_key(model, serial)
     }
 
+    /// Whether `words` satisfy this unit class's named dump words.
+    fn word_dump_complete(&self, words: &HashMap<u16, u16>) -> bool {
+        match self.profile_id().map(|id| id.startup_capture()) {
+            Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                totalcontrol_core::fireface::device::dump_is_complete(words, &spec)
+            }
+            _ => false,
+        }
+    }
+
     /// Request and collect the unit's pre-connect state, before any write.
     ///
-    /// The UCX returns its requested full dump.  The UC has no full
-    /// readback, so it returns `None`; its device-settings group is
-    /// captured separately by `capture_uc_device_settings`.
+    /// A unit whose profile class reports its stored state as a word
+    /// dump returns that dump.  A unit without that transfer returns
+    /// `None`; its device-settings group, when the class has one, is
+    /// captured separately by `capture_device_settings`.
     pub fn capture_pre_connect(
         &mut self,
     ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
@@ -1037,23 +1048,13 @@ impl Device {
             Device::Mock(_) => Ok(None),
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => {
-                if !device
-                    .begin_connect_capture()
+                let Some(words) = device
+                    .capture_connect_state()
                     .map_err(|error| error.to_string())?
-                {
+                else {
                     return Ok(None);
-                }
-                let deadline = Instant::now() + Duration::from_secs(4);
-                while device.connect_capture_pending() {
-                    device.poll_events().map_err(|error| error.to_string())?;
-                    if Instant::now() >= deadline {
-                        return Err("the unit's pre-connect state dump timed out".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                let words = device.connect_capture_words();
-                let complete =
-                    totalcontrol_core::fireface::device::dump_is_complete(&words);
+                };
+                let complete = self.word_dump_complete(&words);
                 Ok(Some((words, complete)))
             }
             #[cfg(feature = "alsa")]
@@ -1067,7 +1068,7 @@ impl Device {
     /// Capture the UC's readable device settings before any write: the
     /// options word and the switches/references register, read strictly.
     /// `None` for backends without that readback (the UCX here).
-    pub fn capture_uc_device_settings(
+    pub fn capture_device_settings(
         &mut self,
     ) -> Result<
         Option<totalcontrol_core::fireface::device::ReadableState>,
@@ -1075,15 +1076,15 @@ impl Device {
     > {
         match self {
             Device::Mock(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => device
-                .readable_uc_device_settings()
+                .readable_device_settings()
                 .map_err(|error| error.to_string()),
         }
     }
@@ -9616,26 +9617,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn capture_pre_connect(
         &mut self,
     ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
-        if !self
+        let Some(words) = self
             .device
-            .begin_connect_capture()
+            .capture_connect_state()
             .map_err(|error| error.to_string())?
-        {
+        else {
             return Ok(None);
-        }
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while self.device.connect_capture_pending() {
-            self.device
-                .poll_events()
-                .map_err(|error| error.to_string())?;
-            if Instant::now() >= deadline {
-                return Err("the unit's pre-connect state dump timed out".into());
+        };
+        let profile = self.device.profile_id();
+        let complete = match profile.map(|id| id.startup_capture()) {
+            Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                totalcontrol_core::fireface::device::dump_is_complete(&words, &spec)
             }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let words = self.device.connect_capture_words();
-        let complete =
-            totalcontrol_core::fireface::device::dump_is_complete(&words);
+            _ => false,
+        };
         Ok(Some((words, complete)))
     }
 
@@ -9643,7 +9638,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         &mut self,
     ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, String> {
         self.device
-            .readable_uc_device_settings()
+            .readable_device_settings()
             .map_err(|error| error.to_string())
     }
 
@@ -19613,7 +19608,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
@@ -19639,7 +19634,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
@@ -19656,7 +19651,7 @@ mod tests {
             backend.device_mut().flush_control_writes().expect("flush");
             backend
                 .device_mut()
-                .capture_state_dump(Duration::from_secs(4))
+                .capture_state_dump()
                 .expect("dump");
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);

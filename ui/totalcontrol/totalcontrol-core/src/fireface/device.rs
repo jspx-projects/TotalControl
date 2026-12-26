@@ -737,11 +737,12 @@ fn scene_order_by_name(current: &[String], saved: &[String]) -> Vec<usize> {
 /// remain host-cached or scene-written.
 #[derive(Clone, Debug, Default)]
 pub struct ReadableState {
-    /// True for the UCX: the full dump supplies the preamp group and output
-    /// references; the option word still comes from its own read path.
-    pub ucx: bool,
-    /// True when the requested full dump is present.  Without it the UCX
-    /// preamp/reference fields are not claimed.
+    /// True when this snapshot comes from a requested word dump: the
+    /// dump supplies the preamp group and output references; the
+    /// option word still comes from its own read path.
+    pub from_word_dump: bool,
+    /// True when the requested full dump is present.  Without it the
+    /// dump preamp/reference fields are not claimed.
     pub dump_ready: bool,
     pub clock_source: String,
     pub optical_out_spdif: bool,
@@ -770,16 +771,17 @@ pub struct ReadableState {
 }
 
 impl ReadableState {
-    /// UC startup-dialog differences: the document-carried device
-    /// settings only — the `0x17` switches and references. The `0x10`
+    /// Settings-snapshot startup-dialog differences: the
+    /// document-carried device settings only — the `0x17` switches and
+    /// references. The `0x10`
     /// options fields (clock, optical, S/PDIF, word clock) are
     /// device-owned, never carried in TCS-state, and are reconciled by
     /// the open-time read-back instead of a choice. Gain and output
     /// levels are live-only events, excluded likewise. `0x17` bits
     /// 12–15 are unknown device settings: never compared.
-    pub fn uc_device_setting_differences(&self, scene: &Scene) -> Vec<String> {
+    pub fn device_setting_differences(&self, scene: &Scene) -> Vec<String> {
         let mut out = Vec::new();
-        if self.ucx {
+        if self.from_word_dump {
             return out;
         }
         for i in 0..2 {
@@ -841,7 +843,7 @@ impl ReadableState {
     /// Parameters whose readable device value differs from `scene`.
     pub fn differences(&self, scene: &Scene) -> Vec<String> {
         let mut out = Vec::new();
-        if !self.ucx {
+        if !self.from_word_dump {
             if !self.clock_source.is_empty() && self.clock_source != scene.settings.clock_source {
                 out.push(format!(
                     "Clock source: device {}, TotalControl {}",
@@ -878,9 +880,9 @@ impl ReadableState {
                     }
                 ));
             }
-            out.extend(self.uc_device_setting_differences(scene));
+            out.extend(self.device_setting_differences(scene));
         }
-        if !self.ucx || self.dump_ready {
+        if !self.from_word_dump || self.dump_ready {
             for &(idx, gain) in &self.input_gain {
                 if let Some(input) = scene.inputs.get(idx) {
                     if input.gain != Some(gain) {
@@ -903,7 +905,7 @@ impl ReadableState {
                 }
             }
         }
-        if self.ucx && self.dump_ready {
+        if self.from_word_dump && self.dump_ready {
             for i in 0..2 {
                 if let Some(input) = scene.inputs.get(i) {
                     if self.phantom[i] != input.phantom {
@@ -1184,7 +1186,10 @@ pub struct Fireface {
     /// the stream going quiet.
     startup_dump_last_len: usize,
     startup_dump_stable_polls: u32,
-    startup_dump_timeout: Duration,
+    /// The profile-class words of the pending dump. Completion is
+    /// decided by these and by drained-batch stability, never by
+    /// elapsed time.
+    startup_dump_spec: Option<crate::profile::WordDumpSpec>,
     /// Load a scene into the model without issuing device writes.
     dry_run: bool,
     /// UCX IF1 heartbeat sequence and next refresh time.  Without this the
@@ -1710,7 +1715,7 @@ impl Fireface {
             startup_dump_started: Instant::now(),
             startup_dump_last_len: 0,
             startup_dump_stable_polls: 0,
-            startup_dump_timeout: Duration::from_millis(2500),
+            startup_dump_spec: None,
             dry_run: false,
             ucx_heartbeat: 0,
             ucx_heartbeat_due: Instant::now(),
@@ -4316,22 +4321,43 @@ impl Fireface {
     /// Snapshot the UC values that have an on-demand readback or a queued
     /// front-panel event.  Returns `None` for the UCX, whose readback path
     /// is not implemented yet.
-    /// Ask the unit for its full state dump and drain it.  The UCX does not
-    /// send this dump spontaneously on Linux: the host must write
-    /// `0x3f99 = 0x0812` after the state endpoint is running.  The dump is
-    /// then buffered by the kernel and arrives as ordinary `0x8d` words.
-    /// Request the pre-connect dump and return immediately.  Normal event
-    /// polling drains it; `startup_dump_complete` reports when the snapshot
-    /// is ready.
-    pub fn begin_startup_state_dump(&mut self, timeout: Duration) -> Result<(), Error> {
+    /// The profile class's named dump words, when this unit's class
+    /// reports its stored state as a word dump.
+    fn word_dump_spec(&self) -> Option<crate::profile::WordDumpSpec> {
+        match self.profile.startup_capture() {
+            crate::profile::StartupCapture::WordDump(spec) => Some(spec),
+            _ => None,
+        }
+    }
+
+    /// Whether `words` satisfy this class's named completion words.
+    fn dump_words_complete(&self, words: &HashMap<u16, u16>) -> bool {
+        self.word_dump_spec()
+            .is_some_and(|spec| dump_is_complete(words, &spec))
+    }
+
+    /// Request the unit's stored state as a word dump and return
+    /// immediately. The unit does not send this dump spontaneously:
+    /// the host writes the profile class's named request word after
+    /// the state endpoint is running. The dump is then buffered by
+    /// the kernel and arrives as ordinary state words. Normal event
+    /// polling drains it; `startup_dump_complete` reports when the
+    /// snapshot is ready. Completion is the class sentinel plus
+    /// drained-batch stability, never elapsed time.
+    pub fn begin_startup_state_dump(&mut self) -> Result<(), Error> {
+        let Some(spec) = self.word_dump_spec() else {
+            return Err(Error::Io(std::io::Error::other(
+                "this unit's class has no word-dump startup transfer",
+            )));
+        };
         self.state_words.clear();
         self.pre_connect_words.clear();
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
         self.startup_dump_last_len = 0;
         self.startup_dump_stable_polls = 0;
-        self.startup_dump_timeout = timeout;
-        self.write_word(0x3f99, 0x0812)?;
+        self.startup_dump_spec = Some(spec);
+        self.write_word(spec.request.0, spec.request.1)?;
         self.flush_write_batch()
     }
 
@@ -4382,7 +4408,10 @@ impl Fireface {
     }
 
     fn apply_ucx_dump_links(&mut self) {
-        if self.model != Model::Ucx || !dump_is_complete(&self.pre_connect_words) {
+        let Some(spec) = self.word_dump_spec() else {
+            return;
+        };
+        if !dump_is_complete(&self.pre_connect_words, &spec) {
             return;
         }
         for pair in 0..9 {
@@ -4525,29 +4554,14 @@ impl Fireface {
         result
     }
 
-    pub fn capture_state_dump(&mut self, timeout: Duration) -> Result<(), Error> {
-        self.startup_dump_pending = false;
-        self.state_words.clear();
-        self.write_word(0x3f99, 0x0812)?;
-        self.flush_write_batch()?;
-
-        let started = Instant::now();
-        let mut last_len = 0;
-        let mut last_change = Instant::now();
-        while started.elapsed() < timeout {
+    pub fn capture_state_dump(&mut self) -> Result<(), Error> {
+        self.begin_startup_state_dump()?;
+        while self.startup_dump_pending() {
             self.poll_events()?;
-            if self.state_words.len() != last_len {
-                last_len = self.state_words.len();
-                last_change = Instant::now();
+            if self.startup_dump_pending() {
+                self.wait_for_connect_capture()?;
             }
-            if dump_is_complete(&self.state_words)
-                && last_change.elapsed() > Duration::from_millis(120)
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
         }
-        self.poll_events()?;
         Ok(())
     }
 
@@ -4571,10 +4585,10 @@ impl Fireface {
             .map(|(&i, &v)| (i, v))
             .collect();
         if !self.is_uc() {
-            let dump_ready = dump_is_complete(&self.state_words);
+            let dump_ready = self.dump_words_complete(&self.state_words);
             if !dump_ready {
                 return Some(ReadableState {
-                    ucx: true,
+                    from_word_dump: true,
                     input_gain,
                     output_volume,
                     ..ReadableState::default()
@@ -4632,7 +4646,7 @@ impl Fireface {
                 }
             }
             return Some(ReadableState {
-                ucx: true,
+                from_word_dump: true,
                 phantom,
                 instrument,
                 input_level,
@@ -4648,7 +4662,7 @@ impl Fireface {
         input_gain.sort_unstable_by_key(|(i, _)| *i);
         output_volume.sort_unstable_by_key(|(i, _)| *i);
         Some(ReadableState {
-            ucx: false,
+            from_word_dump: false,
             clock_source: self.settings.clock_source.clone(),
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
@@ -5749,8 +5763,9 @@ impl Fireface {
                 self.settings.output_mute_enable = value != 0;
             }
             self.record_ucx_readable_word(addr, value);
-            // No word terminates the upload: `0x3d46` ends the
-            // monitor/clock family and the status family follows it.
+            // No word terminates the upload: the class completion
+            // sentinel ends the monitor/clock family and the status
+            // family follows it.
             // `poll_events` finishes the snapshot once the word set is
             // complete and no poll adds a new distinct address.
             return;
@@ -7386,16 +7401,21 @@ impl Fireface {
 
 }
 
-/// Whether a captured UCX state dump is complete enough to compare
-/// and seed from. One criterion for every startup consumer.
+/// Whether a captured state dump is complete enough to compare
+/// and seed from, under one protocol class's named dump words. One
+/// criterion for every startup consumer; the words come from the
+/// profile class store (`WordDumpSpec`), never from literals here.
 ///
-/// Heuristic, not a protocol law: complete dumps observed on the
-/// unit carry over 1500 words and end with the global word `0x3d46`
-/// present. The exact terminal rule is an open item (E12); until it
-/// is decoded, a dump failing this test is treated as absent rather
-/// than partially trusted.
-pub fn dump_is_complete(words: &std::collections::HashMap<u16, u16>) -> bool {
-    words.len() > 1500 && words.contains_key(&0x3d46)
+/// Heuristic, not a protocol law: on the verified class a complete
+/// dump carries over the stated minimum word count and includes the
+/// class completion sentinel. The exact terminal rule is an open
+/// item (E12); until it is decoded, a dump failing this test is
+/// treated as absent rather than partially trusted.
+pub fn dump_is_complete(
+    words: &std::collections::HashMap<u16, u16>,
+    spec: &crate::profile::WordDumpSpec,
+) -> bool {
+    words.len() >= spec.minimum_words && words.contains_key(&spec.completion_sentinel)
 }
 
 impl RmeDevice for Fireface {
@@ -7561,7 +7581,7 @@ impl RmeDevice for Fireface {
         // default: silence.  Reporting only the present words
         // would leave absent outputs at whatever the persisted
         // state seeded them with (0 dB), so fill the gaps.
-        if !dump_is_complete(&self.pre_connect_words) {
+        if !self.dump_words_complete(&self.pre_connect_words) {
             return Vec::new();
         }
         let present: std::collections::HashMap<usize, f32> = self
@@ -7574,7 +7594,7 @@ impl RmeDevice for Fireface {
     }
 
     fn dump_input_gains(&self) -> Vec<(usize, u32)> {
-        if !dump_is_complete(&self.pre_connect_words) {
+        if !self.dump_words_complete(&self.pre_connect_words) {
             return Vec::new();
         }
         self.readable_state()
@@ -10093,7 +10113,7 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
-    fn readable_uc_device_settings(&mut self) -> Result<Option<ReadableState>, Error> {
+    fn readable_device_settings(&mut self) -> Result<Option<ReadableState>, Error> {
         if !self.is_uc() {
             return Ok(None);
         }
@@ -10731,10 +10751,12 @@ impl RmeDevice for Fireface {
     }
 
     fn begin_connect_capture(&mut self) -> Result<bool, Error> {
-        if self.model != Model::Ucx {
+        // The gate is the profile class's declared transfer plus the
+        // transport's word capability — never a model name.
+        if self.word_dump_spec().is_none() || self.info.caps & CAP_WORDS == 0 {
             return Ok(false);
         }
-        self.begin_startup_state_dump(Duration::from_millis(2500))?;
+        self.begin_startup_state_dump()?;
         Ok(true)
     }
 
@@ -10746,12 +10768,28 @@ impl RmeDevice for Fireface {
         self.pre_connect_words().clone()
     }
 
+    fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
+        if !self.startup_dump_pending {
+            return Ok(());
+        }
+        // Block on transport readiness for at most one heartbeat
+        // cadence, so the heartbeat duty in `poll_events` keeps its
+        // protocol cadence and a drained queue wakes us at once. The
+        // cadence paces the loop; completion is decided by the dump
+        // words, never by this wait expiring.
+        let transport = self.transport();
+        transport
+            .wait(ucx::global::HEARTBEAT_INTERVAL)
+            .map(|_| ())
+    }
+
     fn poll_events(&mut self) -> Result<(), Error> {
-        if self.startup_dump_pending && dump_is_complete(&self.state_words) {
+        if self.startup_dump_pending && self.dump_words_complete(&self.state_words) {
             // The live stream continues past the dump (heartbeat echo,
             // status repeats), so a quiet window never opens. Repeated
-            // addresses add no distinct word: two consecutive polls
-            // without a new address mean the dump itself is in.
+            // addresses add no distinct word: two consecutive drained
+            // batches without a new address mean the dump itself is in.
+            // This is event-count stability, not a timed quiet window.
             if self.state_words.len() == self.startup_dump_last_len {
                 self.startup_dump_stable_polls += 1;
             } else {
@@ -10762,19 +10800,16 @@ impl RmeDevice for Fireface {
                 self.finish_startup_dump();
             }
         }
-        if self.startup_dump_pending
-            && self.startup_dump_started.elapsed() > self.startup_dump_timeout
-        {
-            log::warn!("UCX startup state dump timed out");
-            self.finish_startup_dump();
-        }
-        if self.model == Model::Ucx && Instant::now() >= self.ucx_heartbeat_due {
+        // The heartbeat is the word-dump classes' session duty: the
+        // unit streams state (and the dump) only while it is refreshed.
+        // Gated by the profile class's transfer, not by a model name.
+        if self.word_dump_spec().is_some() && Instant::now() >= self.ucx_heartbeat_due {
             let sequence = self.ucx_heartbeat;
             if let Err(e) = self.write_word(ucx::global::HEARTBEAT, sequence) {
-                log::warn!("UCX heartbeat failed: {e:?}");
+                log::warn!("state heartbeat failed: {e:?}");
             }
             self.ucx_heartbeat = (sequence + 1) & 0x0f;
-            self.ucx_heartbeat_due = Instant::now() + Duration::from_millis(100);
+            self.ucx_heartbeat_due = Instant::now() + ucx::global::HEARTBEAT_INTERVAL;
         }
         self.drain_events();
         Ok(())
@@ -11350,7 +11385,7 @@ mod tests {
         for word in 0..1501u16 {
             dev.pre_connect_words.insert(word, 1);
         }
-        dev.pre_connect_words.insert(0x3d46, 1);
+        dev.pre_connect_words.insert(dev_profile_sentinel(&dev), 1);
         dev.pre_connect_words.insert(0x1804, 0); // phones output split
         dev.pre_connect_words.insert(0x0002, 0); // input 1/2 split
         dev.apply_ucx_dump_links();
@@ -13273,11 +13308,11 @@ mod tests {
     }
 
     #[test]
-    fn uc_device_setting_differences_cover_switches_and_refs_not_gains() {
+    fn device_setting_differences_cover_switches_and_refs_not_gains() {
         let (dev, _writes) = open(Model::Uc);
         let scene = dev.capture_scene();
         let mut state = ReadableState {
-            ucx: false,
+            from_word_dump: false,
             clock_source: "Optical".into(),
             word_clock_termination: !scene.settings.word_clock_termination,
             line_out_ref: (scene.settings.line_out_ref + 1) % 4,
@@ -13287,7 +13322,7 @@ mod tests {
             ..Default::default()
         };
         state.input_gain.push((0, 30));
-        let diffs = state.uc_device_setting_differences(&scene);
+        let diffs = state.device_setting_differences(&scene);
         let joined = diffs.join("\n");
         assert!(joined.contains("48 V"), "{joined}");
         assert!(joined.contains("Line Out reference"), "{joined}");
@@ -13310,33 +13345,48 @@ mod tests {
         dev.apply_ucx_state_word(0x0007, 300);
         assert_eq!(dev.inputs()[0].gain, before);
         assert_eq!(dev.device_input_gain.get(&0), Some(&30));
-        dev.apply_ucx_state_word(0x3d46, 0);
-        // `0x3d46` ends the monitor/clock family, not the upload: the
+        let sentinel = dev_profile_sentinel(&dev);
+        dev.apply_ucx_state_word(sentinel, 0);
+        // The sentinel ends the monitor/clock family, not the upload: the
         // snapshot finishes once no poll adds a new distinct address.
         // The first poll only records the count.
         assert!(dev.startup_dump_pending);
         dev.poll_events().expect("poll records the complete count");
         assert!(dev.startup_dump_pending);
         // A repeated address is live-stream traffic, not dump growth.
-        dev.apply_ucx_state_word(0x3d46, 7);
+        dev.apply_ucx_state_word(sentinel, 7);
         dev.poll_events().expect("first stable poll");
         assert!(dev.startup_dump_pending);
         dev.poll_events().expect("second stable poll finishes");
         assert!(!dev.startup_dump_pending);
-        assert!(dev.pre_connect_words.contains_key(&0x3d46));
+        assert!(dev.pre_connect_words.contains_key(&sentinel));
         assert_eq!(dev.inputs()[0].gain, before);
+    }
+
+    /// The completion sentinel this unit class declares in the profile
+    /// store. Tests seed the wire with the named word, never a literal.
+    fn dev_profile_sentinel(dev: &Fireface) -> u16 {
+        match dev.profile.startup_capture() {
+            crate::profile::StartupCapture::WordDump(spec) => spec.completion_sentinel,
+            other => panic!("expected a word-dump class, got {other:?}"),
+        }
     }
 
     #[test]
     fn a_dump_is_complete_only_with_the_sentinel_and_enough_words() {
+        let spec = crate::profile::ProfileId::UcxIf0
+            .startup_capture();
+        let crate::profile::StartupCapture::WordDump(spec) = spec else {
+            panic!("the verified dump class states a word-dump transfer");
+        };
         let mut words: std::collections::HashMap<u16, u16> =
             (0..1600).map(|addr| (addr, 0)).collect();
-        assert!(!dump_is_complete(&words));
-        words.insert(0x3d46, 0);
-        assert!(dump_is_complete(&words));
+        assert!(!dump_is_complete(&words, &spec));
+        words.insert(spec.completion_sentinel, 0);
+        assert!(dump_is_complete(&words, &spec));
         let short: std::collections::HashMap<u16, u16> =
-            [(0x3d46, 0)].into_iter().collect();
-        assert!(!dump_is_complete(&short));
+            [(spec.completion_sentinel, 0)].into_iter().collect();
+        assert!(!dump_is_complete(&short, &spec));
     }
 
     #[test]
@@ -16407,7 +16457,7 @@ mod tests {
         for addr in 0..1600u16 {
             dev.state_words.insert(addr, 0);
         }
-        dev.state_words.insert(0x3d46, 0);
+        dev.state_words.insert(dev_profile_sentinel(&dev), 0);
         dev.state_words.insert(0x0008, 1);    // AN1 48 V
         dev.state_words.insert(0x0207, 120);  // AN3 gain, 0.1 dB
         dev.state_words.insert(0x0208, 2);    // AN3 LoGain
@@ -16439,7 +16489,7 @@ mod tests {
     fn ucx_full_dump_supplied_state_restores_the_preamp_group() {
         let (mut dev, writes) = open(Model::Ucx);
         let mut state = ReadableState {
-            ucx: true,
+            from_word_dump: true,
             dump_ready: true,
             input_level: [None, None, Some(InputLevel::LoGain), None],
             input_autoset: [true, false, false, false],
@@ -16468,7 +16518,7 @@ mod tests {
         dev.apply_ucx_state_word(0x0007, 400);
         dev.apply_ucx_state_word(0x1800, 0xfdda);
         let state = dev.readable_state().expect("UCX readable state");
-        assert!(state.ucx);
+        assert!(state.from_word_dump);
         assert_eq!(state.input_gain, vec![(0, 40)]);
         assert_eq!(state.output_volume.len(), 1);
 

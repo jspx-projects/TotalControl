@@ -1671,7 +1671,11 @@ Word `0x3f50` recurs in the live cycle.
 The host treats a dump as complete when it carries over 1500 unique words
 and word `0x3d46`, and two consecutive polls add no new distinct word.
 The repeating live cycle follows the dump and adds no new distinct
-address. A capture timeout remains as a safety bound.
+address. No elapsed-time bound decides completion: the sentinel and the
+stability of drained batches decide it, and a transport error ends the
+capture. The request word, sentinel and minimum count above are the
+verified instance for this product; another class states its own words in
+the profile store (`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`, startup capture).
 An incomplete dump is not compared.
 An incomplete dump does not seed the model.
 In 25 repeated captures each complete dump carried exactly 1636 unique

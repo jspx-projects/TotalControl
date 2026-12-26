@@ -1800,11 +1800,10 @@ impl DeviceHandle {
 
     pub fn begin_startup_state_dump(
         &mut self,
-        timeout: Duration,
     ) -> Result<(), totalcontrol_core::Error> {
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
-            return d.begin_startup_state_dump(timeout);
+            return d.begin_startup_state_dump();
         }
         Ok(())
     }
@@ -2238,6 +2237,25 @@ impl DeviceHandle {
             DeviceHandle::Mirror(d) => d.info().is_ucx,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.model() == FirefaceModel::Ucx,
+            _ => false,
+        }
+    }
+
+    /// Whether this unit's profile class reports its stored state as
+    /// a requested word dump. The startup dump sites gate on this
+    /// declared transfer, never on a model name.
+    pub fn uses_word_dump_capture(&self) -> bool {
+        match self {
+            DeviceHandle::Mock(d) => matches!(
+                d.profile_id().map(|id| id.startup_capture()),
+                Some(totalcontrol_core::profile::StartupCapture::WordDump(_))
+            ),
+            DeviceHandle::Mirror(d) => d.info().is_ucx,
+            #[cfg(feature = "alsa")]
+            DeviceHandle::Fireface(d) => matches!(
+                d.profile_id().map(|id| id.startup_capture()),
+                Some(totalcontrol_core::profile::StartupCapture::WordDump(_))
+            ),
             _ => false,
         }
     }
@@ -6777,7 +6795,7 @@ pub fn apply_startup_sync(state: &mut TotalControl) {
         // volumes and monitor flags.  Drain it before applying the scene so
         // the read-back gain wins over the saved value.  The UC path keeps
         // its startup suppression and is not drained here.
-        if state.device.is_ucx_model() {
+        if state.device.uses_word_dump_capture() {
             let _ = state.device.poll_events();
         }
         let scene = state
@@ -6796,15 +6814,15 @@ pub fn apply_startup_sync(state: &mut TotalControl) {
             scene.outputs.get(4).map(|o| o.loopback),
         );
         state.host_scene = Some(scene.clone());
-        if state.device.is_ucx_model() && !state.always_init_device {
+        if state.device.uses_word_dump_capture() && !state.always_init_device {
             if let Err(e) = state
                 .device
-                .begin_startup_state_dump(Duration::from_millis(3000))
+                .begin_startup_state_dump()
             {
-                log::warn!("UCX startup state dump request failed: {e:?}");
+                log::warn!("startup state dump request failed: {e:?}");
             }
         }
-        if state.device.is_ucx_model()
+        if state.device.uses_word_dump_capture()
             && state.device.startup_dump_pending()
             && !state.always_init_device
         {
@@ -6812,12 +6830,12 @@ pub fn apply_startup_sync(state: &mut TotalControl) {
             // device until the pre-connect dump has been decoded.  Writing
             // now would interleave scene echoes with the dump stream.
             if let Err(e) = state.device.load_scene_model(&scene) {
-                log::warn!("could not load the UCX scene model: {e:?}");
+                log::warn!("could not load the scene model: {e:?}");
             }
             state.host_scene = Some(state.device.capture_scene());
             state.startup_compare_scene = Some(scene);
             state.startup_compare_pending = true;
-            log::info!("deferred UCX startup sync until the state dump completes");
+            log::info!("deferred startup sync until the state dump completes");
             return;
         }
         // RME's UC behavior is unconditional: on connect TotalMix writes
@@ -13437,7 +13455,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         crate::theme::install_palette(state.layout.colors.clone());
                         state.connected = state.device.is_connected();
                         state.show_device_panel = false;
-                        let mut deferred_ucx_restore = false;
+                        let mut deferred_dump_restore = false;
                         if state.device.needs_scene_restore()
                             || state.sync_direction == SyncDirection::GuiToDevice
                         {
@@ -13458,32 +13476,32 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             };
                             if let Some(scene) = scene {
                                 state.host_scene = Some(scene.clone());
-                                if state.device.is_ucx_model() && !state.always_init_device {
+                                if state.device.uses_word_dump_capture() && !state.always_init_device {
                                     // RME requests the full state dump before
                                     // its connect write.  Do the same on a
                                     // reconnect so the scene is not mixed
                                     // into the dump stream.
                                     if let Err(e) = state
                                         .device
-                                        .begin_startup_state_dump(Duration::from_millis(3000))
+                                        .begin_startup_state_dump()
                                     {
                                         log::warn!(
-                                            "UCX reconnect state dump request failed: {e:?}"
+                                            "reconnect state dump request failed: {e:?}"
                                         );
                                     }
                                     if state.device.startup_dump_pending() {
                                         if let Err(e) = state.device.load_scene_model(&scene) {
                                             log::warn!(
-                                                "could not load the UCX reconnect scene model: {e:?}"
+                                                "could not load the reconnect scene model: {e:?}"
                                             );
                                         }
                                         state.host_scene = Some(state.device.capture_scene());
                                         state.startup_compare_scene = Some(scene.clone());
                                         state.startup_compare_pending = true;
-                                        deferred_ucx_restore = true;
+                                        deferred_dump_restore = true;
                                     }
                                 }
-                                if !deferred_ucx_restore {
+                                if !deferred_dump_restore {
                                     if let Err(e) = state.device.apply_scene_at_connect(&scene) {
                                         fail(state, "apply_scene", &e);
                                     } else {
@@ -13509,13 +13527,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         if state.host_scene.is_none() {
                             state.host_scene = Some(state.device.capture_scene());
                         }
-                        if !deferred_ucx_restore {
+                        if !deferred_dump_restore {
                             if let Err(e) = apply_control_room_assignments(state) {
                                 log::debug!("Control Room assignments not restored: {e}");
                             }
                         }
                         adopt_active_master_members(state);
-                        if !deferred_ucx_restore {
+                        if !deferred_dump_restore {
                             maybe_attach_device_service(state);
                         }
                         restart_surround_bridge(state);
