@@ -178,8 +178,9 @@ Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
 Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20, 0x29, 0x2c,
 0x2d, 0x2e, 0x2f, 0x26, 0x27, 0x28`, else 1.0.
 
-Output-DSP block (31 entries, same field/register/factor list as the
-CUFXP block in [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5).
+Output-DSP block (32 entries).
+The block is the CUFXP block of
+[`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5.
 For the UCX II the block applies only when version > `0x1b`.
 Version > `0x1b` also adds two output entries
 (`0x34→0x0a ×1.0`, `0x05→0x0b ×100.0`) and ORs capability bit `0x1000`.
@@ -288,6 +289,43 @@ with no minimum word count stated
 ([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md),
 startup capture). Both hosts receive the same finite dump; they differ
 in what counts as proof that it ended.
+
+Receive specials in the UsbH19 dispatcher:
+
+- A channel word matches the input or output descriptor registers in
+  ascending field order.
+  The matched value is divided by the descriptor factor.
+  Matches on field `0x00` go through the model setter with flag 1.
+- Input register `0x09` matches field `0x04` before field `0x0d`.
+  On product `0x25`, inputs 0–1 store that word into field `0x0d`.
+  On product `0x25`, inputs 2 and above store that word into field `0x04`.
+- Output register `0x00` is the volume property (×0.1).
+  Output register `0x01` is the balance property (×0.01).
+- A settings word (`0x3000..0x307f`) matches the settings descriptor
+  addresses.
+  Settings field `0x1a` (address `0x3055`) is received as a float.
+  Wire value 0 becomes 0.0.
+  Wire value 1 becomes 1.0.
+- Word `0x3080` carries the version in bits 8..15.
+  The low byte is stored as a float in the model.
+  A changed version byte re-runs the patcher (vtable `+0x100` with product
+  and version) and writes 1 to a fixed set of model dirty words.
+- Word `0x3081` is stored verbatim (low 16 bits) into a model word.
+- Word `0x3082` is the rolling status word.
+  Bits 8..15 select a channel index.
+  An index below the input count selects group 0 with the index unchanged.
+  An index at or above the input count selects group 2 with the input
+  count subtracted.
+  The flags word is the inverted value with bits 0 and 6 swapped, masked
+  by `0xbe` outside those bits, on products `0x25` and `0x2b`.
+  On other products the flags word is `0x0f` when value bit 0 is 0 and
+  `0x00` when value bit 0 is 1.
+  The dispatcher passes index, group and flags to the status handler.
+
+Open items for the receive path:
+
+- The meaning of word `0x3081` is open.
+- The status handler behind word `0x3082` is open.
 
 This section is decoded from the reference host binary. No unit dump
 has been measured for this class yet.
