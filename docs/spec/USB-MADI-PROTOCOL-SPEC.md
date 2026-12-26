@@ -34,7 +34,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | not recorded in the decoded corpus |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
+| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` (settings class `Hm`) |
 | Record arm | no |
 
 Gate B fails: product `0x2c` receives no synthetic bit 35.

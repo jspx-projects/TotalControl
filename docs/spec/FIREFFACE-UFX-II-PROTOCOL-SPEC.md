@@ -37,7 +37,7 @@ No UCX section applies by reference.
 |---|---|
 | USB product ID | `0x3fc4` |
 | Host connection | USB |
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
+| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x0e` |
 | Cell setter | base-class stub at vtable `+0xd8` (no cad28 level setter) |
 | Strip flush | packed flush at vtable `+0xa8` |

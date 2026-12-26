@@ -37,7 +37,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fa0` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
+| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` (settings class `Hm`) |
 | Capability word | `0x400020` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
 | Cell setter | queued, vtable slot `+0xd8` |

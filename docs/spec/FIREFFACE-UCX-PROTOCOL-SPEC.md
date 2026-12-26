@@ -30,6 +30,7 @@ Units and ranges are the values used by the backend. A register value is
 
 | Property | Value |
 |---|---|
+| Settings class | `UcxUfx` (`CUCXUFXDevSettings`), product `0x06` |
 | Logical inputs | 18 |
 | Logical outputs | 18 |
 | Software playback channels | 18 |

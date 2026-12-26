@@ -37,7 +37,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fc0` |
 | Host connection | USB |
-| Model class | CUCBF, shared with UC and Babyface-classic |
+| Model class | CUCBF, shared with UC and Babyface-classic (settings class `UcBf`) |
 | Capability word | previous value OR `0x2000040` |
 | Record arm | no |
 | EQ / Dynamics | no (§5) |

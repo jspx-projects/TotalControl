@@ -42,7 +42,7 @@ specification for product 4.
 |---|---|
 | USB product ID | `0x3fcd`; a second ID `0x3fdd` appears in the Windows driver configuration |
 | Host connection | USB |
-| Model class | CUCXUFX, shared with the UFX and UCX |
+| Model class | CUCXUFX, shared with the UFX and UCX (settings class `UcxUfx`) |
 | Capability word | `0x8000bd`, OR `0x1000` when firmware version >= `0x1c` |
 | Record arm | no |
 

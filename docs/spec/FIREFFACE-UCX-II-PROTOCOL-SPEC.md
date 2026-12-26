@@ -39,7 +39,7 @@ The clock table in §7 is the Settings-app table for that ID.
 |---|---|
 | USB product ID | `0x3f82` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
 | Capability word | `0x300008bc` |
 | Cell setter | at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
 | Strip flush | at `+0xa8` |

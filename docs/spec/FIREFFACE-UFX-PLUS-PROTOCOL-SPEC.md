@@ -39,7 +39,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product IDs | `0x3fc1` and `0x3fc2` |
 | Host connection | USB |
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
+| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x2e` |
 | Record arm | yes |
 

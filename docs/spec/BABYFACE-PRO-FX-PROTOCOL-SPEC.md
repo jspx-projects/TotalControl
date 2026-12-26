@@ -36,7 +36,7 @@ No Babyface-classic section applies by reference.
 |---|---|
 | USB product ID | `0x3f87` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
 | Serving connection class | `CCardIOUCX` |
 | Capability word | `0x900018bc` |
 | Cell setter | at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |

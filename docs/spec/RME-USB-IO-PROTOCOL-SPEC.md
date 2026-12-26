@@ -34,7 +34,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | not recorded in the decoded corpus |
 | Host connection | USB |
-| Model class | CDF |
+| Model class | CDF (settings class `Df`) |
 | Capability word | `0x400000` |
 | Record arm | no |
 

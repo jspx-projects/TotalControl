@@ -35,7 +35,7 @@ This document is the complete list of differences.
 
 | Property | Value |
 |---|---|
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
+| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
 | Capability word | `0x40000bc`, OR `0x1000` when version > 9 |
 | Record arm | yes |
 | USB product ID | `0x3f83` and `0x3f84` |

@@ -36,7 +36,7 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 |---|---|
 | USB product ID | `0x3f88` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
 | Capability word | `0x100008bc` |
 | Record arm | no |
 

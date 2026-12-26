@@ -30,6 +30,7 @@ implemented by `snd-fireface-uc` and the `BabyfaceClassic` backend.
 
 | Property | Value |
 |---|---|
+| Settings class | `UcBf` (`CUCBFDevSettings`), product `0x05` |
 | Native USB IDs | `0424:3fc7`, `2a39:3fc7` |
 | Tested firmware | 226 |
 | Default transport | isochronous interface 0 |

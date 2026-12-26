@@ -38,7 +38,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fc8` |
 | Host connection | USB |
-| Model class | CUCXUFX, shared with the UCX |
+| Model class | CUCXUFX, shared with the UCX (settings class `UcxUfx`) |
 | Capability word | `0x4003d`, or `0x400bd` when version word > `0x9c` |
 | Record arm | yes |
 | Rate bands | 1x / 2x / 4x channel counts in §3 |

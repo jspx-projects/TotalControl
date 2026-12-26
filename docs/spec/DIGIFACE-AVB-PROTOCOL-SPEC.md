@@ -33,7 +33,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3ff1` and `0x3ff2` |
 | Host connection | USB |
-| Model class | CDF |
+| Model class | CDF (settings class `Df`) |
 | Capability word | `0x400000` |
 | Record arm | no |
 

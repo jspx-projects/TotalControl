@@ -37,7 +37,7 @@ DSP loop and settings tail.
 |---|---|
 | USB product ID | `0x3f89` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
 | Capability word | `0x100000bc` (the class default, retained) |
 | Record arm | no |
 

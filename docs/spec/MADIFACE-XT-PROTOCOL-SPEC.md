@@ -38,7 +38,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fca` and `0x3fcb` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
+| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` (settings class `Hm`) |
 | Record arm | no |
 
 Gate B fails: product `0x08` receives no synthetic bit 35.

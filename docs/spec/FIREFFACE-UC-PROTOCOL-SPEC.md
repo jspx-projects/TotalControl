@@ -41,6 +41,7 @@ persistence and orchestration are defined in the higher-level specifications.
 | Control request | EP0 | A vendor request. |
 | Host application | — | The vendor mixer application that drives the device. |
 | Profile | — | The `uc_pc` or `uc_ap` entry in the profile table. |
+| Settings class | — | `UcBf` (`CUCBFDevSettings`), product `0x03`. |
 | Playback endpoint 0 | OUT `0x01` | Carries software playback sample frames at every rate class. |
 | Playback endpoint 1 | OUT `0x03`, interface 0 alt 3 | Carries the second half of the playback words at 4x in PC mode. |
 | Capture endpoint 0 | IN `0x82` | Carries input sample frames at every rate class. |
