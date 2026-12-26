@@ -368,6 +368,11 @@ refused. The `always` policy is stored by the applying transition after the
 answer is accepted, never by the answering request. The tray reads the
 question for status. It does not answer.
 
+On the link, a connecting client receives the TCS-state snapshot even
+while a question pends.
+Deltas are withheld until the answer.
+A fresh snapshot follows the answer.
+
 A stop request enters `Stopping`. TotalControl stops accepting new requests, runs the
 release transition for a held unit, closes the listeners and exits.
 

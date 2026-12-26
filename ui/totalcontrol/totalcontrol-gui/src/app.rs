@@ -2566,6 +2566,9 @@ pub enum Message {
     /// The window gained or lost focus; background-disable remotes
     /// suspend while it is unfocused.
     WindowFocus(bool),
+    /// The compositor's answer to a minimized-state query for the
+    /// open window; gates a pending mismatch dialog claim.
+    WindowMinimizedFetched(Option<bool>),
     /// The page's scroll offset changed, with viewport and content
     /// sizes for the overlay scrollbar: offset x/y, viewport
     /// width/height, content width/height.
@@ -3535,6 +3538,10 @@ pub struct TotalControl {
     pub notice: Option<(String, Instant)>,
     /// The open window, if any: none while hidden in the tray.
     pub window_id: Option<window::Id>,
+    /// The open window's minimized state, as last reported by the
+    /// compositor. `None` until queried: a dialog claim needs a
+    /// confirmed `Some(false)`, never an assumption.
+    pub window_minimized: Option<bool>,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
     /// When the last resize was actually applied to `window_width`/
@@ -4022,6 +4029,11 @@ pub struct TotalControl {
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
     /// Dialog instance this GUI presents as a TC client, if any.
     pub tc_dialog: Option<u64>,
+    /// A mismatch dialog offer this GUI has not claimed yet, because
+    /// its window was not visible (hidden or minimized) when the
+    /// offer arrived. The payload is retained so the claim can
+    /// present on visibility regain without a re-offer.
+    pub tc_dialog_offer: Option<(u64, serde_json::Value)>,
     /// Server-computed latency readouts as a TC client: (summary, breakdown).
     pub tc_latency_out: Option<(String, String)>,
     pub tc_latency_in: Option<(String, String)>,
@@ -4602,6 +4614,7 @@ fn new_with_device_handle(
         window_hidden: false,
         notice: None,
         window_id: None,
+        window_minimized: None,
         autostart: crate::tray::autostart_enabled(),
         window_width: 1280.0,
         last_resize_applied: None,
@@ -4802,6 +4815,7 @@ fn new_with_device_handle(
         tc_served: None,
         served_by: false,
         tc_dialog: None,
+        tc_dialog_offer: None,
         tc_latency_out: None,
         tc_latency_in: None,
         tc_undo_depth: 0,
@@ -12175,6 +12189,7 @@ fn apply_tc_client_update(
         state.tc_applied_revs.clear();
         if state.startup_mismatch.is_none() {
             state.tc_dialog = None;
+            state.tc_dialog_offer = None;
         }
         state.arc_page = serde_json::json!({});
         if let Some(link) = &state.tc_client {
@@ -12427,55 +12442,29 @@ fn apply_tc_client_update(
     }
     match &update.dialog {
         Some((id, page, payload)) if page == "mismatch" => {
-            // A pending startup mismatch always presents, in the main
-            // window, above every other dialog. A dialog id left over
-            // from a previous server session must not suppress it:
-            // the new presentation replaces the stale id. Other modal
-            // dialogs close so the mismatch is the one dialog on
-            // screen, and the mixer stays blocked behind its scrim
-            // until it is answered.
+            // The offer is remembered first. The claim (presentation
+            // plus accept) happens only when this window is visible:
+            // a hidden or minimized GUI must not flash the dialog or
+            // win the claim over a visible one. `claim_mismatch_offer`
+            // is the single claim transition; visibility regain
+            // (focus, raise, the minimized answer) re-runs it.
             if state.startup_mismatch.is_none() {
-                state.show_settings = false;
-                state.show_midi_settings = false;
-                state.show_osc_settings = false;
-                state.show_remote_settings = false;
-                state.show_arc_function_keys = false;
-                state.show_about = false;
-                let mut items = Vec::new();
-                let mut group_label: Option<String> = None;
-                if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
-                    for group in groups {
-                        if group_label.is_none() {
-                            group_label =
-                                group.get("label").and_then(|v| v.as_str()).map(str::to_string);
-                        }
-                        if let Some(group_items) =
-                            group.get("items").and_then(|v| v.as_array())
-                        {
-                            for item in group_items {
-                                if let Some(text) = item.as_str() {
-                                    items.push(text.to_string());
-                                }
-                            }
-                        }
-                    }
+                let remembered = state
+                    .tc_dialog_offer
+                    .as_ref()
+                    .is_some_and(|(offer_id, _)| offer_id == id);
+                if !remembered {
+                    state.tc_dialog_offer = Some((*id, payload.clone()));
                 }
-                state.startup_mismatch = Some(StartupMismatch {
-                    items,
-                    group_label,
-                    device_state: totalcontrol_core::fireface::device::ReadableState::default(),
-                    totalcontrol_scene: Scene::new(""),
-                    totalcontrol_gain: Vec::new(),
-                    ucx_dump: None,
-                    device_scene: None,
-                });
-                state.tc_dialog = Some(*id);
-                if let Some(link) = &state.tc_client {
-                    link.dialog_accept(*id);
-                }
+                geometry_task = Task::batch([
+                    geometry_task,
+                    claim_mismatch_offer(state),
+                    dialog_minimized_query(state),
+                ]);
             }
         }
         _ => {
+            state.tc_dialog_offer = None;
             if state.tc_dialog.is_some() {
                 state.tc_dialog = None;
                 state.startup_mismatch = None;
@@ -12483,6 +12472,92 @@ fn apply_tc_client_update(
         }
     }
     geometry_task
+}
+
+/// Whether this GUI's window can present a dialog now: a window
+/// exists, it is not hidden in the tray, and the compositor has
+/// confirmed it is not minimized. Focus is not required: a visible
+/// unfocused window claims and raises.
+fn dialog_window_visible(state: &TotalControl) -> bool {
+    !state.window_hidden
+        && state.window_id.is_some()
+        && state.window_minimized == Some(false)
+}
+
+/// Query the open window's minimized state while a mismatch offer
+/// waits unclaimed and the state is not yet known.
+fn dialog_minimized_query(state: &TotalControl) -> Task<Message> {
+    if state.startup_mismatch.is_some()
+        || state.tc_dialog_offer.is_none()
+        || state.window_hidden
+        || state.window_minimized.is_some()
+    {
+        return Task::none();
+    }
+    match state.window_id {
+        Some(id) => window::is_minimized(id).map(Message::WindowMinimizedFetched),
+        None => Task::none(),
+    }
+}
+
+/// Present one remembered mismatch offer and claim it: the single
+/// claim transition. No-ops unless the window is visible, so every
+/// caller (offer arrival, minimized answer, focus regain, window
+/// raise) runs the same precondition. On claim the dialog presents
+/// in the main window above every other dialog, the accept goes to
+/// TCS, and the window raises. Other modal dialogs close so the
+/// mismatch is the one dialog on screen, and the mixer stays
+/// blocked behind its scrim until it is answered.
+fn claim_mismatch_offer(state: &mut TotalControl) -> Task<Message> {
+    if state.startup_mismatch.is_some() || !dialog_window_visible(state) {
+        return Task::none();
+    }
+    let Some((id, payload)) = state.tc_dialog_offer.clone() else {
+        return Task::none();
+    };
+    state.tc_dialog_offer = None;
+    state.show_settings = false;
+    state.show_midi_settings = false;
+    state.show_osc_settings = false;
+    state.show_remote_settings = false;
+    state.show_arc_function_keys = false;
+    state.show_about = false;
+    let mut items = Vec::new();
+    let mut group_label: Option<String> = None;
+    if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
+        for group in groups {
+            if group_label.is_none() {
+                group_label =
+                    group.get("label").and_then(|v| v.as_str()).map(str::to_string);
+            }
+            if let Some(group_items) = group.get("items").and_then(|v| v.as_array()) {
+                for item in group_items {
+                    if let Some(text) = item.as_str() {
+                        items.push(text.to_string());
+                    }
+                }
+            }
+        }
+    }
+    state.startup_mismatch = Some(StartupMismatch {
+        items,
+        group_label,
+        device_state: totalcontrol_core::fireface::device::ReadableState::default(),
+        totalcontrol_scene: Scene::new(""),
+        totalcontrol_gain: Vec::new(),
+        ucx_dump: None,
+        device_scene: None,
+    });
+    state.tc_dialog = Some(id);
+    if let Some(link) = &state.tc_client {
+        link.dialog_accept(id);
+    }
+    match state.window_id {
+        Some(window_id) => {
+            Task::batch([window::minimize(window_id, false), window::gain_focus(window_id)])
+        }
+        None => Task::none(),
+    }
 }
 
 /// Whether this slot press completes a double press on the same cell
@@ -12646,6 +12721,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     }
                 }
                 state.startup_mismatch = None;
+                state.tc_dialog_offer = None;
                 return Task::none();
             }
             _ => {}
@@ -13670,6 +13746,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // daemon with no window would run unseen: quit.
             if state.window_id == Some(id) {
                 state.window_id = None;
+                state.window_minimized = None;
                 if state.tray_active && state.keep_in_tray {
                     save_current_workspace(state);
                     state.window_hidden = true;
@@ -13948,8 +14025,24 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc_raw(state, "/submix", vec![OscType::Int(sel_out as i32)]);
         }
         Message::ModifiersChanged(m) => state.modifiers = m,
+        Message::WindowMinimizedFetched(minimized) => {
+            state.window_minimized = minimized;
+            return claim_mismatch_offer(state);
+        }
         Message::WindowFocus(focused) => {
             state.window_focused = focused;
+            if focused {
+                // A focused window is mapped and not minimized: the
+                // compositor ground truth for the claim gate. A
+                // remembered mismatch offer claims now, and raises.
+                state.window_minimized = Some(false);
+                restored_geometry =
+                    Task::batch([restored_geometry, claim_mismatch_offer(state)]);
+            } else {
+                // Unfocus may be a minimize: the cached state is no
+                // longer ground truth. The next offer re-queries.
+                state.window_minimized = None;
+            }
             // A background-disable instance resumes with a full refresh.
             if focused {
                 let any = (0..state.controller_instances.len()).any(|inst| {
@@ -17877,6 +17970,7 @@ fn fail(state: &mut TotalControl, what: &str, error: &dyn std::fmt::Display) {
 fn hide_window(state: &mut TotalControl) -> Task<Message> {
     save_current_workspace(state);
     state.window_hidden = true;
+    state.window_minimized = None;
     match state.window_id.take() {
         Some(id) => window::close(id),
         None => Task::none(),
@@ -17887,8 +17981,15 @@ fn hide_window(state: &mut TotalControl) -> Task<Message> {
 fn show_window(state: &mut TotalControl) -> Task<Message> {
     state.window_hidden = false;
     state.last_activity = Instant::now();
+    // The raise below un-minimizes by construction; a remembered
+    // mismatch offer claims on this regain of visibility.
+    state.window_minimized = Some(false);
     if let Some(id) = state.window_id {
-        return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+        return Task::batch([
+            window::minimize(id, false),
+            window::gain_focus(id),
+            claim_mismatch_offer(state),
+        ]);
     }
     let size = state
         .window_size
@@ -17906,7 +18007,12 @@ fn show_window(state: &mut TotalControl) -> Task<Message> {
         },
         |_| Message::RestoreWorkspaceScroll,
     );
-    Task::batch([open.discard(), window::gain_focus(id), scroll])
+    Task::batch([
+        open.discard(),
+        window::gain_focus(id),
+        scroll,
+        claim_mismatch_offer(state),
+    ])
 }
 
 /// A cheap summary of what the front panel can change behind the app's back
@@ -29824,7 +29930,8 @@ fn quick_view(
 mod tests {
     use super::{
         any_channel_muted, any_channel_soloed,
-        apply_control_room_assignments, apply_tc_client_update,
+        apply_control_room_assignments, apply_tc_client_update, claim_mismatch_offer,
+        show_window,
         apply_gui_config, apply_pending_resize, apply_startup_sync, apply_workspace,
         apply_workspace_mixer, attach_device_service, capture_gui_config, capture_workspace, channel_is_muted, channel_is_pfl,
         channel_is_soloed,
@@ -31055,6 +31162,77 @@ mod tests {
             !state.assigned_pairs().any(|p| p == 3),
             "the pair must return to the Hardware Outputs row"
         );
+    }
+
+    fn mismatch_offer_payload() -> serde_json::Value {
+        serde_json::json!({
+            "groups": [{
+                "label": "Channel and FX settings",
+                "items": ["Input 1 gain differs"],
+            }],
+        })
+    }
+
+    #[test]
+    fn a_visible_window_claims_a_mismatch_offer_at_once() {
+        let mut state = new(true, None, None);
+        state.window_id = Some(iced::window::Id::unique());
+        state.window_minimized = Some(false);
+        state.tc_dialog_offer = Some((7, mismatch_offer_payload()));
+        let _ = claim_mismatch_offer(&mut state);
+        assert!(state.startup_mismatch.is_some(), "the dialog presents");
+        assert_eq!(state.tc_dialog, Some(7));
+        assert!(state.tc_dialog_offer.is_none(), "the claim consumes the offer");
+        assert_eq!(
+            state.startup_mismatch.as_ref().unwrap().items,
+            vec!["Input 1 gain differs".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_minimized_window_does_not_claim_but_focus_regain_does() {
+        let mut state = new(true, None, None);
+        state.window_id = Some(iced::window::Id::unique());
+        state.window_minimized = Some(true);
+        state.tc_dialog_offer = Some((7, mismatch_offer_payload()));
+        let _ = claim_mismatch_offer(&mut state);
+        assert!(state.startup_mismatch.is_none(), "minimized: no presentation");
+        assert_eq!(state.tc_dialog, None);
+        assert!(state.tc_dialog_offer.is_some(), "the offer is remembered");
+        // Focus regain is a visibility regain: the same claim runs.
+        let _ = update(&mut state, Message::WindowFocus(true));
+        assert!(state.startup_mismatch.is_some(), "focus claims the remembered offer");
+        assert_eq!(state.tc_dialog, Some(7));
+    }
+
+    #[test]
+    fn a_hidden_window_does_not_claim_but_raising_it_does() {
+        let mut state = new(true, None, None);
+        state.window_id = Some(iced::window::Id::unique());
+        state.window_minimized = Some(false);
+        state.window_hidden = true;
+        state.tc_dialog_offer = Some((9, mismatch_offer_payload()));
+        let _ = claim_mismatch_offer(&mut state);
+        assert!(state.startup_mismatch.is_none(), "hidden: no presentation");
+        assert!(state.tc_dialog_offer.is_some(), "the offer is remembered");
+        let _ = show_window(&mut state);
+        assert!(state.startup_mismatch.is_some(), "the raise claims the offer");
+        assert_eq!(state.tc_dialog, Some(9));
+    }
+
+    #[test]
+    fn an_unknown_minimized_state_does_not_claim() {
+        let mut state = new(true, None, None);
+        state.window_id = Some(iced::window::Id::unique());
+        state.window_minimized = None;
+        state.tc_dialog_offer = Some((3, mismatch_offer_payload()));
+        let _ = claim_mismatch_offer(&mut state);
+        assert!(state.startup_mismatch.is_none(), "unconfirmed visibility never claims");
+        // The compositor's answer gates the claim, on fresh evidence.
+        let _ = update(&mut state, Message::WindowMinimizedFetched(Some(true)));
+        assert!(state.startup_mismatch.is_none(), "confirmed minimized: no claim");
+        let _ = update(&mut state, Message::WindowMinimizedFetched(Some(false)));
+        assert!(state.startup_mismatch.is_some(), "confirmed visible: claim");
     }
 
     #[test]
