@@ -641,7 +641,7 @@ fn writer_loop(
         match segment {
             Segment::Words(run) => execute_words(&sink, &run, &frame_log),
             Segment::Vendors(run) => execute_vendors(&sink, &run.writes, &frame_log),
-            Segment::Barrier(command) => execute_barrier(&sink, command, &frame_log),
+            Segment::Barrier(command) => execute_barrier(&queue, &sink, command, &frame_log),
         }
         queue.mark_idle();
     }
@@ -693,6 +693,7 @@ fn execute_vendors(
 /// Execute one barrier in submission order. The state sealed before it has
 /// already been sent, so a read or flush observes every earlier write.
 fn execute_barrier(
+    queue: &WorkerQueue,
     sink: &Arc<Mutex<Box<dyn ControlSink>>>,
     cmd: WriterCommand,
     frame_log: &Option<FrameLog>,
@@ -734,6 +735,11 @@ fn execute_barrier(
         }
         WriterCommand::Flush(reply) => {
             record(frame_log, WireFrame::Flush);
+            // The flush reply is the drained postcondition: a caller
+            // that sees it must also see the writer idle. Clear busy
+            // before replying; work queued behind the barrier still
+            // reads as pending through the queue itself.
+            queue.mark_idle();
             let _ = reply.send(Ok(()));
         }
     }
