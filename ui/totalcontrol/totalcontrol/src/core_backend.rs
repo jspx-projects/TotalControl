@@ -9813,7 +9813,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // fetch idle values. They are Remote-client display state, not mixer
         // state (REMOTE-SPEC §4.12.3):
         //   0x0001  the global refresh word (a client window-refresh trigger)
-        //   0x0003  a global float scalar fed to a type-4 control
+        //   0x0003  the DSP load percentage, computed below from the
+        //           same core law the GUI displays (REMOTE-SPEC §4.12)
         //   0x0008  the control-room monitor-assignment mode word
         //   0x000a..0x0012  per-family channel-highlight ranges, packed
         //           start*1000 + end; -1 clears that family's ranges.
@@ -9824,7 +9825,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // fetch serves -1.0 and the persist strip drops it (a stored one would
         // replay as a layout-store on a legacy load).
         records.push((serialize::block5_key(0x0001), f32_value(0.0)));
-        records.push((serialize::block5_key(0x0003), f32_value(0.0)));
+        let dsp_load = self.device.profile_id().map(|id| {
+            let profile = totalcontrol_core::profiles::profile(id);
+            let device = self.device.as_device();
+            let rate = device.settings().sample_rate;
+            profile.dsp_load_percent(
+                profile.dsp_counts(device.inputs(), device.outputs(), device.settings(), rate),
+                rate,
+            )
+        }).unwrap_or(0);
+        records.push((serialize::block5_key(0x0003), f32_value(dsp_load as f32)));
         records.push((serialize::block5_key(0x0008), f32_value(0.0)));
         for property in [
             0x000au16, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012,

@@ -732,16 +732,40 @@ fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
 /// The FX toggle on its own line under the masters, where TotalMix
 /// keeps it: the Reverb/Echo column slides out between the mixer and
-/// this panel while it is checked. No load percentage is shown: no
-/// FX load value is decoded from the protocol.
+/// this panel while it is open. The toggle is a button the size of
+/// the `excl. solo` cell, lit while the panel is open. Beside it the
+/// DSP load percentage sits in a slot as wide as the button,
+/// right-aligned so the text does not jump between values.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
+    let load = container(
+        text(format!("{}%", state.dsp_load_percent.min(100)))
+            .size(theme::TEXT_SM * scale)
+            .color(theme::text_primary()),
+    )
+    .width(Length::Fill)
+    .height(SEGMENT_CELL_H * scale)
+    .align_x(iced::Alignment::End)
+    .align_y(iced::Alignment::Center);
+    let track: Element<'_, Message> = container(
+        row![
+            button(centered_label_fixed("Show FX", theme::TEXT_SM * scale))
+                .padding([0.0, theme::SPACE_TIGHT * scale])
+                .width(Length::Fill)
+                .height(SEGMENT_CELL_H * scale)
+                .style(theme::segment_cell(open))
+                .on_press(Message::ToggleFxPanel),
+            load,
+        ]
+        .spacing(theme::SPACE_HAIRLINE * scale),
+    )
+    .padding(theme::SPACE_TIGHT * scale)
+    .width(Length::Fill)
+    .height(SLOT_BTN_H * scale)
+    .style(theme::segment_track)
+    .into();
     hint(
-        checkbox(open)
-            .label("Show FX")
-            .text_size(theme::TEXT_SM * scale)
-            .style(theme::checkbox)
-            .on_toggle(|_| Message::ToggleFxPanel),
+        track,
         if open {
             "Hide the Reverb and Echo panel"
         } else {

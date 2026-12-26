@@ -3662,6 +3662,11 @@ pub struct TotalControl {
     /// The FX column beside the mixer: Reverb and Echo, in TotalMix's own
     /// place for them. Only meaningful when the backend reports `fx`.
     pub show_fx_panel: bool,
+    /// DSP load percentage (0..=100) beside the Show FX button,
+    /// computed host-side from the live scene by
+    /// [`refresh_dsp_load`]. The device reports no load word;
+    /// TotalMix FX computes the same value from the same counts.
+    pub dsp_load_percent: u8,
     /// Width tween for the FX column. `None` once settled; closing keeps
     /// the column in the layout until this reaches zero.
     pub fx_anim: Option<strip::CollapseAnim>,
@@ -4629,6 +4634,7 @@ fn new_with_device_handle(
         control_room_settings_open: false,
         cr_echo_pending: None,
         show_fx_panel: true,
+        dsp_load_percent: 0,
         fx_anim: None,
         assign: {
             let mut assign = [None; 7];
@@ -13105,6 +13111,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     state.last_activity = Instant::now();
                 }
             }
+            refresh_dsp_load(state);
             // Controller housekeeping: the loopback-detection note at its
             // period while online, and meter feedback at ~25 Hz.
             for inst in 0..state.controller_instances.len() {
@@ -22913,6 +22920,33 @@ fn engine_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
         .into()
 }
 
+/// Recompute the displayed DSP load from the live scene.
+///
+/// The percentage is host-computed (TotalMix FX derives it from the
+/// enabled-feature counts; no device word carries it), so the GUI
+/// applies the profile's measured law through the core counting
+/// law to the current scene.
+fn refresh_dsp_load(state: &mut TotalControl) {
+    let Some(profile) =
+        totalcontrol_core::profiles::by_model_name(state.device.canonical_model())
+    else {
+        state.dsp_load_percent = 0;
+        return;
+    };
+    let rate_hz = state
+        .device
+        .device_rate()
+        .filter(|r| *r > 0)
+        .unwrap_or_else(|| state.device.settings().sample_rate);
+    let counts = profile.dsp_counts(
+        state.device.inputs(),
+        state.device.outputs(),
+        state.device.settings(),
+        rate_hz,
+    );
+    state.dsp_load_percent = profile.dsp_load_percent(counts, rate_hz);
+}
+
 /// Track the engine-run epoch.  A new run (rate/quantum switch or recovery)
 /// resets the per-run diagnostics, so close any open rate-switch window;
 /// the cumulative baseline is kept (those counters never reset).
@@ -29749,7 +29783,7 @@ mod tests {
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
-        engine_sched_policy, frames_ms, fx_slot, global_feedback,
+        engine_sched_policy, frames_ms, fx_slot, global_feedback, refresh_dsp_load,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
         note_observed_rate_switch, track_engine_run, arm_engine_run_reapply,
@@ -36601,6 +36635,58 @@ mod tests {
         apply_workspace(&mut target, &workspace, PathBuf::from("/tmp/auto.tcws")).unwrap();
         assert_eq!(target.engine_rate_mode, EngineRateMode::Auto);
         assert_eq!(target.device.settings().sample_rate, 48_000);
+    }
+
+    #[test]
+    fn dsp_load_counts_enabled_pairs_from_the_scene() {
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_ucx();
+        state.device.settings_mut().sample_rate = 44_100;
+        let reverb = state.device.settings_mut().reverb.as_mut().expect("UCX mock has reverb");
+        reverb.on = true;
+
+        // Dynamics on one side of input pair 0 counts the pair.
+        state.device.inputs_mut()[0]
+            .dynamics
+            .as_mut()
+            .expect("UCX mock input dynamics")
+            .on = true;
+        refresh_dsp_load(&mut state);
+        assert_eq!(state.dsp_load_percent, 20, "reverb + one dynamics pair at 44.1 kHz");
+
+        // EQ on one output counts the same as an input pair.
+        state.device.outputs_mut()[0]
+            .eq
+            .as_mut()
+            .expect("UCX mock output EQ")
+            .enabled = true;
+        refresh_dsp_load(&mut state);
+        assert_eq!(state.dsp_load_percent, 21);
+
+        // The 96 kHz factors scale both components.
+        state.device.settings_mut().sample_rate = 96_000;
+        refresh_dsp_load(&mut state);
+        assert_eq!(state.dsp_load_percent, 38);
+    }
+
+    #[test]
+    fn dsp_load_ignores_adat_pairs_made_inactive_above_48_khz() {
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_ucx();
+        state.device.settings_mut().sample_rate = 44_100;
+        // Input pair 7 is ADAT 5/6: active at 44.1 kHz, inactive
+        // under S/MUX at 96 kHz.
+        state.device.inputs_mut()[14]
+            .dynamics
+            .as_mut()
+            .expect("UCX mock input dynamics")
+            .on = true;
+        refresh_dsp_load(&mut state);
+        assert_eq!(state.dsp_load_percent, 3, "one dynamics pair alone at 44.1 kHz");
+
+        state.device.settings_mut().sample_rate = 96_000;
+        refresh_dsp_load(&mut state);
+        assert_eq!(state.dsp_load_percent, 0, "the pair loads nothing at 96 kHz");
     }
 
     #[test]

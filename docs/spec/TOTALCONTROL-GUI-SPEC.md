@@ -3137,9 +3137,12 @@ policy also covers it. The startup settings set both groups' policies.
   buttons use the strip `M` button height and font, and still fill the
   card width.
 - The sidebar face is the unfocused output strip card colour.
-- The sidebar FX control is a checkmark with the text `Show FX`.
-  No DSP-load percentage is shown.
-  No load value is decoded from the protocol.
+- The sidebar FX control is a button with the text `Show FX`.
+  The button has the size of the `excl. solo` cell.
+  The button is lit while the FX panel is open.
+- Beside the `Show FX` button, a slot as wide as the button shows
+  the DSP load as a percentage value from 0 to 100.
+  The value is right-aligned in its slot.
 - The Options panel rows are `rows` (`3`/`2`), `names`
   (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`.
   In `user` mode a strip shows its custom label where one exists.

@@ -163,6 +163,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 2,
+    dsp_weights: crate::profile::DspWeights::ZERO,
 };
 
 #[cfg(test)]
