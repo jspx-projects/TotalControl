@@ -1568,16 +1568,16 @@ pub fn spawn(
                             .or_else(|| {
                                 totalcontrol_core::profiles::by_model_name(&model)
                                     .and_then(|profile| {
-                                        profile
-                                            .preamps
-                                            .iter()
-                                            .find(|preamp| preamp.input == 2)
-                                            .map(|preamp| {
-                                                ((preamp.gain_max - preamp.gain_min)
-                                                    / preamp.gain_step)
-                                                    .round()
-                                                    as u32
-                                            })
+                                        // No version word at this layer; a
+                                        // gated maximum resolves to its
+                                        // at-or-above branch (the scene
+                                        // above is the primary source).
+                                        profile.preamp_at(2, None).map(|preamp| {
+                                            ((preamp.gain_max_at(None) - preamp.gain_min)
+                                                / preamp.gain_step)
+                                                .round()
+                                                as u32
+                                        })
                                     })
                             })
                             .unwrap_or(rme.gain_max_34);
