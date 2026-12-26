@@ -133,7 +133,9 @@ The popup order is Optical and Internal.
 Clock wire 3 selects Optical in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal and Optical.
-The applet reverse setter is open item 1.
+The applet setter writes SyncRef 3 for Optical.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
 
 ## 8. Metering
 
@@ -159,7 +161,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock reverse setter and the canonical Internal wire on apply.
+1. Driver handling of the applet SyncRef values on this product.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Queued-setter queue-drain caller and cadence.

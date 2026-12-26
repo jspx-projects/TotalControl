@@ -118,9 +118,12 @@ The flush law for fields, including field 15, is unknown (open item 4).
 The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
 The applet clock fill skips this product type.
 TMFX carries no clock-source list or setter for the CDF class.
-Clock selection is expected in the network-clock dialogs.
-The profile lists Internal only.
-Clock selection is open item 5.
+The applet Ravenna dialog carries no Preferred Leader control.
+The applet Ravenna dialog carries no Sync control.
+Combo `0x603` selects between MADI and Ravenna.
+The setter stores the combo index at config field `0x68` only.
+The profile lists Internal only, because no selectable clock source exists for this product.
+Ravenna master-clock selection outside the applet is open item 5.
 
 ## 8. Metering
 
@@ -151,5 +154,5 @@ Destination group labels are an open item.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
 4. Strip-flush law at slot `+0xa8`, including field 15.
-5. Clock selection in the network-clock dialogs.
+5. Ravenna master-clock selection path outside the applet.
 6. Meter destination group labels.

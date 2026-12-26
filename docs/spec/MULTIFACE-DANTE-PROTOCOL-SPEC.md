@@ -141,8 +141,14 @@ The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
 The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
 The applet places this product type in the disabled-controls group.
 TMFX mirrors the device-uploaded clock word only.
-The profile lists Internal only.
-Clock selection is open item 1.
+The applet Multiface Dante dialog carries the network-clock controls.
+Checkbox `0x61d` is Preferred Master.
+Checkbox `0x646` is Sync to WCK.
+The setter stores Preferred Master at bit 0 of config field `0x44`.
+The setter stores Sync to WCK at bit 1 of config field `0x44`.
+The readback decodes Leader and WCK sync from the packed status field.
+The profile lists Internal only, because no selectable clock source exists for this product.
+Driver handling of the applet fields on write is open item 1.
 
 ## 8. Metering
 
@@ -168,7 +174,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock selection mechanism outside the applet popup.
+1. Driver handling of the applet network-clock fields on write.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

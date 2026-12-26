@@ -142,7 +142,11 @@ Clock wire 2 selects Optical 1 in the applet cursor law.
 Clock wire 3 selects Optical 2 in the applet cursor law.
 Clock wire 0 selects Internal in the applet cursor law.
 The profile lists Internal, Word, Optical 1 and Optical 2.
-The applet reverse setter is open item 1.
+The applet setter writes SyncRef 1 for Word.
+The applet setter writes SyncRef 2 for Optical 1.
+The applet setter writes SyncRef 3 for Optical 2.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
 
 ## 8. Metering
 
@@ -167,7 +171,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock reverse setter for the popup entries.
+1. Driver handling of the applet SyncRef values on this product.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

@@ -169,7 +169,10 @@ The popup order is Input 1, Input 2, Input 3, Input 4 and Internal.
 Clock wires 1 to 4 select Input 1 to Input 4 in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
-The applet reverse setter and the EP0 encodings are open item 3.
+The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
+The EP0 encodings behind the SyncRef values are open item 3.
 
 ## 8. Transport facts
 
@@ -215,7 +218,7 @@ Destination group labels are an open item.
 1. Phones-pair (channels 32..33) device mechanism.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 2. Queue-drain caller and cadence for slot `+0xa0`.
-3. Clock reverse setter and EP0 encodings for the five sources.
+3. EP0 encodings behind the five SyncRef values.
 4. USB descriptors, streaming format and sample-rate encoding.
 5. HM strip-flush law and sync law.
 6. Device-write encoding behind device vtable `+0x90`.

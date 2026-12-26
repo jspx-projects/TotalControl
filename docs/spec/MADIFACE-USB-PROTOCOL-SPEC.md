@@ -113,7 +113,10 @@ Clock wire 3 selects Optical in the applet cursor law.
 Clock wire 4 selects BNC In in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal, Optical and BNC In.
-The applet reverse setter is open item 1.
+The applet setter writes SyncRef 3 for Optical.
+The applet setter writes SyncRef 4 for BNC In.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
 
 ## 8. Metering
 
@@ -139,7 +142,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock reverse setter and the canonical Internal wire on apply.
+1. Driver handling of the applet SyncRef values on this product.
 2. Meter destination group labels.
 3. Queue-drain caller and cadence for slot `+0xa0`.
 4. HM strip-flush law and sync law.
