@@ -35,3 +35,27 @@ authoritative model lives in `docs/spec/`.
   Most particularly not in pull request names. Name the outcome
   instead, for example: "update device profiles" or
   "finalize device profiles".
+
+## Specification content rule (local note, 2026-12-26)
+
+- Specifications in `docs/spec/` state the device protocol and how
+  TotalControl deals with it. They state it positively, as law.
+- Specifications carry no references to the vendor's code and no
+  description of its internal structure: no vendor class or function
+  names, no settings-class names from the vendor binary, no vtable
+  slots, no code addresses, no dispatcher, patcher or setter
+  narration, and no sentences that attribute a behaviour to the
+  vendor application or its host. A sentence of the form "the vendor
+  host receives the dump in its dispatcher" does not belong in a
+  specification. The protocol statement is: words arrive with these
+  addresses, this format and this completion evidence.
+- A fact decoded from the vendor binary enters a specification as a
+  protocol statement (a register, a word, a table, a law), with its
+  verification status stated in device terms: measured on a unit, or
+  not yet measured.
+- Narration of how the vendor application does something belongs next
+  to the decode that produced it, in the annotated `.c` decode files
+  in the bench decode directory. It does not belong in a specification.
+- TotalControl terms are the specification terms. The mapping from a
+  TotalControl term to a vendor code name, where a decode needs it,
+  lives next to the decode, not in the specification.
