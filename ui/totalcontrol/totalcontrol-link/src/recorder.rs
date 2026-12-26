@@ -92,14 +92,22 @@ impl Recorder {
         // model has no honest topology here; fall back to the UCX
         // mock explicitly and say so, rather than substring-matching
         // a neighbour model (e.g. UCX II contains "UCX").
-        let inner = match MockDevice::open_for_model(model) {
-            Some(Ok(device)) => device,
-            Some(Err(e)) => {
-                eprintln!("recorder: mock for {model:?} failed ({e}); using UCX topology");
-                MockDevice::open_ucx().expect("mock UCX opens")
-            }
+        match totalcontrol_core::profiles::by_model_name(model) {
+            Some(profile) => Self::for_profile(profile.id),
             None => {
                 eprintln!("recorder: no profile for model {model:?}; using UCX topology");
+                Self::for_profile(totalcontrol_core::profile::ProfileId::UcxIf0)
+            }
+        }
+    }
+
+    /// A recorder whose topology comes from one exact profile id.
+    pub fn for_profile(id: totalcontrol_core::profile::ProfileId) -> Recorder {
+        let model = totalcontrol_core::profiles::profile(id).model_name;
+        let inner = match MockDevice::open_for_profile(id) {
+            Ok(device) => device,
+            Err(e) => {
+                eprintln!("recorder: mock for {model:?} failed ({e}); using UCX topology");
                 MockDevice::open_ucx().expect("mock UCX opens")
             }
         };

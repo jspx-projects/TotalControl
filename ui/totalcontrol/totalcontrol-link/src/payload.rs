@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::record::{decode_records, encode_records, Record};
 
 pub const VERSION_MAJOR: u32 = 1;
-pub const VERSION_MINOR: u32 = 0;
+pub const VERSION_MINOR: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
@@ -57,6 +57,13 @@ pub struct DeviceIdentity {
     /// this build. Older peers omit it; it then reads as false.
     #[serde(default)]
     pub incompatible: bool,
+    /// The core profile id label (`ProfileId::label`) of the unit.
+    /// The canonical model name cannot distinguish the transport
+    /// personalities that share one model name. Older peers omit it;
+    /// it then reads as `None` and classification falls back to the
+    /// model name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,11 +464,37 @@ mod tests {
             serde_json::from_str(r#"{"model":"Fireface UCX","serial":"S1"}"#).unwrap();
         assert!(!old.incompatible);
         assert!(!old.mock);
+        assert_eq!(old.profile_id, None);
         let flagged: DeviceIdentity = serde_json::from_str(
             r#"{"model":"Fireface UCX","serial":"S1","incompatible":true}"#,
         )
         .unwrap();
         assert!(flagged.incompatible);
+    }
+
+    #[test]
+    fn every_profile_label_rides_the_identity() {
+        for id in totalcontrol_core::profile::ProfileId::ALL {
+            let identity = DeviceIdentity {
+                model: "Fireface UCX".to_string(),
+                serial: "S1".to_string(),
+                mock: false,
+                incompatible: false,
+                profile_id: Some(id.label().to_string()),
+            };
+            let text = serde_json::to_string(&identity).unwrap();
+            let back: DeviceIdentity = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.profile_id.as_deref(), Some(id.label()), "{id:?}");
+            assert_eq!(
+                totalcontrol_core::profile::ProfileId::from_label(id.label()),
+                Some(id),
+                "{id:?}"
+            );
+        }
+        assert_eq!(
+            totalcontrol_core::profile::ProfileId::from_label("no_such_profile"),
+            None
+        );
     }
 
     #[test]

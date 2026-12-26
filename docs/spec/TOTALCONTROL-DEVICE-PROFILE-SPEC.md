@@ -105,6 +105,40 @@ One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
 belongs to a USB product ID is owned by the driver.
 
+### Derivation
+
+The core profile table is the only declaration of hardware facts.
+Every consumer derives its view from the one entry for the unit's profile id.
+No second table restates profile facts.
+
+The server semantic profile is derived from the core entry at startup.
+The link `DeviceIdentity.profile_id` carries the profile label to clients
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §3).
+A client derives topology, display order and device kind from that label.
+
+| Derived value | Derivation law |
+|---|---|
+| Channel kind | The core channel type of the channel. |
+| Output pair kind | The `kind` of the output pair in the profile entry. |
+| Port and lane identity | Analogue and SPDIF channel pairs form one port of two lanes. An ADAT, MADI or network run forms one port with continuing lane numbers. |
+| Playback port | The port of the same-named output pair. |
+| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. A zero `phones_paths` derives the count from the Phones-kind output pairs. |
+| Matrix counts | The input, playback and output counts of the derived profile. |
+| Matrix fader column | Present exactly when the profile routing mode is cell routing. |
+
+An output pair declares its kind in the profile entry.
+The default kind is line.
+A Phones pair declares the phones kind.
+The phones path count is profile data.
+The UC and UCX entries declare their measured counts.
+Every other entry declares zero and derives the count from its Phones-kind pairs.
+
+The derived values for the UC and UCX profiles are test-locked against the
+previous server tables.
+The derived values for every other profile are provisional.
+Verification of those values waits on the device decode named in the open
+items of the owning protocol specification.
+
 ## 3. Selection
 
 The driver reports the model and transport. TotalControl selects the profile id

@@ -88,6 +88,7 @@ pub fn type_tag(t: ChannelType) -> (&'static str, iced::Color) {
         ChannelType::Mic => ("MIC", iced::Color::from_rgb8(0x7f, 0xb3, 0xd5)),
         ChannelType::Instrument => ("INST", iced::Color::from_rgb8(0xd9, 0xa8, 0x5c)),
         ChannelType::Line => ("LINE", iced::Color::from_rgb8(0x9d, 0xa3, 0xac)),
+        ChannelType::Phones => ("PH", iced::Color::from_rgb8(0x9d, 0xa3, 0xac)),
         ChannelType::SPDIF => ("SPDIF", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
         ChannelType::ADAT => ("ADAT", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
         ChannelType::Madi => ("MADI", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
@@ -335,9 +336,16 @@ impl DeviceKind {
     /// name; the profile-id match is exhaustive, so a new profile must
     /// be classified here instead of falling through a string table.
     pub fn from_canonical_model(model: &str) -> Option<Self> {
-        use totalcontrol_core::profile::ProfileId;
         let profile = totalcontrol_core::profiles::by_model_name(model)?;
-        match profile.id {
+        Self::from_profile_id(profile.id)
+    }
+
+    /// Map one exact core profile id to a selectable device kind.
+    /// The profile-id match is exhaustive, so a new profile must be
+    /// classified here instead of falling through a string table.
+    pub fn from_profile_id(id: totalcontrol_core::profile::ProfileId) -> Option<Self> {
+        use totalcontrol_core::profile::ProfileId;
+        match id {
             ProfileId::UcPc | ProfileId::UcAp => Some(Self::Uc),
             ProfileId::UcxIf0 | ProfileId::UcxIf5 => Some(Self::Ucx),
             ProfileId::BabyfaceClassic => Some(Self::BabyfaceClassic),
@@ -358,6 +366,36 @@ impl DeviceKind {
             | ProfileId::DigifaceRavenna
             | ProfileId::MultifaceIii
             | ProfileId::MultifaceDante => None,
+        }
+    }
+
+    /// Map one exact core profile id to its simulated device kind.
+    /// Only the UC, UCX and Babyface-classic profiles have a
+    /// selectable simulation; every other profile keeps the UCX
+    /// simulation, whose topology the mock unit entry stands for.
+    pub fn mock_kind_for_profile(id: totalcontrol_core::profile::ProfileId) -> Self {
+        use totalcontrol_core::profile::ProfileId;
+        match id {
+            ProfileId::UcPc | ProfileId::UcAp => Self::MockUc,
+            ProfileId::BabyfaceClassic => Self::MockBabyfaceClassic,
+            ProfileId::UcxIf0 | ProfileId::UcxIf5 => Self::MockUcx,
+            ProfileId::BabyfacePro
+            | ProfileId::BabyfaceProFx
+            | ProfileId::Ufx
+            | ProfileId::UfxIi
+            | ProfileId::UfxIii
+            | ProfileId::UfxPlus
+            | ProfileId::Fireface802
+            | ProfileId::UcxIi
+            | ProfileId::UcIi
+            | ProfileId::MadifacePro
+            | ProfileId::MadifaceUsb
+            | ProfileId::DigifaceUsb
+            | ProfileId::DigifaceAes
+            | ProfileId::DigifaceDante
+            | ProfileId::DigifaceRavenna
+            | ProfileId::MultifaceIii
+            | ProfileId::MultifaceDante => Self::MockUcx,
         }
     }
 }
@@ -23565,10 +23603,21 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // target) could name a string that is not in the list at all,
     // and the collapsed box then showed nothing recognisable.
     let identity_target = |u: &totalcontrol_link::payload::DeviceIdentity| DeviceTarget {
-        kind: if u.mock {
-            DeviceKind::MockUcx
-        } else {
-            DeviceKind::from_canonical_model(&u.model).unwrap_or(DeviceKind::Fireface)
+        // The served profile id decides when the peer sent one.
+        // An older peer resolves by exact model name.
+        kind: {
+            let served_profile = u
+                .profile_id
+                .as_deref()
+                .and_then(totalcontrol_core::profile::ProfileId::from_label);
+            if u.mock {
+                served_profile.map(DeviceKind::mock_kind_for_profile)
+                    .unwrap_or(DeviceKind::MockUcx)
+            } else if let Some(id) = served_profile {
+                DeviceKind::from_profile_id(id).unwrap_or(DeviceKind::Fireface)
+            } else {
+                DeviceKind::from_canonical_model(&u.model).unwrap_or(DeviceKind::Fireface)
+            }
         },
         serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
         incompatible: u.incompatible && !u.mock,
@@ -38264,6 +38313,7 @@ mod tests {
             serial: "S1".into(),
             mock: false,
             incompatible: false,
+            profile_id: None,
         };
         let _ = super::restore_served_geometry(&mut state, &served);
         assert_eq!(state.window_size, Some((1500.0, 950.0)));

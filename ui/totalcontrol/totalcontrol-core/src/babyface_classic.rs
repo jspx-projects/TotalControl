@@ -692,6 +692,18 @@ impl RmeDevice for BabyfaceClassic {
         MODEL
     }
 
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(crate::profile::ProfileId::BabyfaceClassic)
+    }
+
+    fn factory_main_out_channel(&self) -> f32 {
+        self.state.factory_main_out_channel()
+    }
+
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        PROFILE.block5
+    }
+
     fn is_connected(&self) -> bool {
         self.hw.lock().unwrap().is_connected()
     }

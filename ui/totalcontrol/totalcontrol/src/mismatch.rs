@@ -552,7 +552,7 @@ fn seed_mixer(
     backend
         .apply_mixer_scene(&scene)
         .map_err(|error| error.to_string())?;
-    let profile = crate::mixer_profile::for_device(backend.device());
+    let profile = &crate::mixer_profile::for_device(backend.device());
     Ok(crate::mixer_projection::project(backend.device(), profile))
 }
 

@@ -273,6 +273,11 @@ pub fn mock_identity() -> totalcontrol_link::payload::DeviceIdentity {
         serial: String::new(),
         mock: true,
         incompatible: false,
+        profile_id: Some(
+            totalcontrol_core::profile::ProfileId::UcxIf0
+                .label()
+                .to_string(),
+        ),
     }
 }
 
@@ -494,15 +499,18 @@ fn send_snapshot(
 
 fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, serde_json::Value) {
     let guard = backend.lock().unwrap();
+    let profile_id = guard
+        .arc_profile_id()
+        .map(|id| id.label().to_string());
     match guard.audio_snapshot() {
         Some(snap) => {
             let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             (
-                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false, incompatible: false },
+                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false, incompatible: false, profile_id },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
             )
         }
-        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false, incompatible: false }, serde_json::json!({})),
+        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false, incompatible: false, profile_id }, serde_json::json!({})),
     }
 }
 
@@ -753,6 +761,7 @@ fn run_session(
     if device.mock {
         device.model = MOCK_MODEL.to_string();
         device.serial = String::new();
+        device.profile_id = mock_identity().profile_id;
     }
     let present_units = {
         let (_, data) = shared.units.snapshot();

@@ -61,6 +61,15 @@ assumes that an open, a switch or a release took effect.
 TotalControl works with no GUI process attached. The tray is a TotalControl surface, not a
 separate GUI client.
 
+The server semantic profile is a derivation from the core profile entry of
+the served unit.
+The derivation laws are stated in
+[`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) §2.
+The server holds no second profile table.
+The server driver row key is the profile id.
+A profile without decoded driver rows fails loudly in projection.
+Serving such a unit from TCS waits on its driver row decode.
+
 The tray starts the server lifecycle. Starting the tray starts one TotalControl process
 with `--model auto` once; TotalControl then selects the unit and waits in `Waiting` when
 no unit is present. A normally started TotalControl process refuses to run without the

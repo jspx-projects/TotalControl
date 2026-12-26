@@ -1362,7 +1362,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             journal_suppressed: false,
             replay_baseline: None,
         };
-        let profile = mixer_profile::for_device(backend.device.as_device());
+        let profile = &mixer_profile::for_device(backend.device.as_device());
         backend.present_signature =
             mixer_profile::present_channels(profile, backend.device.settings().sample_rate)
                 .into_iter()
@@ -1427,7 +1427,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     pub(crate) fn refresh_state(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         // The projection writes defaults for host-carried fields;
         // carry the current typed values across the rebuild so no
         // caller of this shared rebuild can lose them. A document
@@ -1926,7 +1926,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             return self.set_channel_pfl(ChannelId::Input(index), on);
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
@@ -2062,7 +2062,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ChannelId::Playback(index) => (Family::Playback, index),
             ChannelId::Output(_) => return WriteOutcome::Rejected,
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, family, index) else {
             return WriteOutcome::Rejected;
         };
@@ -2126,7 +2126,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // new PFL rewrites the target once and the FX returns stay at
         // -65.0 dB across the handover.
         let _ = self.device.submit_now(WriteOp::ClearPflExcept(channel));
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let keep = match channel {
             ChannelId::Input(index) | ChannelId::Playback(index) => Some(index),
             ChannelId::Output(_) => None,
@@ -2364,7 +2364,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A pending write is left to its action.  Any other value follows the
     /// device: the device is the authority for a device-backed field.
     fn reconcile_input_bools(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -2387,7 +2387,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// disagreement leaves the projected value in place until the next
     /// reconciliation, so a stale model never overrides the device.
     fn overlay_input_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -2445,7 +2445,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative playback booleans.  A mute group keeps the
     /// served individual value even though the device carries the override.
     fn overlay_playback_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index) else {
                 continue;
@@ -2502,7 +2502,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative output booleans, including the individual
     /// mute under a group override.
     fn overlay_output_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let order = self.device.output_display_order();
         for index in 0..self.device.outputs().len() {
             let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
@@ -2671,7 +2671,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             return self.set_channel_pfl(ChannelId::Playback(index), on);
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
         else {
             return WriteOutcome::Rejected;
@@ -2895,7 +2895,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
         else {
             return WriteOutcome::Rejected;
@@ -2971,7 +2971,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's playback booleans from the read-back.
     fn reconcile_playback_bools(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
             else {
@@ -2991,7 +2991,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's playback numeric fields from the read-back.
     fn reconcile_playback_numbers(&mut self, force: bool) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
             else {
@@ -3077,7 +3077,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         on: bool,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
@@ -3206,7 +3206,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's output booleans from the device read-back.
     fn reconcile_output_bools(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index)
             else {
@@ -3260,7 +3260,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // cue and engaged nothing.  Publish that state; do not reject,
         // or the served flags keep showing the released cue.
         let cued = active == Some(index);
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for output in self.device.outputs_mut() {
             output.pfl = false;
         }
@@ -3400,7 +3400,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
@@ -3703,7 +3703,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
     fn reconcile_output_numbers(&mut self, force: bool) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index)
             else {
@@ -3802,7 +3802,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Gain is a physical hazard.  The profile range is the bound the action
     /// clamps to before any device write.
     fn input_gain_range(&self, index: usize) -> Option<(f32, f32)> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let preamp = profile.preamps.iter().find(|preamp| preamp.input == index)?;
         if preamp.gain_step <= 0.0 || preamp.gain_max <= preamp.gain_min {
             return None;
@@ -3813,7 +3813,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Whether one input has a selectable reference level in the profile.
     fn input_has_level(&self, index: usize) -> bool {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         profile
             .preamps
             .iter()
@@ -3825,7 +3825,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// a preamp without the switch, refuses the write before it is stored.
     /// Non-preamp fields are not gated here.
     fn input_has_preamp_switch(&self, index: usize, field: FieldId) -> bool {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let preamp = profile.preamps.iter().find(|preamp| preamp.input == index);
         match field {
             FieldId::Phantom => preamp.map_or(false, |preamp| preamp.phantom),
@@ -3971,7 +3971,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
@@ -4073,7 +4073,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             && profile.model != "Fireface UC"
             && !self.input_has_level(index)
         {
-            let unit_has_software_level = mixer_profile::for_device(self.device.as_device())
+            let unit_has_software_level = &mixer_profile::for_device(self.device.as_device())
                 .preamps
                 .iter()
                 .any(|preamp| preamp.level);
@@ -4183,7 +4183,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's input numeric fields from the device read-back.
     fn reconcile_input_numbers(&mut self, force: bool) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -4219,7 +4219,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// `0x0033`.  The typed model is authoritative for both, including the
     /// hidden side of a linked pair.
     fn overlay_layout_fields(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let order = self.device.output_display_order();
         let mut put = |key: [u8; 4], value: f32| {
             if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
@@ -4296,7 +4296,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative input numeric fields when the model and device
     /// agree.
     fn overlay_input_numbers(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -4348,7 +4348,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// The model channel identity of one internal device channel index.
     fn label_model_channel(&self, block: u8, internal: usize) -> Option<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         match block {
             0 => mixer_projection::family_id(profile, Family::Input, internal),
             1 => mixer_projection::family_id(profile, Family::Playback, internal),
@@ -4499,7 +4499,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Take the user labels from a typed mixer document into the name store.
     fn load_labels_from_mixer(&mut self, mixer: &MixerState) {
         self.name_buffers.clear();
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut found = Vec::new();
         for (input, _) in self.device.inputs().iter().enumerate() {
             if let Some(id) = mixer_projection::family_id(profile, Family::Input, input) {
@@ -4554,7 +4554,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Apply the typed channel trim values to the device model.
     fn apply_mixer_trims(&mut self, mixer: &MixerState) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut trims = Vec::new();
         for (input, _) in self.device.inputs().iter().enumerate() {
             if let Some(id) = mixer_projection::family_id(profile, Family::Input, input) {
@@ -4828,7 +4828,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         &self,
         id: crate::mixer_model::ChannelId,
     ) -> Option<(Family, usize)> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         match id.family {
             Family::Output => (0..self.device.outputs().len())
                 .find(|&index| mixer_projection::output_id(self.device.as_device(), profile, index) == Some(id))
@@ -4903,7 +4903,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if self.source_pair_linked(family, index) {
                     indexes.push(index ^ 1);
                 }
-                let profile = mixer_profile::for_device(self.device.as_device());
+                let profile = &mixer_profile::for_device(self.device.as_device());
                 for idx in indexes {
                     let Some(id) =
                         mixer_projection::output_id(self.device.as_device(), profile, idx)
@@ -5036,7 +5036,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             if let Some(id) =
                 mixer_projection::output_id(self.device.as_device(), profile, index)
@@ -5085,7 +5085,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             if let Some(id) =
                 mixer_projection::output_id(self.device.as_device(), profile, index)
@@ -5226,7 +5226,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.refresh_group_projection(id, true);
             }
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             if let Some(id) =
                 mixer_projection::output_id(self.device.as_device(), profile, index)
@@ -5670,7 +5670,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // The served booleans project from the device model, so
                 // the preserved values go back onto the device too:
                 // the load wrote the payload's Record/Play leaves.
-                let profile = mixer_profile::for_device(self.device.as_device());
+                let profile = &mixer_profile::for_device(self.device.as_device());
                 for (id, value) in rec_now {
                     if let Some(channel) = self.state.channels.get_mut(&id) {
                         channel.fields.insert(FieldId::Record, value.clone());
@@ -7296,7 +7296,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if dest < HARDWARE_DESTINATION_BASE {
             return Some(Destination::Main);
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         profile
             .output_display_order
             .get(dest - HARDWARE_DESTINATION_BASE)
@@ -7311,7 +7311,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         undo: &std::collections::BTreeMap<(u8, u8, u8), Option<CellValue>>,
     ) -> ChangeSet {
         let mut changes = ChangeSet::default();
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for (key, before) in undo {
             let (block, source, dest) = *key;
             let Some(channel) = (match block {
@@ -7594,7 +7594,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match destination {
             Destination::Main => Some(0),
             Destination::Output(channel) => {
-                let profile = mixer_profile::for_device(self.device.as_device());
+                let profile = &mixer_profile::for_device(self.device.as_device());
                 profile
                     .output_display_order
                     .iter()
@@ -7628,7 +7628,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return;
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -7689,7 +7689,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
             _ => return,
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, family, source) else {
             return;
         };
@@ -7760,7 +7760,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field: u8,
         number: f32,
     ) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -7809,7 +7809,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         dest: usize,
         outcome: WriteOutcome,
     ) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -7861,7 +7861,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Update the model link leaf with an explicit reconciliation state.
     fn sync_link_with(&mut self, family: Family, index: usize, joined: bool, sync: Sync) {
         let base = index & !1;
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let count = match family {
             Family::Input => self.device.inputs().len(),
             Family::Playback => self.device.playbacks().len(),
@@ -7984,7 +7984,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Serve the model-owned link leaves over the serializer records.
     fn overlay_links(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for (family, block, count) in [
             (
                 Family::Input,
@@ -8101,7 +8101,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Serve the model-owned matrix cells over the legacy leaf store.
     fn overlay_cells(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for ((source, destination), cell) in &self.state.cells {
             let Source::Channel(channel) = source else {
                 continue;
@@ -8585,7 +8585,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
             _ => return None,
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let cells = &self.cells;
         mixer_projection::main_display(
             self.device.as_device(),
@@ -9179,7 +9179,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // Property 0x000a is PFL (mixer_model FieldId::Pfl).  Every
         // input and playback with PFL on gets one clear record; the
         // caller applies them as one batch (one journal entry).
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut records = Vec::new();
         let mut collect = |block: u8, index: usize, id: Option<crate::mixer_model::ChannelId>| {
             let Some(id) = id else { return };
@@ -9204,7 +9204,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn channel_trims(&self) -> Vec<(u8, usize, f32)> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut trims = Vec::new();
         let mut collect = |block: u8, index: usize, id: Option<crate::mixer_model::ChannelId>| {
             let Some(id) = id else { return };
@@ -9278,7 +9278,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         } else {
             Some(self.persist_live_state())
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
             .iter()
             .filter_map(|(family, index)| {
@@ -9315,7 +9315,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         } else {
             Some(self.persist_live_state())
         };
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut dests: std::collections::BTreeMap<crate::mixer_model::ChannelId, usize> =
             Default::default();
         let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
@@ -9402,7 +9402,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // consumes a staged one: Channel Layout state is not part of
         // the mixer undo stack (Remote spec §4.12.4).  A staged
         // snapshot stays staged for the next mixer change.
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let hidden_set: std::collections::BTreeSet<(u8, u16)> =
             hidden.iter().copied().collect();
         let mut hides: Vec<(crate::mixer_model::ChannelId, f32)> = Vec::new();
@@ -9449,7 +9449,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         index: usize,
         db: f32,
     ) -> Result<Vec<Record>, String> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let (id, channel) = match block {
             0 => (
                 mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
@@ -9643,7 +9643,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.device
                 .submit_now(WriteOp::SampleRateIdle(value as u32))
                 .map_err(|error| error.to_string())?;
-            let profile = mixer_profile::for_device(self.device.as_device());
+            let profile = &mixer_profile::for_device(self.device.as_device());
             let present =
                 mixer_profile::present_channels(profile, self.device.settings().sample_rate);
             self.note_configuration(&present);
@@ -9657,7 +9657,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
-            if crate::driver_map::is_uc_profile(mixer_profile::for_device(self.device.as_device())) {
+            if crate::driver_map::is_uc_profile(&mixer_profile::for_device(self.device.as_device())) {
                 self.device.submit_now(WriteOp::LineInRef(value as u16))
                     .map_err(|error| error.to_string())?;
             } else {
@@ -10001,7 +10001,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn live_state_snapshot(&self) -> crate::live_state::Snapshot {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut mixer = mixer_projection::project(self.device.as_device(), profile);
         self.apply_labels_to_state(&mut mixer);
         // Host-carried fields are not device values and the
@@ -10111,7 +10111,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         let parsed = crate::live_state::parse(data)?;
         let defaults_version = parsed.defaults_version;
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         if let Some(model) = &parsed.profile_model {
             if model != profile.model {
                 return Err(format!(
@@ -10183,7 +10183,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 merge_seed_fields(&mut mixer, seed);
             }
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         // Reject a document that cannot describe this device before any
         // materialisation or device write.
         validate_mixer(&mixer, profile)?;
@@ -11274,7 +11274,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if block == 2 && kind == 0 && property == 0x0004 {
             let display = ((element >> 4) & 0xff) as usize;
             let index = display_to_internal(self.device.as_device(), display);
-            let profile = mixer_profile::for_device(self.device.as_device());
+            let profile = &mixer_profile::for_device(self.device.as_device());
             let code = value_f32(value).round().clamp(0.0, 4.0) as u16;
             if !crate::driver_map::is_uc_profile(profile) && index < 8 {
                 // The output reference is one group for Phones and one for
@@ -11819,7 +11819,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// typed load.  Every group member and the group device register follow
     /// the group value.
     fn normalize_reference_groups(&mut self, groups: ReferenceGroupValues) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         if crate::driver_map::is_uc_profile(profile) {
             if let Some(code) = groups.line_in_ref {
                 let _ = self.apply_reference_group(Family::Input, 0, code);
@@ -11909,7 +11909,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
         let mut change = serde_json::Map::new();
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         if crate::driver_map::is_uc_profile(profile) {
             if let Some(value) = setting_number(mixer, FieldId::LineInRef) {
                 change.insert("line_in_ref".into(), serde_json::json!(value));
@@ -11939,7 +11939,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         index: usize,
         code: u16,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let (targets, write): (std::ops::Range<usize>, Result<(), totalcontrol_core::Error>) =
             match (profile.model, family) {
                 ("Fireface UCX", Family::Input) if (4..8).contains(&index) => {
@@ -11975,7 +11975,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         targets: std::ops::Range<usize>,
         code: u16,
     ) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for target in targets {
             match family {
                 Family::Input => {
@@ -12073,7 +12073,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let property = key[0] as u16 | (key[1] as u16) << 8;
         let element = key[2] as u16 | (key[3] as u16) << 8;
         let kind = key[3] & 0x7f;
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         if kind == 0x42 {
             let display = (element & 0xff) as usize;
             let internal = display_to_internal(self.device.as_device(), display);
@@ -12133,7 +12133,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The group bits on one output channel's fader property leaf.
     /// The leaf is the membership; there is no second store.
     fn output_leaf_mask(&self, index: usize) -> u32 {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return 0;
         };
@@ -13554,7 +13554,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     outcome == WriteOutcome::Acked
                 }
                 2 => {
-                    let profile = mixer_profile::for_device(self.device.as_device());
+                    let profile = &mixer_profile::for_device(self.device.as_device());
                     let Some(id) =
                         mixer_projection::output_id(self.device.as_device(), profile, channel)
                     else {
@@ -13920,7 +13920,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         value: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
@@ -14079,7 +14079,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// group pass that follows reads the model value, so the model must hold
     /// the reset value before the groups are re-applied.
     fn adopt_mutes_from_device(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for (family, count) in [
             (Family::Input, self.device.inputs().len()),
             (Family::Playback, self.device.playbacks().len()),
@@ -14361,7 +14361,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // default for field 0x0004), so the group codes reset to 1 too.
         // Without this the projection keeps serving the pre-reset group
         // code over the reset channel leaves.
-        if crate::driver_map::is_uc_profile(mixer_profile::for_device(self.device.as_device())) {
+        if crate::driver_map::is_uc_profile(&mixer_profile::for_device(self.device.as_device())) {
             let _ = self.device.submit_now(WriteOp::LineInRef(1));
         } else {
             let _ = self.device.submit_now(WriteOp::LineInRef58(1));
@@ -14978,7 +14978,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for index in [left, left + 1] {
             let Some(id) = mixer_projection::family_id(profile, family, index) else {
                 continue;
@@ -15069,7 +15069,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Copy the written odd member's typed strip fields (except the link
     /// field, which the link sync owns) onto the even partner.
     fn copy_typed_strip_to_partner(&mut self, family: Family, source: usize) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let (Some(odd_id), Some(even_id)) = (
             mixer_projection::family_id(profile, family, source),
             mixer_projection::family_id(profile, family, source & !1),
@@ -16265,7 +16265,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Refresh the monitor paths and globals from the device settings.
     fn sync_monitor_state(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         mixer_projection::project_monitor(self.device.as_device(), profile, &mut self.state);
     }
 
@@ -16823,7 +16823,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         &self,
         mute: bool,
     ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         let mut set = std::collections::BTreeSet::new();
         let solo_selected = |block: u8, index: usize| {
             let dest = self.current_submix_dest();
@@ -16918,7 +16918,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         block: u8,
         index: usize,
     ) -> Option<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         match block {
             serialize::BLOCK_SOURCE_INPUT => {
                 mixer_projection::family_id(profile, Family::Input, index)
@@ -17045,7 +17045,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// group mutes outputs through their channel mute and input/playback
     /// routings through the per-cell override.
     fn apply_mute_group_override(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
+        let profile = &mixer_profile::for_device(self.device.as_device());
         for (family, block, count) in [
             (
                 Family::Input,
@@ -17334,7 +17334,7 @@ fn submix_pair_label(left: &str, right: &str) -> String {
 fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
     let settings = device.settings();
     let caps = device.capabilities();
-    let profile = mixer_profile::for_device(device);
+    let profile = &mixer_profile::for_device(device);
     let line_in_ref_58 = if crate::driver_map::is_uc_profile(profile) {
         settings.line_in_ref
     } else {
@@ -17651,7 +17651,7 @@ mod tests {
     fn an_acked_write_trusts_the_requested_value_over_a_lagging_read_back() {
         use crate::mixer_model::{ChannelState, FieldValue, ValueMeta};
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device.as_device());
+        let profile = &mixer_profile::for_device(backend.device.as_device());
         let id = mixer_projection::family_id(&profile, Family::Output, 0).expect("output id");
         backend.state.channels.entry(id).or_default().fields.insert(
             FieldId::OutputFaderLevel,
@@ -18187,7 +18187,7 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(-6.0))]);
         assert_eq!(changed, vec![(key, f32_value(-6.0))]);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let source = mixer_projection::family_id(profile, Family::Playback, 0)
             .expect("playback 0");
         let destination = Destination::Output(profile.output_display_order[8]);
@@ -18208,7 +18208,7 @@ mod tests {
     fn a_failed_cell_write_is_not_in_sync() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.reconcile_cells();
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let source = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let destination = Destination::Output(profile.output_display_order[0]);
         let key = (Source::Channel(source), destination);
@@ -18234,7 +18234,7 @@ mod tests {
         assert_eq!(changed, vec![(key, value)]);
         assert_eq!(backend.output_bool(0, FieldId::Phase), Some(target));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("output 0");
         let field = backend
@@ -18272,7 +18272,7 @@ mod tests {
         backend.device_mut().outputs_mut()[0].phase_l = !before;
         let _ = backend.poll_changes();
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("output 0");
         let field = backend
@@ -18288,7 +18288,7 @@ mod tests {
     #[test]
     fn a_timed_out_output_phase_is_not_in_sync() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("output 0");
         backend.reconcile_channel_bool(
@@ -18322,7 +18322,7 @@ mod tests {
         assert_eq!(changed, vec![(key, value)]);
         assert_eq!(backend.output_number(0, FieldId::FxReturn), Some(target));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("output 0");
         let field = backend
@@ -18353,7 +18353,7 @@ mod tests {
         backend.apply(&[(key, f32_value(6.0))]);
         assert_eq!(backend.output_number(0, FieldId::FxReturn), Some(0.0));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("output 0");
         let field = &backend.state.channels[&id].fields[&FieldId::FxReturn];
@@ -18374,7 +18374,7 @@ mod tests {
         assert_eq!(changed, vec![(key, value)]);
         assert_eq!(backend.device().playbacks()[0].phase, target);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 0)
             .expect("playback 0");
         let field = backend
@@ -18412,7 +18412,7 @@ mod tests {
         backend.device_mut().playbacks_mut()[0].phase = !before;
         let _ = backend.poll_changes();
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 0)
             .expect("playback 0");
         let field = backend
@@ -18436,7 +18436,7 @@ mod tests {
         assert_eq!(changed, vec![(key, f32_value(0.5))]);
         assert_eq!(backend.device().playbacks()[4].width, 0.5);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 4)
             .expect("playback 4");
         let field = backend
@@ -18463,7 +18463,7 @@ mod tests {
         backend.apply(&[(key, value)]);
         assert_eq!(backend.device().playbacks()[4].ms_proc, target);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 4)
             .expect("playback 4");
         let field = backend
@@ -18508,7 +18508,7 @@ mod tests {
         backend.apply(&[(key, value)]);
         assert_eq!(backend.device().playbacks()[0].fx_send_db, target);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 0)
             .expect("playback 0");
         let field = backend
@@ -18539,7 +18539,7 @@ mod tests {
             Some(target)
         );
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, internal)
             .expect("output id");
         let field = backend
@@ -18577,7 +18577,7 @@ mod tests {
             .expect("fader");
         assert!((actual - target).abs() < 0.05);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, internal)
             .expect("output id");
         let field = backend
@@ -18611,7 +18611,7 @@ mod tests {
             "a linked pair mutes both sides"
         );
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Playback, 4)
             .expect("playback 4");
         let field = backend
@@ -18682,7 +18682,7 @@ mod tests {
             Some(target)
         );
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, internal)
             .expect("output id");
         let field = backend
@@ -18719,7 +18719,7 @@ mod tests {
                 < 0.02
         );
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, internal)
             .expect("output id");
         let field = backend
@@ -20624,7 +20624,7 @@ mod tests {
         use crate::state_map::{cell_key, channel_key};
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let main = cell_key(0, 0, 0, 0);
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let key = (Source::Channel(id), Destination::Main);
 
@@ -23118,14 +23118,14 @@ mod tests {
     #[test]
     fn the_projected_mixer_validates() {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         validate_mixer(&backend.state, profile).expect("the projection is valid");
     }
 
     #[test]
     fn a_typed_mixer_with_an_unknown_channel_is_rejected() {
         let device = MockDevice::open_ucx().expect("mock opens");
-        let profile = mixer_profile::for_device(&device);
+        let profile = &mixer_profile::for_device(&device);
         let mut mixer = MixerState::default();
         mixer.channels.insert(
             crate::mixer_model::ChannelId::new(Family::Input, 999, 0),
@@ -23137,7 +23137,7 @@ mod tests {
     #[test]
     fn a_typed_mixer_with_a_non_finite_value_is_rejected() {
         let device = MockDevice::open_ucx().expect("mock opens");
-        let profile = mixer_profile::for_device(&device);
+        let profile = &mixer_profile::for_device(&device);
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let mut mixer = MixerState::default();
         let mut channel = crate::mixer_model::ChannelState::default();
@@ -23155,7 +23155,7 @@ mod tests {
     #[test]
     fn a_typed_mixer_with_a_cell_on_an_unknown_output_is_rejected() {
         let device = MockDevice::open_ucx().expect("mock opens");
-        let profile = mixer_profile::for_device(&device);
+        let profile = &mixer_profile::for_device(&device);
         let source = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let mut mixer = MixerState::default();
         mixer.cells.insert(
@@ -23235,7 +23235,7 @@ mod tests {
     #[test]
     fn adat_channels_are_retained_across_a_rate_band_change() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let adat = profile
             .channels
             .iter()
@@ -23292,7 +23292,7 @@ mod tests {
     #[test]
     fn the_configuration_source_triggers_one_reconfigure() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let all: Vec<_> = profile.channels.iter().map(|channel| channel.id).collect();
         let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let reduced: Vec<_> = all
@@ -23311,7 +23311,7 @@ mod tests {
     #[test]
     fn reconfigure_retains_absent_channels_and_restores_them() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let all: Vec<_> = profile.channels.iter().map(|channel| channel.id).collect();
         let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let reduced: Vec<_> = all
@@ -23346,7 +23346,7 @@ mod tests {
     #[test]
     fn a_typed_document_round_trips_the_retained_store() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let mut channel = crate::mixer_model::ChannelState::default();
         channel.fields.insert(
@@ -23659,7 +23659,7 @@ mod tests {
         family: Family,
         indexes: &[usize],
     ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         indexes
             .iter()
             .filter_map(|&index| mixer_projection::family_id(profile, family, index))
@@ -24291,7 +24291,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let mut members = group_members(&backend, Family::Input, &[0, 2]);
         for internal in [0, 2] {
             if let Some(id) = mixer_projection::output_id(backend.device(), profile, internal) {
@@ -24436,7 +24436,7 @@ mod tests {
             .device_mut()
             .set_output_linked(0, false)
             .expect("split output pair");
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let mut members = group_members(&backend, Family::Input, &[0]);
         let output0 =
             mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
@@ -24675,7 +24675,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         for pair in [0, 1] {
             backend
                 .device_mut()
@@ -25141,7 +25141,7 @@ mod tests {
         let stored = group_members(&backend, Family::Input, &[0, 2]);
         backend.set_group_members(GroupKind::Fader, 0, stored);
         backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let input4 = mixer_projection::family_id(profile, Family::Input, 4).expect("input 4");
         backend.toggle_global_fader_member(input0);
@@ -25305,7 +25305,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let input2 = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
         let output0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
@@ -25370,7 +25370,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         // Display channel 0 is AN 1/2, display channel 2 is AN 3/4.
         let a = 2;
         let b = 4;
@@ -25432,7 +25432,7 @@ mod tests {
         // together; skipping silent candidates left the partner at
         // -300 while the mover played.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         backend
             .device_mut()
             .set_output_linked(0, false)
@@ -25477,7 +25477,7 @@ mod tests {
         // or every output membership vanishes on reload while the
         // source bits survive.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         backend
             .device_mut()
             .set_output_linked(0, false)
@@ -25801,7 +25801,7 @@ mod tests {
         use crate::state_map::fader_key;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let a = mixer_projection::output_id(backend.device(), profile, 2).expect("output a");
         let b = mixer_projection::output_id(backend.device(), profile, 4).expect("output b");
 
@@ -25826,7 +25826,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let a = 2;
         let b = 4;
         for pair in [1, 2] {
@@ -25900,7 +25900,7 @@ mod tests {
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
         let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let main_id = mixer_projection::output_id(backend.device(), profile, main * 2)
             .expect("main output id");
         let b_id = mixer_projection::output_id(backend.device(), profile, main_b * 2)
@@ -25923,7 +25923,7 @@ mod tests {
     fn speaker_b_cross_write_skips_when_both_monitor_faders_share_the_free_group() {
         use totalcontrol_core::RmeDevice as _;
         let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let main_id = mixer_projection::output_id(backend.device(), profile, main * 2)
             .expect("main output id");
         let b_id = mixer_projection::output_id(backend.device(), profile, main_b * 2)
@@ -26102,7 +26102,7 @@ mod tests {
                 .set_input_pair_linked(pair, false)
                 .expect("split input pair");
         }
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let a = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let b = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
         let hide_a = channel_key(0, 0, 0x0030, 0);
@@ -26227,7 +26227,7 @@ mod tests {
         // undoing a mixer change never reverts the layout slot, the
         // hide state or the layout mask.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let a = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let eq_key = channel_key(0, 0, 0x001b, 0);
         let eq_before: std::collections::BTreeMap<_, _> =
@@ -26344,7 +26344,7 @@ mod tests {
         use crate::state_map::{cell_key, fader_key};
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let a = mixer_projection::output_id(backend.device(), profile, 2).expect("output a");
         let stored: std::collections::BTreeSet<_> = [a].into_iter().collect();
         backend.set_group_members(GroupKind::Fader, 0, stored.clone());
@@ -26994,7 +26994,7 @@ mod tests {
             changed.extend(backend.apply(&[(key, *value)]));
         }
         assert!(!changed.is_empty());
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         assert_eq!(
             backend.state.channels[&id].fields[&FieldId::Label].value,
@@ -27107,7 +27107,7 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let field = backend
             .state
@@ -27148,7 +27148,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(1.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let field = backend
             .state
@@ -27164,7 +27164,7 @@ mod tests {
     fn a_timed_out_input_mute_is_not_in_sync() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.refresh_state();
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         backend.reconcile_channel_bool(id, FieldId::Mute, true, WriteOutcome::TimedOut, Some(false));
         let field = backend
@@ -27181,7 +27181,7 @@ mod tests {
     fn a_rejected_input_mute_does_not_become_in_sync() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.refresh_state();
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         backend.reconcile_channel_bool(id, FieldId::Mute, true, WriteOutcome::Rejected, Some(true));
         let field = backend
@@ -27214,7 +27214,7 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let field = backend
             .state
@@ -27255,7 +27255,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(1.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let field = backend
             .state
@@ -27271,7 +27271,7 @@ mod tests {
     fn a_timed_out_input_phase_is_not_in_sync() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.refresh_state();
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         backend.reconcile_channel_bool(id, FieldId::Phase, true, WriteOutcome::TimedOut, Some(false));
         let field = backend
@@ -27317,7 +27317,7 @@ mod tests {
             assert_eq!(changed, vec![(key, value)], "{field:?}");
             assert_eq!(input_bool_of(&backend, index, field), target, "{field:?}");
 
-            let profile = mixer_profile::for_device(backend.device());
+            let profile = &mixer_profile::for_device(backend.device());
             let id = mixer_projection::family_id(profile, Family::Input, index)
                 .expect("input id");
             let model = backend
@@ -27379,7 +27379,7 @@ mod tests {
                 before,
                 "{field:?} on input {index} moved the device leaf"
             );
-            let profile = mixer_profile::for_device(backend.device());
+            let profile = &mixer_profile::for_device(backend.device());
             let id =
                 mixer_projection::family_id(profile, Family::Input, index).expect("input id");
             let divergent = backend
@@ -27408,7 +27408,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(if before { 0.0 } else { 1.0 }))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -27457,7 +27457,7 @@ mod tests {
         assert_eq!(backend.device().inputs()[0].width, 0.5);
         assert_eq!(backend.device().inputs()[1].width, 0.5);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -27484,7 +27484,7 @@ mod tests {
         assert_eq!(changed, vec![(key, f32_value(0.5))]);
         assert_eq!(backend.device().inputs()[2].width, 0.5);
         assert_eq!(backend.device().inputs()[3].width, 0.5);
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         for index in [2, 3] {
             let id = mixer_projection::family_id(profile, Family::Input, index)
                 .expect("input");
@@ -27538,7 +27538,7 @@ mod tests {
         assert_eq!(backend.device().inputs()[0].width, 0.5);
         assert_eq!(backend.device().inputs()[1].width, 1.0, "partner is untouched");
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -27591,7 +27591,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(target))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -27630,7 +27630,7 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(-6.0))]);
         assert!(!changed.is_empty());
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let source = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let destination = Destination::Output(profile.output_display_order[0]);
         let cell = backend
@@ -27702,7 +27702,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let even = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let odd = mixer_projection::family_id(profile, Family::Input, 1).expect("input 1");
         let link = channel_key(0, 0, 0x0000, 0);
@@ -27746,7 +27746,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let even = mixer_projection::family_id(profile, Family::Playback, 0)
             .expect("playback 0");
         let odd = mixer_projection::family_id(profile, Family::Playback, 1)
@@ -27777,7 +27777,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let even = mixer_projection::output_id(backend.device(), profile, 2)
             .expect("output 2");
         let odd = mixer_projection::output_id(backend.device(), profile, 3)
@@ -27819,7 +27819,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let key = channel_key(0, 0, 0x000a, 0);
 
@@ -27966,7 +27966,7 @@ mod tests {
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 2, 2).flags as i64 & 0x40,
             0
         );
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let first = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let second = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
         assert_eq!(
@@ -28111,7 +28111,7 @@ mod tests {
             .expect("output leaf");
         assert!(!leaf.joined, "the saved leaf kept the stale join");
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::output_id(backend.device(), profile, 0)
             .expect("phones id");
         let mixer = parsed.mixer.expect("mixer");
@@ -28177,7 +28177,7 @@ mod tests {
         assert_eq!(changed, vec![(key, f32_value(21.0))]);
         assert_eq!(backend.device().inputs()[0].gain, Some(21));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28250,7 +28250,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(30.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28295,7 +28295,7 @@ mod tests {
             Some(InputLevel::Minus10dBV)
         );
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
         let model = backend
             .state
@@ -28405,7 +28405,7 @@ mod tests {
         assert_eq!(changed, vec![(key, f32_value(-6.0))]);
         assert_eq!(backend.device().inputs()[0].fx_send_db, -6.0);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28495,7 +28495,7 @@ mod tests {
         assert!(backend.device().inputs()[0].ms_proc);
         assert!(backend.device().inputs()[1].ms_proc);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28530,7 +28530,7 @@ mod tests {
         assert!(backend.device().inputs()[0].ms_proc);
         assert!(!backend.device().inputs()[1].ms_proc, "partner is untouched");
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28567,7 +28567,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(1.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -28602,7 +28602,7 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let typed = backend.persist_live_state();
         let document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let key = format!("input:{}:{}", id.port.0, id.lane);
         let fields = document["mixer"]["channels"][key.as_str()]["fields"]
@@ -28621,7 +28621,7 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let typed = backend.persist_live_state();
         let mut document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let key = format!("input:{}:{}", id.port.0, id.lane);
         document["mixer"]["channels"][key.as_str()]["fields"]
@@ -28650,7 +28650,7 @@ mod tests {
         assert_eq!(backend.device().settings().line_in_ref_58, 2);
         for idx in 4..8 {
             assert_eq!(backend.device().inputs()[idx].ref_level, 2);
-            let profile = mixer_profile::for_device(backend.device());
+            let profile = &mixer_profile::for_device(backend.device());
             let id = mixer_projection::family_id(profile, Family::Input, idx)
                 .expect("group input");
             let field = backend.state.channels[&id]
@@ -28812,7 +28812,7 @@ mod tests {
                 .gain_db,
             6.0
         );
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let partner = mixer_projection::family_id(profile, Family::Input, 1)
             .expect("input 1");
         let field = backend.state.channels[&partner]
@@ -28842,7 +28842,7 @@ mod tests {
                 .gain_db,
             6.0
         );
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let partner =
             mixer_projection::output_id(backend.device(), profile, 3).expect("output 3");
         let field = backend.state.channels[&partner]
@@ -28882,7 +28882,7 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let typed = backend.persist_live_state();
         let mut document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
         let key = format!("input:{}:{}", id.port.0, id.lane);
         document["mixer"]["channels"][key.as_str()]["fields"]["preamp_gain"]
@@ -28925,7 +28925,7 @@ mod tests {
                 changed.contains(&(key, f32_value(*value))),
                 "{field:?} did not reach the served state"
             );
-            let profile = mixer_profile::for_device(backend.device());
+            let profile = &mixer_profile::for_device(backend.device());
             let id = mixer_projection::family_id(profile, Family::Input, 0)
                 .expect("input 0");
             let model = backend
@@ -28976,7 +28976,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(1.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -29055,7 +29055,7 @@ mod tests {
                 changed.contains(&(key, f32_value(*value))),
                 "{field:?} did not reach the served state"
             );
-            let profile = mixer_profile::for_device(backend.device());
+            let profile = &mixer_profile::for_device(backend.device());
             let id = mixer_projection::family_id(profile, Family::Input, 0)
                 .expect("input 0");
             let model = backend
@@ -29131,7 +29131,7 @@ mod tests {
         let changed = backend.poll_changes();
         assert!(changed.contains(&(key, f32_value(1.0))));
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let model = backend
             .state
@@ -29173,7 +29173,7 @@ mod tests {
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
         assert!(backend.device().inputs()[16].mute);
 
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let id = mixer_projection::family_id(profile, Family::Input, 16).expect("input 16");
         let field = backend
             .state
@@ -29286,7 +29286,7 @@ mod tests {
     fn a_device_mute_adopted_without_a_blob_change_still_advances_the_generation() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let _ = backend.poll_changes();
-        let profile = mixer_profile::for_device(backend.device.as_device());
+        let profile = &mixer_profile::for_device(backend.device.as_device());
         let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         // A device mute lands while a write is pending: the reconcile holds
         // the selection, but the served blob already shows the device value.
@@ -29435,7 +29435,7 @@ mod tests {
         let typed = backend.persist_live_state();
         let parsed = crate::live_state::parse(&typed).expect("parse");
         let mut mixer = parsed.mixer.expect("mixer");
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let sparse = mixer.cells.len();
         mixer_projection::materialize(backend.device(), profile, &mut mixer);
         let projected = mixer_projection::project(backend.device(), profile);
@@ -29735,7 +29735,7 @@ mod tests {
             .contains_key(&FieldId::ReverbPreDelay));
         let projected = mixer_projection::project(
             backend.device(),
-            mixer_profile::for_device(backend.device()),
+            &mixer_profile::for_device(backend.device()),
         );
         assert!(!projected.monitor.global.fields.contains_key(&FieldId::ReverbPreDelay));
         assert!(!projected.monitor.global.fields.contains_key(&FieldId::EchoDelay));
@@ -30378,7 +30378,7 @@ mod tests {
         let mask = channel_key(0, 0, 0x0031, 0);
         let open_close = channel_key(0, 0, 0x0032, 0);
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let trim = |backend: &CoreBackend<MockDevice>| {
             backend.state.channels[&input0]
@@ -30597,7 +30597,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::serialize::block5_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         backend.state.channels.entry(input0).or_default().fields.insert(
             FieldId::ChannelTrim,
@@ -30633,7 +30633,7 @@ mod tests {
         use crate::record::f32_value;
         use crate::serialize::block5_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let profile = mixer_profile::for_device(backend.device());
+        let profile = &mixer_profile::for_device(backend.device());
         let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
         let output0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
         let key = (

@@ -357,6 +357,14 @@ impl ProfileId {
         }
     }
 
+    /// The profile id whose [`ProfileId::label`] is `label`, exactly.
+    /// `None` for a label no profile in the table carries, so a peer
+    /// serving a newer profile table resolves to no profile here
+    /// instead of silently taking another model's topology.
+    pub fn from_label(label: &str) -> Option<ProfileId> {
+        ProfileId::ALL.iter().copied().find(|id| id.label() == label)
+    }
+
     /// The reference host's product id for this profile.
     /// One profile per `(model, transport)`; the two UCX and UC
     /// personalities share their model's product id.
@@ -468,6 +476,13 @@ pub struct InputSpec {
 pub struct OutputPairSpec {
     pub left: &'static str,
     pub right: &'static str,
+    /// The interconnect this output pair carries. The mixer model
+    /// derives its output channel kind from this value: a Phones
+    /// pair is a headphone output, an ADAT pair is digital optical.
+    /// The `channel_table!` macro defaults pairs written as bare
+    /// name tuples to `Line`; profiles whose pairs carry another
+    /// interconnect state it explicitly.
+    pub kind: ChannelType,
 }
 
 /// One `(model, transport)` profile.
@@ -492,9 +507,11 @@ macro_rules! channel_table {
             } ),* ],
             outputs: &[ $( $crate::profile::OutputPairSpec {
                 left: $oleft, right: $oright,
+                kind: $crate::channel::ChannelType::Line,
             } ),* ],
             playback_pairs: &[ $( $crate::profile::OutputPairSpec {
                 left: $pleft, right: $pright,
+                kind: $crate::channel::ChannelType::Line,
             } ),* ],
             output_order: $order,
         }
@@ -509,6 +526,7 @@ macro_rules! channel_table {
             inputs: $inputs,
             outputs: &[ $( $crate::profile::OutputPairSpec {
                 left: $oleft, right: $oright,
+                kind: $crate::channel::ChannelType::Line,
             } ),* ],
             playback_pairs: $playback,
             output_order: $order,
@@ -525,6 +543,38 @@ macro_rules! channel_table {
                 name: $iname,
                 channel_type: $crate::channel::ChannelType::$itype,
             } ),* ],
+            outputs: $outputs,
+            playback_pairs: $playback,
+            output_order: $order,
+        }
+    };
+    (
+        inputs: [ $( ($iname:literal, $itype:ident) ),* $(,)? ],
+        outputs: ($outputs:expr),
+        playback: [ $( ($pleft:literal, $pright:literal) ),* $(,)? ],
+        order: $order:expr $(,)?
+    ) => {
+        $crate::profile::ChannelTable {
+            inputs: &[ $( $crate::profile::InputSpec {
+                name: $iname,
+                channel_type: $crate::channel::ChannelType::$itype,
+            } ),* ],
+            outputs: $outputs,
+            playback_pairs: &[ $( $crate::profile::OutputPairSpec {
+                left: $pleft, right: $pright,
+                kind: $crate::channel::ChannelType::Line,
+            } ),* ],
+            output_order: $order,
+        }
+    };
+    (
+        inputs: ($inputs:expr),
+        outputs: ($outputs:expr),
+        playback: ($playback:expr),
+        order: $order:expr $(,)?
+    ) => {
+        $crate::profile::ChannelTable {
+            inputs: $inputs,
             outputs: $outputs,
             playback_pairs: $playback,
             output_order: $order,
@@ -593,6 +643,12 @@ pub struct DeviceProfile {
     /// pair each. Every profile states its count (0 = no MIDI ports),
     /// per the profile table in `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` §2.
     pub midi_ports: u8,
+    /// Monitor Phones paths the device carries, beyond the Main
+    /// path and the Main B path (which follows the `SpeakerB` global).
+    /// Zero means the count is derived from the Phones-kind output
+    /// pairs. The UCX and UC state four paths on their one Phones
+    /// pair.
+    pub phones_paths: u8,
     /// Host-DSP load weights for this device, in percent at the
     /// 44.1/48 kHz reference rates. Zero weights mean no measured
     /// law; the computed load is then 0.

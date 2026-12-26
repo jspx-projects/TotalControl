@@ -36,6 +36,15 @@ impl DisplayOrder {
         DisplayOrder::from_pairs(crate::project::display_order(model))
     }
 
+    /// The display order for one served unit, resolved by profile id
+    /// when the peer served one.
+    pub fn for_profile(
+        profile: Option<totalcontrol_core::profile::ProfileId>,
+        model: &str,
+    ) -> Self {
+        DisplayOrder::from_pairs(crate::project::display_order_for(profile, model))
+    }
+
     /// The permutation itself: `pairs()[display_pair] = internal_pair`.
     pub fn pairs(&self) -> &[usize] {
         &self.pairs
