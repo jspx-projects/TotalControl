@@ -29,6 +29,8 @@ protocol specifications.
 | Reported fact | A connection value the driver reports in `HwdepInfo`. |
 | Requirement | A minimum or exact value a profile needs from a reported fact. |
 | Profile data | A value supplied by the profile. |
+| Settings class | `SettingsClass` | The reference host's settings class of the profile. |
+| Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
 
@@ -102,6 +104,13 @@ Every profile in the table has host connection USB.
 Channel interconnects (MADI, AES, SPDIF, ADAT, Dante and Ravenna audio)
 are per-channel types in §6.
 They do not change the host connection.
+
+Every profile carries the two reference-host class assignments.
+The settings class is derived from the profile product id by the factory product table.
+The serving connection class is derived from the product id by the per-class device claim lists.
+Both assignments are accessors on the profile.
+Both assignments are derived from the profile id in one place.
+A gate keyed on a class in the reference host is stated once for the class.
 
 One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
@@ -292,6 +301,8 @@ Room EQ band-type code meanings remain open in
 | `preamps` | Per-input type, gain range and step, switches, references and read policy |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
+| `settings_class` | Reference-host settings class, derived from the product id |
+| `io_class` | Reference-host serving connection class, derived from the product id |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 

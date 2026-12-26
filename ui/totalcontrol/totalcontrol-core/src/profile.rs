@@ -393,6 +393,83 @@ impl ProfileId {
             ProfileId::MultifaceDante => 0x23,
         }
     }
+
+    /// The reference host's settings class for this profile.
+    /// Derived from the product id in this one place, following the
+    /// reference host's product-to-class factory table. Gates that
+    /// the reference host keys on the settings class are stated once
+    /// for the class, not once per profile.
+    pub fn settings_class(self) -> SettingsClass {
+        match self.tmfx_product() {
+            0x03 | 0x05 | 0x1b | 0x1d => SettingsClass::UcBf,
+            0x04 | 0x06 | 0x0a => SettingsClass::UcxUfx,
+            0x1c | 0x1f | 0x28 => SettingsClass::UfxP,
+            0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => SettingsClass::UsbH19,
+            0x21 | 0x27 => SettingsClass::Df,
+            0x09 | 0x20 => SettingsClass::Hm,
+            product => unreachable!("no settings class for product {product:#x}"),
+        }
+    }
+
+    /// The reference host's serving connection (IO) class for this
+    /// profile. Derived from the product id in this one place,
+    /// following the reference host's per-class device claim lists.
+    /// All profiles here use the USB host connection, so the USB
+    /// claim list governs; the Thunderbolt claim of the UFX+ by the
+    /// `UfxPtb` class carries no profile.
+    pub fn io_class(self) -> IoClass {
+        match self.tmfx_product() {
+            0x03 => IoClass::Uc,
+            0x04 => IoClass::Ux,
+            0x05 | 0x1b => IoClass::Bf,
+            0x06 | 0x24 | 0x25 | 0x2b => IoClass::Ucx,
+            0x0a => IoClass::Ff802,
+            0x09 | 0x1c | 0x1d | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27 | 0x28 => {
+                IoClass::MfxtUsb3
+            }
+            product => unreachable!("no IO class for product {product:#x}"),
+        }
+    }
+}
+
+/// A reference-host settings class. The variants name the class by
+/// its model stem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsClass {
+    /// `CUCBFDevSettings`: UC, Babyface, Babyface Pro, MADIface Pro.
+    UcBf,
+    /// `CUCXUFXDevSettings`: UCX, UFX, Fireface 802.
+    UcxUfx,
+    /// `CUFXPDevSettings`: UFX+, UFX II, UFX III.
+    UfxP,
+    /// `CUSBH19DevSettings`: Multiface III, Multiface Dante, UC II,
+    /// UCX II, Digiface AES, Babyface Pro FX.
+    UsbH19,
+    /// `CDFDevSettings`: Digiface Dante, Digiface Ravenna.
+    Df,
+    /// `CHMDevSettings`: MADIface USB, Digiface USB.
+    Hm,
+}
+
+/// A reference-host serving connection class. The variants name the
+/// class by its model stem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IoClass {
+    /// `CCardIOUC`: Fireface UC.
+    Uc,
+    /// `CCardIOUX`: Fireface UFX over USB.
+    Ux,
+    /// `CCardIOBF`: Babyface, Babyface Pro.
+    Bf,
+    /// `CCardIOUCX`: UCX, UC II, UCX II, Babyface Pro FX.
+    Ucx,
+    /// `CCardIOFF802`: Fireface 802.
+    Ff802,
+    /// `CCardIOMfxtUsb3`: the USB3 MADIface/multiface family.
+    MfxtUsb3,
+    /// `CCardIOUFXpTb`: UFX+ over Thunderbolt. No profile carries
+    /// this class; every profile here uses the USB host connection.
+    UfxPtb,
 }
 
 /// Channel topology for one model.
@@ -702,6 +779,16 @@ pub struct DspCounts {
 }
 
 impl DeviceProfile {
+    /// The reference host's settings class of this profile.
+    pub fn settings_class(&self) -> SettingsClass {
+        self.id.settings_class()
+    }
+
+    /// The reference host's serving connection class of this profile.
+    pub fn io_class(&self) -> IoClass {
+        self.id.io_class()
+    }
+
     pub fn input_count(&self) -> usize {
         self.channels.input_count()
     }

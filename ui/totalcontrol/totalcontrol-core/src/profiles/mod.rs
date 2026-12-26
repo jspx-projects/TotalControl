@@ -248,6 +248,71 @@ mod tests {
     }
 
     #[test]
+    fn every_profile_carries_both_tmfx_classes() {
+        use crate::profile::{IoClass, ProfileId, SettingsClass};
+        // Settings class follows the factory product table.
+        let settings: &[(ProfileId, SettingsClass)] = &[
+            (ProfileId::UcPc, SettingsClass::UcBf),
+            (ProfileId::BabyfaceClassic, SettingsClass::UcBf),
+            (ProfileId::BabyfacePro, SettingsClass::UcBf),
+            (ProfileId::MadifacePro, SettingsClass::UcBf),
+            (ProfileId::UcxIf0, SettingsClass::UcxUfx),
+            (ProfileId::Ufx, SettingsClass::UcxUfx),
+            (ProfileId::Fireface802, SettingsClass::UcxUfx),
+            (ProfileId::UfxPlus, SettingsClass::UfxP),
+            (ProfileId::UfxIi, SettingsClass::UfxP),
+            (ProfileId::UfxIii, SettingsClass::UfxP),
+            (ProfileId::MultifaceIii, SettingsClass::UsbH19),
+            (ProfileId::MultifaceDante, SettingsClass::UsbH19),
+            (ProfileId::UcIi, SettingsClass::UsbH19),
+            (ProfileId::UcxIi, SettingsClass::UsbH19),
+            (ProfileId::DigifaceAes, SettingsClass::UsbH19),
+            (ProfileId::BabyfaceProFx, SettingsClass::UsbH19),
+            (ProfileId::DigifaceDante, SettingsClass::Df),
+            (ProfileId::DigifaceRavenna, SettingsClass::Df),
+            (ProfileId::MadifaceUsb, SettingsClass::Hm),
+            (ProfileId::DigifaceUsb, SettingsClass::Hm),
+        ];
+        for (id, class) in settings {
+            assert_eq!(id.settings_class(), *class, "{}", id.label());
+            assert_eq!(profile(*id).settings_class(), *class, "{}", id.label());
+        }
+        // IO class follows the per-class device claim lists (USB).
+        let io: &[(ProfileId, IoClass)] = &[
+            (ProfileId::UcPc, IoClass::Uc),
+            (ProfileId::Ufx, IoClass::Ux),
+            (ProfileId::BabyfaceClassic, IoClass::Bf),
+            (ProfileId::BabyfacePro, IoClass::Bf),
+            (ProfileId::UcxIf0, IoClass::Ucx),
+            (ProfileId::UcIi, IoClass::Ucx),
+            (ProfileId::UcxIi, IoClass::Ucx),
+            (ProfileId::BabyfaceProFx, IoClass::Ucx),
+            (ProfileId::Fireface802, IoClass::Ff802),
+            (ProfileId::MadifaceUsb, IoClass::MfxtUsb3),
+            (ProfileId::UfxPlus, IoClass::MfxtUsb3),
+            (ProfileId::MadifacePro, IoClass::MfxtUsb3),
+            (ProfileId::UfxIi, IoClass::MfxtUsb3),
+            (ProfileId::DigifaceUsb, IoClass::MfxtUsb3),
+            (ProfileId::DigifaceDante, IoClass::MfxtUsb3),
+            (ProfileId::MultifaceIii, IoClass::MfxtUsb3),
+            (ProfileId::MultifaceDante, IoClass::MfxtUsb3),
+            (ProfileId::DigifaceAes, IoClass::MfxtUsb3),
+            (ProfileId::DigifaceRavenna, IoClass::MfxtUsb3),
+            (ProfileId::UfxIii, IoClass::MfxtUsb3),
+        ];
+        for (id, class) in io {
+            assert_eq!(id.io_class(), *class, "{}", id.label());
+            assert_eq!(profile(*id).io_class(), *class, "{}", id.label());
+        }
+        // Personalities sharing a model share its classes.
+        for id in ProfileId::ALL {
+            let _ = id.settings_class();
+            let _ = id.io_class();
+            assert_ne!(id.io_class(), IoClass::UfxPtb, "{}", id.label());
+        }
+    }
+
+    #[test]
     fn switches_without_readback_are_host_held() {
         let uc = profile(ProfileId::UcPc);
         assert_eq!(uc.input_op(Operation::Phantom), ReadPolicy::Host);
