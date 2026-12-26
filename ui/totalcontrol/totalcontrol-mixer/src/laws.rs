@@ -887,7 +887,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "link leaves, cells, mirror and Main display agree",
-        evidence: Evidence::verified("link_normalise_law.c; cell_main_law_ucx.c section 6"),
+        evidence: Evidence::verified("MIXER-STATE-SPEC §7.2; UCX decode instance cell_main_law_ucx.c section 6"),
     },
     LawRow {
         kind: TransitionKind::OutputLink,
@@ -942,7 +942,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "output link, cells, mirror and Main display agree",
-        evidence: Evidence::verified("link_normalise_law.c; cell_main_law_ucx.c section 6"),
+        evidence: Evidence::verified("MIXER-STATE-SPEC §7.2; UCX decode instance cell_main_law_ucx.c section 6"),
     },
     LawRow {
         kind: TransitionKind::Cell,
@@ -1092,7 +1092,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "cell, mirror, Main display and group fan-out agree",
-        evidence: Evidence::verified("cell_main_law_ucx.c; FUN_140020f20 resolver"),
+        evidence: Evidence::verified("MIXER-STATE-SPEC §6.4, §6.5, §7.1; UCX decode instance cell_main_law_ucx.c"),
     },
     LawRow {
         kind: TransitionKind::Main,
@@ -1123,7 +1123,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "Main display and assigned Main send agree",
-        evidence: Evidence::verified("cell_main_law_ucx.c sections 5.3 and 10; presence tables"),
+        evidence: Evidence::verified("MIXER-STATE-SPEC §6.5, §7.4; UCX decode instance cell_main_law_ucx.c sections 5.3 and 10"),
     },
     LawRow {
         kind: TransitionKind::Monitor,

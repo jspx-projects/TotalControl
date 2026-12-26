@@ -1144,7 +1144,13 @@ fn open_core_unit(
     info!("device: {kind}");
     let opened_name = device.default_name();
     let unit_key = device.unit_key();
-    let unit_model = device.model();
+    let unit_model = device.fireface_model().ok_or_else(|| {
+        format!(
+            "unsupported unit profile {:?} for {kind}",
+            device.profile_id().map(|id| id.label())
+        )
+    })?;
+    let unit_is_uc = unit_model == totalcontrol_core::fireface::device::Model::Uc;
     let state_path = totalcontrol_core::workspace::state_path(&unit_key);
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
@@ -1165,9 +1171,7 @@ fn open_core_unit(
     // the UCX dump above. A failed or short read aborts the open: the
     // startup comparison must never run on partial settings, and the
     // saved state is not written over a unit whose settings are unknown.
-    let uc_snapshot = if unit_model
-        == totalcontrol_core::fireface::device::Model::Uc
-    {
+    let uc_snapshot = if unit_is_uc {
         match device.capture_uc_device_settings()? {
             Some(snapshot) => Some(snapshot),
             None => {
@@ -2581,18 +2585,27 @@ fn with_listener_port(address: &str, port: u16) -> String {
 }
 
 /// The unit named on the command line, when it names a concrete model.
+///
+/// An unknown `--model` value is an error, never a silent fallthrough
+/// to stored or tray selection (generic-audit §C.2). `auto` and an
+/// absent value both mean no concrete request.
 fn requested_identity(
     config: &Config,
-) -> Option<totalcontrol_core::fireface::device::DeviceIdentity> {
-    let model = match config.model.as_deref()? {
-        "uc" => totalcontrol_core::fireface::device::Model::Uc,
-        "ucx" => totalcontrol_core::fireface::device::Model::Ucx,
-        _ => return None,
+) -> Result<Option<totalcontrol_core::fireface::device::DeviceIdentity>, String> {
+    let model = match config.model.as_deref() {
+        None | Some("auto") => return Ok(None),
+        Some("uc") => totalcontrol_core::fireface::device::Model::Uc,
+        Some("ucx") => totalcontrol_core::fireface::device::Model::Ucx,
+        Some(other) => {
+            return Err(format!(
+                "unknown --model {other:?}: expected ucx, uc or auto"
+            ));
+        }
     };
-    Some(totalcontrol_core::fireface::device::DeviceIdentity {
+    Ok(Some(totalcontrol_core::fireface::device::DeviceIdentity {
         model,
         serial: config.serial.clone().unwrap_or_default(),
-    })
+    }))
 }
 
 /// Select one unit from the present units.
@@ -2904,7 +2917,15 @@ fn main() {
     }
 
     let is_fireface = config.core.as_deref() == Some("fireface");
-    let requested = requested_identity(&config);
+    let requested = match requested_identity(&config) {
+        Ok(requested) => requested,
+        Err(error) if is_fireface => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        // Non-fireface cores validate `--model` at their own open.
+        Err(_) => None,
+    };
     let mismatch = Arc::new(MismatchSlot::new());
     let tcs_settings = Arc::new(Mutex::new(TcsSettings::load()));
     // The stored Remote port binds both listeners unless the command
@@ -3254,9 +3275,9 @@ mod presence_tests {
     use super::{
         apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
         identity_matches, is_config_error, legacy_state_path, open_core_unit,
-        poll_device_changes, release_unit,
-        Answer, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison, UcxComparison,
-        UnitPresence,
+        poll_device_changes, release_unit, requested_identity,
+        Answer, Config, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison,
+        UcxComparison, UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -3774,5 +3795,23 @@ mod presence_tests {
         let (_base, revision, changed) = remote.link_take(link_id).expect("link cursor");
         assert!(revision > 0);
         assert!(!changed.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_model_flag_is_an_error_not_a_fallthrough() {
+        // Generic-audit §C.2: an unknown `--model` must not silently
+        // fall through to stored or tray selection.
+        let config = Config::parse(["--core", "fireface", "--model", "ufx_iv"].into_iter().map(str::to_string))
+            .expect("parse");
+        assert!(requested_identity(&config).is_err());
+        let auto = Config::parse(["--core", "fireface", "--model", "auto"].into_iter().map(str::to_string))
+            .expect("parse");
+        assert!(requested_identity(&auto).expect("auto").is_none());
+        let uc = Config::parse(["--core", "fireface", "--model", "uc"].into_iter().map(str::to_string))
+            .expect("parse");
+        assert_eq!(
+            requested_identity(&uc).expect("uc").expect("identity").model,
+            Model::Uc
+        );
     }
 }

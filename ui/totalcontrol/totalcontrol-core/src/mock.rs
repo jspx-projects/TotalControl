@@ -122,7 +122,10 @@ impl MockDevice {
     }
     /// Whether this in-memory device is the UCX rather than the UC.
     pub fn is_ucx(&self) -> bool {
-        std::ptr::eq(self.profile, &UCX_PROFILE)
+        matches!(
+            self.profile.id,
+            crate::profile::ProfileId::UcxIf0 | crate::profile::ProfileId::UcxIf5
+        )
     }
 
     /// The actual clock pitch (test accessor), distinct from the saved setting.
@@ -142,12 +145,15 @@ impl MockDevice {
 
     /// Whether this in-memory device is the Fireface UC.
     pub fn is_uc(&self) -> bool {
-        std::ptr::eq(self.profile, &UC_PROFILE)
+        matches!(
+            self.profile.id,
+            crate::profile::ProfileId::UcPc | crate::profile::ProfileId::UcAp
+        )
     }
 
     /// Whether this in-memory device is the Babyface-classic.
     pub fn is_babyface_classic(&self) -> bool {
-        std::ptr::eq(self.profile, &CLASSIC_PROFILE)
+        self.profile.id == crate::profile::ProfileId::BabyfaceClassic
     }
 
     /// Whether output balance is derived from the two channel volumes
@@ -2303,6 +2309,12 @@ mod tests {
         // shows is the one the real UC gets.
         let uc = MockDevice::open_uc().unwrap();
         assert!(uc.is_uc() && !uc.is_ucx());
+        // The second personalities classify by profile id, not by
+        // pointer equality with the first personality's profile.
+        let uc_ap = MockDevice::open_for_slug("uc_ap").expect("uc_ap mock").expect("uc_ap opens");
+        assert!(uc_ap.is_uc() && !uc_ap.is_ucx());
+        let ucx_if5 = MockDevice::open_for_slug("ucx_if5").expect("ucx_if5 mock").expect("ucx_if5 opens");
+        assert!(ucx_if5.is_ucx() && !ucx_if5.is_uc());
         assert!(!uc.capabilities().protocol_features);
         assert!(!uc.capabilities().eq);
         assert!(!uc.capabilities().low_cut);
