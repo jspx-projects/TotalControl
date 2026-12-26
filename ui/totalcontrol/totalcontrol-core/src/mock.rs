@@ -310,7 +310,9 @@ impl MockDevice {
                 input.sensitivity = None;
             }
         }
-        for preamp in profile.preamps {
+        // The simulation reports no version word; a version-gated
+        // maximum resolves to its at-or-above branch.
+        for preamp in profile.preamps_at(None) {
             let Some(ch) = inputs.get_mut(preamp.input) else {
                 continue;
             };
@@ -319,8 +321,9 @@ impl MockDevice {
             ch.has_autoset = preamp.autoset;
             ch.autoset = preamp.autoset;
             ch.phantom = preamp.phantom;
-            if preamp.gain_max > preamp.gain_min {
-                let steps = ((preamp.gain_max - preamp.gain_min) / preamp.gain_step).round() as u32;
+            let gain_max = preamp.gain_max_at(None);
+            if gain_max > preamp.gain_min {
+                let steps = ((gain_max - preamp.gain_min) / preamp.gain_step).round() as u32;
                 ch.gain_max = Some(steps);
                 ch.gain = Some(0);
             } else {

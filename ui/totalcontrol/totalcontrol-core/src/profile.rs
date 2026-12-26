@@ -217,12 +217,49 @@ pub enum RoutingMode {
     Cell,
 }
 
+/// The gain maximum of one preamp row. A fixed maximum is one
+/// value on every unit. A version-gated maximum takes the below
+/// value under the threshold version and the at-or-above value from
+/// the threshold. Both branches share the row's gain step and
+/// switches; only the maximum depends on the version.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GainMax {
+    Fixed(f32),
+    VersionGated {
+        threshold: u32,
+        below: f32,
+        at_or_above: f32,
+    },
+}
+
+impl GainMax {
+    /// The maximum for a reported version word. No reported version
+    /// resolves to the at-or-above branch: the reference host's
+    /// version word starts at 1000 before any upload has been parsed.
+    pub fn resolve(self, version: Option<u32>) -> f32 {
+        match self {
+            GainMax::Fixed(value) => value,
+            GainMax::VersionGated {
+                threshold,
+                below,
+                at_or_above,
+            } => {
+                if version.is_none_or(|v| v >= threshold) {
+                    at_or_above
+                } else {
+                    below
+                }
+            }
+        }
+    }
+}
+
 /// One input's preamp data.
 #[derive(Debug, Clone, Copy)]
 pub struct PreampSpec {
     pub input: usize,
     pub gain_min: f32,
-    pub gain_max: f32,
+    pub gain_max: GainMax,
     pub gain_step: f32,
     pub phantom: bool,
     pub pad: bool,
@@ -231,6 +268,65 @@ pub struct PreampSpec {
     pub autoset: bool,
     /// Read policy for gain and the switches.
     pub read: ReadPolicy,
+}
+
+impl PreampSpec {
+    /// The gain maximum resolved for a reported version word.
+    pub fn gain_max_at(self, version: Option<u32>) -> f32 {
+        self.gain_max.resolve(version)
+    }
+
+    /// The row with its gain maximum resolved to a fixed value for
+    /// a reported version word.
+    pub fn resolved(self, version: Option<u32>) -> PreampSpec {
+        PreampSpec {
+            gain_max: GainMax::Fixed(self.gain_max_at(version)),
+            ..self
+        }
+    }
+}
+
+/// The sample-rate band of a channel topology. Single is the
+/// 44.1/48 kHz family, double is the 88.2/96 kHz family and quad is
+/// the 176.4/192 kHz family. Channel presence tables are stated per
+/// band: optical (ADAT) channels fall away under S/MUX as the band
+/// rises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateBand {
+    Single,
+    Double,
+    Quad,
+}
+
+impl RateBand {
+    pub fn from_rate_hz(rate_hz: u32) -> RateBand {
+        if rate_hz >= 176_400 {
+            RateBand::Quad
+        } else if rate_hz >= 88_200 {
+            RateBand::Double
+        } else {
+            RateBand::Single
+        }
+    }
+
+    /// The band's index in a per-band table: single 0, double 1,
+    /// quad 2.
+    pub fn index(self) -> usize {
+        match self {
+            RateBand::Single => 0,
+            RateBand::Double => 1,
+            RateBand::Quad => 2,
+        }
+    }
+}
+
+/// Present channel counts in one rate band: input channels,
+/// playback pairs and output pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateBandCounts {
+    pub inputs: usize,
+    pub playback_pairs: usize,
+    pub output_pairs: usize,
 }
 
 /// Host connection: the link between the unit and the computer.
@@ -393,6 +489,83 @@ impl ProfileId {
             ProfileId::MultifaceDante => 0x23,
         }
     }
+
+    /// The reference host's settings class for this profile.
+    /// Derived from the product id in this one place, following the
+    /// reference host's product-to-class factory table. Gates that
+    /// the reference host keys on the settings class are stated once
+    /// for the class, not once per profile.
+    pub fn settings_class(self) -> SettingsClass {
+        match self.tmfx_product() {
+            0x03 | 0x05 | 0x1b | 0x1d => SettingsClass::UcBf,
+            0x04 | 0x06 | 0x0a => SettingsClass::UcxUfx,
+            0x1c | 0x1f | 0x28 => SettingsClass::UfxP,
+            0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => SettingsClass::UsbH19,
+            0x21 | 0x27 => SettingsClass::Df,
+            0x09 | 0x20 => SettingsClass::Hm,
+            product => unreachable!("no settings class for product {product:#x}"),
+        }
+    }
+
+    /// The reference host's serving connection (IO) class for this
+    /// profile. Derived from the product id in this one place,
+    /// following the reference host's per-class device claim lists.
+    /// All profiles here use the USB host connection, so the USB
+    /// claim list governs; the Thunderbolt claim of the UFX+ by the
+    /// `UfxPtb` class carries no profile.
+    pub fn io_class(self) -> IoClass {
+        match self.tmfx_product() {
+            0x03 => IoClass::Uc,
+            0x04 => IoClass::Ux,
+            0x05 | 0x1b => IoClass::Bf,
+            0x06 | 0x24 | 0x25 | 0x2b => IoClass::Ucx,
+            0x0a => IoClass::Ff802,
+            0x09 | 0x1c | 0x1d | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27 | 0x28 => {
+                IoClass::MfxtUsb3
+            }
+            product => unreachable!("no IO class for product {product:#x}"),
+        }
+    }
+}
+
+/// A reference-host settings class. The variants name the class by
+/// its model stem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsClass {
+    /// `CUCBFDevSettings`: UC, Babyface, Babyface Pro, MADIface Pro.
+    UcBf,
+    /// `CUCXUFXDevSettings`: UCX, UFX, Fireface 802.
+    UcxUfx,
+    /// `CUFXPDevSettings`: UFX+, UFX II, UFX III.
+    UfxP,
+    /// `CUSBH19DevSettings`: Multiface III, Multiface Dante, UC II,
+    /// UCX II, Digiface AES, Babyface Pro FX.
+    UsbH19,
+    /// `CDFDevSettings`: Digiface Dante, Digiface Ravenna.
+    Df,
+    /// `CHMDevSettings`: MADIface USB, Digiface USB.
+    Hm,
+}
+
+/// A reference-host serving connection class. The variants name the
+/// class by its model stem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IoClass {
+    /// `CCardIOUC`: Fireface UC.
+    Uc,
+    /// `CCardIOUX`: Fireface UFX over USB.
+    Ux,
+    /// `CCardIOBF`: Babyface, Babyface Pro.
+    Bf,
+    /// `CCardIOUCX`: UCX, UC II, UCX II, Babyface Pro FX.
+    Ucx,
+    /// `CCardIOFF802`: Fireface 802.
+    Ff802,
+    /// `CCardIOMfxtUsb3`: the USB3 MADIface/multiface family.
+    MfxtUsb3,
+    /// `CCardIOUFXpTb`: UFX+ over Thunderbolt. No profile carries
+    /// this class; every profile here uses the USB host connection.
+    UfxPtb,
 }
 
 /// Channel topology for one model.
@@ -702,6 +875,16 @@ pub struct DspCounts {
 }
 
 impl DeviceProfile {
+    /// The reference host's settings class of this profile.
+    pub fn settings_class(&self) -> SettingsClass {
+        self.id.settings_class()
+    }
+
+    /// The reference host's serving connection class of this profile.
+    pub fn io_class(&self) -> IoClass {
+        self.id.io_class()
+    }
+
     pub fn input_count(&self) -> usize {
         self.channels.input_count()
     }
@@ -860,17 +1043,56 @@ impl DeviceProfile {
     pub fn main_display_pairs_at(&self, sample_rate: u32) -> usize {
         match self.main_display_pairs {
             None => self.output_pair_count(),
-            Some(counts) => {
-                let kind = if sample_rate >= 176_400 {
-                    2
-                } else if sample_rate >= 88_200 {
-                    1
-                } else {
-                    0
-                };
-                counts[kind].max(1)
-            }
+            Some(counts) => counts[RateBand::from_rate_hz(sample_rate).index()].max(1),
         }
+    }
+
+    /// Present channel counts at one sample rate. The band is the
+    /// single/double/quadruple band of the rate. Present output
+    /// pairs follow [`Self::main_display_pairs_at`]. Present inputs
+    /// drop the ADAT pairs the band makes inactive under S/MUX: the
+    /// first two ADAT pairs at double rates, the first ADAT pair at
+    /// quadruple rates, counted in input order over ADAT-typed
+    /// inputs (the same ordinal law the DSP load counts use).
+    /// Present playback pairs equal the present output-pair count.
+    pub fn present_counts_at(&self, sample_rate: u32) -> RateBandCounts {
+        let band = RateBand::from_rate_hz(sample_rate);
+        let adat_pair_limit = match band {
+            RateBand::Single => usize::MAX,
+            RateBand::Double => 2,
+            RateBand::Quad => 1,
+        };
+        let mut present_inputs = 0usize;
+        let mut adat_ordinal = 0usize;
+        for pair in self.channels.inputs.chunks(2) {
+            if pair[0].channel_type == ChannelType::ADAT {
+                adat_ordinal += 1;
+                if adat_ordinal > adat_pair_limit {
+                    continue;
+                }
+            }
+            present_inputs += pair.len();
+        }
+        let present_output_pairs = self.main_display_pairs_at(sample_rate);
+        RateBandCounts {
+            inputs: present_inputs,
+            playback_pairs: present_output_pairs,
+            output_pairs: present_output_pairs,
+        }
+    }
+
+    /// The profile's preamp rows with every gain maximum resolved
+    /// for a reported version word.
+    pub fn preamps_at(&self, version: Option<u32>) -> Vec<PreampSpec> {
+        self.preamps.iter().map(|p| p.resolved(version)).collect()
+    }
+
+    /// One input's preamp row resolved for a reported version word.
+    pub fn preamp_at(&self, input: usize, version: Option<u32>) -> Option<PreampSpec> {
+        self.preamps
+            .iter()
+            .find(|p| p.input == input)
+            .map(|p| p.resolved(version))
     }
 
     pub fn build_inputs(&self) -> Vec<InputChannel> {
@@ -969,6 +1191,51 @@ mod dsp_load_tests {
             echo_on: echo,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn gain_max_resolution() {
+        let gated = GainMax::VersionGated {
+            threshold: 0x19,
+            below: 12.0,
+            at_or_above: 24.0,
+        };
+        assert_eq!(gated.resolve(Some(0x18)), 12.0);
+        assert_eq!(gated.resolve(Some(0x19)), 24.0);
+        assert_eq!(gated.resolve(None), 24.0);
+        assert_eq!(GainMax::Fixed(65.0).resolve(Some(1)), 65.0);
+    }
+
+    #[test]
+    fn ucx_present_counts_by_rate_band() {
+        let ucx = profile(ProfileId::UcxIf0);
+        // 18 inputs (4 ADAT pairs), 9 output pairs at single rate.
+        assert_eq!(
+            ucx.present_counts_at(48_000),
+            RateBandCounts {
+                inputs: 18,
+                playback_pairs: 9,
+                output_pairs: 9,
+            }
+        );
+        // Double rate: two ADAT pairs inactive, 7 output pairs.
+        assert_eq!(
+            ucx.present_counts_at(96_000),
+            RateBandCounts {
+                inputs: 14,
+                playback_pairs: 7,
+                output_pairs: 7,
+            }
+        );
+        // Quad rate: one ADAT pair active, 6 output pairs.
+        assert_eq!(
+            ucx.present_counts_at(192_000),
+            RateBandCounts {
+                inputs: 12,
+                playback_pairs: 6,
+                output_pairs: 6,
+            }
+        );
     }
 
     /// Every vector below is a TotalMix FX displayed-load reading

@@ -118,6 +118,25 @@ The applet setter writes SyncRef 4 for BNC In.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
 
+The customer-facing name option is `SeparateMadiPorts`.
+That option defaults to 0 on a fresh preferences file.
+With the option off, all channels use bare numbers.
+With the option on, names are bank-indexed.
+
+The Windows MADIface driver 1.041 write handler reads config
+field `0x3c` and config field `0x44`.
+The driver writes config field `0x3c` to the registry value
+"Sync Ref".
+The driver writes config field `0x44` to the registry value
+"Div Wclk".
+Config field `0x44` is read as a whole dword.
+Every use of config field `0x44` is a nonzero test.
+Config fields `0x68`, `0x7c` and `0x80` are never read on the
+write path.
+Those three fields are dropped on the write path.
+For this product type config field `0x44` becomes a boolean.
+That boolean occupies bit `0x80` of EP0 request `0x10`.
+
 ## 8. Metering
 
 The macOS driver geometry for this product is 15 pages of 1024 bytes.
@@ -147,10 +166,8 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 9. Open items
 
-1. Driver handling of the applet SyncRef values on this product.
-2. FX-inclusive direction of the alternative meter groups.
-3. Queue-drain caller and cadence for slot `+0xa0`.
-4. HM strip-flush law and sync law.
-5. Device-write encoding behind device vtable `+0x90`.
-6. USB descriptors, streaming format and sample-rate encoding.
-7. Default of the MADI-naming option in the profile.
+1. FX-inclusive direction of the alternative meter groups.
+2. Queue-drain caller and cadence for slot `+0xa0`.
+3. HM strip-flush law and sync law.
+4. Device-write encoding behind device vtable `+0x90`.
+5. USB descriptors, streaming format and sample-rate encoding.

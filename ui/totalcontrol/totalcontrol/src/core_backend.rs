@@ -3857,10 +3857,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn input_gain_range(&self, index: usize) -> Option<(f32, f32)> {
         let profile = &mixer_profile::for_device(self.device.as_device());
         let preamp = profile.preamps.iter().find(|preamp| preamp.input == index)?;
-        if preamp.gain_step <= 0.0 || preamp.gain_max <= preamp.gain_min {
+        let gain_max = preamp.gain_max_at(self.device.as_device().firmware_version());
+        if preamp.gain_step <= 0.0 || gain_max <= preamp.gain_min {
             return None;
         }
-        let steps = ((preamp.gain_max - preamp.gain_min) / preamp.gain_step).round();
+        let steps = ((gain_max - preamp.gain_min) / preamp.gain_step).round();
         Some((0.0, steps))
     }
 

@@ -102,7 +102,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 4,
         gain_min: 0.0,
-        gain_max: 75.0,
+        gain_max: crate::profile::GainMax::Fixed(75.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -114,7 +114,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 5,
         gain_min: 0.0,
-        gain_max: 75.0,
+        gain_max: crate::profile::GainMax::Fixed(75.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,

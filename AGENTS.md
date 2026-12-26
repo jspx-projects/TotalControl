@@ -305,6 +305,12 @@ addresses, writes, mechanisms, returns, unsupported controls.
 - Bench material lives in `docs/work/bench/`, never `/tmp`. Scripts
   locate themselves relatively. Reusable tools graduate to `tools/` or
   `scripts/` through a PR. Worktrees live in `<checkout>-wt/`.
+- Save every binary decode as decompiled C in a `.c` file.
+  Batch each Ghidra decompilation to named `.c` files in the scratch
+  directory.
+  Keep the matching `.log` beside each `.c` file.
+  A decode that exists only in a report or a chat message is not
+  saved.
 - Verify with `cargo test -p totalcontrol-core --lib --features alsa`
   and `cargo test -p totalcontrol-gui`.
 - Do not run `cargo fmt` or `rustfmt`. Keep edits in surrounding style.

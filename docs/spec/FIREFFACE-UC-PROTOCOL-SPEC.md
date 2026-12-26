@@ -557,6 +557,22 @@ Input gain uses `0x1a` with 1 dB steps for inputs 1/2 and 0.5 dB steps
 1..4. Whether one gain change rewrites all four preamp words is open.
 The implemented path writes the one changed preamp word.
 
+The TotalMix FX range law for this product sets the maximum to 65 dB
+on inputs 1 and 2.
+The range law sets the maximum to 18 dB on inputs 3 and 4.
+The range-law step is 1.0 dB by default.
+The range-law step is 0.5 dB when the maximum is below 30 dB.
+The product-3 flush branch truncates the cell value to an integer
+code on inputs 1 and 2.
+The product-3 flush branch doubles the cell value on inputs 3 and 4
+before truncating to an integer code.
+One code is therefore 1 dB on inputs 1 and 2.
+One code is 0.5 dB on inputs 3 and 4.
+The Fireface UC manual states the same steps.
+The manual range is 10 to 65 dB in 1 dB steps plus a 0 dB setting on
+inputs 1 and 2.
+The manual range is 0 to 18 dB in 0.5 dB steps on inputs 3 and 4.
+
 ## 6. Switches and references
 
 Request `0x17` is a 16-bit register:
@@ -685,11 +701,24 @@ write the options word.  Verified across all nine rates on the UC
 follows the rate sequence, and the state-word index matches the running
 rate (§9.1).
 
-The options word at `wIndex 1487` carries word clock input termination
-(bit 0), clock source (bits 1–3), word-clock single-speed (bit 6), SPDIF
-professional (bit 7) and optical output format (bit 10; set for SPDIF, clear
-for ADAT).  All bits clear is Internal clock, termination off, SPDIF Consumer
-and optical ADAT.  `SPDIF In TMS` is host-side and has no bit in this word.
+The options word at `wIndex 1487` carries clock source (bits 1–3),
+word-clock single-speed (bit 6), SPDIF professional (bit 7) and optical
+output format (bit 10; set for SPDIF, clear for ADAT).
+The UC has two main-board revisions.
+The earlier board (Hw Rev 3, Fireface 400 board, firmware 127) terminates
+word clock with a rear mechanical push switch.
+The switch activates the internal 75 ohm termination.
+The yellow LED beside the switch lights when termination is active.
+On that board options-word bit 0 is inert: it writes and reads back as
+written, and it neither drives the termination LED nor mirrors the switch.
+The later board (Hw Rev 6, UCX board, firmware 138) implements word clock
+termination in software at bit 0.
+Firmware 128 to 137 is unmeasured.
+The host treats firmware below 138 as the earlier revision and reports no
+software termination control there.
+All bits clear is Internal clock, termination off on Hw Rev 6, SPDIF
+Consumer and optical ADAT.
+`SPDIF In TMS` is host-side and has no bit in this word.
 
 The macOS settings app writes an alias form.  Its `wIndex` is `0x46cf` on
 the UC and `0x47cf` on the UCX.  The alias encodes internal clock as 1,
@@ -701,8 +730,10 @@ Bits 9 and 14 have no known meaning.
 
 The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
-after every rate-family write.  It never reads `0x10`.  Measured writes, one
-setting changed at a time:
+after every rate-family write.  It never reads `0x10`.
+Firmware 138 is at or above `0x85`.
+The measured writes below are on UC2 firmware.
+Measured writes, one setting changed at a time:
 
 | Change | Other settings | Options commit |
 |---|---|---|
@@ -819,6 +850,15 @@ Open items:
 4. Mac UC state-word fields. The macOS settings decode reads rate fields
    at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
    Its relation to the top-byte internal-clock index above is open.
+5. UC2 firmware threshold. The settings-app alias places termination at
+   bit 0 on UC2 firmware at or above `0x85`.
+   The measured boundary is firmware 138 (Hw Rev 6); firmware 128 to 137
+   is unmeasured on hardware.
+   TotalMix FX product `0x24` is a separate device identity on the
+   USBH19 descriptor protocol
+   ([`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md)).
+   It is not the UC2 revision, whose unit speaks the options-word
+   protocol of this section.
 
 ## 10. Host-side mixer operations
 

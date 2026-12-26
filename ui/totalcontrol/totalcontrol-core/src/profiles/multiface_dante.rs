@@ -120,7 +120,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -132,7 +132,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 1,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -144,7 +144,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 2,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -156,7 +156,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 3,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -168,7 +168,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 4,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -180,7 +180,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 5,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -192,7 +192,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 6,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -204,7 +204,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 7,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,

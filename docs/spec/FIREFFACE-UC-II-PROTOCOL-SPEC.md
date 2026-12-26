@@ -9,6 +9,13 @@ The UC II uses the USBH19 model class.
 defines the class laws (cell setter, flush word forms).
 This document states the UC II differences.
 The UC II takes the shared-tail descriptor set, not the UCX II set.
+The name Fireface UC II is the device identity in the RME USB driver INF
+and in TotalMix FX.
+RME lists no retail product under that name.
+Product `0x24` is not the UC2 board revision.
+The firmware 138 Hw Rev 6 unit speaks the UC options-word protocol
+([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+This product speaks the USBH19 descriptor protocol.
 
 ## Contents
 
@@ -35,7 +42,7 @@ The UC II takes the shared-tail descriptor set, not the UCX II set.
 
 | Property | Value |
 |---|---|
-| USB product IDs | `0x3f81`; a second ID `0x3fcf` appears in the Settings-application name table |
+| USB product ID | `0x3f81` |
 | Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
@@ -64,7 +71,8 @@ Factory input names:
 | Index | Name | Type |
 |---|---|---|
 | 0..1 | Mic 1, Mic 2 | Mic |
-| 2..7 | AN 3..AN 8 | Line |
+| 2..3 | AN 3, AN 4 | Instrument |
+| 4..7 | AN 5..AN 8 | Line |
 | 8..9 | SPDIF L, SPDIF R | SPDIF |
 | 10..11 | AS 1, AS 2 | ADAT |
 | 12..17 | ADAT 3..ADAT 8 | ADAT |
@@ -78,17 +86,23 @@ ADAT 3/4, ADAT 5/6, ADAT 7/8.
 | Input | Gain range | Step | Phantom | Instrument |
 |---|---|---|---|---|
 | 0..1 | 0..75 dB | 1 dB | yes | no |
+| 2..3 | 0..12 dB below version `0x19`; 0..24 dB from version `0x19` | 0.5 dB | no | yes |
+| 4..7 | 0..12 dB below version `0x19`; 0..24 dB from version `0x19` | 0.5 dB | no | no |
 
-Inputs 2..7 have range-law values (max 12 step 0.5 below version `0x19`,
-max 24 step 0.5 from `0x19`) but no profile preamp rows.
+Inputs 2..7 carry version-gated profile preamp rows.
+The gain maximum on inputs 2..7 is 12 dB below version `0x19` and 24 dB from
+version `0x19`.
+The step is 0.5 dB on both branches.
 The mask grants the gain bit on inputs 2..7.
 The mask grants the instrument bit on inputs 2..3.
+The mask grants the AutoSet bit on inputs 2..3 only.
+Phantom and PAD are absent on inputs 2..7.
+The level switch is present on inputs 2..3 only.
 The version word comes from upload word `0x3080`.
 The stored version is `(value >> 8) & 0xff`.
 The version word starts at 1000 when no upload has been parsed.
 Gain presence on inputs 2..7 does not depend on the version.
 Only the gain maximum depends on the version.
-The profile reuses the UCX II preamp rows (inputs 0..1 only), because a static row cannot carry the version-gated maximum.
 Instrument is false: the channel 0..1 mask has no bit 4.
 
 Operation masks at version 1000:
@@ -106,6 +120,35 @@ Operation masks at version 1000:
 
 Playback carries no mask on this product.
 The playback mask `0x80` of the UCX II does not apply.
+
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The gate term is `(mask & 0x130000) != 0`.
+Bit 18 gates other slots.
+Bit 18 does not gate the combo.
+Bit 19 gates slot `+0x68`.
+Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
+That assignment applies only on products `0x28` and 8.
+Bit 20 set assigns the items `["Low", "High"]`.
+Bit 16 set assigns the items `[" +4dBu", " +13dBu", " +19dBu"]`.
+That assignment applies on products `0x22`, `0x23`, `0x24`, `0x25`, `0x26` and `0x28`.
+The default item cluster is `[" -10dBV", "+4dBu", "Hi Gain", "+24dBu"]`.
+The input-side default items are `[" -10dBV", " +4dBu", " Lo Gain"]`.
+
+On this product output channels 0..5 carry bit 16.
+Those channels show the three-item list.
+Output channel 6 carries bit 20.
+Channel 6 shows Low and High.
+Channels 7 and above show no reference-level combo.
+Field `0x04` flushes to register `0x05` in both heads.
+The factor is 1.0 in both heads.
+The reference-level cell holds the selection index.
+The flush writes the cell value multiplied by 1.0 and rounded.
+The readback writes the device code divided by 1.0 into the cell.
+The device code therefore equals the selection index.
+The input items are overwritten in the caps branch for this product.
+The overwrite assigns `[" +13dBu", " +19dBu"]`.
 
 ## 5. Descriptor tables
 
@@ -151,6 +194,23 @@ The Settings-app clock table for USB product `0x3f81` is:
 Internal, Word Clock, SPDIF In, Optical In.
 The profile lists the same four sources in the same order.
 The assignment rests on the driver-configuration ID binding.
+`0x3f81` is absent from no searched artifact.
+`0x3fcf` occurs in no searched artifact.
+
+| Popup entry | Wire value |
+|---|---|
+| Internal | 0 |
+| Word | 1 |
+| SPDIF coax. | 2 |
+| Optical In | 3 |
+
+The wire value is the SyncRef dword.
+Popup index and wire value are equal on this product.
+Wires 0, 7 and 8 select the Internal entry.
+Wire 1 selects Word.
+Wire 2 selects SPDIF coax.
+Wire 3 selects Optical In.
+Any other wire selects no entry.
 
 ## 8. Metering
 
@@ -177,9 +237,13 @@ The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
-1. USB product ID conflict (`0x3f81` vs `0x3fcf`).
-   The `0x3f81` row shares the UCX meter geometry of §8.
-   The `0x3fcf` row carries UC meter geometry in the older macOS table.
-2. Preamp presence on inputs 2..7 (range law values only).
-3. Clock-source wire encodings for this class.
-4. Reference-level codes and groups for this product.
+1. Reference-level input-side groups.
+   Input-side grouping beyond the linked-pair mirror is unconfirmed.
+2. Word clock termination on product `0x24`.
+   The profile inherits the termination global from the sibling set.
+   Software control of termination on this product is unverified.
+   The original UC board (Hw Rev 3) terminates word clock by a manual
+   push switch.
+   The UC2 revision (Hw Rev 6, UCX board) carries termination in software
+   at options-word bit 0
+   ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).

@@ -77,15 +77,33 @@ At 2x and 4x the ADAT names truncate with the count.
 
 ## 4. Preamps
 
-| Input | Gain range | Step | Phantom | Instrument |
-|---|---|---|---|---|
-| 0..3 | 0..12 dB | 0.5 dB | yes | yes |
-| 8..11 | 0..65 dB | 1 dB | no | yes |
+| Input | Gain range | Step | Phantom | Pad | Instrument | Autoset |
+|---|---|---|---|---|---|---|
+| 0..7 | 0..12 dB | 0.5 dB | no | no | no | no |
+| 8..11 | 0..65 dB | 1 dB | yes | no | yes | no |
 
 The gain law gives inputs 0..7 a maximum of 12 dB with step 0.5 dB.
 The gain law gives inputs 8..11 the default maximum of 65 dB with step 1 dB.
-The profile carries preamp rows on inputs 0..3 and 8..11.
-Switch flags stay provisional with the operation sets.
+The gain-range function returns success on inputs 0..7.
+The gain-range function returns the sentinel path on inputs 8..11.
+The capability masks of §5 decide the switches on inputs 0..11.
+The input mask on channels 0..7 is `0x4000780`.
+That mask carries no phantom bit (bit 3).
+That mask carries no instrument bit (bit 4).
+That mask carries no pad bit (bit 5).
+That mask carries no autoset bit (bit 21).
+The input mask on channels 8..11 is `0x398`.
+That mask carries the phantom bit (bit 3).
+That mask carries the instrument bit (bit 4).
+That mask carries no pad bit (bit 5).
+That mask carries no autoset bit (bit 21).
+The resolver windows for this product begin at channel 14.
+No resolver bit lands on inputs 0..11.
+No input mask on this product carries the pad bit.
+No input mask on this product carries the autoset bit.
+The profile carries preamp rows on inputs 0..11.
+The profile input operation set carries no Pad operation.
+The profile input operation set carries no Autoset operation.
 
 ## 5. Capability masks
 
@@ -146,7 +164,22 @@ The Windows Settings popup contains five entries.
 The popup order is Word, AES, ADAT1, ADAT2 and Internal.
 The Windows popup contains no SPDIF opt. entry.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
-Wire order is open item 1.
+
+| Popup entry | Wire value |
+|---|---|
+| Word | 1 |
+| AES | 2 |
+| ADAT1 | 3 |
+| ADAT2 | 4 |
+| Internal | 8 |
+
+The wire values are the Settings-app default-mapper values.
+The index 0 entry writes wire 1.
+The index 1 entry writes wire 2.
+The index 2 entry writes wire 3.
+The index 3 entry writes wire 4.
+The index 4 entry writes wire 8.
+An index of 5 or more writes wire -1.
 
 ## 9. Metering
 
@@ -178,7 +211,5 @@ open item in their own specifications; no such word is decoded there yet.
 
 ## 11. Open items
 
-1. Clock-source wire encodings for the shared table entries.
-2. Personality of the second USB product ID `0x3fdd`.
-3. Preamp presence on inputs 4..7 (range-law values only).
-4. Rate-band topology in the profile schema (30 → 22 → 18).
+1. Personality of the second USB product ID `0x3fdd`.
+2. Rate-band topology in the profile schema (30 → 22 → 18).

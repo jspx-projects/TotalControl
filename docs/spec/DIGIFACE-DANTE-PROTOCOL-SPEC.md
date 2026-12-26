@@ -35,16 +35,20 @@ The profile is reachable through the mock simulation only.
 | USB product ID | `0x3fa1` and `0x3fa2` |
 | Host connection | USB |
 | Model class | CDF |
-| Capability word | base word OR `0x400000` |
+| Capability word | `0x400000` |
 | Cell setter | vtable slot `+0xd8` |
 | Strip flush | vtable slot `+0xa8` |
 | Patcher | vtable slot `+0x100` |
-| Record arm | unknown (profile carries false) |
+| Record arm | no |
 
-The base capability word value is unknown (open item 1).
-Record arm is unknown.
+The factory allocation zeroes the whole CDF object.
+The base constructor zeroes from model `+0xf68f4` with size `0x60c`.
+The base constructor does not zero the word at model `+0xf68f0`.
+The patcher ORs `0x400000` into that word.
+The final capability word is `0x400000`.
+Gate A blocks the record-arm flush section.
+The gate A term `(word & 0xa020000) == 0` holds for `0x400000`.
 Gate B fails: this product receives no synthetic bit 35.
-Gate A depends on the unknown base word.
 Gate C has no field-15 descriptor entry in the patcher evidence.
 The profile sets `record_arm: false`.
 
@@ -91,9 +95,27 @@ Stereo names join the two channel names with `/`.
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
-Input and playback presence depends on the runtime resolver type words.
 The cell probe passes fields from 3 upward unconditionally.
-The phones-pair device mechanism is open item 2.
+
+Mask 0 on input and playback families affects only the field-4
+display-range default.
+Field 4 with mask 0 falls through to the display-range default 2.0.
+Mask 0 does not suppress the field.
+Channel presence is decided by the visibility predicate.
+The predicate requires a nonzero slot `+0x58` result.
+The predicate requires a set bit in the per-family resolver
+type-word cell array.
+The predicate requires a non-null cell at the resolved slot.
+The channel-count function (128 non-output, 130 output) is a loop
+bound only.
+It is not the per-channel existence law.
+
+Slot `+0x58` grants input channels below `0x80` in band 0.
+Slot `+0x58` grants playback channels below `0x20` in band 1.
+Slot `+0x58` grants output channels below `0x10` in band 2.
+The phones check grants family 2 channels 128 and 129.
+The phones check is hard-coded arithmetic `(channel - 0x80) < 2`.
+The phones check is not a table lookup.
 
 ## 5. Descriptor patching
 
@@ -102,8 +124,24 @@ For the Digiface Dante the patcher also writes the count word `0x80` at model `+
 It writes the queue triple at model `+0xf7b30`/`+0xf7b34`/`+0xf7b38`.
 The triple applies only when the version word exceeds `0x24`.
 The patcher writes no descriptor registers.
-Descriptor base offsets, factors and DSP entries are unknown (open item 3).
-Whether the shared descriptor template applies unchanged is unknown.
+The patcher writes no descriptor triples at the three channel heads
+or at the settings head.
+
+The descriptor heads are the shared templates.
+The base constructor copies the shared channel template to model
+`+0xb8a0`, model `+0xd72c` and model `+0xf5b8`.
+Each channel-head copy is `0x1e8c` bytes.
+The base constructor copies the shared settings template to model
+`+0x11444`.
+The settings copy is `0x17b8` bytes.
+The channel template has 85 entries of stride `0x5c`.
+The settings template has 66 entries of stride `0x5c`.
+The wire code at entry `+0x50` is -1 for every entry of both
+templates.
+The scale at entry `+0x54` is 1.0 for every entry except three.
+Channel entry 51 (`Reserved1`) carries scale 0.0.
+Settings entry 17 (`MainChannel`) carries scale 2.0.
+Settings entry 18 (`MainBChannel`) carries scale 2.0.
 No output-DSP block evidence exists for this class.
 
 ## 6. Flush law
@@ -112,7 +150,7 @@ The strip flush at vtable slot `+0xa8` walks block structures and clears
 a leaf through the device-object calls.
 It does not walk channel descriptors.
 It is not a register-list flush of the UCX form.
-The flush law for fields, including field 15, is unknown (open item 4).
+The flush law for fields, including field 15, is unknown (open item 1).
 
 ## 7. Clock sources
 
@@ -128,7 +166,31 @@ Combo `0x603` is the BNC I/O selector.
 The setter stores the combo index into three packed status fields at once.
 The readback decodes Mode, Preferred Leader and Sync from the packed status field.
 The profile lists Internal only, because no selectable clock source exists for this product.
-Driver handling of the applet fields on write is open item 5.
+
+The Windows MADIface driver 1.041 handles the applet fields as
+follows.
+The write handler reads config field `0x44` as a whole dword.
+Every use of that field is a nonzero test.
+A change in config field `0x44` sets the flag that drives the
+request `0x10` packing.
+For this product type the whole-dword value becomes a boolean in
+request `0x10` bit `0x80`.
+The packing mask for that request is `0x7b87`.
+When config field `0x44` changes and bit 3 of config field `0x3c`
+is set, the driver sends EP0 request `0x1b`.
+Request `0x1b` carries wValue `((config + 0x3c) & 3) | 8`.
+Request `0x1b` carries wIndex `0xf`.
+Config fields `0x68`, `0x7c` and `0x80` are never read on the write
+path.
+Those three fields are dropped on the write path for every type.
+On the read path the driver maps device dword 7 to config field
+`0x68`.
+On the read path the driver maps device dword 0 to config field
+`0x7c`.
+On the read path the driver maps device dword 1 to config field
+`0x80`.
+The driver performs no arithmetic recomputation of config fields
+`0x7c` or `0x80`.
 
 ## 8. Metering
 
@@ -161,10 +223,5 @@ Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
-1. Base capability word value and the record-arm gate A verdict.
-2. Phones-pair device mechanism.
-   Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
-3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
-4. Strip-flush law at slot `+0xa8`, including field 15.
-5. Driver handling of the applet network-clock fields on write.
-6. FX-inclusive direction of the alternative meter groups.
+1. Strip-flush law at slot `+0xa8`, including field 15.
+2. FX-inclusive direction of the alternative meter groups.

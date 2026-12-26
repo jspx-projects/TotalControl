@@ -29,6 +29,8 @@ protocol specifications.
 | Reported fact | A connection value the driver reports in `HwdepInfo`. |
 | Requirement | A minimum or exact value a profile needs from a reported fact. |
 | Profile data | A value supplied by the profile. |
+| Settings class | `SettingsClass` | The reference host's settings class of the profile. |
+| Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
 
@@ -102,6 +104,13 @@ Every profile in the table has host connection USB.
 Channel interconnects (MADI, AES, SPDIF, ADAT, Dante and Ravenna audio)
 are per-channel types in §6.
 They do not change the host connection.
+
+Every profile carries the two reference-host class assignments.
+The settings class is derived from the profile product id by the factory product table.
+The serving connection class is derived from the product id by the per-class device claim lists.
+Both assignments are accessors on the profile.
+Both assignments are derived from the profile id in one place.
+A gate keyed on a class in the reference host is stated once for the class.
 
 One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
@@ -289,9 +298,11 @@ Room EQ band-type code meanings remain open in
 | `operations` | Host operations for the input, playback and output rows |
 | `globals` | Host-operable device-wide controls |
 | `clock_sources` | Clock sources offered by the clock-source control, in order |
-| `preamps` | Per-input type, gain range and step, switches, references and read policy |
+| `preamps` | Per-input type, gain range and step, switches, references and read policy. The gain maximum is fixed or version-gated (§8) |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
+| `settings_class` | Reference-host settings class, derived from the product id |
+| `io_class` | Reference-host serving connection class, derived from the product id |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 
@@ -408,6 +419,17 @@ front-panel step.
 A switch with read policy `host` is host-written from the scene, and the GUI
 shows it as host-held.
 
+The gain maximum of a row is fixed or version-gated.
+A version-gated maximum carries a threshold version, a below value and an
+at-or-above value.
+The resolved maximum is the below value under the threshold.
+The resolved maximum is the at-or-above value from the threshold.
+Resolution uses the reported version word (`HwdepInfo.firmware`).
+No reported version resolves to the at-or-above value.
+Both branches share the row's step and switches.
+Row presence does not depend on the version.
+Only the maximum depends on the version.
+
 Reference levels for line inputs, line outputs and phones are profile data.
 The group setting is TCS-state. The profile supplies the group membership,
 codes and labels; the protocol supplies the read and write path.
@@ -453,7 +475,18 @@ Kind 1 is the 2x presence row.
 Kind 2 is the 4x presence row.
 Kind 3 is unreachable from the decoded status mappings.
 
-`main_display_pairs` carries the present output-pair count at 1x, 2x and 4x.
+A rate band is single, double or quad.
+Single is rates under 88200 Hz.
+Double is 88200 Hz to under 176400 Hz.
+Quad is 176400 Hz and above.
+Present counts are stated per band.
+Present output pairs follow the presence table.
+Present inputs drop the ADAT pairs the band makes inactive under S/MUX.
+The active ADAT-pair limit is two pairs at double rate and one pair at quad rate.
+ADAT pairs are counted in input order over ADAT-typed inputs.
+Present playback pairs equal the present output-pair count.
+`main_display_pairs` carries the present output-pair count per band, indexed
+single, double, quad.
 A profile without a characterised value scans every output pair at every rate.
 Presence is a per-product table in TMFX.
 The Digiface Dante and Digiface Ravenna profiles carry no characterised value.

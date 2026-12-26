@@ -111,6 +111,45 @@ Support is decided by mask ∩ field table and the runtime resolver bits.
 The cell probe passes fields from 3 upward unconditionally.
 The mask alone over-approximates.
 
+The channel 2..3 mask change at version `0xca` is strict.
+The mask `0x10001d0` applies only when the version word exceeds `0xca`.
+Product `0x1d` keeps the mask `0x1400190` at every version.
+The change clears bit 22.
+The change sets bit 6.
+Bit 22 and bit 6 are both bits of the reference-level field mask.
+Reference-level acceptance on inputs 2..3 is unchanged across `0xca`.
+Instrument support on inputs 2..3 is unchanged across `0xca`.
+Pad support is absent on inputs 2..3 on both sides of `0xca`.
+Phantom support is absent on inputs 2..3 on both sides of `0xca`.
+The inbound OSC path keeps the mask `0x1400190` at every version.
+
+The model-layer read gate accepts a field when the effective mask
+intersects the per-field mask.
+The effective mask is the capability mask OR the resolver mask OR
+the synthetic family bits.
+The per-field masks are: reference level (field 4) bits
+{6, 16, 17, 20, 22, 26}; gain (field 5) bits
+{0, 1, 2, 10, 12, 15, 24, 25, 27, 28, 40}; FxSend (field 11) bit 7;
+phantom (field 13) bit 3; instrument (field 14) bit 4;
+pad (field 20) bit 5; autoset (field 6) bit 21.
+
+| Family and channels | Accepted fields from the capability mask |
+|---|---|
+| Input 0..1 | gain, phantom, pad, FxSend, EQ fields 21–35 |
+| Input 2..3 | instrument, reference level, gain, FxSend, EQ fields 21–35 |
+| Input >= 4 | FxSend, EQ fields 21–35 |
+| Playback | FxSend |
+| Output | reference level, EQ fields 21–35 |
+
+Reference level is not accepted on inputs 0..1.
+Reference level is accepted on inputs 2..3 via bit 22 at or below
+version `0xca`.
+Reference level is accepted on inputs 2..3 via bit 6 above version
+`0xca` on product `0x1b`.
+Reference level is accepted on outputs via bits 16 and 17.
+Record-arm field 15 fails the model-layer gate on every family.
+The profile preamp rows on inputs 0..3 read from the device.
+
 ## 6. Mixer writes
 
 The cell setter law, level scale `int(value · 32768 ± 0.5)`, matrix cache
@@ -186,7 +225,7 @@ The classic is model 1.
 | Path | Babyface Pro (model `0x0d`) |
 |---|---|
 | Rate readback | request `0x17` IN, flag set |
-| Settings ioctl `0x22604c` switch flush | request `0x17`, mask `0x3f`, plus a 4-byte follow-up write |
+| Settings ioctl `0x22604c` switch flush | request `0x17`, mask `0x3f`, plus a request `0x21` follow-up |
 | Gain ioctl `0x226048` channel offset | +4 (classic: +2) |
 | Gain flush `0x1a` | channels < 2 remapped (`v/3`, `v%3` packed) |
 | Meter ioctl `0x226008` handler | §8 |
@@ -194,12 +233,54 @@ The classic is model 1.
 
 All EP0 writes are skipped in class-compliant mode.
 
+The model-`0x0d` settings packer reads shadow fields.
+Shadow `+0x148` comes from settings-struct offset `+0x58`.
+Shadow `+0x14c` comes from settings-struct offset `+0x5c`.
+Shadow `+0x178` comes from settings-struct offset `+0x88`.
+Shadow `+0x17c` comes from settings-struct offset `+0x8c`.
+Shadow `+0x188` comes from settings-struct offset `+0x98`.
+Shadow `+0x18c` comes from settings-struct offset `+0x9c`.
+Any change in those fields triggers the packer.
+Wire bit 0 is `(shadow +0x148 != 0)`.
+Wire bit 1 is `(shadow +0x14c != 0)`.
+Wire bit 2 is 4 only when shadow `+0x188` equals 1.
+Wire bit 3 is 8 only when shadow `+0x18c` equals 1.
+Wire bit 4 is `0x10` when shadow `+0x178` is nonzero.
+Wire bit 5 is `0x20` when shadow `+0x17c` is nonzero.
+`wIndex` is 0 in both packer forms.
+The send is request `0x17` with that packed value.
+
+Immediately after the `0x17` send the driver sends a follow-up.
+The follow-up is EP0 request `0x21`.
+The follow-up carries no data stage.
+Follow-up bit 0 is `(shadow +0x188 == 2)`.
+Follow-up bit 1 is `(shadow +0x18c == 2)`.
+The follow-up `wValue` is the two-bit value as a short.
+The follow-up `wIndex` is 0.
+The follow-up runs on every packer execution for model `0x0d`.
+The follow-up is gated only by device word `+0x228` being 0.
+The follow-up is not a 4-byte data write.
+
+A direct-register path also sends request `0x17`.
+That path sends `wValue = (short) dword`.
+That path sends `wIndex = (dword >> 16) & 0xffc0`.
+`wIndex` bits 0..5 are masked out by `0xffc0`.
+
+The request `0x17` IN readback for model `0x0d` is a 4-byte read.
+`wValue` is 0.
+The driver stores the returned dword raw at query output `+0xa8`.
+No driver code parses its bits for model `0x0d`.
+Bit meanings for that dword are TotalMix FX-side interpretations.
+TotalMix FX stores bits 6..7 as the rate field.
+TotalMix FX polls bits 8..9 as the input reference code.
+TotalMix FX polls bits 16..19 on the output reference path.
+TotalMix FX decodes bits 0, 1, 25, 26, 28 and 29 as switch bits.
+
 ## 10. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Per-parameter `device_read` flags.
-3. Reference-level codes and groups.
-4. Whether the channel 2..3 mask change at version `0xca` changes Pad/Inst support.
-5. Semantics of the model-`0x0d` 4-byte `0x17` follow-up write.
-6. Bit meaning of the rate-readback register `0x17` IN for the Pro.
-7. Device-object packing of `(src, family, dest, level)` into the driver dword.
+2. Reference-level codes and groups.
+3. Device-side meaning of the request `0x17` IN dword bits.
+   The driver stores the dword raw.
+   TotalMix FX-side bit meanings are stated in §9.
+4. Device-object packing of `(src, family, dest, level)` into the driver dword.
