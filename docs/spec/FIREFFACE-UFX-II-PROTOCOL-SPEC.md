@@ -18,7 +18,8 @@ No UCX section applies by reference.
 - [6. Flush law](#6-flush-law)
 - [7. Clock sources](#7-clock-sources)
 - [8. Metering](#8-metering)
-- [9. Open items](#9-open-items)
+- [9. Startup dump](#9-startup-dump)
+- [10. Open items](#10-open-items)
 
 ## 1. Terms
 
@@ -123,13 +124,13 @@ fields `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e, 0x1c,
 shared loop (10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20, 0x29,
 0x2c, 0x2d, 0x2e, 0x2f, 0x26, 0x27, 0x28`).
 
-Output-DSP (RoomEQ) block (31 entries) is applied when version > `0x0e`,
+Output-DSP (RoomEQ) block (32 entries) is applied when version > `0x0e`,
 together with two tail entries
 (`0x34→0x09 ×1.0`, `0x05→0x0a ×100.0` on output descriptors).
 Block fields in order: `0x36, 0x35, 0x52, 0x39, 0x37, 0x38, 0x3c, 0x3a,
 0x3b, 0x3f, 0x3d, 0x3e, 0x42, 0x40, 0x41, 0x45, 0x43, 0x44, 0x48, 0x46,
-0x47, 0x4b, 0x49, 0x4a, 0x53, 0x4e, 0x4c, 0x4d, 0x54, 0x51, 0x4f`
-→ registers `0x00..0x1e` in order.
+0x47, 0x4b, 0x49, 0x4a, 0x53, 0x4e, 0x4c, 0x4d, 0x54, 0x51, 0x4f, 0x50`
+→ registers `0x00..0x1f` in order.
 
 Settings (26 entries):
 fields `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30, 0x35, 0x36,
@@ -200,9 +201,109 @@ The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
-## 9. Open items
+## 9. Startup dump
+
+The reference host requests the stored state with the packed word
+`0x3e0467cd` through device vtable `+0xa8` (register `0x3e04`, value
+`0x67cd`).
+The send runs at countdown 1 in dump state 0, only when a host call made
+with the device name returns 0.
+The send sets the countdown to `0xb4` and decrements it in the same tick.
+At countdown 1 in dump state 1 the receiver sends `0x3e03234a`
+(register `0x3e03`, value `0x234a`), sets the receive gate counter to
+100 and marks every cell dirty.
+At countdown 8 the receiver sends a heartbeat word (register `0x3e07`,
+sequence value incremented per send).
+One tick is about 15.6 ms: the tick body runs when the millisecond clock
+has advanced more than 10 ms since the previous tick, and the binary
+raises no timer resolution above the default 15.625 ms granularity.
+The receive window after the request (179 ticks) is then about 2.8 s.
+
+When the top two value bits of word `0x3203` equal 2 and a model flag
+is zero, the host call runs with mode 0 and enters dump state 1 on
+return 0.
+Otherwise the host call runs with mode 1 and enters dump state 2 on
+return 0.
+At countdown 1 in dump state 2 the receiver sends `0x3e053481`
+(register `0x3e05`, value `0x3481`), sets the countdown to 1000 and
+enters dump state 3.
+At countdown 1 in dump state 3 the receiver reconciles the matrix cache
+into the cells, then sends `0x3e03234a`, sets the receive gate counter
+to 100 and marks every cell dirty.
+
+In the CUFXP receive path the stream word carries the address in
+bits 16..30, the value in the low 16 bits and a parity bit in bit 31.
+The word is valid when its set-bit count is odd.
+An invalid word becomes the default record (property 1, element 0).
+The receive gate counter is zero during the receive window.
+Channel words and settings words are processed only while it is zero.
+
+An address below `0x3000` is a channel word.
+The element is address / `0x30`.
+The register is address mod `0x30`.
+An input element scans input fields below `0x33` in ascending order.
+The first field whose descriptor register equals the word register wins.
+A field whose descriptor flag bit 0 is set is skipped at input channels
+12 and above.
+An output element scans output fields below `0x35` in ascending order.
+Input register `0x09` matches field `0x04` first.
+Inputs 0–7 store that word into field `0x04`.
+Inputs 8 and above store that word into field `0x0d`.
+Field `0x00` is stored through the model setter with flag 1, on both
+families.
+Output register `0x00` is the volume property (×0.1).
+Output register `0x01` is the balance property (×0.01).
+
+Addresses `0x3000..0x309f` are settings words.
+The word matches the settings descriptor whose register equals
+address − `0x3000`, scanning fields below `0x42`.
+Settings field `0x1a` (address `0x3054`) is received as a float.
+Wire value 0 becomes 0.0.
+Wire value 1 becomes 1.0.
+
+Word `0x3200` carries the version in bits 8..15 of the value.
+The low byte of the value is stored as a float in the model.
+A changed version byte re-runs the patcher (vtable `+0x100` with product
+and version) and writes 1 to a fixed set of model dirty words.
+Word `0x3201` is stored verbatim (low 16 bits) into a model word.
+Word `0x3202` is the rolling status word.
+Bits 8..15 of the value select a channel index.
+An index below the input count selects group 0 with the index unchanged.
+An index at or above the input count selects group 2 with the input
+count subtracted.
+The flags word is the inverted value with bits 0 and 6 swapped, masked
+by `0xbe` outside those bits.
+The receiver passes index, group and flags to the status handler.
+Word `0x3203` stores value >> 14 into a model word.
+Value bit 13 set ORs `0xc000` into the value.
+Value bit 13 clear masks the value to `0x3fff`.
+When the receive gate counter is zero and the result is nonzero, bits
+8..15 of the result go to a second handler with mode 2.
+Word `0x3204` reports bit changes against the previous `0x3204` value
+at keys 12–27.
+Word `0x3205` stores value & `0xfff` into a model word.
+Word `0x3206` stores (value & `0xf`) × 2 and reports its bit changes at
+keys 0–4.
+Word `0x3207` passes the same index/group partition as word `0x3202`
+with flags `~value & 0xff` to the status handler.
+
+Addresses `0x3426..0x3fe5` are output-DSP words.
+The element is (address − `0x3426`) / `0x20`.
+The register is (address − `0x3426`) mod `0x20`.
+The word matches output fields `0x35..0x54` by register.
+Addresses `0x4000` and above are matrix words.
+A word whose bits 15–21 are `0x5e` or above sets the countdown to 2.
+
+This section is decoded from the reference host binary. No unit dump
+has been measured for this class yet.
+
+## 10. Open items
 
 1. UFX II membership in the shared clock table (MADI entries).
 2. Input-mix tail law.
 3. FX-inclusive direction of the alternative meter groups.
 4. Windows driver model code and handler bodies for this product.
+5. The meaning of word `0x3201`.
+6. The status handler behind words `0x3202` and `0x3207`.
+7. Which units take dump state 2, and what the `0x3e05` stage transfers.
+8. The byte-pair stores at addresses `0x3264..0x3425`.

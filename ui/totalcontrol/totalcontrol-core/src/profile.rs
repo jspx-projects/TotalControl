@@ -572,10 +572,18 @@ impl ProfileId {
                 minimum_words: 0,
                 window_ticks: 169,
             }),
+            // The UfxP class requests the same packed word as the
+            // UsbH19 class. Its version word is `0x3200`.
+            0x1c | 0x1f | 0x28 => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3200,
+                minimum_words: 0,
+                window_ticks: 179,
+            }),
             // The remaining settings classes have no decoded startup
             // transfer yet. They state no words of another class;
             // their receive dispatchers are the deciding evidence.
-            0x1c | 0x1f | 0x28 | 0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
+            0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
                 StartupCapture::Undetermined
             }
             // Babyface-classic, Babyface Pro and MADIface Pro: no
@@ -1577,14 +1585,27 @@ mod dsp_load_tests {
                 window_ticks: 169,
             })
         );
+        // The UfxP class carries its decoded request and version
+        // word; it states no word count (sentinel and stability decide).
+        assert_eq!(
+            ProfileId::UfxIi.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3200,
+                minimum_words: 0,
+                window_ticks: 179,
+            })
+        );
         // Every word-dump class states within its own settings class:
-        // the UcxUfx words on the UcxUfx products and the UsbH19 words
-        // on the UsbH19 products; only the verified class states a
-        // word count. The remaining classes state no borrowed words.
+        // the UcxUfx words on the UcxUfx products, the UsbH19 words
+        // on the UsbH19 products and the UfxP words on the UfxP
+        // products; only the verified class states a word count.
+        // The remaining classes state no borrowed words.
         for id in ProfileId::ALL {
             let expected = match id.settings_class() {
                 SettingsClass::UcxUfx => Some((0x3f99, 0x0812, 0x3d46)),
                 SettingsClass::UsbH19 => Some((0x3e04, 0x67cd, 0x3080)),
+                SettingsClass::UfxP => Some((0x3e04, 0x67cd, 0x3200)),
                 _ => None,
             };
             match id.startup_capture() {

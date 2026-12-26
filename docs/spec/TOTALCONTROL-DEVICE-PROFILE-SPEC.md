@@ -264,7 +264,8 @@ store; no call site carries the literals.
 | Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
 | Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Decoded from the reference host's UcxUfx receive dispatcher; measured on the UCX only. |
 | Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. Decoded from the reference host's UsbH19 receive dispatcher and its version-word site; no unit has measured the dump yet. |
-| Undetermined | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x27`, `0x28`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
+| Word dump | `0x1c`, `0x1f`, `0x28` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3200`, no minimum word count stated. Decoded from the reference host's UfxP receive dispatcher and its version-word site; no unit has measured the dump yet. |
+| Undetermined | `0x08`, `0x09`, `0x1e`, `0x20`, `0x21`, `0x27`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
 | None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
 
 The reference host ends its receive window on a tick countdown and
@@ -278,9 +279,9 @@ complete when its words satisfy the class spec — the sentinel is present
 and the word count reaches the stated minimum — and two consecutive
 drained batches add no new distinct address. No elapsed-time deadline
 decides completion. Elapsed time only bounds the wait: the class states
-its reference window in ticks (69 on UcxUfx, 169 on UsbH19, one tick
-about 15.625 ms), and at 150% of that window the capture ends
-incomplete with no retry. A transport error also ends the capture. The
+its reference window in ticks (69 on UcxUfx, 169 on UsbH19, 179 on
+UfxP, one tick about 15.625 ms), and at 150% of that window the capture
+ends incomplete with no retry. A transport error also ends the capture. The
 state heartbeat cadence (100 ms) is the unit's session pacing, not
 synchronization.
 
