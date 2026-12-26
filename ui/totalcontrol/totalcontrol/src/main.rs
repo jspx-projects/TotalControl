@@ -801,23 +801,8 @@ fn is_config_error(error: &str) -> bool {
 fn default_state_blob(
     profile: totalcontrol_core::profile::ProfileId,
 ) -> Result<Vec<u8>, String> {
-    use totalcontrol_core::profile::ProfileId;
-    let mock = match profile {
-        ProfileId::UcxIf0 | ProfileId::UcxIf5 => {
-            totalcontrol_core::mock::MockDevice::open_ucx()
-        }
-        ProfileId::UcPc | ProfileId::UcAp => totalcontrol_core::mock::MockDevice::open_uc(),
-        ProfileId::BabyfaceClassic => {
-            totalcontrol_core::mock::MockDevice::open_babyface_classic()
-        }
-        other => {
-            return Err(format!(
-                "no default TCS-state for profile {}",
-                other.label()
-            ));
-        }
-    }
-    .map_err(|error| error.to_string())?;
+    let mock = totalcontrol_core::mock::MockDevice::open_for_profile(profile)
+        .map_err(|error| error.to_string())?;
     let mut backend = totalcontrol::core_backend::CoreBackend::new(mock);
     apply_default_state(&mut backend);
     Ok(backend.persist_live_state())
@@ -3482,9 +3467,31 @@ mod presence_tests {
         kind: &str,
         model: Option<&str>,
     ) -> Result<super::Opened, String> {
-        let mismatch = MismatchSlot::new();
+        let mismatch = Arc::new(MismatchSlot::new());
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
-        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false)
+        // A first run can publish a startup mismatch (the UC
+        // device-settings comparison does against the Total Reset
+        // default). No operator answers in a test, so answer every
+        // pending question with the TCS-state side, as a first run
+        // that writes its default state does.
+        let stop = Arc::new(AtomicBool::new(false));
+        let answerer = {
+            let mismatch = Arc::clone(&mismatch);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Some(pending) = mismatch.current() {
+                        let _ = mismatch.answer(Answer::TotalControl, pending.generation);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })
+        };
+        let opened =
+            open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = answerer.join();
+        opened
     }
 
     #[test]
@@ -3531,6 +3538,24 @@ mod presence_tests {
         let expected = totalcontrol_core::workspace::state_path(&key);
         assert_eq!(opened.state_path.as_deref(), Some(expected.as_path()));
         assert!(expected.is_file(), "default TCS-state was not written");
+    }
+
+    #[test]
+    fn every_profile_first_run_opens_as_a_mock_and_writes_its_state() {
+        // `--core mock --model <slug>` serves any profile with no
+        // device contact: the mock opener and the default-state
+        // builder resolve through the profile table, so every slug
+        // must reach a written state file.
+        for profile in totalcontrol_core::profile::ProfileId::ALL {
+            let slug = profile.label();
+            let _temp = TempData::new(&format!("mock-first-run-{slug}"));
+            let opened = open_mock("mock", Some(slug))
+                .unwrap_or_else(|error| panic!("mock {slug} serves: {error}"));
+            assert!(
+                opened.state_path.as_ref().is_some_and(|p| p.is_file()),
+                "mock {slug}: default TCS-state was not written"
+            );
+        }
     }
 
     #[test]

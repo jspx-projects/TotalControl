@@ -900,6 +900,19 @@ pub static BABYFACE_CLASSIC: DriverMap = DriverMap {
     rows: babyface_classic_rows,
 };
 
+/// The simulation map for every profile without decoded hardware
+/// rows. Such a profile is served only as a mock simulation — no
+/// hardware backend binds it — so its rows execute through the
+/// generic device setters the mock implements. The rows are the
+/// UCX column: the same rows the projection's other/cell authority
+/// already uses for every non-UC profile, and the mock routes the
+/// binding writes to the same setters. Authority on a simulation
+/// says the mock owns the value, never that hardware does.
+pub static SIMULATION: DriverMap = DriverMap {
+    model: "Simulation",
+    rows: ucx_rows,
+};
+
 pub fn ucx_rows() -> &'static [DriverRow] {
     static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
     ROWS.get_or_init(|| expand(true))
@@ -942,17 +955,20 @@ pub fn is_babyface_classic_profile(profile: &DeviceProfile) -> bool {
 
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
-    // Exact match on the profile id: an unknown profile must never
-    // receive another class's rows. Only the UC, UCX and
-    // Babyface-classic classes have decoded driver rows today; every
-    // other profile fails loudly here until its own decode lands.
+    // Exact match on the profile id: a hardware-served profile must
+    // never receive another class's rows. Only the UC, UCX and
+    // Babyface-classic classes have decoded driver rows today. Every
+    // other profile is served only as a mock simulation (no hardware
+    // backend binds it), so it takes the simulation map, whose rows
+    // execute through the mock's generic setters; a real unit would
+    // fail to open long before this map is consulted.
     match profile.id {
         totalcontrol_core::profile::ProfileId::UcPc
         | totalcontrol_core::profile::ProfileId::UcAp => &UC,
         totalcontrol_core::profile::ProfileId::UcxIf0
         | totalcontrol_core::profile::ProfileId::UcxIf5 => &UCX,
         totalcontrol_core::profile::ProfileId::BabyfaceClassic => &BABYFACE_CLASSIC,
-        other => panic!("no driver map for profile {}", other.label()),
+        _ => &SIMULATION,
     }
 }
 
@@ -1064,6 +1080,11 @@ mod tests {
     #[test]
     fn the_babyface_classic_map_covers_every_served_channel_field() {
         assert_coverage(&BABYFACE_CLASSIC);
+    }
+
+    #[test]
+    fn the_simulation_map_covers_every_served_channel_field() {
+        assert_coverage(&SIMULATION);
     }
 
     #[test]

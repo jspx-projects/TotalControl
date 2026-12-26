@@ -376,15 +376,41 @@ pub fn from_core(core: &'static CoreProfile) -> DeviceProfile {
 /// id. The derivation is total over the profile table; a backend with
 /// no resolvable profile panics instead of silently receiving another
 /// model's writes.
-pub fn for_device<D: RmeDevice>(device: &D) -> DeviceProfile {
+pub fn for_device<D: RmeDevice>(device: &D) -> &'static DeviceProfile {
     let id = device.profile_id().or_else(|| {
         totalcontrol_core::profiles::by_model_name(device.canonical_model())
             .map(|profile| profile.id)
     });
     match id {
-        Some(id) => from_core(totalcontrol_core::profiles::profile(id)),
+        Some(id) => derived(id),
         None => panic!("no device profile for model {:?}", device.canonical_model()),
     }
+}
+
+/// The derived profile for one core profile id.
+///
+/// The derivation is a pure function of the static core row, so each
+/// profile is derived once and shared. Callers on per-cell and
+/// per-record paths (cell sync, load) consult a profile per cell;
+/// re-deriving it there rebuilt every channel row per cell.
+fn derived(id: ProfileId) -> &'static DeviceProfile {
+    static CACHE: std::sync::OnceLock<Vec<(ProfileId, &'static DeviceProfile)>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        ProfileId::ALL
+            .iter()
+            .map(|&id| {
+                let profile: &'static DeviceProfile =
+                    Box::leak(Box::new(from_core(totalcontrol_core::profiles::profile(id))));
+                (id, profile)
+            })
+            .collect()
+    });
+    cache
+        .iter()
+        .find(|(candidate, _)| *candidate == id)
+        .map(|(_, profile)| *profile)
+        .expect("every profile id is in the derivation cache")
 }
 
 #[cfg(test)]

@@ -3146,6 +3146,10 @@ the send port. Both address spaces are defined in
 | `--control-only` | Do not open the capture PCM |
 
 Simulation is the mock unit served by TCS. Select it in the device picker.
+Or start TCS with a simulation model directly:
+`totalcontrol-server --core mock --model madiface_xt`.
+The model is the profile slug (`ucx`, `madiface_xt`, `digiface_avb`, and so
+on). No device is contacted.
 TCS serves it until you select a present device instead. Capture tools are
 documented in `DEVELOPMENT-TOOLS.md` and are not supported installation
 options.
