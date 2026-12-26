@@ -267,6 +267,11 @@ store; no call site carries the literals.
 | Undetermined | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x27`, `0x28`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
 | None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
 
+The reference host ends its receive window on a tick countdown and
+tests neither the sentinel nor a word count of its class spec. The
+completion evidence below is TotalControl's. Both hosts receive the
+same finite dump; they differ in what counts as proof that it ended.
+
 A backend begins a word-dump capture only when the profile declares a
 word dump and the transport reports the word capability. A capture is
 complete when its words satisfy the class spec — the sentinel is present
