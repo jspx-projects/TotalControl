@@ -580,17 +580,23 @@ impl ProfileId {
                 minimum_words: 0,
                 window_ticks: 179,
             }),
-            // The remaining settings classes have no decoded startup
-            // transfer yet. They state no words of another class;
-            // their receive dispatchers are the deciding evidence.
-            0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
-                StartupCapture::Undetermined
+            // The Hm class requests the same packed word as the
+            // UsbH19 and UfxP classes, on product `0x08` only. Its
+            // version word is `0x3cb6`.
+            0x08 => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3cb6,
+                minimum_words: 0,
+                window_ticks: 179,
+            }),
+            // The Df class and the remaining Hm products report no
+            // stored state at connect: no startup word dump is
+            // requested or received for them. Babyface-classic,
+            // Babyface Pro and MADIface Pro likewise carry no
+            // startup transfer; the classic is verified dump-less.
+            0x05 | 0x09 | 0x1b | 0x1d | 0x1e | 0x20 | 0x21 | 0x27 | 0x29 | 0x2c => {
+                StartupCapture::None
             }
-            // Babyface-classic, Babyface Pro and MADIface Pro: no
-            // startup state transfer is decoded. The classic is
-            // verified dump-less; the others keep `None` until a
-            // capture decides their transfer.
-            0x05 | 0x1b | 0x1d => StartupCapture::None,
             product => unreachable!("no startup capture for product {product:#x}"),
         }
     }
@@ -636,9 +642,6 @@ pub enum StartupCapture {
     DeviceSettings,
     /// The unit reports no stored state at connect.
     None,
-    /// The class's startup state transfer is not yet decoded. The
-    /// profile states no words; no other class's words are borrowed.
-    Undetermined,
 }
 
 /// A reference-host settings class. The variants name the class by
@@ -1596,16 +1599,36 @@ mod dsp_load_tests {
                 window_ticks: 179,
             })
         );
-        // Every word-dump class states within its own settings class:
+        // The Hm class states its word dump on product `0x08` only;
+        // the remaining Hm products and every Df product state none.
+        assert_eq!(
+            ProfileId::MadifaceXt.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3cb6,
+                minimum_words: 0,
+                window_ticks: 179,
+            })
+        );
+        assert_eq!(
+            ProfileId::MadifaceUsb.startup_capture(),
+            StartupCapture::None
+        );
+        assert_eq!(
+            ProfileId::DigifaceAvb.startup_capture(),
+            StartupCapture::None
+        );
+        // Every word-dump product states within its own settings class:
         // the UcxUfx words on the UcxUfx products, the UsbH19 words
-        // on the UsbH19 products and the UfxP words on the UfxP
-        // products; only the verified class states a word count.
-        // The remaining classes state no borrowed words.
+        // on the UsbH19 products, the UfxP words on the UfxP products
+        // and the Hm words on product `0x08`; only the verified class
+        // states a word count.
         for id in ProfileId::ALL {
-            let expected = match id.settings_class() {
-                SettingsClass::UcxUfx => Some((0x3f99, 0x0812, 0x3d46)),
-                SettingsClass::UsbH19 => Some((0x3e04, 0x67cd, 0x3080)),
-                SettingsClass::UfxP => Some((0x3e04, 0x67cd, 0x3200)),
+            let expected = match id.tmfx_product() {
+                0x04 | 0x06 | 0x0a => Some((0x3f99, 0x0812, 0x3d46)),
+                0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => Some((0x3e04, 0x67cd, 0x3080)),
+                0x1c | 0x1f | 0x28 => Some((0x3e04, 0x67cd, 0x3200)),
+                0x08 => Some((0x3e04, 0x67cd, 0x3cb6)),
                 _ => None,
             };
             match id.startup_capture() {
@@ -1614,9 +1637,6 @@ mod dsp_load_tests {
                         .unwrap_or_else(|| panic!("{id:?} states a word dump outside its class"));
                     assert_eq!(spec.request, (register, value), "{id:?}");
                     assert_eq!(spec.completion_sentinel, sentinel, "{id:?}");
-                }
-                StartupCapture::Undetermined => {
-                    assert!(expected.is_none(), "{id:?} is in a decoded class");
                 }
                 StartupCapture::None | StartupCapture::DeviceSettings => {
                     assert!(expected.is_none(), "{id:?} is in a decoded class");
