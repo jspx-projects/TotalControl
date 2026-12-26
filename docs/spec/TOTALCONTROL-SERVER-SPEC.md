@@ -318,6 +318,13 @@ After the chosen state is applied, the group is re-read and compared; a
 remaining difference is reported as `sync_error`, and a failed re-read
 counts as an unconfirmed write.
 
+The Babyface-classic has no state dump, no mixer readback and no readable
+device settings. Its startup is a dump-less load: the loaded TCS-state (saved,
+seed or default) is realised by a full-mixer write, with no startup
+comparison and no mismatch question. A load failure aborts the open and
+leaves the state file untouched. The clock-source section is re-applied
+after the load; it is the only device setting the classic accepts back.
+
 After the chosen state is applied, TotalControl requests a fresh dump and compares it
 again. A remaining difference is reported as `sync_error` in the settings
 answer and on the tray status card. TotalControl serves the unit and keeps the difference visible
@@ -409,5 +416,6 @@ belongs to an older epoch.
 | Channel and FX startup group | implemented |
 | Hardware-input mixer-send startup group | implemented: normal and split record shapes; both split sides adopted |
 | UC device-settings startup group | implemented: switches and references compared; drained front-panel gains adopted; options fields device-owned |
+| Babyface-classic serving | implemented: dump-less load, no comparison; clock-source section re-applied (experimental until hardware proof of the server path) |
 | One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented (STATE-SPEC §9, §11) |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

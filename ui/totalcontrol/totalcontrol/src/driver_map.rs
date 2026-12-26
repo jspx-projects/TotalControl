@@ -1,4 +1,4 @@
-//! Device-protocol mapping tables for the UCX and UC.
+//! Device-protocol mapping tables for the UCX, UC and Babyface-classic.
 //!
 //! These tables map semantic fields to the device write path. The projection
 //! reads them for field authority. The action path dispatches model-owned
@@ -850,6 +850,35 @@ fn expand(ucx: bool) -> Vec<DriverRow> {
     rows
 }
 
+/// The Babyface-classic rows: the UC column's write laws where the
+/// classic shares them (mic gain `0x1a`, the `0x17` settings register
+/// for +48 V and Hi-Z, the `0x12` matrix and masters behind the output
+/// level), with every field the classic does not implement marked
+/// `Unsupported` instead of inheriting a UC write.  The backend owns
+/// the actual writes through its `RmeDevice` setters; these rows carry
+/// authority and rejection only.
+fn expand_babyface_classic() -> Vec<DriverRow> {
+    let mut rows = expand(false);
+    for row in &mut rows {
+        let unsupported = matches!(
+            (row.family, row.field),
+            (Family::Input | Family::Output, FieldId::ReferenceLevel)
+                | (Family::Input | Family::Output, FieldId::Phase)
+                | (Family::Input, FieldId::Pad)
+                | (Family::Output, FieldId::Loopback)
+                | (Family::Input | Family::Playback, FieldId::Width)
+                | (Family::Input | Family::Playback, FieldId::MsCoding)
+                | (Family::Playback, FieldId::FxSend)
+        );
+        if unsupported {
+            row.write = NO;
+            row.readback = Readback::None;
+            row.note = "Babyface-classic has no such field";
+        }
+    }
+    rows
+}
+
 /// The device maps.
 pub struct DriverMap {
     pub model: &'static str,
@@ -866,6 +895,11 @@ pub static UC: DriverMap = DriverMap {
     rows: uc_rows,
 };
 
+pub static BABYFACE_CLASSIC: DriverMap = DriverMap {
+    model: "Babyface-classic",
+    rows: babyface_classic_rows,
+};
+
 pub fn ucx_rows() -> &'static [DriverRow] {
     static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
     ROWS.get_or_init(|| expand(true))
@@ -874,6 +908,11 @@ pub fn ucx_rows() -> &'static [DriverRow] {
 pub fn uc_rows() -> &'static [DriverRow] {
     static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
     ROWS.get_or_init(|| expand(false))
+}
+
+pub fn babyface_classic_rows() -> &'static [DriverRow] {
+    static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
+    ROWS.get_or_init(expand_babyface_classic)
 }
 
 /// Whether a profile is the UC class. The one place the UC/UCX
@@ -887,17 +926,32 @@ pub fn is_uc_profile(profile: &DeviceProfile) -> bool {
     )
 }
 
+/// Whether a profile is the UCX class.
+pub fn is_ucx_profile(profile: &DeviceProfile) -> bool {
+    matches!(
+        profile.id,
+        totalcontrol_core::profile::ProfileId::UcxIf0
+            | totalcontrol_core::profile::ProfileId::UcxIf5
+    )
+}
+
+/// Whether a profile is the Babyface-classic.
+pub fn is_babyface_classic_profile(profile: &DeviceProfile) -> bool {
+    profile.id == totalcontrol_core::profile::ProfileId::BabyfaceClassic
+}
+
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
     // Exact match on the profile id: an unknown profile must never
-    // receive another class's rows. Only the UC and UCX classes have
-    // decoded driver rows today; every other profile fails loudly
-    // here until its own decode lands.
+    // receive another class's rows. Only the UC, UCX and
+    // Babyface-classic classes have decoded driver rows today; every
+    // other profile fails loudly here until its own decode lands.
     match profile.id {
         totalcontrol_core::profile::ProfileId::UcPc
         | totalcontrol_core::profile::ProfileId::UcAp => &UC,
         totalcontrol_core::profile::ProfileId::UcxIf0
         | totalcontrol_core::profile::ProfileId::UcxIf5 => &UCX,
+        totalcontrol_core::profile::ProfileId::BabyfaceClassic => &BABYFACE_CLASSIC,
         other => panic!("no driver map for profile {}", other.label()),
     }
 }
@@ -940,10 +994,24 @@ pub fn other_row(
     let (_, ucx, uc, readback, note) = OTHER_ROWS
         .iter()
         .find(|(id, _, _, _, _)| *id == field)?;
+    // The Babyface-classic takes the UCX column except where its
+    // backend owns no write: the rate follows the host stream and
+    // there is no pitch/DDS control.
+    let write = if is_babyface_classic_profile(profile) {
+        match field {
+            FieldId::Pitch => NO,
+            FieldId::SampleRate => HOST,
+            _ => *ucx,
+        }
+    } else if is_uc_profile(profile) {
+        *uc
+    } else {
+        *ucx
+    };
     Some(DriverRow {
         family,
         field,
-        write: if is_uc_profile(profile) { *uc } else { *ucx },
+        write,
         readback: *readback,
         note,
     })
@@ -991,6 +1059,57 @@ mod tests {
     #[test]
     fn the_uc_map_covers_every_served_channel_field() {
         assert_coverage(&UC);
+    }
+
+    #[test]
+    fn the_babyface_classic_map_covers_every_served_channel_field() {
+        assert_coverage(&BABYFACE_CLASSIC);
+    }
+
+    #[test]
+    fn the_babyface_classic_shares_the_uc_preamp_and_settings_writes() {
+        // Mic gain `0x1a`, +48 V/Hi-Z on the `0x17` settings register,
+        // and the output level behind the `0x12` master.
+        assert_eq!(
+            BABYFACE_CLASSIC
+                .row(Family::Input, FieldId::PreampGain)
+                .unwrap()
+                .write,
+            DeviceWrite::UcVendor { request: req::PGA }
+        );
+        assert_eq!(
+            BABYFACE_CLASSIC
+                .row(Family::Input, FieldId::Phantom)
+                .unwrap()
+                .write,
+            DeviceWrite::UcVendor { request: req::LEVELS }
+        );
+        assert_eq!(
+            BABYFACE_CLASSIC
+                .row(Family::Output, FieldId::OutputStripLevel)
+                .unwrap()
+                .write,
+            DeviceWrite::UcOutputLevel
+        );
+        // Fields the classic does not implement must not inherit a UC
+        // write.
+        for (family, field) in [
+            (Family::Input, FieldId::ReferenceLevel),
+            (Family::Output, FieldId::ReferenceLevel),
+            (Family::Input, FieldId::Phase),
+            (Family::Output, FieldId::Phase),
+            (Family::Input, FieldId::Pad),
+            (Family::Output, FieldId::Loopback),
+            (Family::Input, FieldId::Width),
+            (Family::Playback, FieldId::MsCoding),
+            (Family::Playback, FieldId::FxSend),
+        ] {
+            assert_eq!(
+                BABYFACE_CLASSIC.row(family, field).unwrap().write,
+                DeviceWrite::Unsupported,
+                "{field:?}/{family:?}"
+            );
+        }
     }
 
     #[test]

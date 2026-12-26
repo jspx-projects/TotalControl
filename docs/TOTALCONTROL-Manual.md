@@ -61,7 +61,9 @@ reduced control set.
 
 The supported devices are the Fireface UC and Fireface UCX. Babyface-classic
 support is experimental: it uses the same kernel driver and covers the controls
-described in its protocol specification. Profiles for the Babyface Pro,
+described in its protocol specification. TCS serves the Babyface-classic as
+well, loading its saved state at startup without a comparison (the unit has
+no state readback); on a first run it writes the default state. Profiles for the Babyface Pro,
 Babyface Pro FX, Fireface UFX, Fireface UFX II, Fireface UFX III, Fireface UFX+, Fireface 802,
 Fireface UCX II, Fireface UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
 Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
@@ -629,7 +631,8 @@ layout. Its face matches an unfocused output strip, and its M/S/F
 masters are normal strip buttons. It
 stays visible as the window narrows and can be collapsed. In Matrix view
 it shows the device card, Undo/Redo, the global masters, Mono Mode,
-snapshots and groups instead.
+snapshots and groups instead. Each of the four sidebar cards folds
+and unfolds from its header, animated like the channel strips fold.
 
 The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
 `names` (`user`/`orig.`), `routing` (`submix`/`free`) and the `meters`

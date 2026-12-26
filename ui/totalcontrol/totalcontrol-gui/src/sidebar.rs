@@ -74,6 +74,22 @@ pub enum Panel {
     Layout,
 }
 
+impl Panel {
+    /// Every panel, in column order.
+    pub const ALL: [Panel; 4] = [Panel::Options, Panel::Snapshots, Panel::Groups, Panel::Layout];
+
+    /// Index into the measured-body-height table (`TotalControl`'s
+    /// `panel_heights`), which indexes the same way.
+    pub fn index(self) -> usize {
+        match self {
+            Panel::Options => 0,
+            Panel::Snapshots => 1,
+            Panel::Groups => 2,
+            Panel::Layout => 3,
+        }
+    }
+}
+
 /// Which of a group's three independent links (`GroupLinkToggle`
 /// flips) a click on one of its `M1`/`S1`/`1`-style cells targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +168,15 @@ impl Default for PanelsOpen {
 }
 
 impl PanelsOpen {
+    pub fn is_open(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Options => self.options,
+            Panel::Snapshots => self.snapshots,
+            Panel::Groups => self.groups,
+            Panel::Layout => self.layout,
+        }
+    }
+
     pub fn toggle(&mut self, panel: Panel) {
         let slot = match panel {
             Panel::Options => &mut self.options,
@@ -384,6 +409,48 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     .on_enter(Message::SidebarHover(true))
     .on_exit(Message::SidebarHover(false))
     .into()
+}
+
+/// Whether a panel's body renders at all: it stays in the layout
+/// while its collapse/expand tween runs, the way the FX column and
+/// the channel strips stay while theirs settle.
+fn panel_body_shown(state: &TotalControl, panel_id: Panel) -> bool {
+    state.sidebar_panels_open.is_open(panel_id) || state.panel_anims.contains_key(&panel_id)
+}
+
+/// One panel's shell: its header over its body, the body clipped to
+/// the height its collapse/expand tween has reached while the tween
+/// runs (the same `CollapseAnim` law as the strips and the FX
+/// column: 1 px/ms, at least 160 ms). Settled, the body renders at
+/// its natural height inside a sensor that reports that height back
+/// (the tween's full distance); the sensor is the one place the
+/// natural height is learned — no panel's rows are summed by hand.
+fn panel_shell<'a>(
+    state: &TotalControl,
+    panel_id: Panel,
+    header: Element<'a, Message>,
+    body: Element<'a, Message>,
+    scale: f32,
+) -> Element<'a, Message> {
+    let now = Instant::now();
+    let anim = state
+        .panel_anims
+        .get(&panel_id)
+        .filter(|a| a.value > 0.0 || !state.sidebar_panels_open.is_open(panel_id));
+    let body: Element<'a, Message> = match anim {
+        Some(anim) => container(body)
+            .width(Length::Fill)
+            .height(Length::Fixed(anim.at(now).max(0.0)))
+            .clip(true)
+            .into(),
+        None => iced::widget::Sensor::new(body)
+            .on_resize(move |size| Message::PanelBodyResized(panel_id, size.height))
+            .into(),
+    };
+    column![header, body]
+        .spacing(theme::SPACE_SM * scale)
+        .width(Length::Fill)
+        .into()
 }
 
 /// Gives one panel its own top margin on top of the outer column's
@@ -733,37 +800,47 @@ fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// The FX toggle on its own line under the masters, where TotalMix
 /// keeps it: the Reverb/Echo column slides out between the mixer and
 /// this panel while it is open. The toggle is a button the size of
-/// the `excl. solo` cell, lit while the panel is open. Beside it the
-/// DSP load percentage sits in a slot as wide as the button,
-/// right-aligned so the text does not jump between values.
+/// the `excl. solo` cell, lit while the panel is open, in the row's
+/// left column. Directly behind it (immediately to its right, on
+/// the sidebar face — no track under the value) the DSP load
+/// percentage sits in a slot exactly as wide as `100%`,
+/// right-aligned inside the slot, so the value's units and decade
+/// digit stay in the same place between 0% and 100% and nothing
+/// jumps sideways.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
-    let load = container(
+    let load_w = crate::widgets::dialog::text_width("100%", theme::TEXT_SM * scale);
+    let load_slot = container(
         text(format!("{}%", state.dsp_load_percent.min(100)))
             .size(theme::TEXT_SM * scale)
             .color(theme::text_primary()),
     )
-    .width(Length::Fill)
+    .width(Length::Fixed(load_w))
     .height(SEGMENT_CELL_H * scale)
     .align_x(iced::Alignment::End)
     .align_y(iced::Alignment::Center);
+    let load = container(load_slot)
+        .width(Length::Fill)
+        .height(SEGMENT_CELL_H * scale)
+        .align_x(iced::Alignment::Start)
+        .align_y(iced::Alignment::Center);
     let track: Element<'_, Message> = container(
-        row![
-            button(centered_label_fixed("Show FX", theme::TEXT_SM * scale))
-                .padding([0.0, theme::SPACE_TIGHT * scale])
-                .width(Length::Fill)
-                .height(SEGMENT_CELL_H * scale)
-                .style(theme::segment_cell(open))
-                .on_press(Message::ToggleFxPanel),
-            load,
-        ]
-        .spacing(theme::SPACE_HAIRLINE * scale),
+        button(centered_label_fixed("Show FX", theme::TEXT_SM * scale))
+            .padding([0.0, theme::SPACE_TIGHT * scale])
+            .width(Length::Fill)
+            .height(SEGMENT_CELL_H * scale)
+            .style(theme::segment_cell(open))
+            .on_press(Message::ToggleFxPanel),
     )
     .padding(theme::SPACE_TIGHT * scale)
     .width(Length::Fill)
     .height(SLOT_BTN_H * scale)
     .style(theme::segment_track)
     .into();
+    let track: Element<'_, Message> = row![track, load]
+        .spacing(theme::SPACE_HAIRLINE * scale)
+        .align_y(iced::Alignment::Center)
+        .into();
     hint(
         track,
         if open {
@@ -1114,7 +1191,7 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    if !state.sidebar_panels_open.options {
+    if !panel_body_shown(state, Panel::Options) {
         return header;
     }
 
@@ -1232,10 +1309,7 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
-    column![header, body]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill)
-        .into()
+    panel_shell(state, Panel::Options, header, body.into(), scale)
 }
 
 /// The shared height of the slot buttons (Mix/Layout cells and
@@ -1270,7 +1344,7 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    if !state.sidebar_panels_open.snapshots {
+    if !panel_body_shown(state, Panel::Snapshots) {
         return header;
     }
 
@@ -1299,10 +1373,7 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::SnapshotStore,
         scale,
     ));
-    column![header, body]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill)
-        .into()
+    panel_shell(state, Panel::Snapshots, header, body.into(), scale)
 }
 
 /// Real — 4 storage places per kind, each with its own membership
@@ -1329,7 +1400,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    if !state.sidebar_panels_open.groups {
+    if !panel_body_shown(state, Panel::Groups) {
         return header;
     }
 
@@ -1471,10 +1542,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_TIGHT * scale),
     );
 
-    column![header, body]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill)
-        .into()
+    panel_shell(state, Panel::Groups, header, body.into(), scale)
 }
 
 const LAYOUT_COUNT: u8 = 6;
@@ -1492,7 +1560,7 @@ fn layout_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    if !state.sidebar_panels_open.layout {
+    if !panel_body_shown(state, Panel::Layout) {
         return header;
     }
 
@@ -1529,8 +1597,5 @@ fn layout_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
-    column![header, body]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill)
-        .into()
+    panel_shell(state, Panel::Layout, header, body.into(), scale)
 }

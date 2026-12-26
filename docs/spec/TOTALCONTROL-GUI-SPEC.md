@@ -240,7 +240,8 @@ colour, inset from the rounded corners, so an existing-but-off group reads
 differently from an empty place.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
-colour; the global fader group tints them yellow while it is ganged.
+colour, lifted slightly toward white on the caps alone; the global
+fader group tints them yellow while it is ganged.
 Joining writes the membership bit at the strip's active submix
 destination cell (at Main for the free group; a stored-group join at
 Main writes no record for an input or playback strip). A linked pair
@@ -3148,9 +3149,13 @@ policy also covers it. The startup settings set both groups' policies.
 - The sidebar FX control is a button with the text `Show FX`.
   The button has the size of the `excl. solo` cell.
   The button is lit while the FX panel is open.
-- Beside the `Show FX` button, a slot as wide as the button shows
+- The `Show FX` button stands in the row's left column, at the
+  `excl. solo` cell's width. Directly behind it (immediately to
+  its right, on the sidebar face, with no track behind the value)
+  a slot exactly as wide as `100%` at the value's font size shows
   the DSP load as a percentage value from 0 to 100.
-  The value is right-aligned in its slot.
+  The value is right-aligned in its slot, so its units and its
+  decade digit stay in the same place at every value.
 - The Options panel rows are `rows` (`3`/`2`), `names`
   (`user`/`orig.`), `routing` (`submix`/`free`) and `meters`.
   In `user` mode a strip shows its custom label where one exists.
@@ -3232,6 +3237,11 @@ policy also covers it. The startup settings set both groups' policies.
 - Settings, EQ, Dynamics, Trim and Route panels use the same height as their
   strip.
 - Panel and row transitions use the constant-speed width tween.
+  The four sidebar panel bodies collapse and expand with the same
+  tween law applied to their height: the body is clipped to the
+  tweened height while the tween runs, and leaves the layout once
+  a close settles. The tween's full distance is the body's
+  measured natural height.
 - The right sidebar remains visible while expanded, at every window width.
 - Menu items and dialog body text use `theme::TEXT_DIALOG` at the
   menu scale.
