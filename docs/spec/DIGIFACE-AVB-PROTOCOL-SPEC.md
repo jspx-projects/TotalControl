@@ -96,6 +96,9 @@ The descriptor heads are the shared templates of
 
 ## 6. Flush law
 
+This class reports no stored state at connect.
+No startup word dump is requested or received for this class.
+
 The Df strip flush walks block structures and does not walk channel
 descriptors.
 The flush law for fields is unknown (open item 1).

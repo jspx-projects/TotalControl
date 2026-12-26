@@ -18,8 +18,9 @@ The profile is reachable through the mock simulation only.
 - [6. Cell setter and queue drain](#6-cell-setter-and-queue-drain)
 - [7. Clock sources](#7-clock-sources)
 - [8. Transport facts](#8-transport-facts)
-- [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
+- [9. Startup dump](#9-startup-dump)
+- [10. Metering](#10-metering)
+- [11. Open items](#11-open-items)
 
 ## 1. Terms
 
@@ -200,7 +201,109 @@ The EP0 encodings behind the SyncRef values are open item 2.
 USB descriptors, speed class, endpoint addresses and streaming format
 are open item 3.
 
-## 9. Metering
+## 9. Startup dump
+
+Products `0x07` and `0x08` receive the stored state as a requested
+word dump.
+Products `0x09`, `0x20` and `0x2c` receive no startup word dump.
+
+The stored state is requested with the packed word `0x3e0467cd`
+(register `0x3e04`, value `0x67cd`).
+The receive window after the request is 179 ticks.
+One tick is about 15.6 ms.
+The receive window is then about 2.8 s.
+A second-stage word `0x3e053481` (register `0x3e05`, value `0x3481`)
+may follow the first window.
+The finish word is `0x3e03234a` (register `0x3e03`, value `0x234a`).
+On product `0x08`, a heartbeat word (register `0x3e07`, sequence
+value incremented per send) and the word `0x3e080010` are sent
+during the window.
+
+The Hm stream word carries the address in bits 16..30, the value in
+the low 16 bits and a parity bit in bit 31.
+The word is valid when its set-bit count is odd.
+
+An address below `0x3b60` is a channel word.
+The element is address / `0x26`.
+The register is address mod `0x26`.
+Input elements below the input count are input words.
+The first field below `0x33` whose descriptor register equals the
+word register selects the word.
+A field with descriptor flag bit 0 set carries no word on product
+`0x07`.
+On product `0x08`, such a field carries a word only at elements 0
+and 1.
+Field `0x0b` carries no word when the new value and the current
+value are both above −0.05 or both at or below −65.0.
+Output elements from the input count to the input count plus the
+output count are output words.
+The first field below `0x35` whose descriptor register equals the
+word register selects the word.
+Output register `0x00` with no matching field is the volume
+property (×0.1).
+Output register `0x01` with no matching field is the balance
+property (×0.01).
+No input register selects a second field.
+
+Addresses `0x3b60..0x3cb5` are settings words (elements 400–408).
+The settings descriptor register equals address − `0x3b60`; fields
+below `0x42` are ordered by field.
+Settings field `0x1a` is received as a float.
+Wire value 0 becomes 0.0.
+Wire value 1 becomes 1.0.
+The mapping of the other wire values of field `0x1a` is open
+(open item 6).
+
+Element 409 addresses `0x3cb6..0x3cdb` are the global words.
+Register `0x05` of element 409 carries no word.
+Word `0x3cb6` carries the version in bits 8..15 of the value.
+The low byte of the value is a float value.
+A changed version byte selects the descriptor set for the new version.
+Word `0x3cb7` carries its low 16 bits verbatim.
+Word `0x3cb8` is the rolling status word.
+Bits 7..15 of the value select a channel index.
+An index below the input count selects group 0 with the index unchanged.
+An index at or above the input count selects group 2 with the input
+count subtracted.
+The flags word is `(~value & 0x5e)`, plus `0x100` when value bit 0
+is 0 and plus `0x80` when value bit 5 is 0.
+Word `0x3cb9` carries value >> 14, with value bit 13 set ORing
+`0xc000` and clear masking the value to `0x3fff`.
+Word `0x3cba` carries its low byte verbatim; its high byte divided
+by 256 is a second value.
+Word `0x3cbc` bit changes against the previous `0x3cbc` value map
+to keys 12–27.
+Word `0x3cbd` carries (value & `0xf`) × 2; its bit changes map to
+keys 0–4.
+Word `0x3cbe` carries its high byte divided by 256 and its low
+byte ×0.1 as two values.
+
+Elements 410–421 carry two byte-pair arrays.
+The effect of these arrays is open (open item 6).
+
+Addresses from `0x4000` to below `0x4000 + 0x1bd8` are output-DSP
+words.
+The element is (address − `0x4000`) / `0x24`.
+The register is (address − `0x4000`) mod `0x24`.
+The register selects the output field among fields `0x35..0x54`.
+Addresses above `0x6fff` are matrix words.
+Matrix bits 20..27 select the matrix row index.
+Matrix bits 12..19 select the matrix column index.
+Matrix bit 11 selects the matrix half.
+The matrix value is bits 0..10 with bit 10 sign-extended into
+bits 11..15.
+
+TotalControl's completion evidence for this class is the version
+word `0x3cb6` plus drained-batch stability, with no minimum word
+count stated
+([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md),
+startup capture).
+Elapsed time decides no completion.
+Elapsed time only bounds the wait at 150% of the receive window.
+
+No unit dump has been measured for this class yet.
+
+## 10. Metering
 
 The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes.
 The control interface is 1.
@@ -231,13 +334,15 @@ The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
-## 10. Open items
+## 11. Open items
 
 1. Queue-drain caller and cadence.
 2. EP0 encodings behind the five SyncRef values.
 3. USB descriptors, streaming format and sample-rate encoding.
 4. HM strip-flush law and sync law.
 5. Device-write encoding.
-6. Startup/upload record mapping for Hm.
+6. The effect of the byte-pair arrays at elements 410–421, the
+   mapping of the other wire values of settings field `0x1a`, and a
+   measured unit dump for products `0x07` and `0x08`.
 7. FX-inclusive direction of the alternative meter groups.
 8. Optical SMUX behaviour at 2x/4x, main-display rule.

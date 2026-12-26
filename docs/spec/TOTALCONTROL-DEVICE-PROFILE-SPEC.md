@@ -250,8 +250,8 @@ The table below states the transfer per class.
 | `UcxUfx` | `0x04`, `0x06`, `0x0a` | Word dump. | [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md) Appendix A. |
 | `UfxP` | `0x1c`, `0x1f`, `0x28` | Word dump. | [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §9. |
 | `UsbH19` | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Word dump. | [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §9. |
-| `Df` | `0x1e`, `0x21`, `0x27`, `0x29` | Undetermined. | The owning protocol specification. |
-| `Hm` | `0x08`, `0x09`, `0x20`, `0x2c` | Undetermined. | The owning protocol specification. |
+| `Df` | `0x1e`, `0x21`, `0x27`, `0x29` | None. | The owning protocol specification, §6. |
+| `Hm` | `0x08`, `0x09`, `0x20`, `0x2c` | Word dump on `0x08`. None on `0x09`, `0x20`, `0x2c`. | [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §9. |
 
 The per-field table below states the verified groups for the two
 hardware-backed classes.
@@ -303,8 +303,8 @@ store; no call site carries the literals.
 | Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Measured on the UCX only. |
 | Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. No unit has measured the dump yet. |
 | Word dump | `0x1c`, `0x1f`, `0x28` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3200`, no minimum word count stated. No unit has measured the dump yet. |
-| Undetermined | `0x08`, `0x09`, `0x1e`, `0x20`, `0x21`, `0x27`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
-| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists. `0x05` is verified dump-less. |
+| Word dump | `0x08` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3cb6`, no minimum word count stated. No unit has measured the dump yet. |
+| None | `0x05`, `0x09`, `0x1b`, `0x1d`, `0x1e`, `0x20`, `0x21`, `0x27`, `0x29`, `0x2c` | No startup transfer exists. `0x05` is verified dump-less. |
 
 Completion evidence is TotalControl's. Elapsed time proves nothing.
 
@@ -315,7 +315,7 @@ and the word count reaches the stated minimum — and two consecutive
 drained batches add no new distinct address. No elapsed-time deadline
 decides completion. Elapsed time only bounds the wait: the class states
 its receive window in ticks (69 on UcxUfx, 169 on UsbH19, 179 on
-UfxP, one tick about 15.625 ms), and at 150% of that window the capture
+UfxP and on Hm product `0x08`, one tick about 15.625 ms), and at 150% of that window the capture
 ends incomplete with no retry. A transport error also ends the capture. The
 state heartbeat cadence (100 ms) is the unit's session pacing, not
 synchronization.
@@ -640,4 +640,4 @@ differ between the two.
 
 | Item | Missing |
 |---|---|
-| Startup transfer of the Df and Hm classes | Characterisation of each class's startup transfer, checked against a measured unit dump. The UsbH19 and UfxP words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |

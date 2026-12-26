@@ -141,6 +141,9 @@ No output-DSP block evidence exists for this class.
 
 ## 6. Flush law
 
+This class reports no stored state at connect.
+No startup word dump is requested or received for this class.
+
 The strip flush walks block structures and clears
 a leaf through the device-object calls.
 It does not walk channel descriptors.
