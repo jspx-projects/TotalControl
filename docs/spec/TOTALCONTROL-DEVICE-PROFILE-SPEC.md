@@ -262,9 +262,10 @@ store; no call site carries the literals.
 |---|---|---|
 | Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |
 | Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
-| Word dump | `0x04`, `0x0a` | The same named request and sentinel are stated; no minimum word count is stated. Hypothesis until a per-product capture verifies the request, sentinel and count. |
-| Word dump | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2b`, `0x2c` | The same named request and sentinel are stated; no minimum word count is stated. Hypothesis. Inert until a backend exists for the profile. |
-| None | `0x05`, `0x1b`, `0x1d` | No startup transfer is decoded. `0x05` is verified dump-less. The others state no transfer until a capture decides one. |
+| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Decoded from the reference host's UcxUfx receive dispatcher; measured on the UCX only. |
+| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. Decoded from the reference host's UsbH19 receive dispatcher and its version-word site; no unit has measured the dump yet. |
+| Undetermined | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x27`, `0x28`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
+| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
 
 A backend begins a word-dump capture only when the profile declares a
 word dump and the transport reports the word capability. A capture is
@@ -592,4 +593,4 @@ differ between the two.
 
 | Item | Missing |
 |---|---|
-| Word-dump words for products other than `0x06` | A per-product capture verifying the request word, the completion sentinel and the word count for each class that states them by hypothesis. Until then only `0x06` carries a minimum word count. |
+| Startup transfer of the UfxP, Df and Hm classes | A decode of each class's receive dispatcher in the reference host, checked against a measured unit dump. The UsbH19 words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |

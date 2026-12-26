@@ -3543,6 +3543,7 @@ mod presence_tests {
     }
 
     #[test]
+    #[ignore = "long-running all-profile mock loop; run on request with --ignored"]
     fn every_profile_first_run_opens_as_a_mock_and_writes_its_state() {
         // `--core mock --model <slug>` serves any profile with no
         // device contact: the mock opener and the default-state

@@ -553,22 +553,29 @@ impl ProfileId {
             // Fireface UC: no state dump; the device-settings group is
             // read strictly from its register words before any write.
             0x03 => StartupCapture::DeviceSettings,
-            // The word-transport settings classes all receive the
-            // stored state as a requested word dump. The request word
-            // and sentinel are verified on the UCX; the word count is
-            // verified only there, so the other classes state no
-            // minimum (sentinel plus drained-batch stability decides).
+            // The word-transport settings classes receive the stored
+            // state as a requested word dump. The UcxUfx class is
+            // verified on the UCX (request, sentinel, word count);
+            // the UsbH19 class carries the words its reference-host
+            // receive dispatcher decodes, with no word count stated
+            // until a unit measures one (sentinel plus drained-batch
+            // stability decides).
             0x04 | 0x06 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
             }),
-            0x1c | 0x1f | 0x28 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b | 0x1e | 0x21 | 0x27
-            | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => StartupCapture::WordDump(WordDumpSpec {
-                request: (0x3f99, 0x0812),
-                completion_sentinel: 0x3d46,
+            0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3080,
                 minimum_words: 0,
             }),
+            // The remaining settings classes have no decoded startup
+            // transfer yet. They state no words of another class;
+            // their receive dispatchers are the deciding evidence.
+            0x1c | 0x1f | 0x28 | 0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
+                StartupCapture::Undetermined
+            }
             // Babyface-classic, Babyface Pro and MADIface Pro: no
             // startup state transfer is decoded. The classic is
             // verified dump-less; the others keep `None` until a
@@ -603,6 +610,9 @@ pub enum StartupCapture {
     DeviceSettings,
     /// The unit reports no stored state at connect.
     None,
+    /// The class's startup state transfer is not yet decoded. The
+    /// profile states no words; no other class's words are borrowed.
+    Undetermined,
 }
 
 /// A reference-host settings class. The variants name the class by
@@ -1537,12 +1547,39 @@ mod dsp_load_tests {
             ProfileId::BabyfaceClassic.startup_capture(),
             StartupCapture::None
         );
-        // Every word-transport class states the same named request;
-        // only the verified class states a word count.
+        // The UsbH19 class carries its decoded request and version
+        // word; it states no word count (sentinel and stability decide).
+        assert_eq!(
+            ProfileId::UcxIi.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3080,
+                minimum_words: 0,
+            })
+        );
+        // Every word-dump class states within its own settings class:
+        // the UcxUfx words on the UcxUfx products and the UsbH19 words
+        // on the UsbH19 products; only the verified class states a
+        // word count. The remaining classes state no borrowed words.
         for id in ProfileId::ALL {
-            if let StartupCapture::WordDump(spec) = id.startup_capture() {
-                assert_eq!(spec.request, (0x3f99, 0x0812), "{id:?}");
-                assert_eq!(spec.completion_sentinel, 0x3d46, "{id:?}");
+            let expected = match id.settings_class() {
+                SettingsClass::UcxUfx => Some((0x3f99, 0x0812, 0x3d46)),
+                SettingsClass::UsbH19 => Some((0x3e04, 0x67cd, 0x3080)),
+                _ => None,
+            };
+            match id.startup_capture() {
+                StartupCapture::WordDump(spec) => {
+                    let (register, value, sentinel) = expected
+                        .unwrap_or_else(|| panic!("{id:?} states a word dump outside its class"));
+                    assert_eq!(spec.request, (register, value), "{id:?}");
+                    assert_eq!(spec.completion_sentinel, sentinel, "{id:?}");
+                }
+                StartupCapture::Undetermined => {
+                    assert!(expected.is_none(), "{id:?} is in a decoded class");
+                }
+                StartupCapture::None | StartupCapture::DeviceSettings => {
+                    assert!(expected.is_none(), "{id:?} is in a decoded class");
+                }
             }
         }
     }
