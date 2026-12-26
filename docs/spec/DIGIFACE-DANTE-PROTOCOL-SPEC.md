@@ -149,7 +149,15 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Presence for this product reads bits from the connection status field.
+Input presence tests bit `0x40000` of that field.
+Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
@@ -159,4 +167,4 @@ Destination group labels are an open item.
 3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
 4. Strip-flush law at slot `+0xa8`, including field 15.
 5. Driver handling of the applet network-clock fields on write.
-6. Meter destination group labels.
+6. FX-inclusive direction of the alternative meter groups.

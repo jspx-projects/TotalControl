@@ -157,12 +157,17 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 9. Open items
 
 1. Driver handling of the applet SyncRef values on this product.
-2. Meter destination group labels.
+2. FX-inclusive direction of the alternative meter groups.
 3. Windows driver model code and handler bodies for this product.
 4. Queued-setter queue-drain caller and cadence.
 5. Reference-level codes and groups.
