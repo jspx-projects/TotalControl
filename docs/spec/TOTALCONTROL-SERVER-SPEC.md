@@ -341,7 +341,7 @@ A full-mixer write that is not acknowledged is reported as a write failure,
 not as a state difference. Capture completion is decided by the class
 completion words and by drained-batch stability — two consecutive drained
 batches with no new distinct address — never by elapsed time. Elapsed time
-only bounds the wait: at 150% of the class reference window the capture
+only bounds the wait: at 150% of the class receive window the capture
 ends incomplete, with no retry. A transport
 error ends a capture. A capture whose words do not satisfy the class
 completion words is not compared and does not seed the model; the
