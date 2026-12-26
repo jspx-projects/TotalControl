@@ -119,6 +119,10 @@ Channel 40 shows Low and High.
 All other outputs show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
+The reference-level cell holds the selection index.
+The flush writes the cell value multiplied by 1.0 and rounded.
+The readback writes the device code divided by 1.0 into the cell.
+The device code therefore equals the selection index.
 The input items are overwritten in the caps branch for this product.
 The overwrite assigns `[" +13dBu", " +19dBu"]`.
 
@@ -226,6 +230,5 @@ The `LevelFX` setting selects the alternative groups.
 
 1. FX-inclusive direction of the alternative meter groups.
 2. Windows driver model code and handler bodies for this product.
-3. Reference-level code values and groups.
-   Array index equals code is unconfirmed.
+3. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.

@@ -129,6 +129,10 @@ Channel 6 shows Low and High.
 Channels 7 and above show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
+The reference-level cell holds the selection index.
+The flush writes the cell value multiplied by 1.0 and rounded.
+The readback writes the device code divided by 1.0 into the cell.
+The device code therefore equals the selection index.
 The input items are overwritten in the caps branch for this product.
 The overwrite assigns `[" +13dBu", " +19dBu"]`.
 
@@ -221,6 +225,5 @@ The profile carries hardware meters and playback meters.
 
 1. Preamp rows on inputs 2..7: presence is proven.
    The profile schema has no version-gated row mechanism.
-2. Reference-level code values and groups.
-   Array index equals code is unconfirmed.
+2. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.

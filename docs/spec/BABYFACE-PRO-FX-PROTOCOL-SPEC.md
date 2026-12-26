@@ -118,6 +118,10 @@ No output on this product carries bit 16.
 The input head carries field `0x04` at register `0x07`.
 The output head carries field `0x04` at register `0x08`.
 The factor is 1.0 in both heads.
+The reference-level cell holds the selection index.
+The flush writes the cell value multiplied by 1.0 and rounded.
+The readback writes the device code divided by 1.0 into the cell.
+The device code therefore equals the selection index.
 The input items for this product are `[" +4dBu", " +13dBu"]`.
 
 ## 5. Descriptor tables
@@ -252,6 +256,9 @@ The branch writes 2 groups of 7 channels.
 The destination group stride is `0x188` bytes.
 The record stride is `0x38` bytes.
 The source indices are `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21]`.
+Destination records 0 to 11 are the channels of the bank.
+Destination records 12 and 13 are the FX bus pair.
+The consumer copies the appended pair after the channels as one unit.
 Each record stores a double at record+0.
 That double is the u64 source value times `2.7755582233075e-17`.
 Each record stores a float at record+8.
@@ -267,8 +274,5 @@ The profile carries `meter_len: None`.
 ## 9. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Destination records 12 and 13.
-   The meaning of destination records 12 and 13 is unknown.
-3. Reference-level code values and groups.
-   Array index equals code is unconfirmed.
+2. Reference-level input-side groups.
    Input-side grouping beyond the linked-pair mirror is unconfirmed.
