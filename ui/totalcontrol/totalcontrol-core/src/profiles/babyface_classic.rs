@@ -58,6 +58,7 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Name,
         Operation::Gain,
         Operation::Phantom,
+        Operation::Instrument,
     ],
     &[],
 );

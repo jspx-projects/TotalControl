@@ -260,6 +260,7 @@ pub enum MeterLayout {
     BabyfaceProExpanded,
     UfxVerbatim,
     UcxIiRing,
+    Unified,
 }
 
 /// Layout selection for a profile.

@@ -124,8 +124,23 @@ Clock sources are open item 5.
 
 The macOS driver geometry for this product is 6 pages of 1024 bytes.
 The control interface is 1.
-The profile carries no meter layout (`MeterLayout::None`).
-The page contents and slot map are open items.
+This product takes the CDF branch with the Digiface Dante.
+Page kind 2 also writes buffer dwords 0 and 1 to destination offsets `0x1c00` and `0x1c38`.
+Page kinds 3 and 4 use peak-style windows of `0x7c` dwords.
+A product field shifts source indices in the page-kind 3 peak pass.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 9. Open items
 
@@ -135,4 +150,4 @@ The page contents and slot map are open items.
 3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
 4. Strip-flush law at slot `+0xa8`, including field 15.
 5. Clock-source list and wire encodings.
-6. Meter page layout (6 × 1024 B geometry known, contents unknown).
+6. Meter destination group labels.

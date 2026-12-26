@@ -106,9 +106,9 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
 );
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };

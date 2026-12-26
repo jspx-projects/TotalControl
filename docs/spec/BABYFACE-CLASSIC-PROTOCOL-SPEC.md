@@ -532,8 +532,11 @@ A forced full write clears the sent caches and re-sends the whole model.
   capability table returns valid at the low analog channels. The
   TotalMix FX parameter profile for this product contains no EQ, Low
   Cut, dynamics or FX parameter, so the backend implements none for
-  this device. The Babyface Pro (product `0x1b`) has EQ and FX
-  through the same transport; that does not transfer to this device.
+  this device. The Babyface Pro (product `0x1b`) input masks carry
+  the EQ-field bit at channels 0..3.
+  The CUCBF patcher writes no DSP-loop descriptors for the class.
+  The CUCBF flush writes no EQ, low-cut or dynamics register.
+  TMFX therefore gates no EQ operation in for the Babyface Pro.
 - Clock consumer decoded: the Windows driver consumes the clock
   source index in its `0x10` options-word builder (mask `0x5ff`, OR
   value `field << 1`). The `0x17` flush clock encoding separately

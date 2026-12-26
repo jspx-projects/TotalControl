@@ -105,23 +105,37 @@ Family counts bounding the queue come from the count words of §2.
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-The Digiface USB clock table does not cover this product.
-The profile lists Internal only.
-Clock sources are open item 1.
+The macOS Settings status table for USB product `0x3fcc` lists six sources.
+The entries in status-index order are Internal, Word Clock, AES In, Optical In, Coaxial In and MADI 3 In.
+The profile lists the same six sources in the same order.
+Popup order is open item 1.
 
 ## 8. Metering
 
 The macOS driver geometry for this product is 15 pages of 1024 bytes.
 The control interface is 1.
 The macOS driver peak-merge window covers every third page from page 0 offset, 0xc6 dwords.
-The profile carries no meter layout (`MeterLayout::None`).
-The page contents and slot map are open items.
+This product takes the shared window branch with the MADIface Pro.
+Page kinds 1 to 4 use destination index windows of `0x40` dwords.
+Page kinds 5 and 6 use destination index windows of `0x80` dwords.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock-source list and EP0 encodings.
-2. Meter page layout (15 × 1024 B geometry known, contents unknown).
+1. Clock popup order and EP0 encodings.
+2. Meter destination group labels.
 3. Queue-drain caller and cadence for slot `+0xa0`.
 4. HM strip-flush law and sync law.
 5. Device-write encoding behind device vtable `+0x90`.

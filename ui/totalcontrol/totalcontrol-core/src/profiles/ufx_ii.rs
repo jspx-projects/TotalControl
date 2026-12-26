@@ -121,9 +121,9 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
 ];
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };

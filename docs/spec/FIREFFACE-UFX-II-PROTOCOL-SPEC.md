@@ -170,16 +170,32 @@ The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
 ## 8. Metering
 
 The macOS driver geometry for the UFX II is 5 pages of 512 bytes.
-No Windows driver model code is assigned to TMFX product `0x1f`.
+The Windows USB driver version 1.277 has no per-model handler for this product.
+Its PID table assigns PID `0x3fc4` the default model `0x00`.
+Its INF does not bind PID `0x3fc4`.
 Driver model codes are a separate namespace from TMFX products.
 The macOS driver peak-merge window is at page offset `0x100`, 0x20 dwords.
-The profile carries no meter layout.
-The page contents and slot map are open items.
+This product takes the shared else branch.
+The peak pass starts at source offset `0x100` bytes.
+The RMS-style pass writes 32 sequential channels first.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 9. Open items
 
 1. UFX II membership in the shared clock table (MADI entries).
 2. Input-mix tail law.
-3. Meter page layout (512-byte pages, slot map and scaling).
+3. Meter destination group labels.
 4. Preamp presence on inputs 4..7.
 5. Windows driver model code and handler bodies for this product.

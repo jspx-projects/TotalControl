@@ -187,9 +187,26 @@ are open item 4.
 The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes.
 The control interface is 1.
 The macOS driver peak-merge window is at page offset `0x200`, 0x22 dwords.
-PID `0x3fa0` has no Windows driver model.
-The profile carries no meter layout.
-The page contents and slot map are open items.
+The Windows USB driver version 1.277 has no per-model handler for this product.
+Its PID table assigns PID `0x3fa0` the default model `0x00`.
+Its INF does not bind PID `0x3fa0`.
+This product takes an explicit branch.
+Page kind 1 writes 32 sequential values from buffer dwords 0 to 31.
+Page kind 2 runs 17 iterations of 2 dwords.
+Destination group 4 remaps to 2 in this branch.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 10. Open items
 
@@ -201,5 +218,5 @@ The page contents and slot map are open items.
 5. HM strip-flush law and sync law.
 6. Device-write encoding behind device vtable `+0x90`.
 7. Startup/upload record mapping for CHM.
-8. Meter page layout (3 × 1024 B geometry known, contents unknown).
+8. Meter destination group labels.
 9. Reference-level codes, optical SMUX behaviour at 2x/4x, main-display rule.

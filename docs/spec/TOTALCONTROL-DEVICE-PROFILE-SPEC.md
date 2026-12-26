@@ -427,8 +427,16 @@ Release and peak hold are GUI behaviour; the device publishes raw Peak/RMS
 values. When `layout` is none, the host audio tap supplies the levels.
 
 The meter layout ids are `UcClass1`, `UcxIf1`, `BabyfaceClassic`,
-`BabyfaceProExpanded`, `UfxVerbatim` and `UcxIiRing`, or none.
+`BabyfaceProExpanded`, `UfxVerbatim`, `UcxIiRing` and `Unified`, or none.
+`Unified` is the TMFX unified meter reader format.
+Each protocol specification that carries `Unified` defines its branch of that format.
 Each protocol specification defines its layout id.
+
+`requires.meter_len` is the expected meter URB packet size in bytes.
+The kernel meter path requires an exact match.
+A profile states the value only from a stated page geometry or a kernel table.
+A Windows driver minimum-transfer check is not a packet size.
+A profile with no stated geometry carries no value.
 
 ## 10. Layout
 

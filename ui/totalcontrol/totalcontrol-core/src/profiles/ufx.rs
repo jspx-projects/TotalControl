@@ -287,7 +287,7 @@ const REQUIRES: Requirements = Requirements {
     min_inputs: 30,
     min_outputs: 30,
     min_playback: 30,
-    meter_len: None,
+    meter_len: Some(392),
 };
 
 pub const PROFILE: DeviceProfile = DeviceProfile {

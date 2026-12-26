@@ -7,15 +7,84 @@
 //! 4, DSP loop of 15, settings tail of 5; no output-DSP block and
 //! no field-15 entry). Channel names are the TotalMix FX factory
 //! display names. Inputs 0..7 carry preamp rows (max 12, step 0.5).
-//! Operations are the UCX sibling set, provisional. Record arm is
+//! Operations are the UCX sibling set
+//! minus the fields the product masks exclude.
+//! Input masks carry no dynamics or FX-send bit.
+//! Output masks carry no dynamics or FX-return bit.
+//! Playback mask is zero, so playback carries no FX send.
+//! The preamp rows carry no phantom.
+//! The input mask has no phantom bit and the resolver has no slot for this product.
+//! The remaining operations are provisional. Record arm is
 //! false. No kernel driver or hardware backend exists yet; this
 //! profile is reachable through the mock simulation only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
+    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation,
+    OperationSet,
+    PreampSpec, ProfileId,
     ReadPolicy, Requirements, RoutingMode,
 };
-use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::ufx::{GLOBALS};
+
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Pad,
+        Operation::Instrument,
+        Operation::Level,
+        Operation::Autoset,
+    ],
+    &[Operation::Gain],
+);
+
+const PLAYBACK_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Width,
+        Operation::Ms,
+    ],
+    &[],
+);
+
+const OUTPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Volume,
+        Operation::Mute,
+        Operation::Balance,
+        Operation::Phase,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::NoTrim,
+        Operation::Loopback,
+        Operation::TalkbackReceive,
+        Operation::Cue,
+        Operation::RefLevel,
+    ],
+    &[Operation::Volume, Operation::Balance],
+);
+
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("AN 1", Mic), ("AN 2", Mic), ("AN 3", Mic), ("AN 4", Mic),
@@ -53,7 +122,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -65,7 +134,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -77,7 +146,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -89,7 +158,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -101,7 +170,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -113,7 +182,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -125,7 +194,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -137,7 +206,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
         instrument: false,
         level: false,
@@ -146,9 +215,9 @@ const PREAMPS: &[PreampSpec] = &[
     },
 ];
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
