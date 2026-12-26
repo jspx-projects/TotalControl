@@ -91,7 +91,7 @@ The gain law case is shared (`0x1c`/`0x1f`/`0x28`).
 | 0..7 | 0..12 dB | 0.5 dB |
 | 8..11 | 0..75 dB | 1 dB |
 
-The profile carries the UFX II preamp rows (inputs 0..3 and 8..11).
+The profile carries the UFX II preamp rows (inputs 0..7 and 8..11).
 Switch flags stay provisional with the operation sets.
 
 ## 5. Capability masks
@@ -188,7 +188,4 @@ The `LevelFX` setting selects the alternative groups.
 1. Clock-source membership in the shared table (MADI entries).
 2. FX-inclusive direction of the alternative meter groups.
 3. Windows driver model code and handler bodies for this product.
-4. Preamp presence on inputs 4..7.
-   The caps and range terms grant gain there.
-   The strip-to-caps channel mapping is open.
-5. Input-mix tail law, now unconditional here.
+4. Input-mix tail law, now unconditional here.

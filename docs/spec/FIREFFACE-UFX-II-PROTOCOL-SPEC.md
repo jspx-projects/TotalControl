@@ -70,15 +70,16 @@ outputs AN 1..8, PH 9..12, AES L/R, ADAT 1..16.
 
 | Input | Gain range | Step | Phantom | Pad | Instrument |
 |---|---|---|---|---|---|
-| 0..7 | 0..12 dB | 0.5 dB | yes (0..3 profiled) | no | yes (profiled rows) |
-| 8..11 | 0..75 dB | 1 dB | no | no | yes |
+| 0..7 | 0..12 dB | 0.5 dB | no | no | no |
+| 8..11 | 0..75 dB | 1 dB | yes | no | yes |
 
 The gain law gives channels 0..7 max 12 step 0.5 and channels 8..11
 max 75 step 1.
-The profile carries preamp rows on inputs 0..3 and 8..11.
-Preamp presence on inputs 4..7 is not decided.
-The caps mask and the range law grant gain there.
-The strip-to-caps channel mapping is open.
+The capability mask grants the gain bit on inputs 0..7.
+The capability mask grants phantom and instrument bits only on inputs 8..11.
+The resolver type windows start at channel 14.
+Phantom and instrument are therefore absent on inputs 0..7.
+The profile carries preamp rows on inputs 0..7 and 8..11.
 
 ## 5. Descriptor tables
 
@@ -204,7 +205,4 @@ The `LevelFX` setting selects the alternative groups.
 1. UFX II membership in the shared clock table (MADI entries).
 2. Input-mix tail law.
 3. FX-inclusive direction of the alternative meter groups.
-4. Preamp presence on inputs 4..7.
-   The caps and range terms grant gain there.
-   The strip-to-caps channel mapping is open.
-5. Windows driver model code and handler bodies for this product.
+4. Windows driver model code and handler bodies for this product.
