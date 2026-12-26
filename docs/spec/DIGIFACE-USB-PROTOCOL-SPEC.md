@@ -164,10 +164,12 @@ Who calls slot `+0xa0`, and at what cadence, is open item 2.
 
 ## 7. Clock sources
 
-The Digiface USB has its own Settings-app clock table:
-Internal, ADAT 1 In, ADAT 2 In, ADAT 3 In, ADAT 4 In.
-The profile lists the same five sources.
-The EP0 encoding of each source on CHM is open item 3.
+The Windows MADIface Settings applet 1.041 carries a five-entry clock popup for this product.
+The popup order is Input 1, Input 2, Input 3, Input 4 and Internal.
+Clock wires 1 to 4 select Input 1 to Input 4 in the applet cursor law.
+The remaining seen clock wires display as Internal.
+The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
+The applet reverse setter and the EP0 encodings are open item 3.
 
 ## 8. Transport facts
 
@@ -213,7 +215,7 @@ Destination group labels are an open item.
 1. Phones-pair (channels 32..33) device mechanism.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 2. Queue-drain caller and cadence for slot `+0xa0`.
-3. Clock-source EP0 encodings for the five sources.
+3. Clock reverse setter and EP0 encodings for the five sources.
 4. USB descriptors, streaming format and sample-rate encoding.
 5. HM strip-flush law and sync law.
 6. Device-write encoding behind device vtable `+0x90`.

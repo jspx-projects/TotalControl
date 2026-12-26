@@ -453,6 +453,8 @@ Kind 3 is unreachable from the decoded status mappings.
 `main_display_pairs` carries the present output-pair count at 1x, 2x and 4x.
 A profile without a characterised value scans every output pair at every rate.
 Presence is a per-product table in TMFX.
+The Digiface Dante and Digiface Ravenna profiles carry no characterised value.
+Their presence is arithmetic in TMFX, and the Ravenna form depends on device-reported flags.
 The host count table and the presence table diverge on the CUFXP products at 2x and 4x.
 The profile states the presence count.
 Which pairs are present inside the count is property of the protocol specification.

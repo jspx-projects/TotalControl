@@ -138,9 +138,11 @@ The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-No clock table is assigned to this product.
+The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
+The applet places this product type in the disabled-controls group.
+TMFX mirrors the device-uploaded clock word only.
 The profile lists Internal only.
+Clock selection is open item 1.
 
 ## 8. Metering
 
@@ -166,7 +168,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock-source list and wire encodings.
+1. Clock selection mechanism outside the applet popup.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

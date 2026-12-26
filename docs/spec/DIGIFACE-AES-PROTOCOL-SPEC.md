@@ -133,10 +133,13 @@ The channels-<4 gate for fields 6 and `0x0e` does not apply to this product.
 
 ## 7. Clock sources
 
-The macOS Settings status table for this product lists four sources.
-The entries in status-index order are Internal, AES In, SPDIF In and Optical In.
-The profile lists the same four sources in the same order.
-Popup order is open item 1.
+The macOS Settings status table for this product lists four sources in status-index order.
+The entries are Internal, AES In, SPDIF In and Optical In.
+The Windows MADIface Settings applet 1.041 carries a four-entry clock popup for this product.
+The popup order is AES, SPDIF, Optical and Internal.
+Clock wires 1 to 4 select the popup entries in order.
+The profile lists Internal, AES In, SPDIF In and Optical In.
+The applet reverse setter is open item 1.
 
 ## 8. Metering
 
@@ -161,7 +164,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock popup order and wire encodings.
+1. Clock reverse setter for the popup entries.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

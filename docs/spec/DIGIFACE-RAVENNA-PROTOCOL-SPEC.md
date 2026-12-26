@@ -115,10 +115,12 @@ The flush law for fields, including field 15, is unknown (open item 4).
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-No clock table is assigned to this product.
+The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
+The applet clock fill skips this product type.
+TMFX carries no clock-source list or setter for the CDF class.
+Clock selection is expected in the network-clock dialogs.
 The profile lists Internal only.
-Clock sources are open item 5.
+Clock selection is open item 5.
 
 ## 8. Metering
 
@@ -149,5 +151,5 @@ Destination group labels are an open item.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
 4. Strip-flush law at slot `+0xa8`, including field 15.
-5. Clock-source list and wire encodings.
+5. Clock selection in the network-clock dialogs.
 6. Meter destination group labels.

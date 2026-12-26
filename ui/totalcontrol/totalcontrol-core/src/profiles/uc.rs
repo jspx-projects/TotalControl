@@ -192,7 +192,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,
-    main_display_pairs: None,
+    main_display_pairs: Some([9, 7, 6]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: true,

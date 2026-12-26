@@ -133,10 +133,10 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     // Own table in the USB Settings app (timerAction: 0x100010ad0).
     clock_sources: &[
         "Internal",
-        "ADAT 1 In",
-        "ADAT 2 In",
-        "ADAT 3 In",
-        "ADAT 4 In",
+        "Input 1",
+        "Input 2",
+        "Input 3",
+        "Input 4",
     ],
     preamps: &[],
     meters: METERS,

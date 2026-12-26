@@ -135,9 +135,14 @@ The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-No clock table is assigned to this product.
-The profile lists Internal only.
+The Windows MADIface Settings applet 1.041 carries a four-entry clock popup for this product.
+The popup order is Word, Optical1, Optical2 and Internal.
+Clock wire 1 selects Word in the applet cursor law.
+Clock wire 2 selects Optical 1 in the applet cursor law.
+Clock wire 3 selects Optical 2 in the applet cursor law.
+Clock wire 0 selects Internal in the applet cursor law.
+The profile lists Internal, Word, Optical 1 and Optical 2.
+The applet reverse setter is open item 1.
 
 ## 8. Metering
 
@@ -162,7 +167,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock-source list and wire encodings.
+1. Clock reverse setter for the popup entries.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

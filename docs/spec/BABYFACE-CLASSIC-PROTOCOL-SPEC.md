@@ -380,12 +380,15 @@ requests from userspace. The flash guard refuses vendor-ioctl OUT requests
 
 | Index | Inputs | Outputs |
 |---|---|---|
-| 0, 1 | AN1, AN2 (mic/line) | AN1, AN2 (XLR) |
-| 2, 3 | AS1, AS2 (optical ADAT 1/2 or S/PDIF) | PH3, PH4 (phones) |
-| 4, 5 | ADAT3, ADAT4 | AS1, AS2 |
-| 6..9 | ADAT5..ADAT8 | ADAT3..ADAT6 |
-| 10, 11 | — | ADAT7, ADAT8 |
+| 0, 1 | AN 1, AN 2 (mic/line) | AN 1, AN 2 (XLR) |
+| 2, 3 | AS 1, AS 2 (optical ADAT 1/2 or S/PDIF) | PH 3, PH 4 (phones) |
+| 4, 5 | ADAT 3, ADAT 4 | AS 1, AS 2 |
+| 6..9 | ADAT 5..ADAT 8 | ADAT 3..ADAT 6 |
+| 10, 11 | — | ADAT 7, ADAT 8 |
 | 12, 13 | — | FX send bus L/R |
+
+The TMFX factory output-name table ends at index 11.
+Indices 12 and 13 carry no factory output name.
 
 Playback channels 1..12 feed the matrix. Playback 13/14 are the return of the
 host-side reverb; they do not enter the DSP, and the crosspoints `src` 22/23

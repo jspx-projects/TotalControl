@@ -126,10 +126,14 @@ cache setter.
 
 ## 7. Clock sources
 
-The macOS Settings status table for USB product `0x3fc3` lists six sources.
-The entries in status-index order are Internal, Word Clock, AES In, Optical In, Coaxial In and MADI 3 In.
-The profile lists the same six sources in the same order.
-Popup order is open item 1.
+The macOS Settings status table for USB product `0x3fc3` lists six sources in status-index order.
+The entries are Internal, Word Clock, AES In, Optical In, Coaxial In and MADI 3 In.
+The Windows MADIface Settings applet 1.041 carries a two-entry clock popup for this product.
+The popup order is Optical and Internal.
+Clock wire 3 selects Optical in the applet cursor law.
+The remaining seen clock wires display as Internal.
+The profile lists Internal and Optical.
+The applet reverse setter is open item 1.
 
 ## 8. Metering
 
@@ -155,7 +159,7 @@ Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock popup order and wire encodings.
+1. Clock reverse setter and the canonical Internal wire on apply.
 2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Queued-setter queue-drain caller and cadence.
