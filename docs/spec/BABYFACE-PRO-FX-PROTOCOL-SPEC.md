@@ -25,9 +25,9 @@ No Babyface-classic section applies by reference.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x2b` | The Babyface Pro FX model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 | Cell setter | Stride 42. | The per-cell level write law. |
 
 ## 2. Device model
@@ -126,8 +126,7 @@ The input items for this product are `[" +4dBu", " +13dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (11 entries):
 

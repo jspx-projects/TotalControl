@@ -27,9 +27,9 @@ The profile is reachable through the mock simulation only.
 |---|---|---|
 | Product | Product code `0x20` | The Digiface USB model identity. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
-| Slot table | u16 table at model `+0xffb34` | The queued-cell state table. |
-| Queue words | words at model `+0x13fb34`/`+0x13fb36`/`+0x13fb38` | Queue head, count and tail. |
+| Capability word | word | The class capability word. |
+| Slot table | u16 table | The queued-cell state table. |
+| Queue words | words | Queue head, count and tail. |
 
 ## 2. Device model
 
@@ -39,7 +39,7 @@ The profile is reachable through the mock simulation only.
 | Host connection | USB |
 | Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400020` |
-| Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
+| Family-count words | `0xc4`, `0xc6`, `0x20` in family order. |
 | Cell setter | Queued per-cell level write. |
 | Queue drain | Law in §6. |
 | Strip flush | Law unknown (open item 4). |
@@ -108,8 +108,7 @@ Neither head carries a field `0x04` descriptor.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (8 entries):
 `0x02→0x00 ×1.0`, `0x0b→0x01 ×10.0`, `0x00→0x02 ×1.0`,
@@ -142,19 +141,18 @@ Fields in order: `0x36, 0x35, 0x52, 0x39, 0x37, 0x38, 0x3c, 0x3a, 0x3b,
 For non-`0x08` products (including `0x20`) the block applies when
 version >= `0x20`, plus one entry `0x34→0x06 ×1.0`, with capability
 bit `0x1000` ORed.
-Version > `0x17` also writes the fixed words `0x2a` at model `+0x12adc`,
-1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+Version > `0x17` also defines the fixed words `0x2a`, 1.0, `0x2b` and `0x2c`.
 
 ## 6. Cell setter and queue drain
 
 The cell setter converts level as
 `int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
-A nonzero gate word at model `+0xf7b1c` suppresses all device writes.
+A nonzero gate word suppresses all device writes.
 
 | Family | Behaviour |
 |---|---|
-| Output (mode > 1) | writes directly to the device; caches at model `+0x13fb3c + dest·4` on success |
-| Input/playback (mode 0/1) | slot index `dest·0x200 + (mode ? 0x100 : 0) + src` into the slot table at model `+0xffb34`; sentinel `0x1000` = queued, `0x1001` = empty |
+| Output (mode > 1) | writes directly to the device; caches the value on success |
+| Input/playback (mode 0/1) | slot index `dest·0x200 + (mode ? 0x100 : 0) + src` into the slot table; sentinel `0x1000` = queued, `0x1001` = empty |
 
 A new queue entry stores the pending value word `0x7fffffff`, family byte,
 source byte and destination byte, and increments the count word.
@@ -165,8 +163,7 @@ sentinel `0x1001`, rewinds the head and decrements the count.
 A level-0 write removes a queued entry and restores `0x1001`.
 
 Family counts bounding the queue are:
-`min(count-function result, device count)`, cached at
-model `+0x14034c`/`+0x140350`/`+0x140354`.
+`min(count-function result, device count)`.
 
 The drain iterates slots `0..0xfff`, bounds-checks each
 entry against those family counts, and writes the entry to the device with

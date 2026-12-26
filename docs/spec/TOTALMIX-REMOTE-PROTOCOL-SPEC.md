@@ -1735,9 +1735,8 @@ mismatch.
 The property names and ranges come from the server descriptor template
 (66 entries of `0x5c` bytes). Each entry carries the property
 index, the label, the minimum, the maximum, the default, the step, the flags,
-the scale and the type. The runtime descriptor table is at model `+0x12c00`,
-66 entries of `0xc8`; the current value is at entry `+0`. The template is
-copied to `this+0x11444`.
+the scale and the type. The runtime descriptor table has
+66 entries of `0xc8`; the current value is at entry `+0`.
 
 The default is the third float of an entry. A captured offline state matches
 the template default for every transmitted property, except the phone channel

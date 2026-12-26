@@ -29,9 +29,9 @@ This document is the complete list of differences.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x1c` | The UFX+ model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 

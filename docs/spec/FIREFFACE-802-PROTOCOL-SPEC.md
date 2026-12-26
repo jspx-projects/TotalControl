@@ -31,10 +31,10 @@ specification for product 4.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x0a` | The Fireface 802 model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor | 0x5c-byte strip-field record | One field of one channel family. |
 | Register | u16 at descriptor `+0x50` | The device register a field writes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -135,11 +135,9 @@ The product-`0x0a` branch writes these registers inside the branch:
 | Input | fields 0,2,14,13,11,12,5 at 2,5,1,6,7,7,7; field 5 register 7 with factor 10.0; fields 15,16 keep the shared values |
 | Output | fields 0,2,3,4,7 at 2,3,4,7,8 |
 
-The branch writes the f32 value 2.0 to model words `+0xc578`, `+0xe404`
-and `+0x10290` unconditionally.
+The branch writes the f32 value 2.0 to three model words unconditionally.
 Product parameter above 7 writes the settings tail words
-`0x3c24`, 1.0, `0x3c25`, `0x3c26` at model `+0x12adc`, `+0x12ae0`,
-`+0x12b38`, `+0x12b94`.
+`0x3c24`, 1.0, `0x3c25` and `0x3c26`.
 Firmware version >= `0x1c` applies the output-DSP block, ORs capability
 bit `0x1000`, writes the fixed float words, and returns.
 The return skips the UCX tail writes of field 15 and field 16.

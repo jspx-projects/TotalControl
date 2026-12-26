@@ -28,7 +28,7 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 |---|---|---|
 | Product | Product code `0x23` | The Multiface Dante model identity. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -129,8 +129,7 @@ The overwrite assigns `[" +13dBu", " +19dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (shared tail, 6 entries for the Multiface products,
 9 entries for the UC II):

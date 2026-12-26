@@ -25,7 +25,7 @@ The profile is reachable through the mock simulation only.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x27` | The Digiface Ravenna model identity. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 | Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model
@@ -40,10 +40,8 @@ The profile is reachable through the mock simulation only.
 | Strip flush | Law in §6. |
 | Record arm | no |
 
-The factory allocation zeroes the whole Df object.
-The base constructor zeroes from model `+0xf68f4` with size `0x60c`.
-The base constructor does not zero the word at model `+0xf68f0`.
-`0x400000` is set in that word for this class.
+The capability word is not zeroed by the factory allocation.
+`0x400000` is set in the capability word for this class.
 The final capability word is `0x400000`.
 Gate A blocks the record-arm flush section.
 The gate A term `(word & 0xa020000) == 0` holds for `0x400000`.
@@ -121,20 +119,16 @@ The phones check is not a table lookup.
 ## 5. Descriptor patching
 
 Capability bit `0x400000` is set for this class.
-The count word `0x80` is also written at model `+0x13ff50`.
-It writes the queue triple at model `+0xf7b30`/`+0xf7b34`/`+0xf7b38`.
+The count word `0x80` is also defined.
+The queue triple is also defined.
 The triple applies unconditionally.
 This class defines no descriptor registers.
 No descriptor triples are defined at the three channel heads
 or at the settings head.
 
 The descriptor heads are the shared templates.
-The base constructor copies the shared channel template to model
-`+0xb8a0`, model `+0xd72c` and model `+0xf5b8`.
-Each channel-head copy is `0x1e8c` bytes.
-The base constructor copies the shared settings template to model
-`+0x11444`.
-The settings copy is `0x17b8` bytes.
+Each channel-head template is `0x1e8c` bytes.
+The settings template is `0x17b8` bytes.
 The channel template has 85 entries of stride `0x5c`.
 The settings template has 66 entries of stride `0x5c`.
 The wire code at entry `+0x50` is -1 for every entry of both

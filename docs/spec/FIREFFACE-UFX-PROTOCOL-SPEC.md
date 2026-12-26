@@ -27,7 +27,7 @@ This document is the complete list of differences.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x04` | The UFX model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor | 0x5c-byte strip-field record | One field of one channel family. |
 | Register | u16 at descriptor `+0x50` | The device register a field writes. |
 | Factor | f32 at descriptor `+0x54` | The scale applied to the model value before the write. |
@@ -100,9 +100,7 @@ loop and settings tables for all products of the class.
 The UFX then applies product-4 overrides by version band.
 The input field-5 factor is 1.0 in every band.
 
-Input and output descriptor bases are model `+0xb8f0` (input) and
-model `+0xf608` (output).
-The descriptor row for field *f* is at base + *f*·0x5c.
+The descriptor row for field *f* is at its table base + *f*·0x5c.
 
 | Version band | Word `model+0xf9bb0` | Input registers | Output registers |
 |---|---|---|---|
@@ -112,8 +110,7 @@ The descriptor row for field *f* is at base + *f*·0x5c.
 | `0x80..0x8b` | −1 | fields 0,2,11 ← 2,0,1; fields 15,16 ← 3,4 | fields 0,2,3,4 ← 4,2,3,8; fields 7,15,16 ← 7,5,6 |
 | `> 0x8b` | −1 | as `0x80..0x8b`, plus field 6 ← 10 | as `0x80..0x8b` |
 
-Version `>= 0x80` also writes the f32 value 2.0 to model words
-`+0xc578`, `+0xe404` and `+0x10290`.
+Version `>= 0x80` also writes the f32 value 2.0 to three model words.
 Version `> 0x8b` writes the same three words.
 Version `>= 0xa0` continues into the shared descriptor tail.
 

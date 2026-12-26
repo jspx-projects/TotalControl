@@ -28,9 +28,9 @@ The clock table in §7 is the Settings-app table for that ID.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x25` | The UCX II model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 | Cell setter | Stride 42. | The per-cell level write law. |
 
 ## 2. Device model
@@ -41,7 +41,7 @@ The clock table in §7 is the Settings-app table for that ID.
 | Host connection | USB |
 | Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x300008bc` |
-| Cell setter | Level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; mode 2 writes nothing |
+| Cell setter | Level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache; mode 2 writes nothing |
 | Strip flush | Law in this table group (§6). |
 | Sync | Law in §6. |
 | Mix receiver | Law in §9. |
@@ -146,8 +146,7 @@ The overwrite assigns `[" +13dBu", " +19dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (12 entries):
 
@@ -198,8 +197,7 @@ Factors match the UfxP settings table.
 
 ## 6. Flush law
 
-The flush returns early when gate word
-model `+0xf7b1c` is nonzero.
+The flush returns early when the gate word is nonzero.
 It writes to the device.
 
 | Family | Word form |
@@ -212,8 +210,7 @@ It writes to the device.
 
 The `0x25` tail replays dirty input cells (destination 0) and
 dirty output cells (destination 2) through the cell replay.
-A trace-ring replay (ring at model `+0x10228c`, stride 6, cap `0x1f41`)
-also runs in this flush.
+A trace-ring replay (stride 6, cap `0x1f41`) also runs in this flush.
 
 ## 7. Clock sources
 

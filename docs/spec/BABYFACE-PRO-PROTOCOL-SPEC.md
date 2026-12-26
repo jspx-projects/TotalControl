@@ -27,8 +27,8 @@ This document is the complete list of differences.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x1b` | The Babyface Pro model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Capability word | word at model `+0xf68f0` | The class capability word. Bit 25 records that record-arm enable is dropped. |
+| Version word | word | The DSP version reported by the unit. |
+| Capability word | word | The class capability word. Bit 25 records that record-arm enable is dropped. |
 | Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model

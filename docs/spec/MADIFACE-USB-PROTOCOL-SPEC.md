@@ -27,7 +27,7 @@ This document is the complete list of differences.
 |---|---|---|
 | Product | Product code `0x09` | The MADIface USB model identity. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -37,7 +37,7 @@ This document is the complete list of differences.
 | Host connection | USB |
 | Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400024`, OR `0x1000` when version >= `0x20` |
-| Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0xffffffff` |
+| Family-count words | `0xc4`, `0xc6`, `0xffffffff` in family order. |
 | Record arm | no |
 
 Record arm is no by the three gates.
@@ -92,8 +92,8 @@ No register increments apply to this product.
 
 The output-DSP block applies when version >= `0x20`, with capability
 bit `0x1000` ORed and one tail entry.
-Version > `0x17` writes the fixed words `0x2a` at model `+0x12adc`,
-1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+Version > `0x17` defines the fixed words `0x2a`,
+1.0, `0x2b` and `0x2c`.
 The product-`0x08` settings-extra block and tail do not apply.
 The product-`0x20` count-cache word does not apply.
 

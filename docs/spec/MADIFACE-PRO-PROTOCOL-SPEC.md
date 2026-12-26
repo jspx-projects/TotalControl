@@ -27,8 +27,8 @@ This document is the complete list of differences.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x1d` | The MADIface Pro model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Version word | word | The DSP version reported by the unit. |
+| Capability word | word | The class capability word. |
 | Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model
@@ -39,7 +39,7 @@ This document is the complete list of differences.
 | Host connection | USB |
 | Model class | UcBf, shared with UC, Babyface-classic and Babyface Pro |
 | Capability word | previous value OR `0x8000040` |
-| Count word | model `+0xf8890` = `0x44` (68) |
+| Count word | `0x44` (68) |
 | Record arm | no |
 
 Record arm is no.
@@ -49,7 +49,7 @@ Gate C fails: the UcBf flush has no field-15 register entry.
 The profile sets `record_arm: false`.
 
 The cell setter delegates to the queued setter for this product only.
-The queued slot table is at model `+0x100894`.
+The queued slot table applies.
 The plain stride-20 cache setter of the sibling products does not apply.
 
 ## 3. Channel model

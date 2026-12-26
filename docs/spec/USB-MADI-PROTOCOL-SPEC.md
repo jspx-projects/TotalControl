@@ -26,7 +26,7 @@ The profile is reachable through the mock simulation only.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x2c` | The USB.MADI model identity. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 

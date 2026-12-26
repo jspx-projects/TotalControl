@@ -30,7 +30,7 @@ The profile is reachable through the mock simulation only.
 |---|---|---|
 | Product | Product code `0x08` | The MADIface XT model identity. |
 | Version word | reported firmware version | The word the version gates test. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -134,8 +134,8 @@ Product `0x08` adds two version-gated blocks.
 | below `0x35` | settings extra, 5 entries |
 | `0x35` or above | output-DSP block (32 entries) plus a 3-entry tail, capability bit `0x1000` ORed |
 
-Version above `0x23` writes the fixed words `0x2a` at model `+0x12adc`,
-1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+Version above `0x23` defines the fixed words `0x2a`,
+1.0, `0x2b` and `0x2c`.
 
 ## 7. Cell setter and queue drain
 

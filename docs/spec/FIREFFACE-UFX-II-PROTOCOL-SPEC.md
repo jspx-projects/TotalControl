@@ -26,9 +26,9 @@ No UCX section applies by reference.
 | Term | Shape | Definition |
 |---|---|---|
 | Product | Product code `0x1f` | The UFX II model identity. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 | RoomEQ block | output descriptors for fields `0x35..0x54` | The output-DSP entry group. |
 
 ## 2. Device model
@@ -84,10 +84,7 @@ The profile carries preamp rows on inputs 0..7 and 8..11.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors live at model `+0xb8f0` (register) / `+0xb8f4` (factor).
-Playback descriptors live at model `+0xd77c` / `+0xd780`.
-Output descriptors live at model `+0xf608` / `+0xf60c`.
-Settings descriptors live at model `+0x11494` / `+0x11498`.
+Input, playback, output and settings descriptor tables are defined below.
 
 Input head (13 entries):
 

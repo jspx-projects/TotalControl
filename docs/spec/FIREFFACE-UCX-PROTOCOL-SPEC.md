@@ -1895,9 +1895,6 @@ The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.
 
 The descriptor tables consist of a static set of descriptor rows
 with product and version overrides.
-The input descriptor base is model `+0xb8f0`.
-The output descriptor base is model `+0xf608`.
-The settings descriptor base is model `+0x11494`.
 On receive, a dump word's low byte is matched against the channel
 descriptor registers.
 A settings word's full address is matched against the settings
