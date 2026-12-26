@@ -31,26 +31,35 @@ fn on(value: f32) -> bool {
 }
 
 fn base_scene(model: &str) -> Scene {
-    base_scene_and_order(model).0
+    base_scene_and_order(None, model).0
 }
 
 /// The mock base scene and its output display order, cached per
 /// model. Projection runs on every delta; opening a mock device per
 /// call dominated that cost. Served records address outputs by
 /// display channel. The scene array is internal-ordered.
-fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder) {
+fn base_scene_and_order(
+    profile: Option<totalcontrol_core::profile::ProfileId>,
+    model: &str,
+) -> (Scene, crate::addressing::DisplayOrder) {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<BTreeMap<String, (Scene, Vec<usize>)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let key = model.to_ascii_uppercase();
+    let key = profile
+        .map(|id| id.label().to_string())
+        .unwrap_or_else(|| model.to_ascii_uppercase());
     if let Some((scene, order)) = cache.lock().unwrap().get(&key) {
         return (scene.clone(), crate::addressing::DisplayOrder::from_pairs(order.clone()));
     }
     // Known served models only, resolved exactly through the
-    // profile table (generic-audit B4/U5). An unknown model
-    // projects onto an empty scene instead of silently taking
-    // another model's topology.
-    let mock = MockDevice::open_for_model(model);
+    // profile table (generic-audit B4/U5): by profile id when the
+    // peer served one, else by exact model name for an older peer.
+    // An unknown model projects onto an empty scene instead of
+    // silently taking another model's topology.
+    let mock = match profile {
+        Some(id) => Some(MockDevice::open_for_profile(id)),
+        None => MockDevice::open_for_model(model),
+    };
     let (scene, order) = match mock {
         Some(Ok(device)) => {
             let order = device.output_display_order();
@@ -80,7 +89,16 @@ fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder)
 /// The display order for `model`, for writers converting internal
 /// scene indices to display wire channels.
 pub fn display_order(model: &str) -> Vec<usize> {
-    base_scene_and_order(model).1.pairs().to_vec()
+    display_order_for(None, model)
+}
+
+/// The display order for one served unit, resolved by profile id
+/// when the peer served one.
+pub fn display_order_for(
+    profile: Option<totalcontrol_core::profile::ProfileId>,
+    model: &str,
+) -> Vec<usize> {
+    base_scene_and_order(profile, model).1.pairs().to_vec()
 }
 
 struct Cells {
@@ -105,9 +123,14 @@ fn block_of(element: u16) -> u16 {
     (element >> 12) & 0x7
 }
 
-/// Project a complete record set onto the typed model for `model`.
-pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
-    let (mut scene, order) = base_scene_and_order(model);
+/// Project a complete record set onto the typed model for `model`,
+/// resolving topology by profile id when the peer served one.
+pub fn records_to_scene_for(
+    profile: Option<totalcontrol_core::profile::ProfileId>,
+    model: &str,
+    records: &[Record],
+) -> Scene {
+    let (mut scene, order) = base_scene_and_order(profile, model);
     scene.model = model.to_string();
     // Block-5 property 0x0002 carries the TMFX version word in its
     // low 16 bits. It selects the reverb algorithm generation.
@@ -265,7 +288,7 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
             pan: (main_pan.get(&source).copied().unwrap_or(0.0) * 100.0).round() as i8,
         })
         .collect();
-    apply_cells(&mut scene, &order, &cells);
+    apply_cells(&mut scene, &order, &cells, profile);
     if let Some(code) = cue_code.filter(|c| *c >= 0) {
         let s = &mut scene.settings;
         s.cue_target = Some(code as usize);
@@ -286,6 +309,12 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
         }
     }
     scene
+}
+
+/// Project a complete record set onto the typed model for `model`,
+/// resolved by exact model name through the profile table.
+pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
+    records_to_scene_for(None, model, records)
 }
 
 fn ensure_link_vec(v: &mut Vec<bool>, pair: usize) {
@@ -484,7 +513,12 @@ fn apply_dynamics(dyn_: &mut Option<Dynamics>, property: u16, v: f32) {
     }
 }
 
-fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells: &Cells) {
+fn apply_cells(
+    scene: &mut Scene,
+    order: &crate::addressing::DisplayOrder,
+    cells: &Cells,
+    profile: Option<totalcontrol_core::profile::ProfileId>,
+) {
     scene.matrix_overrides.clear();
     let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
     let level = |src: usize, block: usize| cells.level.get(&(src, block)).copied();
@@ -649,14 +683,26 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             // Exact profile identity (generic-audit U5): a substring
             // test also matched "Fireface UCX II", which is not the
             // UCX (IF0/IF5) profile this DSP-block law belongs to.
-            let is_ucx_profile = totalcontrol_core::profiles::by_model_name(&scene.model)
-                .is_some_and(|p| {
-                    matches!(
-                        p.id,
-                        totalcontrol_core::profile::ProfileId::UcxIf0
-                            | totalcontrol_core::profile::ProfileId::UcxIf5
-                    )
-                });
+            // The served profile id decides when the peer sent one;
+            // an older peer resolves by exact model name.
+            let is_ucx = matches!(
+                profile,
+                Some(
+                    totalcontrol_core::profile::ProfileId::UcxIf0
+                        | totalcontrol_core::profile::ProfileId::UcxIf5
+                )
+            );
+            let is_ucx_profile = is_ucx
+                || (profile.is_none()
+                    && totalcontrol_core::profiles::by_model_name(&scene.model).is_some_and(
+                        |p| {
+                            matches!(
+                                p.id,
+                                totalcontrol_core::profile::ProfileId::UcxIf0
+                                    | totalcontrol_core::profile::ProfileId::UcxIf5
+                            )
+                        },
+                    ));
             let balance_block = if is_ucx_profile {
                 totalcontrol_core::fireface::protocol::ucx::output_pair_dsp(internal_dest)
                     .unwrap_or(internal_dest * 2)

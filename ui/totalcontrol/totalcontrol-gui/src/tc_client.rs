@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use totalcontrol_core::profile::ProfileId;
 use totalcontrol_core::{ChannelId, MockDevice, Scene};
 use totalcontrol_link::client::{ClientEvent, Session};
 use totalcontrol_link::payload::Hello;
@@ -36,16 +37,52 @@ fn hello() -> Hello {
     hello
 }
 
-/// The served model's measured ballistics, by model name.  Only the
-/// UC has its own measurement; every other served model uses the UCX
-/// reference, matching the direct backend's choice.
-fn ballistics_for_model(model: &str) -> crate::widgets::fader::MeterBallistics {
+/// The served model's measured ballistics, by exact profile id.
+/// Only the UC profiles have their own measurement; every other
+/// served model uses the UCX reference, matching the direct
+/// backend's choice. An older peer that served no profile id
+/// resolves by exact model name through the core profile table.
+fn ballistics_for_profile(
+    profile: Option<ProfileId>,
+    model: &str,
+) -> crate::widgets::fader::MeterBallistics {
     use crate::widgets::fader::MeterBallistics;
-    if model == "Fireface UC" {
-        MeterBallistics::TOTALMIX_UC
-    } else {
-        MeterBallistics::TOTALMIX_REFERENCE
+    let id = match profile {
+        Some(id) => Some(id),
+        None => totalcontrol_core::profiles::by_model_name(model).map(|row| row.id),
+    };
+    match id {
+        Some(ProfileId::UcPc | ProfileId::UcAp) => MeterBallistics::TOTALMIX_UC,
+        _ => MeterBallistics::TOTALMIX_REFERENCE,
     }
+}
+
+/// The served profile id from one handshake ack, when the peer
+/// served one. Older peers omit it and classification falls back
+/// to the model name.
+fn ack_profile(ack: &totalcontrol_link::payload::HelloAck) -> Option<ProfileId> {
+    ack.device
+        .profile_id
+        .as_deref()
+        .and_then(ProfileId::from_label)
+}
+
+/// The served model name and profile id from one handshake ack.
+/// An ack with neither a model nor a profile id is the
+/// pre-handshake placeholder case; it keeps the legacy UCX
+/// placeholder so the bootstrap mirror has a topology.
+fn ack_model_profile(
+    ack: &totalcontrol_link::payload::HelloAck,
+) -> (String, Option<ProfileId>) {
+    let profile = ack_profile(ack);
+    let model = if !ack.device.model.is_empty() {
+        ack.device.model.clone()
+    } else if let Some(id) = profile {
+        totalcontrol_core::profiles::profile(id).model_name.to_string()
+    } else {
+        "Fireface UCX".to_string()
+    };
+    (model, profile)
 }
 
 /// Served group membership masks by leaf address.
@@ -290,6 +327,25 @@ fn instance_id() -> String {
         .clone()
 }
 
+/// The mock topology source for one served unit: by exact profile
+/// id when the peer served one, else by exact model name. An
+/// older peer (no profile id) keeps the model-name law.
+fn mock_handle_for(model: &str, profile: Option<ProfileId>) -> DeviceHandle {
+    match profile {
+        Some(id) => match MockDevice::open_for_profile(id) {
+            Ok(m) => DeviceHandle::Mock(m),
+            Err(e) => {
+                log::warn!(
+                    "tc_client: mock profile for served profile {id:?} failed ({e}); \
+                     using the default mock topology"
+                );
+                DeviceHandle::open_mock()
+            }
+        },
+        None => mock_handle(model),
+    }
+}
+
 fn mock_handle(model: &str) -> DeviceHandle {
     let canonical = model.strip_suffix(" (mock)").unwrap_or(model);
     // Exact profile dispatch (generic-audit B4): one table in core
@@ -346,6 +402,7 @@ fn connect_raw(
         totalcontrol_link::payload::HelloAck,
         BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
         String,
+        Option<ProfileId>,
     ),
     String,
 > {
@@ -367,16 +424,12 @@ fn connect_raw(
             }
         }
     };
-    let model = if hello_ack.device.model.is_empty() {
-        "Fireface UCX".to_string()
-    } else {
-        hello_ack.device.model.clone()
-    };
+    let (model, profile) = ack_model_profile(&hello_ack);
     // No synchronous snapshot wait: the session loop consumes the
     // snapshot (and any dialog offer) from the event channel.
     let records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value> =
         BTreeMap::new();
-    Ok((session, hello_ack, records, model))
+    Ok((session, hello_ack, records, model, profile))
 }
 
 /// Served-unit identity for the mirror: topology from the mock
@@ -384,9 +437,10 @@ fn connect_raw(
 fn served_info(
     hello_ack: &totalcontrol_link::payload::HelloAck,
     model: &str,
+    profile: Option<ProfileId>,
 ) -> crate::device_service::DeviceInfo {
     let info = {
-        let mock = mock_handle(&model);
+        let mock = mock_handle_for(model, profile);
         let mut info = crate::device_service::capture_info(&mock);
         // The topology comes from the mock profile, but the served
         // unit is real hardware behind TCS. Reporting mock here makes
@@ -396,7 +450,22 @@ fn served_info(
         info.is_mock = false;
         // TCS meters ride the link meter frames, playback included.
         info.device_playback_meters = true;
-        if !hello_ack.device.model.is_empty() {
+        if let Some(id) = profile {
+            // The profile row is the identity source: canonical
+            // model and kind come from it unconditionally, so a
+            // transported personality is classified by its exact
+            // profile, never by a shared model name.
+            let row = totalcontrol_core::profiles::profile(id);
+            info.model_name = if hello_ack.device.model.is_empty() {
+                row.model_name.to_string()
+            } else {
+                hello_ack.device.model.clone()
+            };
+            info.canonical_model = row.model_name.to_string();
+            if let Some(kind) = crate::app::DeviceKind::from_profile_id(id) {
+                info.kind = kind;
+            }
+        } else if !hello_ack.device.model.is_empty() {
             info.model_name = hello_ack.device.model.clone();
             // Identity is the served unit, not the mock topology source:
             // keep the canonical name in step so workspace compatibility
@@ -430,9 +499,10 @@ fn adopt_hello(
     shared: &Arc<Mutex<Shared>>,
     ack: &totalcontrol_link::payload::HelloAck,
     model: &str,
+    profile: Option<ProfileId>,
 ) {
     let mut shared = shared.lock().unwrap();
-    shared.info = Some(served_info(ack, model));
+    shared.info = Some(served_info(ack, model, profile));
     if !ack.endpoint.is_empty() {
         shared.endpoint = Some(ack.endpoint.clone());
     }
@@ -473,6 +543,7 @@ pub fn client(target: &str) -> TcClientInit {
             serial: String::new(),
             mock: true,
             incompatible: false,
+            profile_id: Some(ProfileId::UcxIf0.label().to_string()),
         }],
         served: None,
         info: None,
@@ -517,15 +588,16 @@ pub fn client(target: &str) -> TcClientInit {
         let mut action_rx = Some(action_rx);
         loop {
             match connect_raw(&owned_path) {
-                Ok((session, ack, records, model)) => {
-                    adopt_hello(&shared, &ack, &model);
-                    publish(&shared, &model, &records);
+                Ok((session, ack, records, model, profile)) => {
+                    adopt_hello(&shared, &ack, &model, profile);
+                    publish(&shared, &model, profile, &records);
                     let rx = action_rx.take().expect("session action channel");
                     session_loop(
                         owned_path.clone(),
                         session,
                         records,
                         model,
+                        profile,
                         Arc::clone(&shared),
                         Arc::clone(&meters),
                         Arc::clone(&inbox),
@@ -557,10 +629,10 @@ fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
     matches!((element >> 12) & 0x7, 0 | 1 | 2)
 }
 
-fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
+fn publish(shared: &Arc<Mutex<Shared>>, model: &str, profile: Option<ProfileId>, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
     let started = Instant::now();
     let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
-    let scene = totalcontrol_link::project::records_to_scene(model, &list);
+    let scene = totalcontrol_link::project::records_to_scene_for(profile, model, &list);
     let names = snapshot_names(records);
     if trace() {
         let slots: Vec<String> = scene
@@ -586,7 +658,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         .map(|v| totalcontrol_link::record::value_f32(v).round().clamp(0.0, 255.0) as u8);
     // Served group masks/flags, hide state and layout occupancy, parsed
     // from the cumulative record set for adoption by the GUI.
-    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
+    let order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, model);
     let mut groups_fader: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
@@ -958,7 +1030,8 @@ fn session_loop(
     path: String,
     mut session: Session,
     mut records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
-    model: String,
+    mut model: String,
+    mut profile: Option<ProfileId>,
     shared: Arc<Mutex<Shared>>,
     meters: Arc<Mutex<crate::device_service::MeterSnapshot>>,
     inbox: Arc<crate::device_service::CommandInbox>,
@@ -970,8 +1043,8 @@ fn session_loop(
     let mut writes = WriteState::default();
     let mut last_ping = Instant::now();
     let mut last_rx = Instant::now();
-    let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
-    let meter_ballistics = ballistics_for_model(&model);
+    let mut meter_order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, &model);
+    let mut meter_ballistics = ballistics_for_profile(profile, &model);
     let mut publish_dirty = false;
     let mut last_publish = Instant::now() - Duration::from_millis(16);
     loop {
@@ -984,7 +1057,12 @@ fn session_loop(
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
             session = reconnect(&path, &shared);
-            adopt_hello(&shared, &session.hello_ack.clone(), &model);
+            let (new_model, new_profile) = ack_model_profile(&session.hello_ack);
+            model = new_model;
+            profile = new_profile;
+            meter_order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, &model);
+            meter_ballistics = ballistics_for_profile(profile, &model);
+            adopt_hello(&shared, &session.hello_ack.clone(), &model, profile);
             last_rx = Instant::now();
             last_ping = Instant::now();
         }
@@ -1019,7 +1097,7 @@ fn session_loop(
                 }
             }
         }
-        drain_writes(&inbox, &session, &shared, &mut writes, &model, &mut records);
+        drain_writes(&inbox, &session, &shared, &mut writes, &model, profile, &mut records);
         let ev = session.events.recv_timeout(Duration::from_millis(5));
         if ev.is_ok() {
             last_rx = Instant::now();
@@ -1051,7 +1129,7 @@ fn session_loop(
                 }
             }
             Ok(ClientEvent::Ack(ack)) => {
-                handle_ack(&mut records, &shared, &model, &mut writes, &ack);
+                handle_ack(&mut records, &shared, &model, profile, &mut writes, &ack);
             }
             Ok(ClientEvent::Meters(frame)) => {
                 write_meters(&meters, &frame, &meter_order, meter_ballistics)
@@ -1198,14 +1276,24 @@ fn session_loop(
             Ok(ClientEvent::Event(event)) if event.kind == "epoch_close" => {
                 session.shutdown();
                 session = reconnect(&path, &shared);
-                adopt_hello(&shared, &session.hello_ack.clone(), &model);
+                let (new_model, new_profile) = ack_model_profile(&session.hello_ack);
+                model = new_model;
+                profile = new_profile;
+                meter_order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, &model);
+                meter_ballistics = ballistics_for_profile(profile, &model);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model, profile);
                 last_rx = Instant::now();
                 last_ping = Instant::now();
             }
             Ok(ClientEvent::Closed(_)) => {
                 session.shutdown();
                 session = reconnect(&path, &shared);
-                adopt_hello(&shared, &session.hello_ack.clone(), &model);
+                let (new_model, new_profile) = ack_model_profile(&session.hello_ack);
+                model = new_model;
+                profile = new_profile;
+                meter_order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, &model);
+                meter_ballistics = ballistics_for_profile(profile, &model);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model, profile);
                 last_rx = Instant::now();
                 last_ping = Instant::now();
             }
@@ -1224,7 +1312,7 @@ fn session_loop(
         if publish_dirty
             && (timed_out || last_publish.elapsed() >= Duration::from_millis(4))
         {
-            publish(&shared, &model, &records);
+            publish(&shared, &model, profile, &records);
             publish_dirty = false;
             last_publish = Instant::now();
         }
@@ -1405,6 +1493,7 @@ fn handle_ack(
     records: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
     shared: &Arc<Mutex<Shared>>,
     model: &str,
+    profile: Option<ProfileId>,
     writes: &mut WriteState,
     ack: &totalcontrol_link::Ack,
 ) {
@@ -1432,7 +1521,7 @@ fn handle_ack(
                 }
             }
         }
-        publish(shared, model, records);
+        publish(shared, model, profile, records);
     }
 }
 
@@ -1442,6 +1531,7 @@ fn drain_writes(
     shared: &Arc<Mutex<Shared>>,
     state: &mut WriteState,
     model: &str,
+    profile: Option<ProfileId>,
     confirmed: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
 ) {
     use crate::device_service::Command;
@@ -1464,7 +1554,7 @@ fn drain_writes(
     }
     // Output wire channels are display-addressed.
     // GUI channel ids are internal.
-    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
+    let order = totalcontrol_link::addressing::DisplayOrder::for_profile(profile, model);
     let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
     let mut pending_actions: Vec<RecorderAction> = Vec::new();
     let mut gesture_key: Option<GestureKey> = None;
@@ -1492,7 +1582,10 @@ fn drain_writes(
                 note_once(shared, state, "Scene apply arrives in slice 3.");
             }
             Command::Run(f) => {
-                let mut rec = Recorder::new(model);
+                let mut rec = match profile {
+                    Some(id) => Recorder::for_profile(id),
+                    None => Recorder::new(model),
+                };
                 rec.seed_cell_flags(
                     &confirmed
                         .iter()
@@ -1547,7 +1640,7 @@ fn drain_writes(
             pending_entries.push((*k, *v, previous));
         }
         state.pending.push((request_id, pending_entries));
-        publish(shared, model, confirmed);
+        publish(shared, model, profile, confirmed);
         trace_records(&format!("SEND req={request_id} gesture={}", state.gesture_id), &records);
         let _ = session.send_set_batch(&records, request_id, state.gesture_id, false);
     }
@@ -1763,12 +1856,22 @@ mod tests {
     #[test]
     fn client_ballistics_follow_the_served_model_and_vu_release() {
         assert_eq!(
-            ballistics_for_model("Fireface UC"),
+            ballistics_for_profile(Some(ProfileId::UcPc), "Fireface UC"),
             crate::widgets::fader::MeterBallistics::TOTALMIX_UC
         );
         assert_eq!(
-            ballistics_for_model("Fireface UCX"),
+            ballistics_for_profile(Some(ProfileId::UcAp), "Fireface UC"),
+            crate::widgets::fader::MeterBallistics::TOTALMIX_UC
+        );
+        assert_eq!(
+            ballistics_for_profile(Some(ProfileId::UcxIf0), "Fireface UCX"),
             crate::widgets::fader::MeterBallistics::TOTALMIX_REFERENCE
+        );
+        // An older peer without a profile id resolves by exact
+        // model name through the core profile table.
+        assert_eq!(
+            ballistics_for_profile(None, "Fireface UC"),
+            crate::widgets::fader::MeterBallistics::TOTALMIX_UC
         );
         assert_eq!(hello().meter_hz, CLIENT_METER_HZ);
         assert_eq!(CLIENT_METER_HZ, 30);
@@ -1936,7 +2039,7 @@ mod tests {
         records.insert([0x03, 0x00, 0x00, 0xb0], f32_value(1.0));
         records.insert([0x07, 0x00, 0x00, 0x30], f32_value(1.0));
         records.insert([0x0b, 0x00, 0x00, 0x30], f32_value(1.0));
-        publish(&shared, "Fireface UCX", &records);
+        publish(&shared, "Fireface UCX", Some(ProfileId::UcxIf0), &records);
         let shared = shared.lock().unwrap();
         assert!(shared.groups_mute.1[0], "M1 flag parsed");
         assert!(shared.groups_solo.1[0], "S1 flag parsed");
@@ -1994,7 +2097,7 @@ mod tests {
         let shared = init.handle.shared.clone();
         let records = std::collections::BTreeMap::new();
         // Link up, nothing served (unit powered off): disconnected.
-        publish(&shared, "Fireface UCX", &records);
+        publish(&shared, "Fireface UCX", Some(ProfileId::UcxIf0), &records);
         assert!(!shared.lock().unwrap().connected, "no served unit is disconnected");
         // A served unit makes the same publication connected.
         {
@@ -2004,9 +2107,10 @@ mod tests {
                 serial: String::new(),
                 mock: false,
                 incompatible: false,
+                profile_id: Some(ProfileId::UcxIf0.label().to_string()),
             });
         }
-        publish(&shared, "Fireface UCX", &records);
+        publish(&shared, "Fireface UCX", Some(ProfileId::UcxIf0), &records);
         assert!(shared.lock().unwrap().connected, "a served unit is connected");
     }
 

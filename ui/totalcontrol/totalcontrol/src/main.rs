@@ -2768,6 +2768,9 @@ fn spawn_supervisor(
                             serial: unit.identity.serial.clone(),
                             mock: false,
                             incompatible: false,
+                            profile_id: Some(
+                                unit.identity.model.profile_id().label().to_string(),
+                            ),
                         }
                     })
                 };
@@ -2779,6 +2782,7 @@ fn spawn_supervisor(
                             serial: info.serial.clone(),
                             mock: false,
                             incompatible: !info.abi_compatible(),
+                            profile_id: Some(info.model.profile_id().label().to_string()),
                         })
                         .collect();
                 present_list.push(totalcontrol::link::mock_identity());
