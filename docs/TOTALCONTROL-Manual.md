@@ -629,7 +629,8 @@ layout. Its face matches an unfocused output strip, and its M/S/F
 masters are normal strip buttons. It
 stays visible as the window narrows and can be collapsed. In Matrix view
 it shows the device card, Undo/Redo, the global masters, Mono Mode,
-snapshots and groups instead.
+snapshots and groups instead. Each of the four sidebar cards folds
+and unfolds from its header, animated like the channel strips fold.
 
 The **Options** card in the sidebar carries the view choices `rows` (`3`/`2`),
 `names` (`user`/`orig.`), `routing` (`submix`/`free`) and the `meters`

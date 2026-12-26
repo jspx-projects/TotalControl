@@ -3009,6 +3009,10 @@ pub enum Message {
     /// Expands/collapses one of the 4 sidebar panels (each has its own
     /// "−"/"+" header, like the reference).
     ToggleSidebarPanel(sidebar::Panel),
+    /// A sidebar panel body reported its natural height (the sensor
+    /// in `sidebar::panel_shell`); the height a collapse/expand
+    /// tween travels.
+    PanelBodyResized(sidebar::Panel, f32),
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TotalControl::sidebar_open`'s own doc comment.
     ToggleSidebar,
@@ -3895,6 +3899,17 @@ pub struct TotalControl {
     /// present the open column renders at the animated width (the
     /// rail appears only after a close settles).
     pub sidebar_anim: Option<strip::CollapseAnim>,
+    /// Height tweens for the four sidebar panels' bodies, keyed by
+    /// panel. A panel's body stays in the layout while its tween
+    /// runs and leaves it once settled closed — the same law as
+    /// `fx_anim` and the strip collapses.
+    pub panel_anims: std::collections::HashMap<sidebar::Panel, strip::CollapseAnim>,
+    /// Measured natural body heights of the four sidebar panels, by
+    /// `Panel::index`, reported by the sensor in `sidebar::panel_shell`
+    /// while a body renders settled-open. A tween's full distance is
+    /// this height; 0 until first measured (the first open then
+    /// renders at natural height and measures for next time).
+    pub panel_heights: [f32; 4],
     /// The sidebar's independent zoom scale. Only Ctrl+wheel over the
     /// sidebar changes it; window resizes never do. Its width is the
     /// fixed `sidebar::DEFAULT_WIDTH` times this scale. Transient:
@@ -4761,6 +4776,8 @@ fn new_with_device_handle(
         sidebar_panels_open: sidebar::PanelsOpen::default(),
         sidebar_open: true,
         sidebar_anim: None,
+        panel_anims: std::collections::HashMap::new(),
+        panel_heights: [0.0; 4],
         sidebar_zoom: 1.0,
         sidebar_hovered: false,
         labels: HashMap::new(),
@@ -15512,6 +15529,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if state.sidebar_anim.is_some_and(|a| !a.is_settling(now)) {
                 state.sidebar_anim = None;
             }
+            state.panel_anims.retain(|_, a| a.is_settling(now));
             if state
                 .assign_anim
                 .as_ref()
@@ -16600,7 +16618,43 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
-        Message::ToggleSidebarPanel(panel) => state.sidebar_panels_open.toggle(panel),
+        Message::ToggleSidebarPanel(panel) => {
+            // Slide, don't snap: tween the body height from wherever
+            // it is on screen now (mid-tween toggles redirect from
+            // the current animated height) to the new state's
+            // height — the measured natural height, or 0.
+            let now = Instant::now();
+            let full = state.panel_heights[panel.index()];
+            let current = state
+                .panel_anims
+                .get(&panel)
+                .map(|a| a.at(now))
+                .unwrap_or(if state.sidebar_panels_open.is_open(panel) {
+                    full
+                } else {
+                    0.0
+                });
+            state.sidebar_panels_open.toggle(panel);
+            let value = if state.sidebar_panels_open.is_open(panel) {
+                full
+            } else {
+                0.0
+            };
+            state.panel_anims.insert(
+                panel,
+                strip::CollapseAnim {
+                    prev: current,
+                    value,
+                    since: now,
+                },
+            );
+        }
+        Message::PanelBodyResized(panel, height) => {
+            let slot = &mut state.panel_heights[panel.index()];
+            if height > 0.0 && (*slot - height).abs() > 0.5 {
+                *slot = height;
+            }
+        }
         Message::ToggleSidebar => {
             // Slide, don't snap: animate the width from wherever it
             // is on screen now (mid-slide toggles redirect from the
@@ -18069,6 +18123,7 @@ fn needs_fast_redraw(state: &TotalControl) -> bool {
         || !state.stereo_anim.is_empty()
         || state.fx_anim.is_some()
         || state.sidebar_anim.is_some()
+        || !state.panel_anims.is_empty()
         || state.drag_range.is_some()
 }
 
@@ -18182,6 +18237,7 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
         || state.pending_collapse.is_some()
         || state.fx_anim.is_some()
         || state.sidebar_anim.is_some()
+        || !state.panel_anims.is_empty()
         || state.assign_anim.is_some()
     {
         subs.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::CollapseTick));
@@ -23964,7 +24020,7 @@ fn fader_group_mark(state: &TotalControl, cid: ChannelId) -> Option<Color> {
     if let Some(edit) = &state.group_edit {
         if let Some((group, sidebar::GroupLink::Fader)) = edit.target {
             if edit.pending.contains(&cid) {
-                return Some(theme::group_fader(group));
+                return Some(theme::group_fader_mark(group));
             }
         }
     }
@@ -23975,7 +24031,7 @@ fn fader_group_mark(state: &TotalControl, cid: ChannelId) -> Option<Color> {
         .find(|(_, g)| {
             g.fader_linked && g.members(sidebar::GroupLink::Fader).contains(&cid)
         })
-        .map(|(i, _)| theme::group_fader(i))
+        .map(|(i, _)| theme::group_fader_mark(i))
     {
         return Some(stored);
     }
@@ -33041,7 +33097,7 @@ mod tests {
         state.fader_ganged = true;
         assert_eq!(
             super::fader_group_mark(&state, a),
-            Some(crate::theme::group_fader(0)),
+            Some(crate::theme::group_fader_mark(0)),
             "stored red replaces gold on a dual member"
         );
         assert_eq!(
@@ -35628,12 +35684,17 @@ mod tests {
 
         // The user doing anything wakes it, even a message that changes
         // nothing visible.  With no drag or animation that is the meter
-        // rate, not the interaction rate.
+        // rate, not the interaction rate.  A sidebar panel toggle
+        // starts the body's height tween, so it holds the interaction
+        // rate until the tween settles (here the unmeasured height
+        // makes it a zero-distance tween, settled by one tick).
         let _ = update(
             &mut state,
             Message::ToggleSidebarPanel(sidebar::Panel::Groups),
         );
-        assert_eq!(tick_interval(&state), TICK_METERS);
+        assert_eq!(tick_interval(&state), TICK_ACTIVE);
+        let _ = update(&mut state, Message::CollapseTick);
+        assert!(state.panel_anims.is_empty(), "the tween settled");
 
         // Background polls do not count as activity.
         state.last_activity = Instant::now() - Duration::from_secs(10);

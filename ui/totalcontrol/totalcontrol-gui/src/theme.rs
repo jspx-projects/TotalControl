@@ -164,6 +164,19 @@ pub fn group_fader(index: usize) -> Color {
     }
 }
 
+/// The fader-group colours as they paint the fader caps themselves:
+/// [`group_fader`] lifted slightly toward white, because the cap is a
+/// small mark on a moving knob and reads dimmer than the same colour
+/// on a card cell. The Groups card cells keep [`group_fader`].
+pub fn group_fader_mark(index: usize) -> Color {
+    match index {
+        0 => Color::from_rgb8(0xbe, 0x7f, 0x7f),
+        1 => Color::from_rgb8(0x6b, 0x93, 0xc1),
+        2 => Color::from_rgb8(0x80, 0xa0, 0x7c),
+        _ => Color::from_rgb8(0x9c, 0x85, 0xae),
+    }
+}
+
 pub fn group_mute() -> Color {
     Color::from_rgb8(0x6f, 0x86, 0x9e)
 }
