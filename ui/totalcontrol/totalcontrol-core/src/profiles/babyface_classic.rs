@@ -17,17 +17,17 @@ const fn input(name: &'static str, channel_type: ChannelType) -> InputSpec {
     InputSpec { name, channel_type }
 }
 
-const fn pair(left: &'static str, right: &'static str) -> OutputPairSpec {
-    OutputPairSpec { left, right }
+const fn pair(left: &'static str, right: &'static str, kind: ChannelType) -> OutputPairSpec {
+    OutputPairSpec { left, right, kind }
 }
 
 const PAIRS: &[OutputPairSpec] = &[
-    pair("AN 1", "AN 2"),
-    pair("PH 3", "PH 4"),
-    pair("AS 1", "AS 2"),
-    pair("ADAT 3", "ADAT 4"),
-    pair("ADAT 5", "ADAT 6"),
-    pair("ADAT 7", "ADAT 8"),
+    pair("AN 1", "AN 2", ChannelType::Line),
+    pair("PH 3", "PH 4", ChannelType::Phones),
+    pair("AS 1", "AS 2", ChannelType::ADAT),
+    pair("ADAT 3", "ADAT 4", ChannelType::ADAT),
+    pair("ADAT 5", "ADAT 6", ChannelType::ADAT),
+    pair("ADAT 7", "ADAT 8", ChannelType::ADAT),
 ];
 
 pub const CHANNELS: ChannelTable = crate::channel_table! {
@@ -160,6 +160,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     output_strip_level_is_ref_code: false,
     // One logical MIDI port (BABYFACE-CLASSIC-PROTOCOL-SPEC §2.1).
     midi_ports: 1,
+    phones_paths: 0,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

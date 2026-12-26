@@ -47,6 +47,16 @@ pub enum Model {
 }
 
 impl Model {
+    /// The profile an unopened unit of this model resolves to at
+    /// enumeration time, before the transport reports its personality.
+    /// The one place this mapping is decided.
+    pub fn profile_id(self) -> crate::profile::ProfileId {
+        match self {
+            Model::Uc => crate::profile::ProfileId::UcPc,
+            Model::Ucx => crate::profile::ProfileId::UcxIf0,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Model::Uc => "Fireface UC",

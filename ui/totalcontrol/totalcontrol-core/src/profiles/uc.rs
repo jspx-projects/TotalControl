@@ -6,6 +6,7 @@
 //! The active UC path is interrupt IF5; the ISO IF0 description in
 //! `docs/DRIVER-SPEC.md` is the parked UCX path.
 
+use crate::channel::ChannelType;
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
     Operation, OperationSet, OutputPairSpec, PreampSpec, ProfileId, ReadPolicy, Requirements,
@@ -14,19 +15,27 @@ use crate::profile::{
 
 use super::ucx;
 
+const fn pair(left: &'static str, right: &'static str, kind: ChannelType) -> OutputPairSpec {
+    OutputPairSpec { left, right, kind }
+}
+
+/// Hardware output pairs in device order, each with the
+/// interconnect it carries.
+const PAIRS: &[OutputPairSpec] = &[
+    pair("AN 1", "AN 2", ChannelType::Line),
+    pair("AN 3", "AN 4", ChannelType::Line),
+    pair("AN 5", "AN 6", ChannelType::Line),
+    pair("PH 7", "PH 8", ChannelType::Phones),
+    pair("SPDIF L", "SPDIF R", ChannelType::SPDIF),
+    pair("AS 1", "AS 2", ChannelType::ADAT),
+    pair("ADAT 3", "ADAT 4", ChannelType::ADAT),
+    pair("ADAT 5", "ADAT 6", ChannelType::ADAT),
+    pair("ADAT 7", "ADAT 8", ChannelType::ADAT),
+];
+
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: (ucx::CHANNELS.inputs),
-    outputs: [
-        ("AN 1", "AN 2"),
-        ("AN 3", "AN 4"),
-        ("AN 5", "AN 6"),
-        ("PH 7", "PH 8"),
-        ("SPDIF L", "SPDIF R"),
-        ("AS 1", "AS 2"),
-        ("ADAT 3", "ADAT 4"),
-        ("ADAT 5", "ADAT 6"),
-        ("ADAT 7", "ADAT 8"),
-    ],
+    outputs: (PAIRS),
     playback: (ucx::CHANNELS.playback_pairs),
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
 };
@@ -197,6 +206,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     output_strip_level_is_ref_code: false,
     // Two logical MIDI ports (FIREFFACE-UC-PROTOCOL-SPEC §11.3).
     midi_ports: 2,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

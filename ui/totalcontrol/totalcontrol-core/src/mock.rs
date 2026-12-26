@@ -276,6 +276,11 @@ impl MockDevice {
         crate::profiles::by_model_name(model).map(Self::open_with)
     }
 
+    /// Open the simulation for one exact profile id.
+    pub fn open_for_profile(id: crate::profile::ProfileId) -> Result<Self, Error> {
+        Self::open_with(crate::profiles::profile(id))
+    }
+
     /// Open the simulation for a profile slug, resolved through the
     /// profile table ([`crate::profiles::by_slug`]). `None` when no
     /// profile carries that slug.

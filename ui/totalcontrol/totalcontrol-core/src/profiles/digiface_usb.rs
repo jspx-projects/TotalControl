@@ -14,6 +14,7 @@
 //! kernel or backend exists yet; this profile is reachable through
 //! the mock simulation only.
 
+use crate::channel::ChannelType;
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
     Operation, OperationSet, OutputPairSpec, ProfileId, Requirements, RoutingMode,
@@ -21,7 +22,7 @@ use crate::profile::{
 
 macro_rules! adat_pairs {
     ($(($l:literal, $r:literal)),+ $(,)?) => {
-        &[ $( OutputPairSpec { left: $l, right: $r } ),+ ]
+        &[ $( OutputPairSpec { left: $l, right: $r, kind: ChannelType::ADAT } ),+ ]
     };
 }
 
@@ -154,6 +155,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 0,
+    phones_paths: 0,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

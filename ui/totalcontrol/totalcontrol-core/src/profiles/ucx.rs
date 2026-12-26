@@ -22,6 +22,24 @@ use crate::profile::{
     Requirements, RoutingMode,
 };
 
+const fn pair(left: &'static str, right: &'static str, kind: ChannelType) -> OutputPairSpec {
+    OutputPairSpec { left, right, kind }
+}
+
+/// Hardware output pairs in device block order, each with the
+/// interconnect it carries.
+const PAIRS: &[OutputPairSpec] = &[
+    pair("PH 7", "PH 8", ChannelType::Phones),
+    pair("AN 1", "AN 2", ChannelType::Line),
+    pair("AN 3", "AN 4", ChannelType::Line),
+    pair("AN 5", "AN 6", ChannelType::Line),
+    pair("SPDIF L", "SPDIF R", ChannelType::SPDIF),
+    pair("AS 1", "AS 2", ChannelType::ADAT),
+    pair("ADAT 3", "ADAT 4", ChannelType::ADAT),
+    pair("ADAT 5", "ADAT 6", ChannelType::ADAT),
+    pair("ADAT 7", "ADAT 8", ChannelType::ADAT),
+];
+
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("Mic 1", Mic),
@@ -43,17 +61,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
         ("ADAT 7", ADAT),
         ("ADAT 8", ADAT),
     ],
-    outputs: [
-        ("PH 7", "PH 8"),
-        ("AN 1", "AN 2"),
-        ("AN 3", "AN 4"),
-        ("AN 5", "AN 6"),
-        ("SPDIF L", "SPDIF R"),
-        ("AS 1", "AS 2"),
-        ("ADAT 3", "ADAT 4"),
-        ("ADAT 5", "ADAT 6"),
-        ("ADAT 7", "ADAT 8"),
-    ],
+    outputs: (PAIRS),
     playback: [
         ("AN 1", "AN 2"),
         ("AN 3", "AN 4"),
@@ -248,6 +256,7 @@ pub const IF0: DeviceProfile = DeviceProfile {
     midi_ports: 2,
     // Measured against the TotalMix FX load display at 44.1 kHz
     // (43 calibration states, 2026-12-26); see `DspWeights`.
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights {
         reverb: 16.9,
         echo: 0.03,

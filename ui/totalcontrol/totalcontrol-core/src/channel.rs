@@ -19,6 +19,7 @@ pub enum ChannelType {
     ADAT,
     Madi,
     Network,
+    Phones,
 }
 
 /// A single physical hardware input channel.
