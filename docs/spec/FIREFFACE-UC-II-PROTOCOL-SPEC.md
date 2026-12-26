@@ -64,7 +64,8 @@ Factory input names:
 | Index | Name | Type |
 |---|---|---|
 | 0..1 | Mic 1, Mic 2 | Mic |
-| 2..7 | AN 3..AN 8 | Line |
+| 2..3 | AN 3, AN 4 | Instrument |
+| 4..7 | AN 5..AN 8 | Line |
 | 8..9 | SPDIF L, SPDIF R | SPDIF |
 | 10..11 | AS 1, AS 2 | ADAT |
 | 12..17 | ADAT 3..ADAT 8 | ADAT |

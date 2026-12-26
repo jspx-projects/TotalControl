@@ -60,7 +60,7 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
 
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
-        ("Mic 1", Mic), ("Mic 2", Mic), ("AN 3", Line), ("AN 4", Line),
+        ("Mic 1", Mic), ("Mic 2", Mic), ("AN 3", Instrument), ("AN 4", Instrument),
         ("AN 5", Line), ("AN 6", Line), ("AN 7", Line), ("AN 8", Line),
         ("SPDIF L", SPDIF), ("SPDIF R", SPDIF), ("AS 1", ADAT), ("AS 2", ADAT),
         ("ADAT 3", ADAT), ("ADAT 4", ADAT), ("ADAT 5", ADAT), ("ADAT 6", ADAT),
@@ -134,5 +134,26 @@ mod tests {
         assert_eq!(CHANNELS.input_count(), 18);
         assert_eq!(CHANNELS.output_pair_count(), 9);
         assert_eq!(CHANNELS.playback_pairs.len(), 9);
+    }
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs() {
+        use crate::channel::ChannelType;
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
+
+    #[test]
+    fn present_counts_fall_by_rate_band() {
+        // Decoded channel-model table: 18/14/12 per family.
+        for (rate, expected) in [(48_000u32, 18usize), (96_000, 14), (192_000, 12)] {
+            let counts = super::PROFILE.present_counts_at(rate);
+            assert_eq!(counts.inputs, expected, "rate {rate}");
+            assert_eq!(counts.output_pairs * 2, expected, "rate {rate}");
+            assert_eq!(counts.playback_pairs * 2, expected, "rate {rate}");
+        }
     }
 }

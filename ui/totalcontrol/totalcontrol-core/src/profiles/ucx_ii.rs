@@ -23,8 +23,8 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("Analog 1", Mic),
         ("Analog 2", Mic),
-        ("Analog 3", Line),
-        ("Analog 4", Line),
+        ("Analog 3", Instrument),
+        ("Analog 4", Instrument),
         ("Analog 5", Line),
         ("Analog 6", Line),
         ("Analog 7", Line),
@@ -256,6 +256,27 @@ mod tests {
         assert_eq!(CHANNELS.input_count(), 20);
         assert_eq!(CHANNELS.output_pair_count(), 10);
         assert_eq!(CHANNELS.playback_pairs.len(), 10);
+    }
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs() {
+        use crate::channel::ChannelType;
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
+
+    #[test]
+    fn present_counts_fall_by_rate_band() {
+        // Decoded channel-model table: 20/16/14 per family.
+        for (rate, expected) in [(48_000u32, 20usize), (96_000, 16), (192_000, 14)] {
+            let counts = super::PROFILE.present_counts_at(rate);
+            assert_eq!(counts.inputs, expected, "rate {rate}");
+            assert_eq!(counts.output_pairs * 2, expected, "rate {rate}");
+            assert_eq!(counts.playback_pairs * 2, expected, "rate {rate}");
+        }
     }
 
     #[test]
