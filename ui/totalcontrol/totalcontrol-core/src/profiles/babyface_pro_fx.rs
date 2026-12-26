@@ -3,6 +3,8 @@
 //! Topology counts are decoded from the TotalMix FX 2.1 binary
 //! (12/12/12 at 1x, the same count row as the Babyface Pro). The
 //! settings class is the USBH19 class, not the UC/Babyface-Pro class.
+//! The serving connection class is `CCardIOUCX`. TMFX states no URB
+//! packet size for this product, so `meter_len` stays `None`.
 //! The channel table is taken over from the Babyface Pro (the name
 //! function places both products in the same case).
 //! Operations are the UCX sibling set (this model has a

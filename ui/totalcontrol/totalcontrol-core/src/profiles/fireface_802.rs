@@ -4,19 +4,48 @@
 //! (30/30/30 at 1x, the same count row as the UFX). The settings class
 //! is CUCXUFX, shared with the UFX and UCX. Channel structure and
 //! names are the UFX tables; this profile reuses the UFX channel
-//! table directly. Preamp rows mirror the UFX rows with the 802 gain
-//! ranges (inputs 0..3 max 12 step 0.5; inputs 8..11 default 65/1).
+//! table directly. Preamp rows follow the 802 capability-mask law:
+//! inputs 0..7 carry gain max 12 step 0.5 with no phantom, pad,
+//! instrument or autoset bit; inputs 8..11 carry the default gain
+//! 65/1 with phantom and instrument bits. Pad and autoset bits are
+//! absent from every 802 input mask, so the input operation set is
+//! the UFX sibling set without those two operations.
 //! Record arm is false: the 802 patcher branch never writes the
-//! field-15 registers. Operations are the UFX sibling set,
-//! provisional. No kernel driver or hardware backend exists yet;
-//! this profile is reachable through the mock simulation only.
+//! field-15 registers. No kernel driver or hardware backend exists
+//! yet; this profile is reachable through the mock simulation only.
 
 use crate::profile::{
-    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId, ReadPolicy,
-    Requirements, RoutingMode,
+    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet, PreampSpec,
+    ProfileId, ReadPolicy, Requirements, RoutingMode,
 };
 
-use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::ufx::{GLOBALS, OUTPUT_OPS, PLAYBACK_OPS};
+
+/// The UFX input operation set without Pad and Autoset.
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Dynamics,
+        Operation::FxSend,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Instrument,
+        Operation::Level,
+    ],
+    &[Operation::Gain],
+);
 
 pub use super::ufx::CHANNELS;
 
@@ -26,11 +55,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -38,11 +67,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -50,11 +79,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -62,11 +91,59 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 12.0,
         gain_step: 0.5,
-        phantom: true,
+        phantom: false,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 4,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 5,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 6,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 7,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -74,11 +151,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 65.0,
         gain_step: 1.0,
-        phantom: false,
+        phantom: true,
         pad: false,
         instrument: true,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -86,11 +163,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 65.0,
         gain_step: 1.0,
-        phantom: false,
+        phantom: true,
         pad: false,
         instrument: true,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -98,11 +175,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 65.0,
         gain_step: 1.0,
-        phantom: false,
+        phantom: true,
         pad: false,
         instrument: true,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -110,11 +187,11 @@ const PREAMPS: &[PreampSpec] = &[
         gain_min: 0.0,
         gain_max: 65.0,
         gain_step: 1.0,
-        phantom: false,
+        phantom: true,
         pad: false,
         instrument: true,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
 ];

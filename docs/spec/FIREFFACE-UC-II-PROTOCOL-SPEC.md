@@ -35,7 +35,7 @@ The UC II takes the shared-tail descriptor set, not the UCX II set.
 
 | Property | Value |
 |---|---|
-| USB product IDs | `0x3f81`; a second ID `0x3fcf` appears in the Settings-application name table |
+| USB product ID | `0x3f81` |
 | Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
@@ -107,6 +107,31 @@ Operation masks at version 1000:
 Playback carries no mask on this product.
 The playback mask `0x80` of the UCX II does not apply.
 
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The gate term is `(mask & 0x130000) != 0`.
+Bit 18 gates other slots.
+Bit 18 does not gate the combo.
+Bit 19 gates slot `+0x68`.
+Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
+That assignment applies only on products `0x28` and 8.
+Bit 20 set assigns the items `["Low", "High"]`.
+Bit 16 set assigns the items `[" +4dBu", " +13dBu", " +19dBu"]`.
+That assignment applies on products `0x22`, `0x23`, `0x24`, `0x25`, `0x26` and `0x28`.
+The default item cluster is `[" -10dBV", "+4dBu", "Hi Gain", "+24dBu"]`.
+The input-side default items are `[" -10dBV", " +4dBu", " Lo Gain"]`.
+
+On this product output channels 0..5 carry bit 16.
+Those channels show the three-item list.
+Output channel 6 carries bit 20.
+Channel 6 shows Low and High.
+Channels 7 and above show no reference-level combo.
+Field `0x04` flushes to register `0x05` in both heads.
+The factor is 1.0 in both heads.
+The input items are overwritten in the caps branch for this product.
+The overwrite assigns `[" +13dBu", " +19dBu"]`.
+
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
@@ -151,6 +176,23 @@ The Settings-app clock table for USB product `0x3f81` is:
 Internal, Word Clock, SPDIF In, Optical In.
 The profile lists the same four sources in the same order.
 The assignment rests on the driver-configuration ID binding.
+`0x3f81` is absent from no searched artifact.
+`0x3fcf` occurs in no searched artifact.
+
+| Popup entry | Wire value |
+|---|---|
+| Internal | 0 |
+| Word | 1 |
+| SPDIF coax. | 2 |
+| Optical In | 3 |
+
+The wire value is the SyncRef dword.
+Popup index and wire value are equal on this product.
+Wires 0, 7 and 8 select the Internal entry.
+Wire 1 selects Word.
+Wire 2 selects SPDIF coax.
+Wire 3 selects Optical In.
+Any other wire selects no entry.
 
 ## 8. Metering
 
@@ -177,9 +219,8 @@ The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
-1. USB product ID conflict (`0x3f81` vs `0x3fcf`).
-   The `0x3f81` row shares the UCX meter geometry of §8.
-   The `0x3fcf` row carries UC meter geometry in the older macOS table.
-2. Preamp presence on inputs 2..7 (range law values only).
-3. Clock-source wire encodings for this class.
-4. Reference-level codes and groups for this product.
+1. Preamp rows on inputs 2..7: presence is proven.
+   The profile schema has no version-gated row mechanism.
+2. Reference-level code values and groups.
+   Array index equals code is unconfirmed.
+   Input-side grouping beyond the linked-pair mirror is unconfirmed.

@@ -37,12 +37,20 @@ No Babyface-classic section applies by reference.
 | USB product ID | `0x3f87` |
 | Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
-| Capability word | `0x900008bc`, OR `0x1000` (unconditionally, §5) |
+| Serving connection class | `CCardIOUCX` |
+| Capability word | `0x900018bc` |
 | Cell setter | at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |
 | Strip flush | at `+0xa8` |
 | Sync | at `+0xb0` |
 | Patcher | at `+0x100` |
 | Record arm | no |
+
+The enumerator matches PID `0x3f87` and stores product `0x2b`.
+The recognising wrapper covers products {6, `0x24`, `0x25`, `0x2b`}.
+The wrapper class is `CCardIOUCX`.
+The patcher sets the capability word to `0x900008bc` for this product.
+The patcher then ORs `0x1000` unconditionally.
+The final capability word is `0x900018bc`.
 
 Record arm is no by the three gates.
 Gate B: product `0x2b` is not in the synthetic-bit-35 set
@@ -85,6 +93,32 @@ Operation masks at version 1000:
 
 The gain law case is shared with Babyface Pro products `0x1b`/`0x1d`.
 The profile reuses the Babyface Pro preamp rows.
+
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The gate term is `(mask & 0x130000) != 0`.
+Bit 18 gates other slots.
+Bit 18 does not gate the combo.
+Bit 19 gates slot `+0x68`.
+Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
+That assignment applies only on products `0x28` and 8.
+Bit 20 set assigns the items `["Low", "High"]`.
+Bit 16 set assigns the items `[" +4dBu", " +13dBu", " +19dBu"]`.
+That assignment applies on products `0x22`, `0x23`, `0x24`, `0x25`, `0x26` and `0x28`.
+The default item cluster is `[" -10dBV", "+4dBu", "Hi Gain", "+24dBu"]`.
+The input-side default items are `[" -10dBV", " +4dBu", " Lo Gain"]`.
+
+Bit 20 set assigns `[" +4dBu", " +19dBu"]` on this product for channels below 2.
+On this product output channels 0 and 1 show that two-item list.
+Output channel 2 carries bit 20.
+Channel 2 shows Low and High.
+Channel 3 and channels above show no reference-level combo.
+No output on this product carries bit 16.
+The input head carries field `0x04` at register `0x07`.
+The output head carries field `0x04` at register `0x08`.
+The factor is 1.0 in both heads.
+The input items for this product are `[" +4dBu", " +13dBu"]`.
 
 ## 5. Descriptor tables
 
@@ -177,14 +211,50 @@ The profile carries meter layout `UcxIiRing`.
 The profile carries hardware meters and playback meters.
 The macOS driver carries no meter geometry for this product.
 The TMFX unified USB3 reader does not enumerate this product.
-No TMFX meter geometry for this product is characterised.
+
+The TMFX meter reader for this product is a separate path.
+The reader sits in slot `+0x58` of the `CCardIOUCX` vtable.
+The reader runs 5 packets per read.
+Each packet is IOCTL `0x226008`.
+The IOCTL input is 12 bytes `{1, 1, 1}`.
+The IOCTL output buffer is 400 bytes (`0x190`).
+The marker dword at output `+0x180` selects the block.
+
+| Marker | Block offset | Block index |
+|---|---|---|
+| `0x11111111` | 0 | 0 |
+| `0x22222222` | `0x3870` | 1 |
+| `0x33333333` | `0x70e0` | 2 |
+| `0x55555555` | `0xa950` | 3 |
+| `0x66666666` | `0xe1c0` | 4 |
+
+Any other marker value skips the packet.
+The destination block stride is `0x3870` bytes.
+The input layout is 32 u64 slots at `+0x00`, 32 u32 slots at
+`+0x100`, and the marker at `+0x180`.
+The product-`0x2b` branch writes 14 records.
+The branch writes 2 groups of 7 channels.
+The destination group stride is `0x188` bytes.
+The record stride is `0x38` bytes.
+The source indices are `[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21]`.
+Each record stores a double at record+0.
+That double is the u64 source value times `2.7755582233075e-17`.
+Each record stores a float at record+8.
+That float is the u32 source value times `7.450581e-09`.
+Each record stores a hold u32 at record+12.
+The hold value is `max(old, u32 source & 0xf)`.
+The hold value is stored only when the block index is not 0 or 2.
+TMFX states an IOCTL output of 400 bytes.
+TMFX states useful bytes to `0x184`..`0x188`.
+TMFX states no URB packet size for this product.
+The profile carries `meter_len: None`.
 
 ## 9. Open items
 
-1. Clock-source list and wire encodings (no Settings-app table for `0x3f87`).
-   USB product `0x3f89` has a Settings table
-   (Internal, AES In, SPDIF In, Optical In).
-   Its product is the Digiface AES (product `0x26`).
-2. Reference-level codes and groups.
-3. Capability-word value for this product.
-4. Meter page geometry for this product.
+1. Clock hardware lock confirmation for the two applet entries.
+2. Meter block family assignment.
+   Which marker block is input, output or playback is unproven.
+   The meaning of destination records 12 and 13 is unknown.
+3. Reference-level code values and groups.
+   Array index equals code is unconfirmed.
+   Input-side grouping beyond the linked-pair mirror is unconfirmed.

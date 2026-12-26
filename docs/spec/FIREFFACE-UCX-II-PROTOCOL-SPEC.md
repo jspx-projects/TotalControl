@@ -107,6 +107,31 @@ Operation masks at version 1000:
 | Output | 6 | `0x1c0300` |
 | Output | >= 7 | `0xc0300`, plus bit 28 if v > `0x1b` |
 
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The gate term is `(mask & 0x130000) != 0`.
+Bit 18 gates other slots.
+Bit 18 does not gate the combo.
+Bit 19 gates slot `+0x68`.
+Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
+That assignment applies only on products `0x28` and 8.
+Bit 20 set assigns the items `["Low", "High"]`.
+Bit 16 set assigns the items `[" +4dBu", " +13dBu", " +19dBu"]`.
+That assignment applies on products `0x22`, `0x23`, `0x24`, `0x25`, `0x26` and `0x28`.
+The default item cluster is `[" -10dBV", "+4dBu", "Hi Gain", "+24dBu"]`.
+The input-side default items are `[" -10dBV", " +4dBu", " Lo Gain"]`.
+
+On this product output channels 0..5 carry bit 16.
+Those channels show the three-item list.
+Output channel 6 carries bit 20.
+Channel 6 shows Low and High.
+Channel 7 and channels 8 and above show no reference-level combo.
+Field `0x04` flushes to register `0x09` in both heads.
+The factor is 1.0 in both heads.
+The input items are overwritten in the caps branch for this product.
+The overwrite assigns `[" +13dBu", " +19dBu"]`.
+
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
@@ -184,6 +209,23 @@ The Settings-app clock table for USB product `0x3f82` is:
 Internal, Word Clock, SPDIF In, AES In, Optical In.
 The profile lists the same five sources in the same order.
 
+| Popup entry | Wire value |
+|---|---|
+| Internal | 0 |
+| Word | 1 |
+| SPDIF coax. | 2 |
+| AES | 3 |
+| Optical In | 4 |
+
+The wire value is the SyncRef dword.
+Popup index and wire value are equal on this product.
+Wires 0, 7 and 8 select the Internal entry.
+Wire 1 selects Word.
+Wire 2 selects SPDIF coax.
+Wire 3 selects AES.
+Wire 4 selects Optical In.
+Any other wire selects no entry.
+
 ## 8. Metering
 
 Driver models `0x20` and `0x2b` share one meter handler.
@@ -209,6 +251,8 @@ The macOS driver geometry is 5 pages of 272 bytes.
 
 ## 9. Open items
 
-1. Preamp presence on inputs 2..7 (range law values exist, mask rows do not decide).
-2. Clock-source wire encodings (options-word bits for this class).
-3. Reference-level codes and groups for this product.
+1. Preamp rows on inputs 2..7: presence is proven.
+   The profile schema has no version-gated row mechanism.
+2. Reference-level code values and groups.
+   Array index equals code is unconfirmed.
+   Input-side grouping beyond the linked-pair mirror is unconfirmed.

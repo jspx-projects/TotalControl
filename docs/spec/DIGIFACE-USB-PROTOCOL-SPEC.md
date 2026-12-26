@@ -42,8 +42,8 @@ The profile is reachable through the mock simulation only.
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
 | Cell setter | queued, vtable slot `+0xd8` |
 | Queue drain | vtable slot `+0xa0` |
-| Strip flush | vtable slot `+0xa8`; law unknown (open item 5) |
-| Sync | vtable slot `+0xb0`; law unknown (open item 5) |
+| Strip flush | vtable slot `+0xa8`; law unknown (open item 4) |
+| Sync | vtable slot `+0xb0`; law unknown (open item 4) |
 | Patcher | vtable slot `+0x100` |
 | Record arm | no |
 
@@ -84,10 +84,27 @@ Output and playback pairs: ADAT 1/2 .. ADAT 31/32, then PH L/R.
 Bit 19 is the Loopback field bit (field 12 = bit 19).
 The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
-The phones-pair device mechanism is open item 1:
-its mask is 0 yet the profile carries operations there.
 Input and playback presence depends on the runtime resolver type words.
 The cell probe passes fields from 3 upward unconditionally.
+
+Phones-pair existence is table-granted.
+The existence table row is pair index 16.
+Pair index 16 covers channels 32 and 33.
+Families 1 and 2 grant pair 16 in every rate band.
+Family 0 grants pair 16 in band 3 only.
+Family 0 grants no pair 16 in bands 0, 1 and 2.
+A table value of 0 or more grants existence.
+The table branch also requires the channel to be below `0x70`.
+This mechanism is a table lookup.
+It is not the CDF hard-coded phones arithmetic.
+
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The output mask on this product is `0x80000`.
+That mask carries bit 19 only.
+No output on this product shows a reference-level combo.
+Neither head carries a field `0x04` descriptor.
 
 ## 5. Descriptor tables
 
@@ -160,7 +177,7 @@ the head word if needed, decrements the count and sets flag bit 2.
 Queue capacity comes from a rate-band table indexed by
 `min(rate_code/3, 2)`, halved for products in mask `0x100100000200`.
 
-Who calls slot `+0xa0`, and at what cadence, is open item 2.
+Who calls slot `+0xa0`, and at what cadence, is open item 1.
 
 ## 7. Clock sources
 
@@ -172,7 +189,7 @@ The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
 The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
-The EP0 encodings behind the SyncRef values are open item 3.
+The EP0 encodings behind the SyncRef values are open item 2.
 
 ## 8. Transport facts
 
@@ -185,7 +202,7 @@ The EP0 encodings behind the SyncRef values are open item 3.
 | Host-declared latencies (format 1) | input 10, output 10 |
 
 USB descriptors, speed class, endpoint addresses and streaming format
-are open item 4.
+are open item 3.
 
 ## 9. Metering
 
@@ -220,13 +237,11 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 10. Open items
 
-1. Phones-pair (channels 32..33) device mechanism.
-   Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
-2. Queue-drain caller and cadence for slot `+0xa0`.
-3. EP0 encodings behind the five SyncRef values.
-4. USB descriptors, streaming format and sample-rate encoding.
-5. HM strip-flush law and sync law.
-6. Device-write encoding behind device vtable `+0x90`.
-7. Startup/upload record mapping for CHM.
-8. FX-inclusive direction of the alternative meter groups.
-9. Reference-level codes, optical SMUX behaviour at 2x/4x, main-display rule.
+1. Queue-drain caller and cadence for slot `+0xa0`.
+2. EP0 encodings behind the five SyncRef values.
+3. USB descriptors, streaming format and sample-rate encoding.
+4. HM strip-flush law and sync law.
+5. Device-write encoding behind device vtable `+0x90`.
+6. Startup/upload record mapping for CHM.
+7. FX-inclusive direction of the alternative meter groups.
+8. Optical SMUX behaviour at 2x/4x, main-display rule.

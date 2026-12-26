@@ -98,6 +98,9 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
 /// Preamp gain ranges from the TMFX range law `FUN_14005dc90`
 /// (case 0x1b/0x1d/0x2b, shared with the Babyface Pro FX):
 /// ch 0-1 max 65 step 1, ch 2-3 max 9 step 0.5, min 0 throughout.
+/// The model-layer read gate accepts gain, phantom and pad on
+/// inputs 0..1 and gain and instrument on inputs 2..3, so every
+/// row reads from the device.
 pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
@@ -109,7 +112,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         instrument: false,
         level: false,
         autoset: false,
-        read: ReadPolicy::Host,
+        read: ReadPolicy::Device,
     },
     PreampSpec {
         input: 1,
@@ -121,7 +124,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         instrument: false,
         level: false,
         autoset: false,
-        read: ReadPolicy::Host,
+        read: ReadPolicy::Device,
     },
     PreampSpec {
         input: 2,
@@ -133,7 +136,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         instrument: true,
         level: false,
         autoset: false,
-        read: ReadPolicy::Host,
+        read: ReadPolicy::Device,
     },
     PreampSpec {
         input: 3,
@@ -145,7 +148,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         instrument: true,
         level: false,
         autoset: false,
-        read: ReadPolicy::Host,
+        read: ReadPolicy::Device,
     },
 ];
 

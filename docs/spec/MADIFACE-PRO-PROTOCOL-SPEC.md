@@ -91,6 +91,13 @@ The gain law case is shared with the Babyface Pro (`0x1b`/`0x1d`/`0x2b`).
 Inputs 4..67 have no preamp rows.
 The profile reuses the Babyface Pro preamp rows.
 
+
+The output strip builder gates the reference-level combo.
+The combo is visible when mask bits 16, 17 or 20 are set.
+The output mask on this product is `0xc0100`.
+That mask carries bits 8, 18 and 19 only.
+No output on this product shows a reference-level combo.
+
 ## 5. Capability-mask law
 
 The Babyface Pro mask table of
@@ -133,9 +140,31 @@ The popup order is Optical and Internal.
 Clock wire 3 selects Optical in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal and Optical.
+
+The customer-facing name option is `SeparateMadiPorts`.
+That option defaults to 0 on a fresh preferences file.
+With the option off, channels 4 and above use bare numbers.
+With the option on, names are bank-indexed.
+The storage key is `SeparateMadiPorts` in section `Preferences`.
 The applet setter writes SyncRef 3 for Optical.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
+
+The Windows MADIface driver 1.041 write handler reads config
+field `0x3c` and config field `0x44`.
+The driver writes config field `0x3c` to the registry value
+"Sync Ref".
+The driver writes config field `0x44` to the registry value
+"Div Wclk".
+Config field `0x44` is read as a whole dword.
+Every use of config field `0x44` is a nonzero test.
+Config fields `0x68`, `0x7c` and `0x80` are never read on the
+write path.
+Those three fields are dropped on the write path.
+For this product type config field `0x44` becomes a boolean.
+That boolean is the wValue of EP0 request `0x18`.
+Request `0x18` carries wIndex 1.
+Config field `0x44` contributes nothing to EP0 request `0x10`.
 
 ## 8. Metering
 
@@ -166,9 +195,6 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 9. Open items
 
-1. Driver handling of the applet SyncRef values on this product.
-2. FX-inclusive direction of the alternative meter groups.
-3. Windows driver model code and handler bodies for this product.
-4. Queued-setter queue-drain caller and cadence.
-5. Reference-level codes and groups.
-6. Default of the MADI-naming option in the profile.
+1. FX-inclusive direction of the alternative meter groups.
+2. Windows driver model code and handler bodies for this product.
+3. Queued-setter queue-drain caller and cadence.
