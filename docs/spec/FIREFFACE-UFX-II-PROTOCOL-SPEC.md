@@ -76,7 +76,9 @@ outputs AN 1..8, PH 9..12, AES L/R, ADAT 1..16.
 The gain law gives channels 0..7 max 12 step 0.5 and channels 8..11
 max 75 step 1.
 The profile carries preamp rows on inputs 0..3 and 8..11.
-Preamp presence on inputs 4..7 is not decided by the range law alone.
+Preamp presence on inputs 4..7 is not decided.
+The caps mask and the range law grant gain there.
+The strip-to-caps channel mapping is open.
 
 ## 5. Descriptor tables
 
@@ -203,4 +205,6 @@ The `LevelFX` setting selects the alternative groups.
 2. Input-mix tail law.
 3. FX-inclusive direction of the alternative meter groups.
 4. Preamp presence on inputs 4..7.
+   The caps and range terms grant gain there.
+   The strip-to-caps channel mapping is open.
 5. Windows driver model code and handler bodies for this product.

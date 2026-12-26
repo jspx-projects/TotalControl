@@ -77,8 +77,10 @@ PH L/R (output only).
 
 | Input | Gain range | Step | Phantom | Instrument |
 |---|---|---|---|---|
-| 0..7 | 0..12 dB | 0.5 dB | yes | no |
+| 0..7 | 0..12 dB | 0.5 dB | no | no |
 
+The input mask for channels 0..7 carries no phantom bit.
+The input head descriptor table for this product carries no phantom field.
 All other inputs carry the default range-law values and no preamp rows.
 The profile carries rows on inputs 0..7 only.
 

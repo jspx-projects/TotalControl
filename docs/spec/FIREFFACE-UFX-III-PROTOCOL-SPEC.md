@@ -188,5 +188,7 @@ The `LevelFX` setting selects the alternative groups.
 1. Clock-source membership in the shared table (MADI entries).
 2. FX-inclusive direction of the alternative meter groups.
 3. Windows driver model code and handler bodies for this product.
-4. Preamp presence on inputs 4..7 (range-law values only).
+4. Preamp presence on inputs 4..7.
+   The caps and range terms grant gain there.
+   The strip-to-caps channel mapping is open.
 5. Input-mix tail law, now unconditional here.

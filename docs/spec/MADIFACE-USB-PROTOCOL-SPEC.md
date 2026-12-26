@@ -79,8 +79,8 @@ Input, playback and output names follow the same rule.
 
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs.
-Input and playback presence depends on the runtime resolver type words
-and cell existence.
+Input and playback presence depends on the runtime resolver type words.
+The cell probe passes fields from 3 upward unconditionally.
 
 ## 5. Descriptor tables
 

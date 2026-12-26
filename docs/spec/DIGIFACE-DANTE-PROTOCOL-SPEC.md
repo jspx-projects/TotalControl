@@ -91,8 +91,8 @@ Stereo names join the two channel names with `/`.
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
-Input and playback presence depends on the runtime resolver type words
-and cell existence.
+Input and playback presence depends on the runtime resolver type words.
+The cell probe passes fields from 3 upward unconditionally.
 The phones-pair device mechanism is open item 2.
 
 ## 5. Descriptor patching

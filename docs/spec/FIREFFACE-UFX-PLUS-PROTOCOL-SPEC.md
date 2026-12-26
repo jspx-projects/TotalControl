@@ -168,5 +168,7 @@ The `LevelFX` setting selects the alternative groups.
 
 1. FX-inclusive direction of the alternative meter groups.
 2. Windows driver model code and handler bodies for this product.
-3. Preamp presence on inputs 4..7 (range-law values only).
+3. Preamp presence on inputs 4..7.
+   The caps and range terms grant gain there.
+   The strip-to-caps channel mapping is open.
 4. Clock-source wire encodings for this class.

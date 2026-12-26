@@ -107,8 +107,8 @@ The CUCBF class has no EQ and no Dynamics section.
 The Babyface-classic carries the same bit 8 with EQ disabled.
 The profile therefore carries no EQ and no Dynamics operations.
 
-Support is decided by mask ∩ field table, the runtime resolver bits,
-and cell existence.
+Support is decided by mask ∩ field table and the runtime resolver bits.
+The cell probe passes fields from 3 upward unconditionally.
 The mask alone over-approximates.
 
 ## 6. Mixer writes

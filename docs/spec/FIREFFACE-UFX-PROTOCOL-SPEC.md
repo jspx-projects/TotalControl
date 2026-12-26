@@ -85,8 +85,10 @@ ADAT 13/14, ADAT 15/16.
 
 The capability mask has gain and phantom bits only on inputs 8..11.
 Inputs 0..3 carry no mask bits.
-Preamp operation on inputs 0..3 therefore rests on the runtime resolver
-type words and cell existence.
+The resolver type windows for this product start at channel 14.
+The resolver therefore cannot grant bits on inputs 0..3.
+The cell probe passes field 5 unconditionally.
+Preamp presence on inputs 0..3 is not decided by the mask, resolver, or probe terms.
 This is open item 1 in §10.
 
 ## 5. Descriptor patching
@@ -169,7 +171,8 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
 
 1. Preamp presence on inputs 0..3.
    The mask carries no gain or phantom bits there.
-   The runtime resolver type words decide presence.
+   The resolver type windows start at channel 14.
+   The strip-to-caps channel mapping decides it.
 2. Rate-band topology in the profile schema.
    Counts fall 30 → 22 → 18 across bands.
    The profile schema carries only the 1x counts.

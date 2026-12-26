@@ -85,8 +85,14 @@ ADAT 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8.
 
 Inputs 2..7 have range-law values (max 12 step 0.5 below version `0x19`,
 max 24 step 0.5 from `0x19`) but no profile preamp rows.
-The range law alone does not prove preamp presence.
-The profile carries rows on inputs 0..1 only.
+The mask grants the gain bit on inputs 2..7.
+The mask grants the instrument bit on inputs 2..3.
+The version word comes from upload word `0x3080`.
+The stored version is `(value >> 8) & 0xff`.
+The version word starts at 1000 when no upload has been parsed.
+Gain presence on inputs 2..7 does not depend on the version.
+Only the gain maximum depends on the version.
+The profile carries rows on inputs 0..1 only, because a static row cannot carry the version-gated maximum.
 Instrument is false: the channel 0..1 mask has no bit 4.
 
 Operation masks at version 1000:
