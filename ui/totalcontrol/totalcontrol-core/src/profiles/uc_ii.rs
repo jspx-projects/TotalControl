@@ -16,13 +16,39 @@
 //! the mock simulation only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation,
-    OperationSet,
-    PreampSpec, ProfileId,
-    ReadPolicy, Requirements, RoutingMode,
+    ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout,
+    MeterSpec, Operation, OperationSet, PreampSpec, ProfileId, ReadPolicy, Requirements,
+    RoutingMode,
 };
-use super::ufx::{GLOBALS, INPUT_OPS};
 
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Instrument,
+        Operation::Level,
+        Operation::Autoset,
+    ],
+    &[Operation::Gain],
+);
+
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
 
 const PLAYBACK_OPS: OperationSet = OperationSet::new(
     &[

@@ -145,6 +145,21 @@ Every entry declares four paths.
 TMFX carries Phones slots 1 to 4 as block-3 properties `0x0013` to `0x0016` on every product.
 A zero value keeps the legacy derivation from Phones-kind output pairs for profiles that state no measured count.
 
+Host capability flags are derived in core from the one profile entry.
+The derivation reads the input, playback and output operation sets, the globals set, the preamp rows and the routing mode.
+A flag is true exactly when its deriving profile element is present.
+The `an12` flag derives from the `an12_link` global.
+No profile sets the `an12_link` global.
+The AN1/2 storage fields stay in the profile for scene and settings compatibility.
+The `input_link` flag is false on every profile.
+The per-pair stereo link is the separate link operation.
+The `word_clock_termination` flag derives from the software termination global.
+The UC backend clears that flag below firmware 138.
+The Babyface-classic backend returns the profile derivation unchanged.
+The mock backend returns the stored profile derivation.
+Consumers read the flags.
+Consumers state no device identity to obtain a flag.
+
 The derived values for the UC and UCX profiles are test-locked against the
 previous server tables.
 The derived values for every other profile are provisional.
@@ -531,6 +546,8 @@ The implementation is checked by hardware-free tests:
 | Operation consistency | Every scene field group has a gate, and every gate names a host operation |
 | Layout reference | Every meter layout and template id resolves |
 | Transport equivalence | Profiles that share a model differ only in the fields the specification classifies as transport-specific |
+| Capability snapshot | UC, UCX and Babyface-classic capability rows equal the verified support-matrix values on every flag |
+| Capability evidence | Experimental-profile flags equal the descriptor and mask evidence stated in the owning protocol specification |
 
 The equivalence test covers `uc_pc` against `uc_ap`, and `ucx_if0` against
 `ucx_if5`. A new field must be classified as transport-specific before it may

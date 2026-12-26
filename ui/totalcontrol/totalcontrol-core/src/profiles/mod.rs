@@ -152,8 +152,15 @@ mod tests {
     fn balance_derived_is_profile_data_not_model_identity() {
         // Generic-audit I7/B1: the GUI law reads this capability,
         // never a model name. Measured: UC + Babyface-classic derive;
-        // UCX has a balance register.
-        for name in ["Fireface UC", "Babyface-classic"] {
+        // UCX has a balance register. Babyface Pro and MADIface Pro
+        // inherit the classic host-derived law (their specifications
+        // state no balance difference from the classic).
+        for name in [
+            "Fireface UC",
+            "Babyface-classic",
+            "Babyface Pro",
+            "MADIface Pro",
+        ] {
             let p = by_model_name(name).expect(name);
             assert!(p.capabilities().output_balance_derived, "{name}");
             assert!(p.capabilities().output_balance, "{name}");
@@ -161,6 +168,207 @@ mod tests {
         let ucx = by_model_name("Fireface UCX").expect("UCX");
         assert!(!ucx.capabilities().output_balance_derived);
         assert!(ucx.capabilities().output_balance);
+    }
+
+    #[test]
+    fn production_capabilities_match_verified_support_matrix() {
+        // Full derived capability row for each production device,
+        // fixed against the verified TotalMix FX support matrix
+        // (UC/UCX/Babyface rows). Two Babyface-classic cells are
+        // layer-explained, not matrix literals: input Instrument
+        // (Hi-Z input 2, classic specification) and derived output
+        // balance (host-derived volumes, no device register).
+        use crate::capabilities::DeviceCapabilities;
+        let uc = DeviceCapabilities {
+            protocol_features: false,
+            eq: false,
+            low_cut: false,
+            loopback: true,
+            no_trim: true,
+            record_arm: false,
+            talkback: true,
+            dim: true,
+            speaker_b: true,
+            cue: true,
+            control_room: true,
+            phase: true,
+            phase_without_eq: true,
+            output_phase: true,
+            output_balance: true,
+            output_balance_derived: true,
+            stereo_split: true,
+            matrix_cells: true,
+            class_compliant: false,
+            input_phantom: true,
+            input_pad: true,
+            input_level: false,
+            input_autoset: false,
+            midi_ports: 2,
+            dynamics: false,
+            fx: false,
+            pitch: true,
+            width: false,
+            channel_width: true,
+            ms_proc: true,
+            an12: false,
+            input_link: false,
+            eq_for_record: false,
+            optical_out: true,
+            word_clock_termination: true,
+        };
+        assert_eq!(profile(ProfileId::UcPc).capabilities(), uc);
+        assert_eq!(profile(ProfileId::UcAp).capabilities(), uc);
+
+        let ucx = DeviceCapabilities {
+            protocol_features: true,
+            eq: true,
+            low_cut: true,
+            loopback: true,
+            no_trim: true,
+            record_arm: true,
+            talkback: true,
+            dim: true,
+            speaker_b: true,
+            cue: true,
+            control_room: true,
+            phase: true,
+            phase_without_eq: false,
+            output_phase: true,
+            output_balance: true,
+            output_balance_derived: false,
+            stereo_split: true,
+            matrix_cells: true,
+            class_compliant: false,
+            input_phantom: true,
+            input_pad: false,
+            input_level: true,
+            input_autoset: true,
+            midi_ports: 2,
+            dynamics: true,
+            fx: true,
+            pitch: true,
+            width: false,
+            channel_width: true,
+            ms_proc: true,
+            an12: false,
+            input_link: false,
+            eq_for_record: true,
+            optical_out: true,
+            word_clock_termination: true,
+        };
+        assert_eq!(profile(ProfileId::UcxIf0).capabilities(), ucx);
+        assert_eq!(profile(ProfileId::UcxIf5).capabilities(), ucx);
+
+        let classic = DeviceCapabilities {
+            protocol_features: false,
+            eq: false,
+            low_cut: false,
+            loopback: false,
+            no_trim: false,
+            record_arm: false,
+            talkback: false,
+            dim: false,
+            speaker_b: false,
+            cue: false,
+            control_room: false,
+            phase: false,
+            phase_without_eq: false,
+            output_phase: false,
+            output_balance: true,
+            output_balance_derived: true,
+            stereo_split: false,
+            matrix_cells: false,
+            class_compliant: false,
+            input_phantom: true,
+            input_pad: false,
+            input_level: false,
+            input_autoset: false,
+            midi_ports: 1,
+            dynamics: false,
+            fx: false,
+            pitch: false,
+            width: false,
+            channel_width: false,
+            ms_proc: false,
+            an12: false,
+            input_link: false,
+            eq_for_record: false,
+            optical_out: false,
+            word_clock_termination: false,
+        };
+        assert_eq!(profile(ProfileId::BabyfaceClassic).capabilities(), classic);
+    }
+
+    #[test]
+    fn capability_gates_match_descriptor_evidence_on_experimental_profiles() {
+        use crate::profile::GlobalControl;
+        // Digiface AES: descriptor head carries Pad (field 0x14), no
+        // FxSend and no reference-level field; settings carry only
+        // clock source and sample rate.
+        let aes = profile(ProfileId::DigifaceAes);
+        let caps = aes.capabilities();
+        assert!(caps.input_pad, "Digiface AES pad");
+        assert!(caps.input_autoset, "Digiface AES autoset");
+        assert!(!caps.fx, "Digiface AES fx");
+        assert!(!caps.input_level, "Digiface AES level");
+        for control in [
+            GlobalControl::Talkback,
+            GlobalControl::Dim,
+            GlobalControl::SpeakerB,
+            GlobalControl::Pitch,
+            GlobalControl::EqForRecord,
+            GlobalControl::OpticalFormat,
+            GlobalControl::WordClockTermination,
+            GlobalControl::An12Link,
+        ] {
+            assert!(!aes.globals.contains(control), "Digiface AES {control:?}");
+        }
+        assert!(aes.globals.contains(GlobalControl::ClockSource));
+        assert!(aes.globals.contains(GlobalControl::SampleRate));
+
+        // Multiface III / Dante: six-entry input head has no AutoSet
+        // field; no preamp row offers AutoSet; settings carry only
+        // clock source and sample rate.
+        for id in [ProfileId::MultifaceIii, ProfileId::MultifaceDante] {
+            let p = profile(id);
+            let caps = p.capabilities();
+            assert!(!caps.input_autoset, "{id:?} autoset");
+            assert!(!p.input_ops.contains(Operation::Autoset), "{id:?} op");
+            assert!(p.preamps_at(None).iter().all(|r| !r.autoset), "{id:?} rows");
+            assert!(!caps.pitch, "{id:?} pitch");
+            assert!(!caps.eq_for_record, "{id:?} eq-for-record");
+            assert!(!caps.word_clock_termination, "{id:?} termination");
+            assert!(!caps.an12, "{id:?} an12");
+        }
+
+        // UC II: capability masks carry no Dynamics or FxSend bits;
+        // settings carry only clock source and sample rate.
+        let uc2 = profile(ProfileId::UcIi);
+        let caps = uc2.capabilities();
+        assert!(!uc2.input_ops.contains(Operation::Dynamics), "UC II dynamics op");
+        assert!(!uc2.input_ops.contains(Operation::FxSend), "UC II fx op");
+        assert!(!caps.dynamics, "UC II dynamics");
+        assert!(!caps.fx, "UC II fx");
+        assert!(caps.input_level, "UC II level");
+        assert!(!caps.talkback, "UC II talkback");
+        assert!(!caps.pitch, "UC II pitch");
+        assert!(!caps.word_clock_termination, "UC II termination");
+
+        // UFX family: spec Pad = no and input rows carry no Pad or
+        // Level switch evidence, so the input operation set offers
+        // neither. 802 likewise carries no Level operation.
+        for id in [ProfileId::Ufx, ProfileId::UfxIi, ProfileId::UfxIii, ProfileId::UfxPlus] {
+            let p = profile(id);
+            assert!(!p.input_ops.contains(Operation::Pad), "{id:?} pad op");
+            assert!(!p.input_ops.contains(Operation::Level), "{id:?} level op");
+        }
+        let p802 = profile(ProfileId::Fireface802);
+        assert!(!p802.input_ops.contains(Operation::Level), "802 level op");
+
+        // Babyface Pro FX: descriptor head carries Pad.
+        let bpfx = profile(ProfileId::BabyfaceProFx);
+        assert!(bpfx.input_ops.contains(Operation::Pad), "BPFX pad op");
+        assert!(bpfx.capabilities().input_pad, "BPFX pad");
     }
 
     #[test]

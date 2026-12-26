@@ -14,11 +14,38 @@
 //! mock simulation only.
 
 use crate::profile::{
-    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId, Requirements, RoutingMode,
+    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet, ProfileId,
+    Requirements, RoutingMode,
 };
 
 use super::babyface_pro::PREAMPS as PRO_PREAMPS;
-use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::ufx::{GLOBALS, OUTPUT_OPS, PLAYBACK_OPS};
+
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Dynamics,
+        Operation::FxSend,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Pad,
+        Operation::Instrument,
+        Operation::Autoset,
+    ],
+    &[Operation::Gain],
+);
 
 const METERS: MeterSpec = MeterSpec {
     layout: MeterLayout::UcxIiRing,

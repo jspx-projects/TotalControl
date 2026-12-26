@@ -13,11 +13,37 @@
 //! yet; this profile is reachable through the mock simulation only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
-    ReadPolicy, Requirements, RoutingMode,
+    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,
+    PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode,
 };
 
-use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::ufx::{GLOBALS, OUTPUT_OPS, PLAYBACK_OPS};
+
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Dynamics,
+        Operation::FxSend,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Instrument,
+        Operation::Level,
+        Operation::Autoset,
+    ],
+    &[Operation::Gain],
+);
 
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [

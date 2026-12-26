@@ -17,12 +17,16 @@
 //! profile is reachable through the mock simulation only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation,
+    ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout,
+    MeterSpec, Operation,
     OperationSet,
     PreampSpec, ProfileId,
     ReadPolicy, Requirements, RoutingMode,
 };
-use super::ufx::{GLOBALS};
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
 
 const INPUT_OPS: OperationSet = OperationSet::new(
     &[
@@ -41,7 +45,6 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Ms,
         Operation::Gain,
         Operation::Level,
-        Operation::Autoset,
     ],
     &[Operation::Gain],
 );
@@ -113,7 +116,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -125,7 +128,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -137,7 +140,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -149,7 +152,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -161,7 +164,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -173,7 +176,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -185,7 +188,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
     PreampSpec {
@@ -197,7 +200,7 @@ const PREAMPS: &[PreampSpec] = &[
         pad: false,
         instrument: false,
         level: false,
-        autoset: true,
+        autoset: false,
         read: ReadPolicy::Device,
     },
 ];

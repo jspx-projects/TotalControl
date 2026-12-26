@@ -21,7 +21,7 @@ use crate::profile::{
 
 use super::ufx::{GLOBALS, OUTPUT_OPS, PLAYBACK_OPS};
 
-/// The UFX input operation set without Pad and Autoset.
+/// The UFX input operation set without Pad, Autoset and Level.
 const INPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Send,
@@ -42,7 +42,6 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Gain,
         Operation::Phantom,
         Operation::Instrument,
-        Operation::Level,
     ],
     &[Operation::Gain],
 );
