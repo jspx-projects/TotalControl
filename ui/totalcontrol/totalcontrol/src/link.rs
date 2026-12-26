@@ -828,10 +828,11 @@ fn run_session(
         },
     )?;
     let mut mismatch_pending = mismatch.is_pending();
-    if !mismatch_pending {
-        let records = snapshot_records(backend);
-        send_snapshot(out, my_epoch, cursor, &records)?;
-    }
+    // The TCS-state snapshot goes out at connect even while a startup
+    // question pends: it is the visual reference behind the dialog.
+    // Deltas stay withheld until the answer (the take path below).
+    let records = snapshot_records(backend);
+    send_snapshot(out, my_epoch, cursor, &records)?;
 
     let (tx, rx) = mpsc::channel::<Frame>();
     std::thread::spawn(move || {
@@ -3075,7 +3076,7 @@ mod tests {
 
 
     #[test]
-    fn mismatch_withholds_snapshot_and_refuses_writes() {
+    fn mismatch_sends_reference_snapshot_and_refuses_writes() {
         let rig = blob_rig("mismatch");
         rig.mismatch.publish(crate::mismatch::Pending::new(
             "Fireface UCX".into(),
@@ -3087,17 +3088,14 @@ mod tests {
             }],
         ));
         let client = Session::connect_unix(&rig.path, Hello::new("mm-test".into())).unwrap();
-        // No snapshot while pending (dialog offer may arrive).
-        let deadline = std::time::Instant::now() + Duration::from_millis(700);
-        let mut saw_snapshot = false;
-        while std::time::Instant::now() < deadline {
-            match client.events.recv_timeout(Duration::from_millis(100)) {
-                Ok(ClientEvent::Snapshot { .. }) => saw_snapshot = true,
-                Ok(ClientEvent::Closed(e)) => panic!("closed: {e}"),
-                _ => {}
-            }
-        }
-        assert!(!saw_snapshot, "snapshot withheld during mismatch");
+        // The TCS-state reference snapshot arrives at connect even
+        // while the question pends; it is what the GUI renders behind
+        // the dialog. Deltas stay withheld (below).
+        let reference = next_snapshot(&client);
+        assert!(
+            reference.iter().any(|(k, _)| *k == channel_record(0, 0, 0x0002, 1.0).0),
+            "reference snapshot carries the loaded TCS-state"
+        );
         // Writes refused.
         client
             .send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 9, 0, false)

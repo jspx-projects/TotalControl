@@ -908,6 +908,15 @@ Rules:
   No grace period precedes the offer.
   The first valid answer wins; TCS then sends `DialogClosed` (reason
   `answered`) to every session, closing the dialog on the others.
+- A client claims presentation only when its window is visible.
+  Visible means: a window exists, it is not hidden, and the
+  compositor confirms it is not minimized.
+  A client whose window is not visible does not accept the offer.
+  It retains the offer.
+  It claims on regaining visibility.
+  The first claim wins.
+  TCS closes the instance on every other session (reason
+  `superseded`).
 - An answer names its dialog instance id.
   TCS refuses an answer for a closed or unknown instance, and closes the
   dialog on a session whose answer arrives after another session's.
@@ -1014,7 +1023,7 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. The `arc` page emits a menu definition (§9.1, §9.1.5) and validates assignment writes against it. |
-| Dialog plane | target model (slice H33): GUI-presented sequential mismatch dialogs over a reference snapshot, claim-at-offer presenter, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
+| Dialog plane | implemented: GUI-presented sequential mismatch dialogs over the TCS-state reference snapshot sent at connect, first visible full GUI claims at offer and raises its window, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
 | Remote-protocol redo record | implemented in TCS (§6); real-client capture open (§14) |
 

@@ -3098,6 +3098,14 @@ The tray shows the pending question only as a status card: the unit name, an
 "answer in the GUI" line, and any error. It carries neither the decoded list
 nor choices.
 The GUI presents the two dialogs in sequence, each with its group's list.
+The first visible full GUI presents.
+Visible means: a window exists, it is not hidden, and the compositor
+confirms it is not minimized.
+A GUI whose window is not visible does not present.
+It retains the offer.
+It presents on regaining visibility.
+The presenting GUI raises its window when it presents.
+Behind the dialog the mixer shows the TCS-state reference.
 The chosen answer is applied before
 the unit is advertised; the GUI choices are disabled and both surfaces read
 `Applying the chosen state` while it is written. A decoded difference that

@@ -2679,8 +2679,10 @@ An always choice is stored per unit in TCS settings, so neither dialog
 appears again. Change it back any time in the startup
 settings. The choice is answered in the mixer window, on this computer or
 another one; the tray only shows the **Startup mismatch** status. TotalMix
-Remote never displays this card. While the chosen state is written the
-dialogs are disabled.
+Remote never displays this card. The first visible mixer window presents
+the dialogs. A minimized or hidden window waits. The presenting window
+comes to the front. Behind the dialog the mixer shows your saved mix.
+While the chosen state is written the dialogs are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then
