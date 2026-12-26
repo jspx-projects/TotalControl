@@ -10,8 +10,8 @@ use totalcontrol_core::capabilities::DeviceCapabilities;
 use totalcontrol_core::presets::Block5Table;
 use totalcontrol_core::RmeDevice;
 use totalcontrol_core::profile::{
-    GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,
-    HostConnection, PreampSpec, ReadPolicy, Requirements, RoutingMode,
+    GlobalControl, GlobalSet, HostConnection, LayoutSpec, MeterLayout, MeterSpec, Operation,
+    OperationSet, PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode,
 };
 
 use crate::mixer_model::{
@@ -1035,20 +1035,43 @@ pub static UCX: DeviceProfile = DeviceProfile {
 
 /// The profile of an open device.
 ///
-/// The server opens the UCX and the UC. A mock reports the same model name
-/// with a backend suffix, so the comparison is a prefix match.
+/// The server opens the UCX and the UC. Dispatch is over the core
+/// [`ProfileId`] (generic-audit §C.2): the two UCX personalities take the
+/// UCX static and the two UC personalities take the UC static. Every
+/// other profile is an explicit unsupported panic — it must never
+/// silently receive another model's writes. A backend that carries no
+/// profile id resolves one through the exact core profile table by
+/// canonical model name.
 pub fn for_device<D: RmeDevice>(device: &D) -> &'static DeviceProfile {
-    // Exact match only: a prefix or default selection would silently
-    // give an unknown model another model's writes. Unsupported models
-    // never reach the server backend; panic names the model instead of
-    // writing with the wrong profile. The mock backend's display name
-    // carries a ` (mock)` suffix that is not part of the model identity.
-    let canonical = device.canonical_model();
-    let model = canonical.strip_suffix(" (mock)").unwrap_or(canonical);
-    match model {
-        model if model == UCX.model => &UCX,
-        model if model == UC.model => &UC,
-        model => panic!("no device profile for model {model:?}"),
+    let id = device.profile_id().or_else(|| {
+        totalcontrol_core::profiles::by_model_name(device.canonical_model())
+            .map(|profile| profile.id)
+    });
+    let unsupported = id.map(|id| id.label()).unwrap_or_default();
+    match id {
+        Some(ProfileId::UcxIf0 | ProfileId::UcxIf5) => &UCX,
+        Some(ProfileId::UcPc | ProfileId::UcAp) => &UC,
+        Some(
+            ProfileId::BabyfaceClassic
+            | ProfileId::BabyfacePro
+            | ProfileId::BabyfaceProFx
+            | ProfileId::Ufx
+            | ProfileId::UfxIi
+            | ProfileId::UfxIii
+            | ProfileId::UfxPlus
+            | ProfileId::Fireface802
+            | ProfileId::UcxIi
+            | ProfileId::UcIi
+            | ProfileId::MadifacePro
+            | ProfileId::MadifaceUsb
+            | ProfileId::DigifaceUsb
+            | ProfileId::DigifaceAes
+            | ProfileId::DigifaceDante
+            | ProfileId::DigifaceRavenna
+            | ProfileId::MultifaceIii
+            | ProfileId::MultifaceDante,
+        ) => panic!("no device profile for profile {unsupported}"),
+        None => panic!("no device profile for model {:?}", device.canonical_model()),
     }
 }
 

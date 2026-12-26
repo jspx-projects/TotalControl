@@ -943,18 +943,46 @@ impl Device {
         }
     }
 
-    /// The model this open device belongs to.
-    pub fn model(&self) -> totalcontrol_core::fireface::device::Model {
+    /// The core profile this open device belongs to.
+    pub fn profile_id(&self) -> Option<totalcontrol_core::profile::ProfileId> {
         match self {
-            Device::Mock(device) => {
-                if device.is_ucx() {
-                    totalcontrol_core::fireface::device::Model::Ucx
-                } else {
-                    totalcontrol_core::fireface::device::Model::Uc
-                }
-            }
+            Device::Mock(device) => device.profile_id(),
             #[cfg(feature = "alsa")]
-            Device::Fireface(device) => device.info().model,
+            Device::Fireface(device) => device.profile_id(),
+        }
+    }
+
+    /// The fireface transport model of this unit, when its profile has
+    /// one. The startup comparison and the default state are defined
+    /// only for the UC and UCX; every other profile is `None` here
+    /// instead of silently taking a UC or UCX branch.
+    pub fn fireface_model(&self) -> Option<totalcontrol_core::fireface::device::Model> {
+        use totalcontrol_core::fireface::device::Model;
+        use totalcontrol_core::profile::ProfileId;
+        match self.profile_id() {
+            Some(ProfileId::UcPc | ProfileId::UcAp) => Some(Model::Uc),
+            Some(ProfileId::UcxIf0 | ProfileId::UcxIf5) => Some(Model::Ucx),
+            Some(
+                ProfileId::BabyfaceClassic
+                | ProfileId::BabyfacePro
+                | ProfileId::BabyfaceProFx
+                | ProfileId::Ufx
+                | ProfileId::UfxIi
+                | ProfileId::UfxIii
+                | ProfileId::UfxPlus
+                | ProfileId::Fireface802
+                | ProfileId::UcxIi
+                | ProfileId::UcIi
+                | ProfileId::MadifacePro
+                | ProfileId::MadifaceUsb
+                | ProfileId::DigifaceUsb
+                | ProfileId::DigifaceAes
+                | ProfileId::DigifaceDante
+                | ProfileId::DigifaceRavenna
+                | ProfileId::MultifaceIii
+                | ProfileId::MultifaceDante,
+            )
+            | None => None,
         }
     }
 
@@ -30787,15 +30815,23 @@ mod tests {
 
     #[test]
     fn the_mock_kind_honours_the_uc_model() {
-        use totalcontrol_core::fireface::device::Model;
+        use totalcontrol_core::profile::ProfileId;
         let uc = Device::open_model("mock", Some("uc")).expect("open uc mock");
-        assert_eq!(uc.model(), Model::Uc);
+        assert_eq!(uc.profile_id(), Some(ProfileId::UcPc));
+        assert_eq!(
+            uc.fireface_model(),
+            Some(totalcontrol_core::fireface::device::Model::Uc)
+        );
         assert_eq!(uc.default_name(), "Fireface UC (1)");
         let ucx = Device::open_model("mock", Some("ucx")).expect("open ucx mock");
-        assert_eq!(ucx.model(), Model::Ucx);
+        assert_eq!(ucx.profile_id(), Some(ProfileId::UcxIf0));
+        assert_eq!(
+            ucx.fireface_model(),
+            Some(totalcontrol_core::fireface::device::Model::Ucx)
+        );
         let by_identity =
             Device::open_identity("mock", Some("uc"), None).expect("open uc by identity");
-        assert_eq!(by_identity.model(), Model::Uc);
+        assert_eq!(by_identity.profile_id(), Some(ProfileId::UcPc));
     }
 
     #[test]

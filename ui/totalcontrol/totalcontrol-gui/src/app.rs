@@ -331,13 +331,33 @@ impl DeviceKind {
 
     /// Map the canonical model stored in the host settings back to a
     /// selectable device kind.  Simulations are never persisted.
+    /// Resolution goes through the core profile table by exact model
+    /// name; the profile-id match is exhaustive, so a new profile must
+    /// be classified here instead of falling through a string table.
     pub fn from_canonical_model(model: &str) -> Option<Self> {
-        match model {
-            "Fireface UCX" => Some(Self::Ucx),
-            "Fireface UC" => Some(Self::Uc),
-            "Babyface-classic" => Some(Self::BabyfaceClassic),
-            "Digiface USB" => Some(Self::Digiface),
-            _ => None,
+        use totalcontrol_core::profile::ProfileId;
+        let profile = totalcontrol_core::profiles::by_model_name(model)?;
+        match profile.id {
+            ProfileId::UcPc | ProfileId::UcAp => Some(Self::Uc),
+            ProfileId::UcxIf0 | ProfileId::UcxIf5 => Some(Self::Ucx),
+            ProfileId::BabyfaceClassic => Some(Self::BabyfaceClassic),
+            ProfileId::DigifaceUsb => Some(Self::Digiface),
+            ProfileId::BabyfacePro
+            | ProfileId::BabyfaceProFx
+            | ProfileId::Ufx
+            | ProfileId::UfxIi
+            | ProfileId::UfxIii
+            | ProfileId::UfxPlus
+            | ProfileId::Fireface802
+            | ProfileId::UcxIi
+            | ProfileId::UcIi
+            | ProfileId::MadifacePro
+            | ProfileId::MadifaceUsb
+            | ProfileId::DigifaceAes
+            | ProfileId::DigifaceDante
+            | ProfileId::DigifaceRavenna
+            | ProfileId::MultifaceIii
+            | ProfileId::MultifaceDante => None,
         }
     }
 }
@@ -30717,6 +30737,47 @@ mod tests {
             DeviceKind::from_canonical_model("Babyface-classic"),
             Some(DeviceKind::BabyfaceClassic)
         );
+        assert_eq!(
+            DeviceKind::from_canonical_model("Fireface UCX"),
+            Some(DeviceKind::Ucx)
+        );
+        assert_eq!(
+            DeviceKind::from_canonical_model("Fireface UC"),
+            Some(DeviceKind::Uc)
+        );
+        assert_eq!(
+            DeviceKind::from_canonical_model("Digiface USB"),
+            Some(DeviceKind::Digiface)
+        );
+        // A profile with no selectable kind, and an unknown name, both
+        // resolve to none instead of a substring guess.
+        assert_eq!(DeviceKind::from_canonical_model("Fireface UFX III"), None);
+        assert_eq!(DeviceKind::from_canonical_model(""), None);
+    }
+
+    #[test]
+    fn device_kind_all_lists_every_kind_once() {
+        // `ALL` drives label restore; a forgotten entry silently loses
+        // a saved preference, so the list is locked against duplicates
+        // and its expected contents.
+        let expected = [
+            DeviceKind::Fireface,
+            DeviceKind::Ucx,
+            DeviceKind::Uc,
+            DeviceKind::BabyfaceClassic,
+            DeviceKind::Digiface,
+            DeviceKind::MockUcx,
+            DeviceKind::MockUc,
+            DeviceKind::MockBabyfaceClassic,
+        ];
+        assert_eq!(DeviceKind::ALL, expected);
+        for kind in DeviceKind::ALL {
+            assert_eq!(
+                DeviceKind::from_label(kind.label()),
+                Some(kind),
+                "label round-trip for {kind:?}"
+            );
+        }
     }
 
     #[test]

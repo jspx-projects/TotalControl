@@ -1558,7 +1558,29 @@ pub fn spawn(
                             scene.outputs.len().min(crate::osc_rme::CHANNELS),
                         ];
                         rme.submix_count = (scene.outputs.len() / 2).max(1);
-                        rme.gain_max_34 = if model.contains("UCX") { 24 } else { 36 };
+                        // Raw half-dB steps for inputs 3/4, from the
+                        // served scene; the core profile is the fallback
+                        // when the scene carries no max.
+                        rme.gain_max_34 = scene
+                            .inputs
+                            .get(2)
+                            .and_then(|input| input.gain_max)
+                            .or_else(|| {
+                                totalcontrol_core::profiles::by_model_name(&model)
+                                    .and_then(|profile| {
+                                        profile
+                                            .preamps
+                                            .iter()
+                                            .find(|preamp| preamp.input == 2)
+                                            .map(|preamp| {
+                                                ((preamp.gain_max - preamp.gain_min)
+                                                    / preamp.gain_step)
+                                                    .round()
+                                                    as u32
+                                            })
+                                    })
+                            })
+                            .unwrap_or(rme.gain_max_34);
                         osc_worker = Some(OscWorker {
                             cfg: osc_cfg.clone(),
                             handle,
