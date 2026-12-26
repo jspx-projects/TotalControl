@@ -1686,9 +1686,10 @@ element families go to the input-mix receiver. The globals page is
 The reference host ends the receive on a countdown in its tick handler:
 the request is sent at countdown `0x46` and the finish call runs at
 countdown 1. The tick body runs when the millisecond clock has
-advanced more than 10 ms since the previous tick, so one tick is
-roughly 10–16 ms and the UcxUfx receive window after the request
-(69 ticks) is roughly 0.7–1.1 s. The reference host tests neither word `0x3d46` nor a word
+advanced more than 10 ms since the previous tick. The binary raises
+no timer resolution, so the millisecond clock steps at the default
+15.625 ms granularity and one tick is about 15.6 ms; the UcxUfx
+receive window after the request (69 ticks) is then about 1.1 s. The reference host tests neither word `0x3d46` nor a word
 count. The sentinel, the minimum count and drained-batch stability
 above are TotalControl's completion evidence. Both hosts receive the
 same finite dump; they differ in what counts as proof that it ended.

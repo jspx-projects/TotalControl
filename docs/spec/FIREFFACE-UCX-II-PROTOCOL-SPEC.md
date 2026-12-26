@@ -269,9 +269,11 @@ The reference host requests the stored state with the packed word
 window (maximum below `0xb5`); the finish call, device vtable
 `+0xf8` with arguments `(0, 0, 1)`, runs at countdown 1. A matrix
 overflow during the upload sets the countdown to 2. One tick is
-roughly 10–16 ms (the tick body runs when the millisecond clock has
-advanced more than 10 ms since the previous tick), so the receive
-window after the request (169 ticks) is roughly 1.7–2.7 s.
+about 15.6 ms: the tick body runs when the millisecond clock has
+advanced more than 10 ms since the previous tick, and the binary
+raises no timer resolution above the default 15.625 ms granularity.
+The receive window after the request (169 ticks) is then about
+2.6 s.
 
 In the UsbH19 receive path the stream word carries the address in
 bits 16..30, the value in the low 16 bits and parity in bit 31. The
