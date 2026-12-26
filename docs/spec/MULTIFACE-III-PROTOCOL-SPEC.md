@@ -77,8 +77,10 @@ PH L/R (output only).
 
 | Input | Gain range | Step | Phantom | Instrument |
 |---|---|---|---|---|
-| 0..7 | 0..12 dB | 0.5 dB | yes | no |
+| 0..7 | 0..12 dB | 0.5 dB | no | no |
 
+The input mask for channels 0..7 carries no phantom bit.
+The input head descriptor table for this product carries no phantom field.
 All other inputs carry the default range-law values and no preamp rows.
 The profile carries rows on inputs 0..7 only.
 
@@ -142,7 +144,11 @@ Clock wire 2 selects Optical 1 in the applet cursor law.
 Clock wire 3 selects Optical 2 in the applet cursor law.
 Clock wire 0 selects Internal in the applet cursor law.
 The profile lists Internal, Word, Optical 1 and Optical 2.
-The applet reverse setter is open item 1.
+The applet setter writes SyncRef 1 for Word.
+The applet setter writes SyncRef 2 for Optical 1.
+The applet setter writes SyncRef 3 for Optical 2.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
 
 ## 8. Metering
 
@@ -163,11 +169,16 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 9. Open items
 
-1. Clock reverse setter for the popup entries.
-2. Meter destination group labels.
+1. Driver handling of the applet SyncRef values on this product.
+2. FX-inclusive direction of the alternative meter groups.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

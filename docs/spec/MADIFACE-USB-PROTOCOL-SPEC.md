@@ -79,8 +79,8 @@ Input, playback and output names follow the same rule.
 
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs.
-Input and playback presence depends on the runtime resolver type words
-and cell existence.
+Input and playback presence depends on the runtime resolver type words.
+The cell probe passes fields from 3 upward unconditionally.
 
 ## 5. Descriptor tables
 
@@ -113,7 +113,10 @@ Clock wire 3 selects Optical in the applet cursor law.
 Clock wire 4 selects BNC In in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal, Optical and BNC In.
-The applet reverse setter is open item 1.
+The applet setter writes SyncRef 3 for Optical.
+The applet setter writes SyncRef 4 for BNC In.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
 
 ## 8. Metering
 
@@ -135,12 +138,17 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 9. Open items
 
-1. Clock reverse setter and the canonical Internal wire on apply.
-2. Meter destination group labels.
+1. Driver handling of the applet SyncRef values on this product.
+2. FX-inclusive direction of the alternative meter groups.
 3. Queue-drain caller and cadence for slot `+0xa0`.
 4. HM strip-flush law and sync law.
 5. Device-write encoding behind device vtable `+0x90`.

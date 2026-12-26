@@ -70,13 +70,16 @@ outputs AN 1..8, PH 9..12, AES L/R, ADAT 1..16.
 
 | Input | Gain range | Step | Phantom | Pad | Instrument |
 |---|---|---|---|---|---|
-| 0..7 | 0..12 dB | 0.5 dB | yes (0..3 profiled) | no | yes (profiled rows) |
-| 8..11 | 0..75 dB | 1 dB | no | no | yes |
+| 0..7 | 0..12 dB | 0.5 dB | no | no | no |
+| 8..11 | 0..75 dB | 1 dB | yes | no | yes |
 
 The gain law gives channels 0..7 max 12 step 0.5 and channels 8..11
 max 75 step 1.
-The profile carries preamp rows on inputs 0..3 and 8..11.
-Preamp presence on inputs 4..7 is not decided by the range law alone.
+The capability mask grants the gain bit on inputs 0..7.
+The capability mask grants phantom and instrument bits only on inputs 8..11.
+The resolver type windows start at channel 14.
+Phantom and instrument are therefore absent on inputs 0..7.
+The profile carries preamp rows on inputs 0..7 and 8..11.
 
 ## 5. Descriptor tables
 
@@ -190,12 +193,16 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 9. Open items
 
 1. UFX II membership in the shared clock table (MADI entries).
 2. Input-mix tail law.
-3. Meter destination group labels.
-4. Preamp presence on inputs 4..7.
-5. Windows driver model code and handler bodies for this product.
+3. FX-inclusive direction of the alternative meter groups.
+4. Windows driver model code and handler bodies for this product.

@@ -91,8 +91,8 @@ Stereo names join the two channel names with `/`.
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
-Input and playback presence depends on the runtime resolver type words
-and cell existence.
+Input and playback presence depends on the runtime resolver type words.
+The cell probe passes fields from 3 upward unconditionally.
 The phones-pair device mechanism is open item 2.
 
 ## 5. Descriptor patching
@@ -119,9 +119,16 @@ The flush law for fields, including field 15, is unknown (open item 4).
 The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
 The applet clock fill skips this product type.
 TMFX carries no clock-source list or setter for the CDF class.
-Clock selection is expected in the network-clock dialogs.
-The profile lists Internal only.
-Clock selection is open item 5.
+The applet Dante dialog carries the network-clock controls instead.
+Checkbox `0x61d` is Preferred Leader.
+Checkbox `0x646` is Sync To External.
+The setter stores Preferred Leader at bit 0 of config field `0x44`.
+The setter stores Sync To External at bit 1 of config field `0x44`.
+Combo `0x603` is the BNC I/O selector.
+The setter stores the combo index into three packed status fields at once.
+The readback decodes Mode, Preferred Leader and Sync from the packed status field.
+The profile lists Internal only, because no selectable clock source exists for this product.
+Driver handling of the applet fields on write is open item 5.
 
 ## 8. Metering
 
@@ -142,7 +149,15 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Presence for this product reads bits from the connection status field.
+Input presence tests bit `0x40000` of that field.
+Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
@@ -151,5 +166,5 @@ Destination group labels are an open item.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
 4. Strip-flush law at slot `+0xa8`, including field 15.
-5. Clock selection in the network-clock dialogs.
-6. Meter destination group labels.
+5. Driver handling of the applet network-clock fields on write.
+6. FX-inclusive direction of the alternative meter groups.

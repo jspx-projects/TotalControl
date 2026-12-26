@@ -88,9 +88,12 @@ Every profile carries the meter layout of its protocol specification (§9).
 The experimental profiles carry the `Unified` layout or a sibling layout.
 Their operation sets remain provisional where this section states a caveat.
 Per-channel capability masks are in the device protocol specifications.
-Runtime resolver type words and cell existence decide operation presence
-on resolver channels.  Preamp presence on those channels remains
-provisional.
+Runtime resolver type words decide operation presence
+on resolver channels.
+The cell probe passes fields from 3 upward unconditionally.
+The resolver type words are persisted AuxDevice settings.
+No device upload writes them.
+Preamp presence on those channels remains provisional.
 
 The profile table covers devices controlled through the hwdep vendor interface.
 Profile selection requires the hwdep node.
@@ -455,6 +458,7 @@ A profile without a characterised value scans every output pair at every rate.
 Presence is a per-product table in TMFX.
 The Digiface Dante and Digiface Ravenna profiles carry no characterised value.
 Their presence is arithmetic in TMFX, and the Ravenna form depends on device-reported flags.
+The Ravenna flag origin is characterised in the Ravenna protocol specification.
 The host count table and the presence table diverge on the CUFXP products at 2x and 4x.
 The profile states the presence count.
 Which pairs are present inside the count is property of the protocol specification.

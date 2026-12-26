@@ -79,7 +79,7 @@ The gain law case is shared (`0x1c`/`0x1f`/`0x28`).
 | 0..7 | 0..12 dB | 0.5 dB |
 | 8..11 | 0..75 dB | 1 dB |
 
-The profile carries the UFX II preamp rows (inputs 0..3 and 8..11).
+The profile carries the UFX II preamp rows (inputs 0..7 and 8..11).
 Switch flags stay provisional with the operation sets.
 
 ## 5. Capability masks
@@ -157,11 +157,15 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 10. Open items
 
-1. Meter destination group labels.
+1. FX-inclusive direction of the alternative meter groups.
 2. Windows driver model code and handler bodies for this product.
-3. Preamp presence on inputs 4..7 (range-law values only).
-4. Clock-source wire encodings for this class.
+3. Clock-source wire encodings for this class.

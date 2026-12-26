@@ -176,6 +176,8 @@ Bytes `0x184..0x187` hold the transfer status.
 The profile carries meter layout `UcxIiRing`.
 The profile carries hardware meters and playback meters.
 The macOS driver carries no meter geometry for this product.
+The TMFX unified USB3 reader does not enumerate this product.
+No TMFX meter geometry for this product is characterised.
 
 ## 9. Open items
 
@@ -185,3 +187,4 @@ The macOS driver carries no meter geometry for this product.
    Its product is the Digiface AES (product `0x26`).
 2. Reference-level codes and groups.
 3. Capability-word value for this product.
+4. Meter page geometry for this product.

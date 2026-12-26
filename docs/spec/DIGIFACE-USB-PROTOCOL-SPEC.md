@@ -86,8 +86,8 @@ The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
 The phones-pair device mechanism is open item 1:
 its mask is 0 yet the profile carries operations there.
-Input and playback presence depends on the runtime resolver type words
-and cell existence.
+Input and playback presence depends on the runtime resolver type words.
+The cell probe passes fields from 3 upward unconditionally.
 
 ## 5. Descriptor tables
 
@@ -169,7 +169,10 @@ The popup order is Input 1, Input 2, Input 3, Input 4 and Internal.
 Clock wires 1 to 4 select Input 1 to Input 4 in the applet cursor law.
 The remaining seen clock wires display as Internal.
 The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
-The applet reverse setter and the EP0 encodings are open item 3.
+The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
+The applet setter writes SyncRef 0 for Internal.
+SyncRef 0 is the canonical Internal wire for this product.
+The EP0 encodings behind the SyncRef values are open item 3.
 
 ## 8. Transport facts
 
@@ -208,17 +211,22 @@ Destination channel stride is `0x38` bytes.
 Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
 Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
 Page kind 3 max-merges `raw & 0xf` into the overrange slot.
-Destination group labels are an open item.
+Group 1 feeds the playback strips.
+Groups 0 and 3 are the alternative input groups.
+Groups 2 and 4 are the alternative output groups.
+The `LevelFX` setting selects the alternative groups.
+`LevelFX` above 0.5 selects input group 0 and output group 4.
+`LevelFX` at or below 0.5 selects input group 3 and output group 2.
 
 ## 10. Open items
 
 1. Phones-pair (channels 32..33) device mechanism.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
 2. Queue-drain caller and cadence for slot `+0xa0`.
-3. Clock reverse setter and EP0 encodings for the five sources.
+3. EP0 encodings behind the five SyncRef values.
 4. USB descriptors, streaming format and sample-rate encoding.
 5. HM strip-flush law and sync law.
 6. Device-write encoding behind device vtable `+0x90`.
 7. Startup/upload record mapping for CHM.
-8. Meter destination group labels.
+8. FX-inclusive direction of the alternative meter groups.
 9. Reference-level codes, optical SMUX behaviour at 2x/4x, main-display rule.

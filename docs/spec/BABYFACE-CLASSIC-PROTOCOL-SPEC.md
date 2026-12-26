@@ -604,6 +604,10 @@ other channel field unsupported.
   The driver IOCTL `0x226048` does reach wire indices 2..5
   (logical 0..3) at the driver-API level, with a
   `2 · float + 243` encoding in TotalMix FX.
+  The TotalMix FX flush builds the float for its indices 6 and 7 from a
+  dB value through its curve and the factor `0.15652`, truncated toward
+  zero to an integer first.
+  The packer passes that float unchanged at indices 6 and above.
   Whether those indices are analog output reference levels, and
   their scale, is open. Driving logical 0..3 on a unit and
   measuring the output level decides it.
