@@ -30,3 +30,8 @@ authoritative model lives in `docs/spec/`.
   what evidence would decide it.
 - Backlog items carry a status: open, needs-capture, optional, done.
 - One idea per sentence.
+- Never refer to decoding or reverse-engineering the RME binaries in
+  commit messages, pull request titles or descriptions, or issues.
+  Most particularly not in pull request names. Name the outcome
+  instead, for example: "update device profiles" or
+  "finalize device profiles".
