@@ -943,10 +943,10 @@ pub fn materialize<D: RmeDevice>(
                 continue;
             };
             let source = Source::Channel(source);
-            for &destination in profile.output_display_order {
+            for destination in &profile.output_display_order {
                 state
                     .cells
-                    .entry((source, Destination::Output(destination)))
+                    .entry((source, Destination::Output(*destination)))
                     .or_insert_with(|| cell.clone());
             }
             state
@@ -1016,7 +1016,7 @@ pub(crate) fn project_monitor<D: RmeDevice>(
         }
     };
 
-    for spec in profile.monitor {
+    for spec in &profile.monitor {
         let stored = assignment(&spec.id);
         // The level follows the effective pair: the stored assignment, or
         // the factory pair for an unassigned Main.
@@ -1295,7 +1295,23 @@ mod tests {
     use crate::backend::Backend;
     use crate::core_backend::CoreBackend;
     use crate::mixer_model::Address;
-    use crate::mixer_profile::{UC, UCX};
+    fn ucx_profile() -> &'static DeviceProfile {
+        static PROFILE: std::sync::OnceLock<DeviceProfile> = std::sync::OnceLock::new();
+        PROFILE.get_or_init(|| {
+            crate::mixer_profile::from_core(totalcontrol_core::profiles::profile(
+                totalcontrol_core::profile::ProfileId::UcxIf0,
+            ))
+        })
+    }
+
+    fn uc_profile() -> &'static DeviceProfile {
+        static PROFILE: std::sync::OnceLock<DeviceProfile> = std::sync::OnceLock::new();
+        PROFILE.get_or_init(|| {
+            crate::mixer_profile::from_core(totalcontrol_core::profiles::profile(
+                totalcontrol_core::profile::ProfileId::UcPc,
+            ))
+        })
+    }
     use crate::record::{decode_records, value_f32};
     use crate::state_map::channel_key;
     use totalcontrol_core::mock::MockDevice;
@@ -1375,11 +1391,11 @@ mod tests {
     #[test]
     fn the_projection_covers_every_served_value_field() {
         for (device, profile) in [
-            (MockDevice::open_ucx().expect("mock opens"), &UCX),
-            (MockDevice::open_uc().expect("mock opens"), &UC),
+            (MockDevice::open_ucx().expect("mock opens"), ucx_profile()),
+            (MockDevice::open_uc().expect("mock opens"), uc_profile()),
         ] {
             let state = project(&device, profile);
-            for channel in profile.channels {
+            for channel in &profile.channels {
                 let projected = state
                     .channels
                     .get(&channel.id)
@@ -1419,10 +1435,10 @@ mod tests {
 
     #[test]
     fn the_projection_follows_the_profile_dsp_presence() {
-        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        let uc = project(&MockDevice::open_uc().expect("mock opens"), &UC);
-        let ucx_input = first_channel(&UCX, Family::Input);
-        let uc_input = first_channel(&UC, Family::Input);
+        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), ucx_profile());
+        let uc = project(&MockDevice::open_uc().expect("mock opens"), uc_profile());
+        let ucx_input = first_channel(ucx_profile(), Family::Input);
+        let uc_input = first_channel(uc_profile(), Family::Input);
         assert!(ucx.channels[&ucx_input]
             .fields
             .contains_key(&FieldId::EqEnabled));
@@ -1438,10 +1454,10 @@ mod tests {
         device.inputs_mut()[0].gain = Some(21);
         device.playbacks_mut()[0].fx_send_db = -4.0;
         device.outputs_mut()[output_pair * 2].volume = 0.5;
-        let state = project(&device, &UCX);
-        let input = first_channel(&UCX, Family::Input);
-        let playback = first_channel(&UCX, Family::Playback);
-        let output = first_channel(&UCX, Family::Output);
+        let state = project(&device, ucx_profile());
+        let input = first_channel(ucx_profile(), Family::Input);
+        let playback = first_channel(ucx_profile(), Family::Playback);
+        let output = first_channel(ucx_profile(), Family::Output);
         assert_eq!(number(&state, input, FieldId::PreampGain), 21.0);
         assert_eq!(number(&state, playback, FieldId::FxSend), -4.0);
         assert!(!state.channels[&playback]
@@ -1461,8 +1477,8 @@ mod tests {
             .expect("link input pair");
         device.inputs_mut()[1].gain = Some(17);
         device.inputs_mut()[1].phase = true;
-        let state = project(&device, &UCX);
-        let odd = UCX
+        let state = project(&device, ucx_profile());
+        let odd = ucx_profile()
             .channels
             .iter()
             .filter(|channel| channel.id.family == Family::Input)
@@ -1481,7 +1497,7 @@ mod tests {
         device.settings_mut().clock_source = "Word Clock".into();
         device.settings_mut().pitch_percent = 1.5;
 
-        let state = project(&device, &UCX);
+        let state = project(&device, ucx_profile());
         match &state.settings.fields[&FieldId::SampleRate].value {
             Value::Number(rate) => assert_eq!(*rate, 96_000.0),
             other => panic!("sample rate is {other:?}"),
@@ -1498,8 +1514,8 @@ mod tests {
 
     #[test]
     fn the_projection_does_not_conflate_the_output_strip_leaf() {
-        let state = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        for channel in UCX
+        let state = project(&MockDevice::open_ucx().expect("mock opens"), ucx_profile());
+        for channel in ucx_profile()
             .channels
             .iter()
             .filter(|channel| channel.id.family == Family::Output)
@@ -1520,9 +1536,9 @@ mod tests {
         device
             .set_solo_at(DeviceChannelId::Input(0), output_pair, true)
             .expect("solo input");
-        let state = project(&device, &UCX);
-        let source = first_channel(&UCX, Family::Input);
-        for destination in [UCX.output_display_order[0], UCX.output_display_order[1]] {
+        let state = project(&device, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
+        for destination in [ucx_profile().output_display_order[0], ucx_profile().output_display_order[1]] {
             let cell = &state.cells[&(Source::Channel(source), Destination::Output(destination))];
             match &cell.level.value {
                 Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
@@ -1551,10 +1567,10 @@ mod tests {
         device
             .set_output_linked(output_pair, false)
             .expect("split output pair");
-        let state = project(&device, &UCX);
-        let source = first_channel(&UCX, Family::Input);
+        let state = project(&device, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
         let expected = linear_to_db(0.5 * std::f32::consts::FRAC_1_SQRT_2);
-        for destination in [UCX.output_display_order[0], UCX.output_display_order[1]] {
+        for destination in [ucx_profile().output_display_order[0], ucx_profile().output_display_order[1]] {
             let cell = &state.cells[&(Source::Channel(source), Destination::Output(destination))];
             match &cell.level.value {
                 Value::Number(level) => assert!(close(*level, expected)),
@@ -1582,18 +1598,18 @@ mod tests {
         device
             .set_output_linked(output_pair, false)
             .expect("split output pair");
-        let state = project(&device, &UCX);
+        let state = project(&device, ucx_profile());
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&crate::serialize::serialize(&device))
                 .into_iter()
                 .collect();
-        let source = first_channel(&UCX, Family::Input);
+        let source = first_channel(ucx_profile(), Family::Input);
         for (field, destination) in [(0u8, 2u8), (1, 3)] {
             let key = cell_key(0, destination, field, 0);
             let served = value_f32(&records[&key]);
             let cell = &state.cells[&(
                 Source::Channel(source),
-                Destination::Output(UCX.output_display_order[(destination - 2) as usize]),
+                Destination::Output(ucx_profile().output_display_order[(destination - 2) as usize]),
             )];
             let projected = match field {
                 0 => match &cell.level.value {
@@ -1655,7 +1671,7 @@ mod tests {
         devices.push(playback);
 
         for device in devices {
-            let state = project(&device, &UCX);
+            let state = project(&device, ucx_profile());
             let mut compared = 0;
             for (key, value) in decode_records(&crate::serialize::serialize(&device)) {
                 let Some(block) = cell_source_block(&key) else {
@@ -1672,8 +1688,8 @@ mod tests {
                     1 => Family::Playback,
                     _ => continue,
                 };
-                let source = family_id(&UCX, family, source as usize).expect("source");
-                let destination = UCX.output_display_order[(destination - 2) as usize];
+                let source = family_id(ucx_profile(), family, source as usize).expect("source");
+                let destination = ucx_profile().output_display_order[(destination - 2) as usize];
                 let cell = &state.cells[&(
                     Source::Channel(source),
                     Destination::Output(destination),
@@ -1712,9 +1728,9 @@ mod tests {
         device
             .set_output_linked(output_pair, false)
             .expect("split output pair");
-        let state = project(&device, &UCX);
-        let even = first_channel(&UCX, Family::Input);
-        let odd = UCX
+        let state = project(&device, ucx_profile());
+        let even = first_channel(ucx_profile(), Family::Input);
+        let odd = ucx_profile()
             .channels
             .iter()
             .filter(|channel| channel.id.family == Family::Input)
@@ -1722,8 +1738,8 @@ mod tests {
             .expect("second input")
             .id;
         for (destination, expected_pan) in [
-            (UCX.output_display_order[0], -1.0),
-            (UCX.output_display_order[1], 1.0),
+            (ucx_profile().output_display_order[0], -1.0),
+            (ucx_profile().output_display_order[1], 1.0),
         ] {
             let even_cell = &state.cells[&(Source::Channel(even), Destination::Output(destination))];
             let odd_cell = &state.cells[&(Source::Channel(odd), Destination::Output(destination))];
@@ -1751,8 +1767,8 @@ mod tests {
             .expect("split input pair");
         linked.inputs_mut()[0].volumes[0] = 0.5;
         linked.inputs_mut()[0].pans[0] = 50;
-        let state = project(&linked, &UCX);
-        let source = first_channel(&UCX, Family::Input);
+        let state = project(&linked, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
         let main = &state.cells[&(Source::Channel(source), Destination::Main)];
         match &main.level.value {
             Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
@@ -1776,7 +1792,7 @@ mod tests {
         split
             .set_output_linked(0, false)
             .expect("split output pair");
-        let state = project(&split, &UCX);
+        let state = project(&split, ucx_profile());
         let main = &state.cells[&(Source::Channel(source), Destination::Main)];
         match &main.level.value {
             Value::Number(level) => {
@@ -1801,15 +1817,15 @@ mod tests {
             .expect("split input pair");
         device.inputs_mut()[0].volumes[0] = 0.5;
         device.settings_mut().listen_channel = Some(0);
-        let state = project(&device, &UCX);
-        let input = first_channel(&UCX, Family::Input);
-        let playback = first_channel(&UCX, Family::Playback);
+        let state = project(&device, ucx_profile());
+        let input = first_channel(ucx_profile(), Family::Input);
+        let playback = first_channel(ucx_profile(), Family::Playback);
         assert!(!state
             .cells
             .contains_key(&(Source::Channel(input), Destination::Main)));
         assert!(state.cells.contains_key(&(
             Source::Channel(input),
-            Destination::Output(UCX.output_display_order[0])
+            Destination::Output(ucx_profile().output_display_order[0])
         )));
         assert!(state
             .cells
@@ -1826,9 +1842,9 @@ mod tests {
         device.inputs_mut()[0].volumes[output_pair] = 0.5;
         device.inputs_mut()[0].pans[output_pair] = 0;
         device.outputs_mut()[output_pair * 2].no_trim = true;
-        let state = project(&device, &UCX);
-        let source = first_channel(&UCX, Family::Input);
-        let output = first_channel(&UCX, Family::Output);
+        let state = project(&device, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
+        let output = first_channel(ucx_profile(), Family::Output);
         assert!(boolean(&state, output, FieldId::NoTrim));
         let main = &state.cells[&(Source::Channel(source), Destination::Main)];
         match &main.level.value {
@@ -1837,7 +1853,7 @@ mod tests {
         }
         let cell = &state.cells[&(
             Source::Channel(source),
-            Destination::Output(UCX.output_display_order[0]),
+            Destination::Output(ucx_profile().output_display_order[0]),
         )];
         match &cell.level.value {
             Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
@@ -1850,11 +1866,11 @@ mod tests {
         // The UC keeps its output array in display order, so the factory
         // names line up with the profile row without the UCX pair mapping.
         let mut device = MockDevice::open_uc().expect("mock opens");
-        let input = first_channel(&UC, Family::Input);
-        let playback = first_channel(&UC, Family::Playback);
-        let output = first_channel(&UC, Family::Output);
+        let input = first_channel(uc_profile(), Family::Input);
+        let playback = first_channel(uc_profile(), Family::Playback);
+        let output = first_channel(uc_profile(), Family::Output);
 
-        let state = project(&device, &UC);
+        let state = project(&device, uc_profile());
         assert_eq!(text(&state, input, FieldId::Label), "");
         assert_eq!(text(&state, playback, FieldId::Label), "");
         assert_eq!(text(&state, output, FieldId::Label), "");
@@ -1862,7 +1878,7 @@ mod tests {
         device.inputs_mut()[0].name = "Vocal".into();
         device.playbacks_mut()[0].name = "PCM Drums".into();
         device.outputs_mut()[0].name = "OUT Monitors".into();
-        let state = project(&device, &UC);
+        let state = project(&device, uc_profile());
         assert_eq!(text(&state, input, FieldId::Label), "Vocal");
         assert_eq!(text(&state, playback, FieldId::Label), "PCM Drums");
         assert_eq!(text(&state, output, FieldId::Label), "OUT Monitors");
@@ -1872,9 +1888,9 @@ mod tests {
     fn the_projection_owns_no_trim_as_host_state() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
         device.outputs_mut()[0].no_trim = true;
-        let output = output_id(&device, &UCX, 0).expect("output id");
-        let display = display_channel(&UCX, output);
-        let state = project(&device, &UCX);
+        let output = output_id(&device, ucx_profile(), 0).expect("output id");
+        let display = display_channel(ucx_profile(), output);
+        let state = project(&device, ucx_profile());
 
         assert!(boolean(&state, output, FieldId::NoTrim));
         let meta = &state.channels[&output].fields[&FieldId::NoTrim].meta;
@@ -1892,11 +1908,11 @@ mod tests {
     #[test]
     fn the_projection_does_not_claim_status_or_static_fields() {
         for (device, profile) in [
-            (MockDevice::open_ucx().expect("mock opens"), &UCX),
-            (MockDevice::open_uc().expect("mock opens"), &UC),
+            (MockDevice::open_ucx().expect("mock opens"), ucx_profile()),
+            (MockDevice::open_uc().expect("mock opens"), uc_profile()),
         ] {
             let state = project(&device, profile);
-            for channel in profile.channels {
+            for channel in &profile.channels {
                 let projected = &state.channels[&channel.id];
                 for field in STATUS_FIELDS {
                     assert!(
@@ -1908,8 +1924,8 @@ mod tests {
                 }
             }
         }
-        let state = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        let output = first_channel(&UCX, Family::Output);
+        let state = project(&MockDevice::open_ucx().expect("mock opens"), ucx_profile());
+        let output = first_channel(ucx_profile(), Family::Output);
         assert!(state.channels[&output]
             .fields
             .contains_key(&FieldId::NoTrim));
@@ -1944,8 +1960,8 @@ mod tests {
     #[test]
     fn the_projection_marks_channel_authority_from_the_driver_map() {
         for (device, profile) in [
-            (MockDevice::open_ucx().expect("mock opens"), &UCX),
-            (MockDevice::open_uc().expect("mock opens"), &UC),
+            (MockDevice::open_ucx().expect("mock opens"), ucx_profile()),
+            (MockDevice::open_uc().expect("mock opens"), uc_profile()),
         ] {
             let state = project(&device, profile);
             for (id, channel) in &state.channels {
@@ -1963,10 +1979,10 @@ mod tests {
             }
         }
 
-        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        let input = first_channel(&UCX, Family::Input);
-        let playback = first_channel(&UCX, Family::Playback);
-        let output = first_channel(&UCX, Family::Output);
+        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), ucx_profile());
+        let input = first_channel(ucx_profile(), Family::Input);
+        let playback = first_channel(ucx_profile(), Family::Playback);
+        let output = first_channel(ucx_profile(), Family::Output);
         assert_eq!(
             ucx.channels[&input].fields[&FieldId::PreampGain].meta.authority,
             Authority::Device
@@ -1992,8 +2008,8 @@ mod tests {
             Authority::Host
         );
 
-        let uc = project(&MockDevice::open_uc().expect("mock opens"), &UC);
-        let input = first_channel(&UC, Family::Input);
+        let uc = project(&MockDevice::open_uc().expect("mock opens"), uc_profile());
+        let input = first_channel(uc_profile(), Family::Input);
         assert_eq!(
             uc.channels[&input].fields[&FieldId::Mute].meta.authority,
             Authority::Host
@@ -2009,9 +2025,9 @@ mod tests {
         let mut ucx = MockDevice::open_ucx().expect("mock opens");
         ucx.set_input_pair_linked(0, false).expect("split input");
         ucx.set_output_linked(0, false).expect("split output");
-        let ucx_state = project(&ucx, &UCX);
-        let source = first_channel(&UCX, Family::Input);
-        let destination = Destination::Output(UCX.output_display_order[0]);
+        let ucx_state = project(&ucx, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
+        let destination = Destination::Output(ucx_profile().output_display_order[0]);
         let cell = &ucx_state.cells[&(Source::Channel(source), destination)];
         assert_eq!(cell.level.meta.authority, Authority::Device);
         assert_eq!(cell.flags.meta.authority, Authority::Device);
@@ -2019,9 +2035,9 @@ mod tests {
         let mut uc = MockDevice::open_uc().expect("mock opens");
         uc.set_input_pair_linked(0, false).expect("split input");
         uc.set_output_linked(0, false).expect("split output");
-        let uc_state = project(&uc, &UC);
-        let source = first_channel(&UC, Family::Input);
-        let destination = Destination::Output(UC.output_display_order[0]);
+        let uc_state = project(&uc, uc_profile());
+        let source = first_channel(uc_profile(), Family::Input);
+        let destination = Destination::Output(uc_profile().output_display_order[0]);
         let cell = &uc_state.cells[&(Source::Channel(source), destination)];
         assert_eq!(cell.level.meta.authority, Authority::Device);
         assert_eq!(cell.flags.meta.authority, Authority::Host);
@@ -2029,8 +2045,8 @@ mod tests {
 
     #[test]
     fn the_projection_marks_the_uc_sample_rate_as_host_state() {
-        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        let uc = project(&MockDevice::open_uc().expect("mock opens"), &UC);
+        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), ucx_profile());
+        let uc = project(&MockDevice::open_uc().expect("mock opens"), uc_profile());
         assert_eq!(
             ucx.settings.fields[&FieldId::SampleRate].meta.authority,
             Authority::Device
@@ -2049,8 +2065,8 @@ mod tests {
             .expect("split input pair");
         linked.inputs_mut()[0].volumes[0] = 0.5;
         linked.inputs_mut()[0].pans[0] = 50;
-        let state = project(&linked, &UC);
-        let source = first_channel(&UC, Family::Input);
+        let state = project(&linked, uc_profile());
+        let source = first_channel(uc_profile(), Family::Input);
         let main = &state.cells[&(Source::Channel(source), Destination::Main)];
         match &main.level.value {
             Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
@@ -2068,7 +2084,7 @@ mod tests {
         split.inputs_mut()[0].volumes[0] = 0.5;
         split.inputs_mut()[0].pans[0] = 0;
         split.set_output_linked(0, false).expect("split output pair");
-        let state = project(&split, &UC);
+        let state = project(&split, uc_profile());
         let main = &state.cells[&(Source::Channel(source), Destination::Main)];
         match &main.level.value {
             Value::Number(level) => assert!(close(
@@ -2105,7 +2121,7 @@ mod tests {
         devices.push(split);
 
         for device in devices {
-            let state = project(&device, &UC);
+            let state = project(&device, uc_profile());
             let mut compared = 0;
             for (key, value) in decode_records(&crate::serialize::serialize(&device)) {
                 let Some(block) = cell_source_block(&key) else {
@@ -2122,8 +2138,8 @@ mod tests {
                     1 => Family::Playback,
                     _ => continue,
                 };
-                let source = family_id(&UC, family, source as usize).expect("source");
-                let destination = UC.output_display_order[(destination - 2) as usize];
+                let source = family_id(uc_profile(), family, source as usize).expect("source");
+                let destination = uc_profile().output_display_order[(destination - 2) as usize];
                 let cell = &state.cells[&(
                     Source::Channel(source),
                     Destination::Output(destination),
@@ -2161,8 +2177,8 @@ mod tests {
         use crate::state_map::cell_key;
 
         for (device, profile) in [
-            (MockDevice::open_ucx().expect("mock opens"), &UCX),
-            (MockDevice::open_uc().expect("mock opens"), &UC),
+            (MockDevice::open_ucx().expect("mock opens"), ucx_profile()),
+            (MockDevice::open_uc().expect("mock opens"), uc_profile()),
         ] {
             let state = project(&device, profile);
             let backend = CoreBackend::new(device);
@@ -2235,8 +2251,8 @@ mod tests {
             .expect("split input pair");
         device.inputs_mut()[0].volumes[0] = 0.5;
         device.settings_mut().listen_channel = Some(0);
-        let state = project(&device, &UCX);
-        let source = first_channel(&UCX, Family::Input);
+        let state = project(&device, ucx_profile());
+        let source = first_channel(ucx_profile(), Family::Input);
         assert!(!state
             .cells
             .contains_key(&(Source::Channel(source), Destination::Main)));
@@ -2254,7 +2270,7 @@ mod tests {
     fn main_assignment_stays_unset_without_a_stored_assignment() {
         let device = MockDevice::open_ucx().expect("mock opens");
         assert!(device.settings().main_out.is_none());
-        let state = project(&device, &UCX);
+        let state = project(&device, ucx_profile());
         let path = &state.monitor.paths[&PathId {
             kind: MonitorPath::Main,
             index: 0,
@@ -2274,7 +2290,7 @@ mod tests {
     fn an_unset_cue_target_serves_main_out() {
         let device = MockDevice::open_ucx().expect("mock opens");
         assert!(device.settings().cue_target.is_none());
-        let state = project(&device, &UCX);
+        let state = project(&device, ucx_profile());
         assert!(matches!(
             state.monitor.global.fields[&FieldId::CueTo].value,
             Value::Number(value) if close(value, 0.0)
@@ -2306,7 +2322,7 @@ mod tests {
         settings.mono = true;
         device.set_cue(4, true).expect("cue channel");
 
-        let state = project(&device, &UCX);
+        let state = project(&device, ucx_profile());
         let assignment = |kind, index| {
             state.monitor.paths[&PathId { kind, index }].fields
                 [&FieldId::MonitorAssignment]

@@ -881,17 +881,24 @@ pub fn uc_rows() -> &'static [DriverRow] {
 /// unknown profile panics here instead of silently taking the UCX
 /// rows (generic-audit I15).
 pub fn is_uc_profile(profile: &DeviceProfile) -> bool {
-    std::ptr::eq(for_profile(profile), &UC)
+    matches!(
+        profile.id,
+        totalcontrol_core::profile::ProfileId::UcPc | totalcontrol_core::profile::ProfileId::UcAp
+    )
 }
 
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
-    // Exact match only, matching `mixer_profile::for_device`: an
-    // unknown profile must never receive another class's rows.
-    match profile.model {
-        model if model == UC.model => &UC,
-        model if model == UCX.model => &UCX,
-        model => panic!("no driver map for profile model {model:?}"),
+    // Exact match on the profile id: an unknown profile must never
+    // receive another class's rows. Only the UC and UCX classes have
+    // decoded driver rows today; every other profile fails loudly
+    // here until its own decode lands.
+    match profile.id {
+        totalcontrol_core::profile::ProfileId::UcPc
+        | totalcontrol_core::profile::ProfileId::UcAp => &UC,
+        totalcontrol_core::profile::ProfileId::UcxIf0
+        | totalcontrol_core::profile::ProfileId::UcxIf5 => &UCX,
+        other => panic!("no driver map for profile {}", other.label()),
     }
 }
 

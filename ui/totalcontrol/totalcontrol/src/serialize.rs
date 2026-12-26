@@ -130,7 +130,7 @@ fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, ch
 
 /// Serialize the mixer-state projection of `device` into one state blob.
 pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
-    let profile = mixer_profile::for_device(device);
+    let profile = &mixer_profile::for_device(device);
     let state = mixer_projection::project(device, profile);
     serialize_state(device, profile, &state)
 }
@@ -1817,7 +1817,7 @@ mod tests {
         // 0x0015..=0x002f, matching what TotalMix FX serves for a UC.
         use totalcontrol_core::RmeDevice as _;
         let device = MockDevice::open_uc().expect("mock opens");
-        let profile = crate::mixer_profile::for_device(&device);
+        let profile = &crate::mixer_profile::for_device(&device);
         let mut state = crate::mixer_projection::project(&device, profile);
         let id = crate::mixer_projection::family_id(profile, Family::Input, 0)
             .expect("input 0 id");
