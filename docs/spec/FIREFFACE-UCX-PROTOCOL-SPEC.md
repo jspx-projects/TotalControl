@@ -496,7 +496,7 @@ change the audio.
 | `0x3d40` | word-clock input termination | 0/1 |
 | `0x3d41` | optical output format | 0 S/PDIF, 1 ADAT |
 | `0x3d42` | S/PDIF professional | 0 consumer, 1 professional |
-| `0x3d43` | unknown boolean | writable 0/1 |
+| `0x3d43` | Standalone-MIDI gate | writable 0/1 |
 | `0x3d44` | unknown index/sentinel | writable; −1, 0 and 2 accepted |
 | `0x3d45`, `0x3d46` | unknown | writable words |
 | `0x3f00` | heartbeat / window | write: sequence; read (live upload): DSP-software version in the high byte |
@@ -1830,7 +1830,8 @@ Each channel uses the same offset block:
 | `0x0002` | mute | 0/1 |
 | `0x0003` | FX return | signed 0.1 dB, −65.0..0.0 dB; writing either side of a linked pair updates both |
 | `0x0004` | stereo | 0/1 |
-| `0x0005`, `0x0006` | unknown | 0 observed |
+| `0x0005` | MS processing (§4.2) | 0 observed |
+| `0x0006` | unknown | 0 observed |
 | `0x0007` | phase, left | 0/1 |
 | `0x0008` | reference/Level code | code |
 | `0x0020` | low cut enable | 0/1 |
@@ -1882,7 +1883,160 @@ Software-playback sends have no record in this snapshot.
 | `0x3d40` | word-clock input termination |
 | `0x3d41` | optical output format |
 | `0x3d42` | S/PDIF professional |
-| `0x3d43`–`0x3d46` | unknown/writable |
+| `0x3d43` | Standalone-MIDI gate |
+| `0x3d44`–`0x3d46` | unknown/writable |
 
 The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.
 `0x3f00`..`0x3f50` are heartbeat/status words, not state.
+
+### Reference-host receive descriptors
+
+| Term | Definition |
+|---|---|
+| descriptor row | One 0x5c-byte row in a class table; the row index is the field. |
+| register | The low-byte channel offset named by a channel descriptor row. |
+| settings address | The full 16-bit address named by a settings descriptor row. |
+| factor | The f32 at descriptor row +4; the flush multiplies by it. |
+
+The reference-host patcher installs a static set of descriptor rows and then
+applies product and version overrides.
+The input descriptor base is model `+0xb8f0`.
+The output descriptor base is model `+0xf608`.
+The settings descriptor base is model `+0x11494`.
+The receive dispatcher matches a dump word's low byte against the channel
+descriptor registers.
+The receive dispatcher matches a settings word's full address against the
+settings descriptor addresses.
+The dispatcher scans fields in ascending order and the first matching row
+wins.
+Every input offset in the input table above has a UCX descriptor row.
+Every output offset from `0x02` to `0x08` has a UCX descriptor row.
+Output offset `0x00` (volume) and offset `0x01` (balance) have no head
+descriptor row.
+The dispatcher handles those two properties directly, at ×0.1 and ×0.01.
+
+Input head rows after the product-6 (UCX) override:
+
+| Field | Register | Meaning (§4.1) |
+|---|---|---|
+| 0 | `0x02` | stereo mode |
+| 2 | `0x00` | mute |
+| 4 | `0x07` | channel gain (see receive specials) |
+| 5 | `0x07` | preamp gain (see receive specials); factor 10.0 |
+| 6 | `0x0a` | AutoSet |
+| 7 | `0x06` | phase |
+| 8 | `0x05` | MS processing |
+| 11 | `0x01` | FX send; factor 10.0 |
+| 13 | `0x08` | 48 V / Level (see receive specials) |
+| 14 | `0x09` | Inst |
+| 15 | `0x03` | record enable |
+| 16 | `0x04` | no §4.1 name |
+
+Output head rows after the product-6 (UCX) override:
+
+| Field | Register | Meaning (§4.2) |
+|---|---|---|
+| 0 | `0x04` | stereo mode |
+| 2 | `0x02` | mute |
+| 3 | `0x03` | FX return; factor 10.0 |
+| 4 | `0x08` | reference/Level code |
+| 7 | `0x07` | phase |
+| 15 | `0x05` | MS processing |
+| 16 | `0x06` | no §4.2 name |
+
+The shared DSP rows are installed in both the input and the output
+descriptor arrays.
+
+| Field | Register | Meaning | Factor |
+|---|---|---|---|
+| 21 | `0x20` | low cut enable | 1.0 |
+| 22 | `0x40` | EQ enable | 1.0 |
+| 23 | `0x22` | low cut slope | 1.0 |
+| 24 | `0x21` | low cut frequency | 1.0 |
+| 25 | `0x43` | EQ band 1 frequency | 1.0 |
+| 26 | `0x44` | EQ band 1 Q | 10.0 |
+| 27 | `0x42` | EQ band 1 gain | 10.0 |
+| 28 | `0x46` | EQ band 2 frequency | 1.0 |
+| 29 | `0x47` | EQ band 2 Q | 10.0 |
+| 30 | `0x45` | EQ band 2 gain | 10.0 |
+| 31 | `0x4a` | EQ band 3 frequency | 1.0 |
+| 32 | `0x4b` | EQ band 3 Q | 10.0 |
+| 33 | `0x49` | EQ band 3 gain | 10.0 |
+| 34 | `0x41` | EQ band 1 type | 1.0 |
+| 35 | `0x48` | EQ band 3 type | 1.0 |
+| 36 | `0x80` | AutoLevel enable | 1.0 |
+| 37 | `0x60` | dynamics enable | 1.0 |
+| 38 | `0x81` | AutoLevel max gain | 10.0 |
+| 39 | `0x82` | AutoLevel headroom | 10.0 |
+| 40 | `0x83` | AutoLevel rise time | 10.0 |
+| 41 | `0x61` | dynamics gain | 10.0 |
+| 42 | `0x62` | dynamics attack | 1.0 |
+| 43 | `0x63` | dynamics release | 1.0 |
+| 44 | `0x64` | compressor threshold | 10.0 |
+| 45 | `0x65` | compressor ratio | 10.0 |
+| 46 | `0x66` | expander threshold | 10.0 |
+| 47 | `0x67` | expander ratio | 10.0 |
+
+Settings rows installed by the static table.
+Version word `0x19` and above replaces the last three rows as shown.
+
+| Field | Address | Meaning | Factor |
+|---|---|---|---|
+| 1 | `0x3d01` | Output mute enable | 1.0 |
+| 26 | `0x3d03` | Dim active | 1.0 |
+| 27 | `0x3d02` | Main Dim amount | 10.0 |
+| 31 | `0x3d04` | Main Recall level | 10.0 |
+| 44 | `0x3c00` | Reverb enable | 1.0 |
+| 45 | `0x3c01` | Reverb type | 1.0 |
+| 46 | `0x3c02` | Reverb pre-delay | 1.0 |
+| 47 | `0x3c03` | Reverb low cut | 1.0 |
+| 48 | `0x3c08` | Reverb high cut | 1.0 |
+| 49 | `0x3c05` | Reverb attack | 1.0 |
+| 50 | `0x3c06` | Reverb hold | 1.0 |
+| 51 | `0x3c07` | Reverb release | 1.0 |
+| 52 | `0x3c04` | Reverb room scale | 100.0 |
+| 53 | `0x3c09` | Reverb time | 10.0 |
+| 54 | `0x3c0a` | Reverb high damp | 1.0 |
+| 55 | `0x3c0b` | Reverb smoothness | 1.0 |
+| 56 | `0x3c0c` | Reverb volume | 10.0 |
+| 57 | `0x3c0d` | Reverb width | 100.0 |
+| 58 | `0x3c20` | Echo enable | 1.0 |
+| 59 | `0x3c21` | Echo type | 1.0 |
+| 60 | `0x3c22` | Echo delay | 100.0 |
+| 61 | `0x3c23` | Echo feedback | 1.0 |
+| 62 | `0x3c24` (version ≥ `0x19` only) | Echo high cut | 1.0 |
+| 63 | `0x3c24` / `0x3c25` (version ≥ `0x19`) | Echo high cut / Echo volume | 10.0 |
+| 64 | `0x3c25` / `0x3c26` (version ≥ `0x19`) | Echo volume / Echo width | 100.0 |
+
+Receive specials in the UcxUfx dispatcher:
+
+- The `0x07` input word matches field 4 first.
+  On product 6, inputs 0–3 store that word into field 5.
+  On product 6, inputs 4 and above store that word into field 4.
+- The `0x08` input word matches field 13 first.
+  On product 6, inputs 2–3 store that word into field 4.
+  Other inputs store that word into field 13.
+- Field 0 (the `0x02` input word on product 6) is stored through the model
+  setter with flag 1.
+- Settings field 26 (`0x3d03`, Dim active) is received as a float.
+  Wire value 0 becomes 0.0.
+  Wire value 1 becomes 1.0.
+- Word `0x3d43` is stored as a boolean (wire value nonzero) on products 6
+  and 10.
+  Product 4 has no such store.
+- Word `0x3f00` carries the version in its high byte.
+  A changed version byte re-runs the patcher.
+
+The receive dispatcher stores no settings word for `0x3d00`, `0x3d20`,
+`0x3d21`, `0x3d22`, `0x3d40`, `0x3d41`, `0x3d42`, `0x3d44`, `0x3d45` or
+`0x3d46`.
+Below version `0x19` it also stores no word for `0x3c26`.
+This list covers the receive dispatcher only.
+
+Open items:
+
+- The model meaning of input field 16 (register `0x04`) and output field 16
+  (register `0x06`) is open.
+  Each word is received and stored in the `0x0000` observed state.
+- Which descriptor rows carry row-flag bit 0 is open.
+  Such a row is skipped at channel 8 or 12, by a model flag.
