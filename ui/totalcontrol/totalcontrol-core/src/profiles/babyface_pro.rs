@@ -161,7 +161,7 @@ const REQUIRES: Requirements = Requirements {
     min_inputs: 12,
     min_outputs: 12,
     min_playback: 12,
-    meter_len: None,
+    meter_len: Some(480),
 };
 
 pub const PROFILE: DeviceProfile = DeviceProfile {
@@ -174,12 +174,12 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
+    clock_sources: &["Internal", "Optical In"],
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,
-    main_display_pairs: None,
+    main_display_pairs: Some([6, 4, 3]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -192,7 +192,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 1,
-    phones_paths: 0,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

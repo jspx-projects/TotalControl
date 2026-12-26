@@ -609,9 +609,9 @@ holds, including routing, faders, EQ, FX, references and options. Slots 1 and
 ### 5.1 Inputs
 
 ```text
-AN1, AN2, AN3, AN4, AN5, AN6, AN7, AN8,
+Mic 1, Mic 2, AN 3, AN 4, AN 5, AN 6, AN 7, AN 8,
 SPDIF L, SPDIF R,
-ADAT 1..8
+AS 1, AS 2, ADAT 3, ADAT 4, ADAT 5, ADAT 6, ADAT 7, ADAT 8
 ```
 
 Inputs 1–4 are mono preamps. Inputs 5/6, 7/8, SPDIF and the ADAT pairs are

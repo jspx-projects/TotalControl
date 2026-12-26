@@ -121,9 +121,9 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
 ];
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
@@ -150,7 +150,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,
-    main_display_pairs: None,
+    main_display_pairs: Some([15, 11, 9]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -163,7 +163,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 2,
-    phones_paths: 0,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

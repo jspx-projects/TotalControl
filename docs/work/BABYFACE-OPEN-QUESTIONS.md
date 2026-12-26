@@ -57,8 +57,13 @@ binaries can settle:
   9..60 dB in 3 dB steps. The shipped `6 + 3·raw` law was wrong at
   raw 0 only. Fixed in backend and profile. Per-step hardware
   re-measurement is Q19.
-- Q5 closed negatively: `0x1a` is mic-gain only (`wIndex` 0/1);
-  output level is the `0x12` master. No reference-level control.
+- Q5 narrowed by a later decode: the flush path sends `0x1a` at
+  `wIndex` 0/1 only on this model, and output level is the `0x12`
+  master. The driver IOCTL `0x226048` can still reach wire indices
+  2..5 (logical 0..3, model-1 offset +2), and TotalMix FX carries a
+  `2·float + 243` setter for that path, but the classic flush gates
+  its indices 6/7 out before any write. Role and scale of wire
+  2..5 are Q22 below.
 - Q11 closed negatively: the TMFX profile lists Speaker B = no
   for this device (as for Dim, Mono, Talkback).
 - Q7 (IF4) settled: interface 4 `0x8b` carries two-dword status
@@ -82,6 +87,23 @@ binaries can settle:
   0..3). `FUN_14000d660` is the registry dump. Hardware lock
   confirmation remains Q14.
 
+A third decode round settled the remaining request identities
+against the Windows driver 1.277 and TotalMix FX 2.10 binaries:
+
+- `0x16`: 60 EP0 OUT init writes (`wValue` 0, slots 0..29 and
+  32..61) for every model except 9. Necessity and the Mac/kernel
+  `wValue` 1 form are Q15.
+- `0x20`: never sent by the Windows driver or the TotalMix FX
+  Babyface flush. It exists only in the Mac/kernel stack.
+  Necessity on classic firmware is Q21.
+- `0x19`: readiness poll plus, for model 1, a sync-status IN read
+  (monitored nibble at bits 4..7, debounced in TotalMix FX).
+  It is not a rate readback.
+- Native init `0x10`: no fixed `0x0800`/`0xb800` pair in the
+  Windows stack. The driver sends the composed options word
+  (commit mask `0x5cf`) and later `0x10` with `wValue` 0 and
+  `wIndex` `0x3000`.
+
 ## Decode items
 
 | # | Question | Evidence that decides it | Blocks |
@@ -94,9 +116,11 @@ binaries can settle:
 |---|---|---|---|
 | Q10 | 2x/4x ISO header: position widening (bits 5..18 / 5..19) and fixed phase at bits 21..31 are verified in the vendor Mac kext v335 format code; the kernel layout matches it exactly. Firmware below `0xb4` uses modulus 3072 in that code; the kernel does not implement that exception. Raw classic header at 2x/4x is not capture-verified. | A raw ISO header capture at 2x and 4x. | B3 |
 | Q13 | Latency: no usable per-device constant exists anywhere searched. The Mac kext classic declarations configure CoreAudio host-side only. The kernel lead bias is a shared band formula (12/24/48). Manual figures are documentation, not calibration. **Resolved by removal:** a device without a measured latency personality has no device term, so both latency rows show `—` on this device. A loopback measurement per the A2 method would be needed to show a value again. | A loopback measurement per the A2 method. | A3 (done) |
-| Q14 | Clock field: Internal / SPDIF In / ADAT In as fields 0/1/2 at bits 1..2 of the `0x10` options word. Settled by decode in both vendor stacks (Mac options path; Windows consumer mask `0x5ff`, OR `field << 1`); implemented with mask `0x0006`. | Switch each source on hardware and confirm the unit locks to it. | Nothing if the decode holds |
+| Q14 | Clock field at bits 1..2 of the `0x10` options word. The Windows applet offers Internal (field 0, SyncRef 8) and Optical In (field 2, SyncRef 2) for this device; implemented with mask `0x0006`. The driver OR table also carries fields 1 and 3, which the applet never offers here. | Switch each source on hardware and confirm the unit locks to it. | Nothing if the decode holds |
 | Q15 | The `0x16` init writes: both vendor stacks send them on this model. Mac/Linux: 36 writes, `wValue` 1 (float wire format), slots 0..17/32..49. Windows: 60 writes, `wValue` 0 (S32), slots 0..29/32..61; only model 9 is excluded. The kernel follows the format pairing. Necessity is unproven (the kernel previously ran without them). | Confirm on hardware that init with the writes is accepted and audio runs; drop them only on that evidence. | Nothing known today |
 | Q16 | Crosspoint routing: the composed wire law is settled by decode (spec §10). | Route playback 9..12 to outputs on hardware and confirm each lands where the law says. | Nothing if the decode holds |
 | Q17 | IF4 status readback: transfer size (8 bytes, model table decoded) and field unit (raw `0x1a` index, verbatim, no clamp) are settled by decode. The kernel does not claim the endpoint. Remaining: hardware confirmation of the field map. | A `0x8b` packet capture while turning the front-panel gain knob. | Front-panel state readback |
 | Q18 | Descriptor dump of the unit in normal mode (confirms the interface map and the IF2 CS_ENDPOINT content). A GitHub/web search on 2026-12-17 found no published classic capture or descriptor dump; all public Babyface captures are the Pro (different device). | One `lsusb -v` capture from an owner. | Q7 firmware exposure; descriptor confirmation |
 | Q19 | Mic-gain hardware confirmation: raw 0 = 0 dB and raw 1..18 = 9..60 dB, settled by the TMFX slot70 conversion (`x/3`, special case at low x) and its slot78 `(raw+2)·3` readback. Also open: whether Hi-Z changes the usable gain floor on hardware (manual says the Hi-Z range starts at +9 dB; TMFX code shows no such change). | A gain re-measurement with verified wiring (known signal in, measured level out, per step, including raw 0 and Hi-Z on input 2). | Nothing if the decode holds |
+| Q21 | Request `0x20` necessity: the Mac/kernel global-enable word. The Windows driver never sends it on this model. | A boot test on the unit omitting and sending `0x20`, checking that audio starts either way. | Nothing known today |
+| Q22 | Wire `0x1a` indices 2..5 role and scale: reachable through driver IOCTL `0x226048` (logical 0..3) with a `2·float + 243` encoding, but no classic flush caller drives them. Hypothesis: analog output reference levels. | Drive logical 0..3 on a unit through the IOCTL and measure the analog output level per step. | Nothing known today |

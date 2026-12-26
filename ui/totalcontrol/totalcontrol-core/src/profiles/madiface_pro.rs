@@ -62,12 +62,12 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33],
 };
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
-const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
 
 const REQUIRES: Requirements = Requirements {
     min_inputs: 68,
@@ -86,12 +86,12 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &["Internal"],
+    clock_sources: &["Internal", "Optical"],
     preamps: super::babyface_pro::PREAMPS,
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,
-    main_display_pairs: None,
+    main_display_pairs: Some([34, 18, 10]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -104,7 +104,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 0,
-    phones_paths: 0,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

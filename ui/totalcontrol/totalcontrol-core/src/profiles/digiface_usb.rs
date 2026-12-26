@@ -106,9 +106,9 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
 );
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::Unified,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
@@ -133,16 +133,16 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     // Own table in the USB Settings app (timerAction: 0x100010ad0).
     clock_sources: &[
         "Internal",
-        "ADAT 1 In",
-        "ADAT 2 In",
-        "ADAT 3 In",
-        "ADAT 4 In",
+        "Input 1",
+        "Input 2",
+        "Input 3",
+        "Input 4",
     ],
     preamps: &[],
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,
-    main_display_pairs: None,
+    main_display_pairs: Some([17, 9, 5]),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -155,7 +155,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     equal_power_pan_only: false,
     output_strip_level_is_ref_code: false,
     midi_ports: 0,
-    phones_paths: 0,
+    phones_paths: 4,
     dsp_weights: crate::profile::DspWeights::ZERO,
 };
 

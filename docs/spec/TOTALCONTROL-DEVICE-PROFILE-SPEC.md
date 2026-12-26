@@ -84,10 +84,9 @@ The UCX II clock-source list is the clock table for USB product `0x3f82`:
 Internal, Word Clock, SPDIF In, AES In, Optical In.
 The Babyface Pro FX USB product ID is `0x3f87`.
 Its alternate description is Babyface Pro II.
-The Babyface Pro, Babyface Pro FX, UFX, Fireface 802, UCX II and UC II
-profiles carry the meter layouts of their protocol specifications (§9).
-The remaining experimental profiles carry no meter layout.
-Their operation sets remain provisional.
+Every profile carries the meter layout of its protocol specification (§9).
+The experimental profiles carry the `Unified` layout or a sibling layout.
+Their operation sets remain provisional where this section states a caveat.
 Per-channel capability masks are in the device protocol specifications.
 Runtime resolver type words and cell existence decide operation presence
 on resolver channels.  Preamp presence on those channels remains
@@ -122,7 +121,7 @@ A client derives topology, display order and device kind from that label.
 | Output pair kind | The `kind` of the output pair in the profile entry. |
 | Port and lane identity | Analogue and SPDIF channel pairs form one port of two lanes. An ADAT, MADI or network run forms one port with continuing lane numbers. |
 | Playback port | The port of the same-named output pair. |
-| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. A zero `phones_paths` derives the count from the Phones-kind output pairs. |
+| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. TMFX carries four Phones slots on every product. |
 | Matrix counts | The input, playback and output counts of the derived profile. |
 | Matrix fader column | Present exactly when the profile routing mode is cell routing. |
 
@@ -130,8 +129,9 @@ An output pair declares its kind in the profile entry.
 The default kind is line.
 A Phones pair declares the phones kind.
 The phones path count is profile data.
-The UC and UCX entries declare their measured counts.
-Every other entry declares zero and derives the count from its Phones-kind pairs.
+Every entry declares four paths.
+TMFX carries Phones slots 1 to 4 as block-3 properties `0x0013` to `0x0016` on every product.
+A zero value keeps the legacy derivation from Phones-kind output pairs for profiles that state no measured count.
 
 The derived values for the UC and UCX profiles are test-locked against the
 previous server tables.
@@ -427,12 +427,37 @@ Release and peak hold are GUI behaviour; the device publishes raw Peak/RMS
 values. When `layout` is none, the host audio tap supplies the levels.
 
 The meter layout ids are `UcClass1`, `UcxIf1`, `BabyfaceClassic`,
-`BabyfaceProExpanded`, `UfxVerbatim` and `UcxIiRing`, or none.
+`BabyfaceProExpanded`, `UfxVerbatim`, `UcxIiRing` and `Unified`, or none.
+`Unified` is the TMFX unified meter reader format.
+Each protocol specification that carries `Unified` defines its branch of that format.
 Each protocol specification defines its layout id.
+
+`requires.meter_len` is the expected meter URB packet size in bytes.
+The kernel meter path requires an exact match.
+A profile states the value only from a stated page geometry or a kernel table.
+A Windows driver minimum-transfer check is not a packet size.
+A profile with no stated geometry carries no value.
 
 ## 10. Layout
 
 `layout` selects the channel template and the control flags a unit uses.
+
+`device_layout` is the device-reported layout value when characterised.
+TMFX reads the value from the connection-class status word.
+TMFX derives the layout kind as `clamp(layout / 3, 0, 3)`.
+Kind 0 is the 1x presence row.
+Kind 1 is the 2x presence row.
+Kind 2 is the 4x presence row.
+Kind 3 is unreachable from the decoded status mappings.
+
+`main_display_pairs` carries the present output-pair count at 1x, 2x and 4x.
+A profile without a characterised value scans every output pair at every rate.
+Presence is a per-product table in TMFX.
+The Digiface Dante and Digiface Ravenna profiles carry no characterised value.
+Their presence is arithmetic in TMFX, and the Ravenna form depends on device-reported flags.
+The host count table and the presence table diverge on the CUFXP products at 2x and 4x.
+The profile states the presence count.
+Which pairs are present inside the count is property of the protocol specification.
 
 The GUI layout document defines geometry, tokens and colours. The profile
 selects which template and which controls are present. The profile's host operations

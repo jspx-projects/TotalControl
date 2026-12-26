@@ -140,12 +140,28 @@ specification and applies here for the UFX II side only.
 The macOS driver geometry is 8 pages of 1024 bytes at USB product ID `0x3fc1`
 and 15 pages of 512 bytes at USB product ID `0x3fc2`.
 The control interface is 1.
-The profile carries no meter layout (`MeterLayout::None`).
-The page contents and slot map are open items.
+This product takes the explicit CUFXP branch with the UFX III.
+The branch processes 6 blocks per read.
+Source block stride is `0x10` dwords.
+Destination block stride is `0xe0` dwords.
+The second sequential pass runs only for destination groups 0 and 4.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 10. Open items
 
-1. Meter page layout (slot map and scaling for the 8 × 1024 B and 15 × 512 B geometries).
+1. Meter destination group labels.
 2. Windows driver model code and handler bodies for this product.
 3. Preamp presence on inputs 4..7 (range-law values only).
 4. Clock-source wire encodings for this class.

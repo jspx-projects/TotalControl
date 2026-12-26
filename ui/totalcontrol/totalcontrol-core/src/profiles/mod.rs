@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(bf.output_op(Operation::Volume), ReadPolicy::Host);
         assert_eq!(bf.input_op(Operation::Gain), ReadPolicy::Host);
         assert!(bf.globals.contains(crate::profile::GlobalControl::ClockSource));
-        assert_eq!(bf.clock_sources, &["Internal", "ADAT In", "SPDIF In"]);
+        assert_eq!(bf.clock_sources, &["Internal", "Optical In"]);
         assert!(bf.meters.playback);
     }
 

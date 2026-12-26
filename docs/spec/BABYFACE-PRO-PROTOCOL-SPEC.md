@@ -144,8 +144,14 @@ master `0x3e0 + dest`. Hardware confirmation is outstanding.
 The Babyface Pro is in the shared Settings-app status table `bb0`
 (status-side indices: SPDIF coax., SPDIF opt., Word Clock, LTC, ADAT In,
 Internal).
-The profile lists Internal, ADAT In, SPDIF In.
-The per-product subset and the popup order are open item 1.
+The Windows Settings applet carries a two-entry clock popup for this
+device type.
+The popup order is Optical In and Internal.
+Selecting Optical In writes SyncRef 2.
+Selecting Internal writes SyncRef 8.
+The applet writes no distinct ADAT or SPDIF value for this device type.
+The profile lists Internal and Optical In.
+Hardware lock confirmation is open item 1.
 
 ## 8. Metering
 
@@ -190,7 +196,7 @@ All EP0 writes are skipped in class-compliant mode.
 
 ## 10. Open items
 
-1. Per-product clock subset (which of Word Clock, LTC, optical are offered).
+1. Clock hardware lock confirmation for the two applet entries.
 2. Per-parameter `device_read` flags.
 3. Reference-level codes and groups.
 4. Whether the channel 2..3 mask change at version `0xca` changes Pad/Inst support.

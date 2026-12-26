@@ -328,6 +328,16 @@ inverted cell writes the bitwise complement of the normal `wValue`; the
 routed to that output block.  For example, normal `0x16a0` becomes inverted
 `0xe95f`, and normal `0x3fd9` becomes inverted `0xc026`.
 
+### Factory channel names
+
+The UC shares the factory name tables with the Fireface UCX.
+The input names in mono order are Mic 1, Mic 2, AN 3, AN 4, AN 5, AN 6,
+AN 7, AN 8, SPDIF L, SPDIF R, AS 1, AS 2, ADAT 3, ADAT 4, ADAT 5, ADAT 6,
+ADAT 7 and ADAT 8.
+The output names in mono order are AN 1, AN 2, AN 3, AN 4, AN 5, AN 6,
+PH 7, PH 8, SPDIF L, SPDIF R, AS 1, AS 2, ADAT 3, ADAT 4, ADAT 5, ADAT 6,
+ADAT 7 and ADAT 8.
+
 ## 4. Output level and balance
 
 Hardware output level uses request `0x1a` with the 1 dB code:

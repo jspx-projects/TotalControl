@@ -142,8 +142,11 @@ by version word above `0x13`).
 
 The Fireface 802 shares the Settings-app status table with the UFX:
 Internal, Word Clock, AES/EBU In, ADAT1 In, ADAT2 In, SPDIF opt.
+The Windows Settings popup contains five entries.
+The popup order is Word, AES, ADAT1, ADAT2 and Internal.
+The Windows popup contains no SPDIF opt. entry.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
-Popup order and wire order are open item 1.
+Wire order is open item 1.
 
 ## 9. Metering
 

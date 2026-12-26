@@ -185,12 +185,12 @@ stage.
 | `0x14` | OUT | Playback unmute mask |
 | `0x16` | OUT | Channel initialization (§4.1) |
 | `0x17` | OUT | Settings word flush (48 V here, §11) |
-| `0x19` | IN | Readiness poll; model-1 rate readback (flag set) |
+| `0x19` | IN | Readiness poll and sync-status readback (model 1) |
 | `0x1a` | OUT | Mic-gain flush (§11) |
 | `0x1b` | OUT | DDS rate words (four, one per base-rate family) |
 | `0x1c` | IN | Firmware revision read |
 | `0x1d` | OUT | Stream start word |
-| `0x20` | OUT | Global enable |
+| `0x20` | OUT | Global enable (Mac/kernel form only; the Windows driver never sends it) |
 
 The kernel originates the stream words, the mute masks, the rate-family
 word, the channel-initialization writes and the DDS word. The backend
@@ -212,8 +212,18 @@ sends 60 writes (`wValue` 0 with its S32 wire format, slots 0..29 and
 32..61) on this model. The Mac kext sends the 36-write form the kernel
 uses.
 
-Open item: whether the unit requires the `0x16` writes. The kernel
-previously ran without them. Hardware confirmation is outstanding.
+The Windows driver init sequence for this model runs in this order:
+the 60 `0x16` writes, a four-word DDS quad (`0x1b`), the `0x1c`
+firmware-revision read, then the composed `0x10` options word
+(commit mask `0x5cf`, family bits from the selected rate), then a
+further `0x10` word with `wValue 0` and `wIndex 0x3000`.
+No fixed `0x0800` / `0xb800` init pair exists in the Windows stack.
+That pair is the Mac/kernel form above.
+
+Open item: whether the unit requires the `0x16` writes, and which
+`wValue` form (Windows 0, Mac/kernel 1) the firmware needs.
+The kernel previously ran without them. Hardware confirmation is
+outstanding.
 
 ### 4.2 Rate
 
@@ -229,7 +239,10 @@ The rate family is written with request `0x10`, `wIndex 0x0030`; bits 7..4 of
 The Windows driver additionally writes a DDS quad (request `0x1b`) and a
 combined options+family word (request `0x10`, mask `0x5ff`). The clock
 source is a field of that options word (§11).
-It reads the rate back with request `0x19` IN for driver model 1.
+For driver model 1 the driver also reads a sync-status word with
+request `0x19` IN.
+The status bits 4..7 carry the monitored sync nibble.
+The rate itself comes from the host shadow, never from `0x19`.
 
 The Linux kernel writes the DDS word (request `0x1b`, the active
 family's word) and the rate-family word (request `0x10`, `wIndex
@@ -380,12 +393,15 @@ requests from userspace. The flash guard refuses vendor-ioctl OUT requests
 
 | Index | Inputs | Outputs |
 |---|---|---|
-| 0, 1 | AN1, AN2 (mic/line) | AN1, AN2 (XLR) |
-| 2, 3 | AS1, AS2 (optical ADAT 1/2 or S/PDIF) | PH3, PH4 (phones) |
-| 4, 5 | ADAT3, ADAT4 | AS1, AS2 |
-| 6..9 | ADAT5..ADAT8 | ADAT3..ADAT6 |
-| 10, 11 | — | ADAT7, ADAT8 |
+| 0, 1 | AN 1, AN 2 (mic/line) | AN 1, AN 2 (XLR) |
+| 2, 3 | AS 1, AS 2 (optical ADAT 1/2 or S/PDIF) | PH 3, PH 4 (phones) |
+| 4, 5 | ADAT 3, ADAT 4 | AS 1, AS 2 |
+| 6..9 | ADAT 5..ADAT 8 | ADAT 3..ADAT 6 |
+| 10, 11 | — | ADAT 7, ADAT 8 |
 | 12, 13 | — | FX send bus L/R |
+
+The TMFX factory output-name table ends at index 11.
+Indices 12 and 13 carry no factory output name.
 
 Playback channels 1..12 feed the matrix. Playback 13/14 are the return of the
 host-side reverb; they do not enter the DSP, and the crosspoints `src` 22/23
@@ -472,7 +488,12 @@ The backend exposes no loopback operation for this model.
 | Hi-Z instrument, input 2 only | `0x17` | bit mask to set | bit mask to change |
 
 - Mic gain: `wValue` 0 = 0 dB; `wValue` 1..18 = `6 + 3 · wValue` dB
-  (9..60 dB). Request `0x1a` carries
+  (9..60 dB).
+  TotalMix FX converts with the inverse law `(raw + 2) · 3` and
+  writes the raw value verbatim through the driver flush.
+  The Windows flush sends `0x1a` at `wIndex` 0 and 1 only on this
+  model.
+  Request `0x1a` carries
   mic gain only, at `wIndex` 0 and 1. The backend has no gain readback.
   The status endpoint carries front-panel gain state (§2.2); the kernel
   does not claim it. The backend snaps the model to the 3 dB grid on
@@ -499,16 +520,25 @@ The backend exposes no loopback operation for this model.
   ioctl; the kernel then writes the DDS and family words (§4.2).
   The Windows driver writes the DDS `0x1b` words and the combined
   options+family `0x10` word in its rate path (§4.2).
-- Clock source: Internal, ADAT In and SPDIF In. The field is bits 1..2
-  of the `0x10` options word: `wValue = field << 1`, `wIndex` mask
-  `0x0006`. Field values: Internal 0, SPDIF In 1, ADAT In 2. The backend
-  writes that word and stores the source in the host model. The unit
-  has no clock-source readback. Request `0x1c` is the firmware-revision
-  IN read and carries no clock write. The Windows driver's clock
-  consumer writes request `0x10` with mask `0x5ff` and OR value
-  `field << 1` for source indices 0..3. That confirms the field
-  position and encoding. The backend writes only the clock bits
-  (mask `0x0006`).
+- Clock source: Internal and Optical In. The Windows Settings applet
+  offers exactly these two entries for this device type.
+  The field is bits 1..2 of the `0x10` options word:
+  `wValue = field << 1`, `wIndex` mask `0x0006`.
+  Field values: Internal 0, Optical In 2.
+  The profile lists Internal and Optical In.
+  The backend writes that word and stores the source in the host model.
+  The unit has no clock-source readback. Request `0x1c` is the
+  firmware-revision IN read and carries no clock write.
+  The Windows driver clock consumer maps the applet SyncRef index
+  through a fixed OR table into request `0x10` with mask `0x5ff`.
+  SyncRef 2 (Optical In) ORs value 4, which is field 2.
+  SyncRef 8 (Internal) ORs value 1 for this model, which sets bit 0
+  and leaves the clock field at 0.
+  The driver table also carries SyncRef 1 at OR value 2 (field 1).
+  The applet never offers SyncRef 1 for this device type.
+  The backend still resolves the legacy stored names SPDIF In
+  (field 1) and ADAT In (field 2) so older settings keep working.
+  The backend writes only the clock bits (mask `0x0006`).
 
 Open item: hardware verification of the clock field on this device is
 outstanding.
@@ -532,25 +562,47 @@ A forced full write clears the sent caches and re-sends the whole model.
   capability table returns valid at the low analog channels. The
   TotalMix FX parameter profile for this product contains no EQ, Low
   Cut, dynamics or FX parameter, so the backend implements none for
-  this device. The Babyface Pro (product `0x1b`) has EQ and FX
-  through the same transport; that does not transfer to this device.
-- Clock consumer decoded: the Windows driver consumes the clock
-  source index in its `0x10` options-word builder (mask `0x5ff`, OR
-  value `field << 1`). The `0x17` flush clock encoding separately
-  skips models 1 and `0xd`. Hardware lock confirmation is Q14 in the
-  work note.
+  this device. The Babyface Pro (product `0x1b`) input masks carry
+  the EQ-field bit at channels 0..3.
+  The CUCBF patcher writes no DSP-loop descriptors for the class.
+  The CUCBF flush writes no EQ, low-cut or dynamics register.
+  TMFX therefore gates no EQ operation in for the Babyface Pro.
+- Clock consumer decoded: the Windows driver consumes the applet
+  SyncRef index in its `0x10` options-word builder (mask `0x5ff`,
+  fixed OR table). The applet offers Optical In (SyncRef 2, field 2)
+  and Internal (SyncRef 8, bit 0 set, field 0) for this device.
+  The `0x17` flush clock encoding separately skips models 1 and
+  `0xd`. Hardware lock confirmation is Q14 in the work note.
 - Interface 3: the Windows driver dispatch and pipe helpers carry no
-  model gate, so the driver can drive `0x09`/`0x88` on this model.
-  Whether the firmware exposes interface 3 is open. The kernel claims
-  neither interface 3 nor interface 4.
+  model gate. The driver sends 256-byte futp pages on `0x09` and
+  receives futr pages on `0x88` for this model.
+  Whether the firmware exposes interface 3 and answers those pages
+  is open. A descriptor dump or a firmware-update capture on the
+  unit decides it. The kernel claims neither interface 3 nor
+  interface 4.
+- Interface 4: the Windows driver opens `0x8b` with 8-byte transfers
+  on this model and parses the mic-gain shadows verbatim, without
+  clamping. Hardware confirmation of the field map is open.
+  A capture while turning the front-panel gain knob decides it.
 - Verification decode (TotalMix FX binary): confirm the profile output
   pair kinds and ports derived in
   [`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) §2.
-- Verification decode (TotalMix FX binary): confirm the analog output
-  level scale at `0x1a` `wIndex` 2..5.
-- Verification decode (TotalMix FX binary): identify requests `0x16`,
-  `0x20` and the `0x19` status read.
-- Verification decode (TotalMix FX binary): confirm the native init
-  word at `0x10`.
+- Analog output level at `0x1a` `wIndex` 2..5: the flush path never
+  drives these indices on this model (loop count 2, mic gains only),
+  and the TotalMix FX flush gates its output-level indices 6 and 7
+  out for this product before any write.
+  The driver IOCTL `0x226048` does reach wire indices 2..5
+  (logical 0..3) at the driver-API level, with a
+  `2 · float + 243` encoding in TotalMix FX.
+  Whether those indices are analog output reference levels, and
+  their scale, is open. Driving logical 0..3 on a unit and
+  measuring the output level decides it.
+- Request `0x20` necessity: the encoding is the Mac/kernel global
+  enable word (§4). The Windows driver and the TotalMix FX Babyface
+  flush never send it. Whether classic firmware needs it is open.
+  A boot test omitting and sending it decides it.
 - Hardware re-measurement: confirm the mic gain scale
   `gain = 6 + 3 · wValue` with a clean source at a known level.
+  The encoding law is closed by binary decode (§11).
+  Per-step measured gain, including raw 0 and the Hi-Z input-2
+  floor, remains hardware-only.

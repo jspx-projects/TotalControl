@@ -133,21 +133,38 @@ The channels-<4 gate for fields 6 and `0x0e` does not apply to this product.
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-No clock table is assigned to this product.
-The profile lists Internal only.
-Clock sources are open item 1.
+The macOS Settings status table for this product lists four sources in status-index order.
+The entries are Internal, AES In, SPDIF In and Optical In.
+The Windows MADIface Settings applet 1.041 carries a four-entry clock popup for this product.
+The popup order is AES, SPDIF, Optical and Internal.
+Clock wires 1 to 4 select the popup entries in order.
+The profile lists Internal, AES In, SPDIF In and Optical In.
+The applet reverse setter is open item 1.
 
 ## 8. Metering
 
 The macOS driver geometry for this product is 5 pages of 248 bytes.
 The control interface is 1.
-The profile carries no meter layout (`MeterLayout::None`).
-The page contents and slot map are open items.
+This product takes the shared else branch with the UFX II and the Multiface III.
+The peak pass starts at source offset `0xa0` bytes.
+The RMS-style pass writes 32 sequential channels first.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock-source list and wire encodings.
-2. Meter page layout (slot map and scaling).
+1. Clock reverse setter for the popup entries.
+2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

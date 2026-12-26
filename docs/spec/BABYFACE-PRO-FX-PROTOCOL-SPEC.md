@@ -141,8 +141,18 @@ No input/output-cell replay runs for this product.
 ## 7. Clock sources
 
 No per-product clock table is assigned to USB product `0x3f87`.
-The profile lists Internal, ADAT In, SPDIF In (sibling-derived).
-This list is provisional.
+TMFX carries no clock-source list for the CUSBH19 class.
+TMFX mirrors the device-uploaded clock word only.
+The Windows Settings applet assigns this PID to device type `0x2b`.
+The applet log name for the type is Babyface Pro II.
+The driver 1.277 INF names the same PID Babyface Pro II.
+The driver 1.284 INF renames the same PID to Babyface Pro FX.
+The applet clock popup for type `0x2b` lists Optical In and Internal.
+Selecting Optical In writes SyncRef 4.
+Selecting Internal writes SyncRef 0.
+These SyncRef values differ from the Babyface classic and Babyface Pro values.
+The profile lists Internal and Optical In.
+Hardware lock confirmation remains open.
 
 ## 8. Metering
 

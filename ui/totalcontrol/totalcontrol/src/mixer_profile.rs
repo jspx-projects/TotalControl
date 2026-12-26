@@ -84,7 +84,7 @@ pub struct DeviceProfile {
     pub meters: MeterSpec,
     pub layout: LayoutSpec,
     pub device_layout: Option<u32>,
-    pub main_display_pairs: Option<usize>,
+    pub main_display_pairs: Option<[usize; 3]>,
     pub requires: Requirements,
     pub block5: &'static [Block5Table],
     pub phase_without_eq: bool,
@@ -104,6 +104,16 @@ pub struct DeviceProfile {
 /// at 4x.  The present channel set carries the same rate rule, so the Main
 /// display follows it instead of one fixed captured layout.
 pub fn main_display_pairs(profile: &DeviceProfile, sample_rate: u32) -> usize {
+    if let Some(counts) = profile.main_display_pairs {
+        let kind = if sample_rate >= 176_400 {
+            2
+        } else if sample_rate >= 88_200 {
+            1
+        } else {
+            0
+        };
+        return counts[kind].max(1);
+    }
     let outputs = present_channels(profile, sample_rate)
         .iter()
         .filter(|channel| channel.family == Family::Output)
@@ -517,7 +527,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec![("Main", MonitorPath::Main), ("Phones 1", MonitorPath::Phones)]
+            vec![
+                ("Main", MonitorPath::Main),
+                ("Phones 1", MonitorPath::Phones),
+                ("Phones 2", MonitorPath::Phones),
+                ("Phones 3", MonitorPath::Phones),
+                ("Phones 4", MonitorPath::Phones),
+            ]
         );
         let phones = family_channels(&profile, Family::Output)
             .iter()

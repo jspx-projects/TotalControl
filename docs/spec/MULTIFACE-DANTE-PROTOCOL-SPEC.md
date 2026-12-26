@@ -77,10 +77,13 @@ PH L/R (output only).
 
 | Input | Gain range | Step | Phantom | Instrument |
 |---|---|---|---|---|
-| 0..7 | 0..12 dB | 0.5 dB | yes | no |
+| 0..7 | 0..12 dB | 0.5 dB | no | no |
 
 All other inputs carry the default range-law values and no preamp rows.
 The profile carries rows on inputs 0..7 only.
+The input mask carries no phantom bit.
+The TMFX preamp resolver carries no slot for this product.
+Phantom is therefore absent at the TMFX layer.
 
 Operation masks at version 1000:
 
@@ -135,20 +138,37 @@ The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
 
 ## 7. Clock sources
 
-The clock list for this product is unknown.
-No clock table is assigned to this product.
+The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
+The applet places this product type in the disabled-controls group.
+TMFX mirrors the device-uploaded clock word only.
 The profile lists Internal only.
+Clock selection is open item 1.
 
 ## 8. Metering
 
 The macOS driver geometry for this product is 5 pages of 1024 bytes.
 The control interface is 1.
-The profile carries no meter layout (`MeterLayout::None`).
-The page contents and slot map are open items.
+This product takes an explicit branch.
+Page kind 2 runs 3 iterations of 8 sequential dwords.
+Each iteration writes a peak-style float and max-merges the overrange nibble.
+Other page kinds fall through to the shared else branch.
+The profile carries meter layout `Unified`.
+TMFX reads these meters through one unified reader.
+The reader output buffer is `0x410` bytes.
+Data dwords occupy buffer offsets `0x00..0x3ff`.
+Offset `0x400` holds the page-kind field.
+Offset `0x404` holds the group field.
+Group values map to destination groups 0, 1, 4, 3 and 2 for input values 1 to 5.
+Destination group stride is `0x3870` bytes.
+Destination channel stride is `0x38` bytes.
+Page kinds 1 and 2 scale raw values by `2.7755582233075e-17` as doubles.
+Page kind 3 scales `(raw & 0x7fffff00)` by `7.450580596923828e-09` as floats.
+Page kind 3 max-merges `raw & 0xf` into the overrange slot.
+Destination group labels are an open item.
 
 ## 9. Open items
 
-1. Clock-source list and wire encodings.
-2. Meter page layout (slot map and scaling).
+1. Clock selection mechanism outside the applet popup.
+2. Meter destination group labels.
 3. Windows driver model code and handler bodies for this product.
 4. Reference-level codes and groups for this product.

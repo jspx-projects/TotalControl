@@ -260,6 +260,7 @@ pub enum MeterLayout {
     BabyfaceProExpanded,
     UfxVerbatim,
     UcxIiRing,
+    Unified,
 }
 
 /// Layout selection for a profile.
@@ -603,9 +604,9 @@ pub struct DeviceProfile {
     /// TotalMix writes it from the transport's layout callback and uses it to
     /// select the Main-display presence row.
     pub device_layout: Option<u32>,
-    /// Output pairs the Main display scans for that layout, when
-    /// characterised.  `None` means every output pair.
-    pub main_display_pairs: Option<usize>,
+    /// Output pairs the Main display scans at 1x, 2x and 4x, when
+    /// characterised.  `None` means every output pair at every rate.
+    pub main_display_pairs: Option<[usize; 3]>,
     pub requires: Requirements,
     /// Block 5 preset and name tables.
     pub block5: &'static [crate::presets::Block5Table],
@@ -645,9 +646,9 @@ pub struct DeviceProfile {
     pub midi_ports: u8,
     /// Monitor Phones paths the device carries, beyond the Main
     /// path and the Main B path (which follows the `SpeakerB` global).
-    /// Zero means the count is derived from the Phones-kind output
-    /// pairs. The UCX and UC state four paths on their one Phones
-    /// pair.
+    /// TMFX carries four Phones slots on every product (block-3
+    /// properties `0x0013` to `0x0016`). Profiles state four.
+    /// Zero keeps the legacy derivation from Phones-kind output pairs.
     pub phones_paths: u8,
     /// Host-DSP load weights for this device, in percent at the
     /// 44.1/48 kHz reference rates. Zero weights mean no measured
@@ -656,7 +657,9 @@ pub struct DeviceProfile {
 }
 
 /// Per-pair host-DSP load weights, in percent at the 44.1/48 kHz
-/// reference rates. Measured on the Fireface UCX against the
+/// reference rates. TMFX-local displays source a device-reported
+/// load byte from the class upload word. These weights fit that
+/// display host-side. Measured on the Fireface UCX against the
 /// TotalMix FX load display (TD block-5 property `0x0003`) at
 /// 44.1, 48 and 96 kHz: dynamics, EQ and Auto Level count per
 /// enabled input-or-output stereo pair; low cut counts in units
@@ -852,21 +855,22 @@ impl DeviceProfile {
     }
 
     /// Output pairs the Main display scans at one sample rate.  A
-    /// characterised profile (`main_display_pairs` set) follows the
-    /// ADAT presence rule: four ADAT channels absent at 2x, six at 4x
-    /// (UCX: 9/7/6).  Uncharacterised profiles scan every pair.
+    /// characterised profile carries the present-pair count at 1x, 2x
+    /// and 4x.  Uncharacterised profiles scan every pair.
     pub fn main_display_pairs_at(&self, sample_rate: u32) -> usize {
-        if self.main_display_pairs.is_none() {
-            return self.output_pair_count();
+        match self.main_display_pairs {
+            None => self.output_pair_count(),
+            Some(counts) => {
+                let kind = if sample_rate >= 176_400 {
+                    2
+                } else if sample_rate >= 88_200 {
+                    1
+                } else {
+                    0
+                };
+                counts[kind].max(1)
+            }
         }
-        let absent_channels: usize = if sample_rate >= 176_400 {
-            6
-        } else if sample_rate >= 88_200 {
-            4
-        } else {
-            0
-        };
-        (self.output_pair_count() - absent_channels / 2).max(1)
     }
 
     pub fn build_inputs(&self) -> Vec<InputChannel> {
