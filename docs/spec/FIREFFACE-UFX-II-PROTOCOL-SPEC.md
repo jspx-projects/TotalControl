@@ -204,43 +204,41 @@ The stored state is requested with the packed word `0x3e0467cd`
 The receive window after the request is 179 ticks.
 One tick is about 15.6 ms.
 The receive window is then about 2.8 s.
-During the window the receiver sends a heartbeat word (register
-`0x3e07`, sequence value incremented per send).
+During the window a heartbeat word (register
+`0x3e07`, sequence value incremented per send) is sent.
 
-In the UfxP receive path the stream word carries the address in
+The UfxP stream word carries the address in
 bits 16..30, the value in the low 16 bits and a parity bit in bit 31.
 The word is valid when its set-bit count is odd.
-An invalid word becomes the default record (property 1, element 0).
-The receive gate counter is zero during the receive window.
-Channel words and settings words are processed only while it is zero.
 
 An address below `0x3000` is a channel word.
 The element is address / `0x30`.
 The register is address mod `0x30`.
-An input element scans input fields below `0x33` in ascending order.
-The first field whose descriptor register equals the word register wins.
-A field whose descriptor flag bit 0 is set is skipped at input channels
-12 and above.
-An output element scans output fields below `0x35` in ascending order.
-Input register `0x09` matches field `0x04` first.
-Inputs 0–7 store that word into field `0x04`.
-Inputs 8 and above store that word into field `0x0d`.
-Field `0x00` is stored with setter flag 1, on both families.
+Input fields below `0x33` are ordered by field. The field whose
+descriptor register equals the word register selects the word; the
+first such field wins.
+At input channels 12 and above, a field with descriptor flag bit 0
+set carries no word.
+Output fields below `0x35` are ordered by field; the first matching
+field wins.
+Input register `0x09` selects field `0x04` first.
+Inputs 0–7 carry that word in field `0x04`.
+Inputs 8 and above carry that word in field `0x0d`.
+Field `0x00` receives the word value, on both families.
 Output register `0x00` is the volume property (×0.1).
 Output register `0x01` is the balance property (×0.01).
 
 Addresses `0x3000..0x309f` are settings words.
-The word matches the settings descriptor whose register equals
-address − `0x3000`, scanning fields below `0x42`.
+The settings descriptor register equals address − `0x3000`; fields
+below `0x42` are ordered by field.
 Settings field `0x1a` (address `0x3054`) is received as a float.
 Wire value 0 becomes 0.0.
 Wire value 1 becomes 1.0.
 
 Word `0x3200` carries the version in bits 8..15 of the value.
-The low byte of the value is stored as a float in the model.
-A changed version byte reinstalls the descriptor tables (product
-and version applied) and writes 1 to a fixed set of dirty words.
-Word `0x3201` is stored verbatim (low 16 bits) into a model word.
+The low byte of the value is a float value.
+A changed version byte selects the descriptor set for the new version.
+Word `0x3201` carries its low 16 bits verbatim.
 Word `0x3202` is the rolling status word.
 Bits 8..15 of the value select a channel index.
 An index below the input count selects group 0 with the index unchanged.
@@ -248,24 +246,20 @@ An index at or above the input count selects group 2 with the input
 count subtracted.
 The flags word is the inverted value with bits 0 and 6 swapped, masked
 by `0xbe` outside those bits.
-Index, group and flags go to status handling.
-Word `0x3203` stores value >> 14 into a model word.
-Value bit 13 set ORs `0xc000` into the value.
-Value bit 13 clear masks the value to `0x3fff`.
-When the receive gate counter is zero and the result is nonzero, bits
-8..15 of the result go to a second status step with mode 2.
-Word `0x3204` reports bit changes against the previous `0x3204` value
-at keys 12–27.
-Word `0x3205` stores value & `0xfff` into a model word.
-Word `0x3206` stores (value & `0xf`) × 2 and reports its bit changes at
+Word `0x3203` carries value >> 14, with value bit 13 set ORing `0xc000`
+and clear masking the value to `0x3fff`.
+Word `0x3204` bit changes against the previous `0x3204` value map
+to keys 12–27.
+Word `0x3205` carries value & `0xfff`.
+Word `0x3206` carries (value & `0xf`) × 2; its bit changes map to
 keys 0–4.
-Word `0x3207` passes the same index/group partition as word `0x3202`
-with flags `~value & 0xff` to status handling.
+Word `0x3207` carries the same index/group partition as word `0x3202`,
+with flags `~value & 0xff`.
 
 Addresses `0x3426..0x3fe5` are output-DSP words.
 The element is (address − `0x3426`) / `0x20`.
 The register is (address − `0x3426`) mod `0x20`.
-The word matches output fields `0x35..0x54` by register.
+The register selects the output field among fields `0x35..0x54`.
 Addresses `0x4000` and above are matrix words.
 A word whose bits 15–21 are `0x5e` or above ends the receive window early.
 
@@ -278,6 +272,6 @@ No unit dump has been measured for this class yet.
 3. FX-inclusive direction of the alternative meter groups.
 4. Windows driver model code and handler bodies for this product.
 5. The meaning of word `0x3201`.
-6. Status handling behind words `0x3202` and `0x3207`.
-7. Which units take dump state 2, and what the `0x3e05` stage transfers.
+6. The status partition behind words `0x3202`, `0x3203` and `0x3207`.
+7. Which units take the `0x3e05` stage, and what that stage transfers.
 8. The byte-pair stores at addresses `0x3264..0x3425`.

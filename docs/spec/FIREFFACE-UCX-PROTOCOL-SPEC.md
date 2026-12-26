@@ -1893,12 +1893,9 @@ The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.
 
 The descriptor tables consist of a static set of descriptor rows
 with product and version overrides.
-On receive, a dump word's low byte is matched against the channel
-descriptor registers.
-A settings word's full address is matched against the settings
-descriptor addresses.
-Fields are scanned in ascending order.
-The first matching row wins.
+A channel dump word's low byte is its register.
+A settings dump word's full address is its settings address.
+Descriptor rows are ordered by field; the first matching row wins.
 Every input offset in the input table above has a UCX descriptor row.
 Every output offset from `0x02` to `0x08` has a UCX descriptor row.
 Output offset `0x00` (volume) and offset `0x01` (balance) have no head
@@ -2001,33 +1998,32 @@ Version word `0x19` and above replaces the last three rows as shown.
 
 Receive specials:
 
-- The `0x07` input word matches field 4 first.
-  On product 6, inputs 0–3 store that word into field 5.
-  On product 6, inputs 4 and above store that word into field 4.
-- The `0x08` input word matches field 13 first.
-  On product 6, inputs 2–3 store that word into field 4.
-  Other inputs store that word into field 13.
-- Field 0 (the `0x02` input word on product 6) is stored with
-  setter flag 1.
+- The `0x07` input word selects field 4 first.
+  On product 6, inputs 0–3 carry that word in field 5.
+  On product 6, inputs 4 and above carry that word in field 4.
+- The `0x08` input word selects field 13 first.
+  On product 6, inputs 2–3 carry that word in field 4.
+  Other inputs carry that word in field 13.
+- Field 0 receives the `0x02` input word on product 6.
 - Settings field 26 (`0x3d03`, Dim active) is received as a float.
   Wire value 0 becomes 0.0.
   Wire value 1 becomes 1.0.
-- Word `0x3d43` is stored as a boolean (wire value nonzero) on products 6
+- Word `0x3d43` is a boolean (wire value nonzero) on products 6
   and 10.
-  Product 4 has no such store.
+  Product 4 has no such word.
 - Word `0x3f00` carries the version in its high byte.
-  A changed version byte reinstalls the descriptor tables.
+  A changed version byte selects the descriptor set for the new version.
 
-No settings word is stored for `0x3d00`, `0x3d20`,
+No settings value is carried by words `0x3d00`, `0x3d20`,
 `0x3d21`, `0x3d22`, `0x3d40`, `0x3d41`, `0x3d42`, `0x3d44`, `0x3d45` or
 `0x3d46`.
-Below version `0x19` it also stores no word for `0x3c26`.
-The list covers the receive path only.
+Below version `0x19`, word `0x3c26` also carries no settings value.
+The list covers the dump only.
 
 Open items:
 
 - The model meaning of input field 16 (register `0x04`) and output field 16
   (register `0x06`) is open.
-  Each word is received and stored in the `0x0000` observed state.
+  Each such word appears in the `0x0000` observed state.
 - Which descriptor rows carry row-flag bit 0 is open.
-  Such a row is skipped at channel 8 or 12, by a model flag.
+  Such a row carries no word at channel 8 or 12.

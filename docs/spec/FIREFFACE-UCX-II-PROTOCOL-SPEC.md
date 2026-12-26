@@ -266,11 +266,11 @@ The receive window after the request is 169 ticks.
 One tick is about 15.6 ms.
 The receive window is then about 2.6 s.
 
-In the UsbH19 receive path the stream word carries the address in
+The UsbH19 stream word carries the address in
 bits 16..30, the value in the low 16 bits and parity in bit 31. The
 globals occupy `0x3000..0x317f`. The version word is `0x3080`; the
-stored version is `(value >> 8) & 0xff`, and it starts at 1000 when no
-upload has been parsed (§4).
+version is `(value >> 8) & 0xff` (§4).
+TotalControl starts the stored version at 1000 before any dump.
 
 TotalControl's completion evidence for this class is the sentinel
 `0x3080` plus drained-batch stability, with no minimum word count
@@ -282,25 +282,24 @@ Elapsed time only bounds the wait at 150% of the receive window.
 
 Receive specials:
 
-- A channel word matches the input or output descriptor registers in
-  ascending field order.
-  The matched value is divided by the descriptor factor.
-  Matches on field `0x00` are stored with setter flag 1.
-- Input register `0x09` matches field `0x04` before field `0x0d`.
-  On product `0x25`, inputs 0–1 store that word into field `0x0d`.
-  On product `0x25`, inputs 2 and above store that word into field `0x04`.
+- A channel word's register selects the input or output descriptor
+  row with that register. Rows are ordered by field; the first
+  matching row wins.
+  The word value is divided by the row factor.
+- Input register `0x09` selects field `0x04` before field `0x0d`.
+  On product `0x25`, inputs 0–1 carry that word in field `0x0d`.
+  On product `0x25`, inputs 2 and above carry that word in field `0x04`.
 - Output register `0x00` is the volume property (×0.1).
   Output register `0x01` is the balance property (×0.01).
-- A settings word (`0x3000..0x307f`) matches the settings descriptor
-  addresses.
+- A settings word (`0x3000..0x307f`) selects the settings descriptor
+  row by address.
   Settings field `0x1a` (address `0x3055`) is received as a float.
   Wire value 0 becomes 0.0.
   Wire value 1 becomes 1.0.
 - Word `0x3080` carries the version in bits 8..15.
-  The low byte is stored as a float in the model.
-  A changed version byte reinstalls the descriptor tables (product
-  and version applied) and writes 1 to a fixed set of dirty words.
-- Word `0x3081` is stored verbatim (low 16 bits) into a model word.
+  The low byte is a float value.
+  A changed version byte selects the descriptor set for the new version.
+- Word `0x3081` carries its low 16 bits verbatim.
 - Word `0x3082` is the rolling status word.
   Bits 8..15 select a channel index.
   An index below the input count selects group 0 with the index unchanged.
@@ -310,12 +309,11 @@ Receive specials:
   by `0xbe` outside those bits, on products `0x25` and `0x2b`.
   On other products the flags word is `0x0f` when value bit 0 is 0 and
   `0x00` when value bit 0 is 1.
-  Index, group and flags go to status handling.
 
-Open items for the receive path:
+Open items for the dump:
 
 - The meaning of word `0x3081` is open.
-- Status handling behind word `0x3082` is open.
+- The effect of the status partition behind word `0x3082` is open.
 
 No unit dump has been measured for this class yet.
 

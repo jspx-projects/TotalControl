@@ -640,4 +640,4 @@ differ between the two.
 
 | Item | Missing |
 |---|---|
-| Startup transfer of the Df and Hm classes | A decode of each class's receive path, checked against a measured unit dump. The UsbH19 and UfxP words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Startup transfer of the Df and Hm classes | Characterisation of each class's startup transfer, checked against a measured unit dump. The UsbH19 and UfxP words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |

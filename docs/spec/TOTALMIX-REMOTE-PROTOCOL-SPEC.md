@@ -2061,13 +2061,9 @@ There is no accept-then-apply split.
 - The registration record (`0x1e`, with the capability present) sets a
   per-session flag and never enters the change log. The host sends no
   registration delta.
-- Each device slot has a dirty word in the model. A setter stamps the
-  addressed slot's word with 1. The session delta builder reads and
-  clears the word. It skips the session delta build when the word was 0
-  under its countdown conditions. Six per-family flush wrappers read and
-  clear the word. Each wrapper skips its device send when the word was 0
-  and its init flag is 0. The model apply itself contains no device call
-  and does not wait for one.
+- A slot changed by the apply is written to the device. An unchanged
+  slot is not written. The acknowledgement does not wait for the
+  device write.
 
 #### 5.5.2 TotalControl server apply order
 
