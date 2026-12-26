@@ -1,6 +1,11 @@
 # Babyface-classic protocol specification
 
-Support status: experimental.
+Support status: supported, experimental.
+The backend is hardware-tested on firmware 226.
+A verification decode confirms the remaining write paths and the server
+driver rows.
+Serving this device from TCS waits on that decode.
+The GUI standalone path serves it meanwhile.
 
 This document defines the native-mode USB transport, PCM streams, channel
 model, mixer writes, preamps, metering and hwdep ABI of the Babyface-classic as
@@ -538,3 +543,14 @@ A forced full write clears the sent caches and re-sends the whole model.
   model gate, so the driver can drive `0x09`/`0x88` on this model.
   Whether the firmware exposes interface 3 is open. The kernel claims
   neither interface 3 nor interface 4.
+- Verification decode (TotalMix FX binary): confirm the profile output
+  pair kinds and ports derived in
+  [`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) §2.
+- Verification decode (TotalMix FX binary): confirm the analog output
+  level scale at `0x1a` `wIndex` 2..5.
+- Verification decode (TotalMix FX binary): identify requests `0x16`,
+  `0x20` and the `0x19` status read.
+- Verification decode (TotalMix FX binary): confirm the native init
+  word at `0x10`.
+- Hardware re-measurement: confirm the mic gain scale
+  `gain = 6 + 3 · wValue` with a clean source at a known level.

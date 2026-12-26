@@ -138,6 +138,15 @@ A refused client shows the reason and does not retry unchanged.
 the current revision, the served unit identity,
 the list of present units plus the mock device, and the device profile capabilities.
 Each list entry names its model and serial. The mock entry is marked mock.
+Each entry also carries `profile_id`.
+`profile_id` is the profile label of the unit from the core profile table
+([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) §2).
+The canonical model name cannot distinguish the transport personalities that share one model name.
+`profile_id` distinguishes them.
+A client classifies topology, display order, meter ballistics and device kind from `profile_id` when the peer served one.
+A client resolves those classifications by exact model name when the peer served none.
+The field rides at minor version 1.
+Minor versions are additive, so a peer at minor version 0 omits the field and reads as absent.
 The capabilities name the channel topology and the supported controls.
 A client renders only controls the capabilities support.
 
