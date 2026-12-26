@@ -1022,7 +1022,11 @@ impl Device {
                 | ProfileId::DigifaceDante
                 | ProfileId::DigifaceRavenna
                 | ProfileId::MultifaceIii
-                | ProfileId::MultifaceDante,
+                | ProfileId::MultifaceDante
+                | ProfileId::MadifaceXt
+                | ProfileId::DigifaceAvb
+                | ProfileId::RmeUsbIo
+                | ProfileId::UsbMadi,
             )
             | None => None,
         }

@@ -365,7 +365,11 @@ impl DeviceKind {
             | ProfileId::DigifaceDante
             | ProfileId::DigifaceRavenna
             | ProfileId::MultifaceIii
-            | ProfileId::MultifaceDante => None,
+            | ProfileId::MultifaceDante
+            | ProfileId::MadifaceXt
+            | ProfileId::DigifaceAvb
+            | ProfileId::RmeUsbIo
+            | ProfileId::UsbMadi => None,
         }
     }
 
@@ -395,7 +399,11 @@ impl DeviceKind {
             | ProfileId::DigifaceDante
             | ProfileId::DigifaceRavenna
             | ProfileId::MultifaceIii
-            | ProfileId::MultifaceDante => Self::MockUcx,
+            | ProfileId::MultifaceDante
+            | ProfileId::MadifaceXt
+            | ProfileId::DigifaceAvb
+            | ProfileId::RmeUsbIo
+            | ProfileId::UsbMadi => Self::MockUcx,
         }
     }
 }

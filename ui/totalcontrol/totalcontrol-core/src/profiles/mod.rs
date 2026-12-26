@@ -17,8 +17,12 @@ pub mod digiface_ravenna;
 pub mod fireface_802;
 pub mod madiface_pro;
 pub mod madiface_usb;
+pub mod digiface_avb;
+pub mod madiface_xt;
 pub mod multiface_dante;
 pub mod multiface_iii;
+pub mod rme_usb_io;
+pub mod usb_madi;
 pub mod uc_ii;
 pub mod ufx;
 pub mod ufx_ii;
@@ -31,7 +35,7 @@ use crate::profile::{DeviceProfile, ProfileId};
 /// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
 /// entries are experimental: no kernel driver or hardware backend serves
 /// them yet, and selection reaches them only through the mock simulation.
-pub const ALL: [&DeviceProfile; 22] = [
+pub const ALL: [&DeviceProfile; 26] = [
     &uc::PC,
     &uc::AP,
     &ucx::IF0,
@@ -54,6 +58,10 @@ pub const ALL: [&DeviceProfile; 22] = [
     &digiface_ravenna::PROFILE,
     &multiface_iii::PROFILE,
     &multiface_dante::PROFILE,
+    &madiface_xt::PROFILE,
+    &digiface_avb::PROFILE,
+    &rme_usb_io::PROFILE,
+    &usb_madi::PROFILE,
 ];
 
 pub fn profile(id: ProfileId) -> &'static DeviceProfile {
@@ -80,6 +88,10 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
         ProfileId::DigifaceRavenna => &digiface_ravenna::PROFILE,
         ProfileId::MultifaceIii => &multiface_iii::PROFILE,
         ProfileId::MultifaceDante => &multiface_dante::PROFILE,
+        ProfileId::MadifaceXt => &madiface_xt::PROFILE,
+        ProfileId::DigifaceAvb => &digiface_avb::PROFILE,
+        ProfileId::RmeUsbIo => &rme_usb_io::PROFILE,
+        ProfileId::UsbMadi => &usb_madi::PROFILE,
     }
 }
 
@@ -372,6 +384,47 @@ mod tests {
     }
 
     #[test]
+    fn missed_usb_products_carry_their_decoded_topologies() {
+        // MADIface XT: two mic preamps under the version-gated
+        // 60/75 dB range law, phantom and AutoSet on, no pad,
+        // instrument or level switch.
+        let xt = profile(ProfileId::MadifaceXt);
+        assert_eq!(xt.input_count(), 196);
+        assert_eq!(xt.output_pair_count(), 99);
+        assert_eq!(xt.capabilities().input_phantom, true);
+        assert_eq!(xt.capabilities().input_autoset, true);
+        assert_eq!(xt.capabilities().input_pad, false);
+        assert_eq!(xt.capabilities().input_level, false);
+        let rows = xt.preamps_at(Some(0x30));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(xt.preamps[0].gain_max_at(Some(0x30)), 60.0);
+        assert_eq!(xt.preamps[0].gain_max_at(Some(0x35)), 75.0);
+        assert_eq!(xt.preamps[0].gain_max_at(None), 75.0);
+        assert!(rows.iter().all(|r| r.phantom && r.autoset && !r.pad && !r.instrument && !r.level));
+
+        let avb = profile(ProfileId::DigifaceAvb);
+        assert_eq!(avb.input_count(), 128);
+        assert_eq!(avb.output_pair_count(), 65);
+        assert_eq!(avb.channels.playback_pairs.len(), 64);
+        assert_eq!(avb.main_display_pairs_at(48000), 65);
+        assert_eq!(avb.main_display_pairs_at(192000), 33);
+
+        let io = profile(ProfileId::RmeUsbIo);
+        assert_eq!(io.input_count(), 128);
+        assert_eq!(io.output_pair_count(), 64);
+        assert_eq!(io.main_display_pairs_at(48000), 64);
+        assert_eq!(io.main_display_pairs_at(96000), 32);
+        assert_eq!(io.main_display_pairs_at(192000), 16);
+
+        let madi = profile(ProfileId::UsbMadi);
+        assert_eq!(madi.input_count(), 64);
+        assert_eq!(madi.output_pair_count(), 32);
+        assert_eq!(madi.main_display_pairs_at(48000), 32);
+        assert_eq!(madi.main_display_pairs_at(96000), 16);
+        assert_eq!(madi.main_display_pairs_at(192000), 8);
+    }
+
+    #[test]
     fn midi_ports_match_the_profile_spec_table() {
         // Generic-audit I6: every profile states its logical MIDI port
         // count (0 = none), per the profile table in
@@ -381,9 +434,11 @@ mod tests {
         fn expected(id: crate::profile::ProfileId) -> u8 {
             match id {
                 UcPc | UcAp | UcxIf0 | UcxIf5 | Ufx | UfxIi | UfxIii | UcxIi => 2,
-                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | Fireface802 | UcIi => 1,
+                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | Fireface802 | UcIi
+                | MadifaceXt => 1,
                 MadifacePro | MadifaceUsb | DigifaceUsb | DigifaceAes | DigifaceDante
-                | DigifaceRavenna | MultifaceIii | MultifaceDante => 0,
+                | DigifaceRavenna | MultifaceIii | MultifaceDante | DigifaceAvb | RmeUsbIo
+                | UsbMadi => 0,
             }
         }
         for entry in ALL {
@@ -478,8 +533,12 @@ mod tests {
             (ProfileId::BabyfaceProFx, SettingsClass::UsbH19),
             (ProfileId::DigifaceDante, SettingsClass::Df),
             (ProfileId::DigifaceRavenna, SettingsClass::Df),
+            (ProfileId::DigifaceAvb, SettingsClass::Df),
+            (ProfileId::RmeUsbIo, SettingsClass::Df),
             (ProfileId::MadifaceUsb, SettingsClass::Hm),
             (ProfileId::DigifaceUsb, SettingsClass::Hm),
+            (ProfileId::MadifaceXt, SettingsClass::Hm),
+            (ProfileId::UsbMadi, SettingsClass::Hm),
         ];
         for (id, class) in settings {
             assert_eq!(id.settings_class(), *class, "{}", id.label());
@@ -507,6 +566,10 @@ mod tests {
             (ProfileId::DigifaceAes, IoClass::MfxtUsb3),
             (ProfileId::DigifaceRavenna, IoClass::MfxtUsb3),
             (ProfileId::UfxIii, IoClass::MfxtUsb3),
+            (ProfileId::MadifaceXt, IoClass::MfxtUsb3),
+            (ProfileId::DigifaceAvb, IoClass::MfxtUsb3),
+            (ProfileId::RmeUsbIo, IoClass::MfxtUsb3),
+            (ProfileId::UsbMadi, IoClass::MfxtUsb3),
         ];
         for (id, class) in io {
             assert_eq!(id.io_class(), *class, "{}", id.label());

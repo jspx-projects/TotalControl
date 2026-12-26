@@ -63,6 +63,10 @@ the code. It contains one entry per supported profile.
 | `digiface_ravenna` | `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
 | `multiface_iii` | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
 | `multiface_dante` | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
+| `madiface_xt` | `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
+| `digiface_avb` | `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
+| `rme_usb_io` | `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
+| `usb_madi` | `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -72,7 +76,8 @@ control surface; the application labels the device as experimental.
 
 The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UFX+, Fireface 802,
 UCX II, UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
-Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
+Digiface Dante, Digiface Ravenna, Multiface III, Multiface Dante,
+MADIface XT, Digiface AVB, RME USB.IO and USB.MADI
 profiles are experimental. No kernel driver binds these models yet. No
 hardware backend serves them yet. The profile table carries their topology
 only. The mock simulation selects them. Hardware selection reaches them
@@ -232,7 +237,8 @@ accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
 The UFX, UFX II, UFX III, UFX+ and UCX II profiles carry `true`. The Babyface Pro,
 Babyface Pro FX, Fireface 802, UC II, MADIface Pro, MADIface USB, Digiface USB,
-Digiface AES, Multiface III and Multiface Dante profiles carry `false`.
+Digiface AES, Multiface III, Multiface Dante, MADIface XT, Digiface AVB,
+RME USB.IO and USB.MADI profiles carry `false`.
 The Digiface Dante and Digiface Ravenna record-arm values are unknown and
 carry `false`. The new-model
 values match the three TotalMix FX record-enable gates.  The gates are
@@ -272,6 +278,10 @@ The Digiface Dante profile maps to product 0x21.
 The Digiface Ravenna profile maps to product 0x27.
 The Multiface III profile maps to product 0x22.
 The Multiface Dante profile maps to product 0x23.
+The MADIface XT profile maps to product 0x08.
+The Digiface AVB profile maps to product 0x1e.
+The RME USB.IO profile maps to product 0x29.
+The USB.MADI profile maps to product 0x2c.
 The new-model mappings carry no version-word source yet.
 The default-current rule applies to them.
 An unmapped model name maps to product 0.

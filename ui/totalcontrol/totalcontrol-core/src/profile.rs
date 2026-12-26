@@ -399,10 +399,14 @@ pub enum ProfileId {
     DigifaceRavenna,
     MultifaceIii,
     MultifaceDante,
+    MadifaceXt,
+    DigifaceAvb,
+    RmeUsbIo,
+    UsbMadi,
 }
 
 impl ProfileId {
-    pub const ALL: [ProfileId; 22] = [
+    pub const ALL: [ProfileId; 26] = [
         ProfileId::UcPc,
         ProfileId::UcAp,
         ProfileId::UcxIf0,
@@ -425,6 +429,10 @@ impl ProfileId {
         ProfileId::DigifaceRavenna,
         ProfileId::MultifaceIii,
         ProfileId::MultifaceDante,
+        ProfileId::MadifaceXt,
+        ProfileId::DigifaceAvb,
+        ProfileId::RmeUsbIo,
+        ProfileId::UsbMadi,
     ];
 
     pub fn label(self) -> &'static str {
@@ -451,6 +459,10 @@ impl ProfileId {
             ProfileId::DigifaceRavenna => "digiface_ravenna",
             ProfileId::MultifaceIii => "multiface_iii",
             ProfileId::MultifaceDante => "multiface_dante",
+            ProfileId::MadifaceXt => "madiface_xt",
+            ProfileId::DigifaceAvb => "digiface_avb",
+            ProfileId::RmeUsbIo => "rme_usb_io",
+            ProfileId::UsbMadi => "usb_madi",
         }
     }
 
@@ -487,6 +499,10 @@ impl ProfileId {
             ProfileId::DigifaceRavenna => 0x27,
             ProfileId::MultifaceIii => 0x22,
             ProfileId::MultifaceDante => 0x23,
+            ProfileId::MadifaceXt => 0x08,
+            ProfileId::DigifaceAvb => 0x1e,
+            ProfileId::RmeUsbIo => 0x29,
+            ProfileId::UsbMadi => 0x2c,
         }
     }
 
@@ -501,8 +517,8 @@ impl ProfileId {
             0x04 | 0x06 | 0x0a => SettingsClass::UcxUfx,
             0x1c | 0x1f | 0x28 => SettingsClass::UfxP,
             0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => SettingsClass::UsbH19,
-            0x21 | 0x27 => SettingsClass::Df,
-            0x09 | 0x20 => SettingsClass::Hm,
+            0x1e | 0x21 | 0x27 | 0x29 => SettingsClass::Df,
+            0x08 | 0x09 | 0x20 | 0x2c => SettingsClass::Hm,
             product => unreachable!("no settings class for product {product:#x}"),
         }
     }
@@ -520,9 +536,8 @@ impl ProfileId {
             0x05 | 0x1b => IoClass::Bf,
             0x06 | 0x24 | 0x25 | 0x2b => IoClass::Ucx,
             0x0a => IoClass::Ff802,
-            0x09 | 0x1c | 0x1d | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27 | 0x28 => {
-                IoClass::MfxtUsb3
-            }
+            0x08 | 0x09 | 0x1c | 0x1d | 0x1e | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x26 | 0x27
+            | 0x28 | 0x29 | 0x2c => IoClass::MfxtUsb3,
             product => unreachable!("no IO class for product {product:#x}"),
         }
     }
@@ -541,9 +556,11 @@ pub enum SettingsClass {
     /// `CUSBH19DevSettings`: Multiface III, Multiface Dante, UC II,
     /// UCX II, Digiface AES, Babyface Pro FX.
     UsbH19,
-    /// `CDFDevSettings`: Digiface Dante, Digiface Ravenna.
+    /// `CDFDevSettings`: Digiface AVB, Digiface Dante, Digiface
+    /// Ravenna, RME USB.IO.
     Df,
-    /// `CHMDevSettings`: MADIface USB, Digiface USB.
+    /// `CHMDevSettings`: MADIface XT, MADIface USB, Digiface USB,
+    /// USB.MADI.
     Hm,
 }
 
