@@ -30,7 +30,7 @@ implemented by `snd-fireface-uc` and the `BabyfaceClassic` backend.
 
 | Property | Value |
 |---|---|
-| Settings class | `UcBf` (`CUCBFDevSettings`), product `0x05` |
+| Settings class | `UcBf`, product `0x05` |
 | Native USB IDs | `0424:3fc7`, `2a39:3fc7` |
 | Tested firmware | 226 |
 | Default transport | isochronous interface 0 |
@@ -58,7 +58,7 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 |---|---|---|---|
 | 0 | `0x03` OUT, `0x84` IN | isochronous | audio, UCX packet format |
 | 1 | `0x85` IN | bulk | DSP meter packets (§5) |
-| 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; the TotalMix FX parameter profile for this product contains no EQ parameter (§13) |
+| 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; the parameter profile for this product contains no EQ parameter (§13) |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
 | 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel; the Windows driver drives it for this model with no model gate (§2.2); firmware answering is open |
 | 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
@@ -97,7 +97,7 @@ outstanding. Support for firmware below `0xb4` is not implemented.
 Interface 2 carries one logical MIDI port on bulk OUT `0x07` and bulk IN
 `0x86` (one MIDI in and one MIDI out on the breakout cable). The manual
 states one MIDI I/O. Firmware V176 removed a second class-compliant
-MIDI port. No TotalMix FX table states a per-product MIDI port count.
+MIDI port. No table states a per-product MIDI port count.
 The kernel device profile for this model sets one port
 (`.midi_ports = 1`). The port count comes from the CS_ENDPOINT
 descriptor when the interface declares one, else from the profile.
@@ -111,8 +111,8 @@ fixed-routing AD/DA converter mode. In class-compliant mode (firmware 200 and
 later, Select+Recall at power-on) the whole unit belongs to the class driver
 and the MIDI port is class compliant and SysEx-capable. The manual
 states that RME's iPad app then controls the mixer over SysEx on the
-MIDI port. No SysEx register protocol for this product exists in the
-Windows TotalMix FX or driver binaries. Whether the unit accepts
+MIDI port. No SysEx register protocol for this product is stated.
+Whether the unit accepts
 SysEx register writes in class-compliant mode is not verified.
 
 The MIDI transport is in
@@ -143,10 +143,10 @@ Bit 29 set marks a rate-word packet.
 The rate word is the low 16 bits of the second dword.
 Bits 31..30 equal to 00 select the status-packet path above.
 No distinct clock-lock bit exists in the model-1 status parser.
-Lock and rate state reach TotalMix FX only as the composed fields
-above and as the request `0x11` IN dword.
+Lock and rate state are the composed fields
+above and the request `0x11` IN dword.
 That dword sits at query output `+0xc0`.
-TotalMix FX extracts bits 24..27 of that dword.
+Bits 24..27 of that dword are extracted.
 Those bits map to codes 0..8.
 The rate family code is 6 above sample rate 100000.
 The rate family code is 8 above sample rate 50000.
@@ -155,8 +155,8 @@ The rate family code is 12 otherwise.
 The transfer size for this model is 8 bytes. The driver model table
 assigns model 1 the 8-byte class. The two mic-gain fields carry the
 raw `0x1a` index. The driver copies the mic-gain shadows verbatim in
-both directions and applies no clamp. TotalMix FX bounds the index
-it sends (0..18, §11).
+both directions and applies no clamp. The sent index is bounded
+(0..18, §11).
 
 The kernel does not claim interface 4. Hardware confirmation of the
 field map is outstanding.
@@ -367,7 +367,7 @@ vendor-request ioctl, the meter event queue, the transport counters, and
 the ENVELOPE, SET_RATE, SNAPSHOT and DIAGNOSTICS ioctls.
 
 `matrix_sources` 26 is the ALSA-logical count (12 capture + 14 playback).
-The TotalMix FX DSP matrix source total at 1x is 22 (10 inputs + 12 playback).
+The DSP matrix source total at 1x is 22 (10 inputs + 12 playback).
 The two numbers belong to different domains.
 
 ## 7. Capabilities
@@ -425,7 +425,7 @@ requests from userspace. The flash guard refuses vendor-ioctl OUT requests
 | 10, 11 | — | ADAT 7, ADAT 8 |
 | 12, 13 | — | FX send bus L/R |
 
-The TMFX factory output-name table ends at index 11.
+The factory output-name table ends at index 11.
 Indices 12 and 13 carry no factory output name.
 
 Playback channels 1..12 feed the matrix. Playback 13/14 are the return of the
@@ -446,7 +446,7 @@ Request `0x12` writes one matrix crosspoint or one output master.
 | output master `out` | `0x3e0 + out` |
 
 The Windows driver model for this device (model 1) does not write that
-address directly. TotalMix FX passes `{level, n, master_flag}` to the
+address directly. `{level, n, master_flag}` is passed to the
 driver, with `n = source + (family + 2·dest) · 18` for a crosspoint
 (family 0 = hardware inputs, 1 = playback) and `n = dest` for a master.
 The driver packer takes `n = 18q + s` and emits the wire address
@@ -500,7 +500,7 @@ The backend exposes no loopback operation for this model.
 ### Open items
 
 - Hardware routing confirmation of the composed law is outstanding.
-  The law is settled by the vendor driver and TotalMix FX decodes
+  The law is settled by the decodes
   above; a routing test on playback 9..12 crosspoints confirms it on
   a unit.
 
@@ -514,8 +514,8 @@ The backend exposes no loopback operation for this model.
 
 - Mic gain: `wValue` 0 = 0 dB; `wValue` 1..18 = `6 + 3 · wValue` dB
   (9..60 dB).
-  TotalMix FX converts with the inverse law `(raw + 2) · 3` and
-  writes the raw value verbatim through the driver flush.
+  Conversion uses the inverse law `(raw + 2) · 3`.
+  The raw value is written verbatim through the driver flush.
   The flush computes `raw = round(dB / 3) - 2`.
   A cell value at or below 0.1 leaves `raw = 0`.
   Rounding is integer truncation after ±0.5.
@@ -549,7 +549,7 @@ The backend exposes no loopback operation for this model.
 - The device has no pad, level or AutoSet control. Bits 2..3 of the
   `0x17` word (pad) and bit 4 (instrument, input 1) are not driven. The
   hardware has one instrument input, on channel 2.
-- TotalMix FX shows no gain-range change when Hi-Z is on. The mic-gain
+- No gain-range change is shown when Hi-Z is on. The mic-gain
   grid above applies in both modes.
 - Trim: host-side, -65..0 dB. It folds into every send of the channel
   (§10). There is no trim register.
@@ -607,16 +607,16 @@ other channel field unsupported.
 
 ## 13. Open items
 
-- EQ cell pipe: TotalMix FX builds 64-byte `0x226054` cells for this
+- EQ cell pipe: 64-byte `0x226054` cells exist for this
   settings class through a product-blind shared path, and its
   capability table returns valid at the low analog channels. The
-  TotalMix FX parameter profile for this product contains no EQ, Low
+  parameter profile for this product contains no EQ, Low
   Cut, dynamics or FX parameter, so the backend implements none for
   this device. The Babyface Pro (product `0x1b`) input masks carry
   the EQ-field bit at channels 0..3.
-  The CUCBF patcher writes no DSP-loop descriptors for the class.
-  The CUCBF flush writes no EQ, low-cut or dynamics register.
-  TMFX therefore gates no EQ operation in for the Babyface Pro.
+  This class defines no DSP-loop descriptors.
+  The UcBf flush writes no EQ, low-cut or dynamics register.
+  No EQ operation is therefore gated in for the Babyface Pro.
 - Clock consumer decoded: the Windows driver consumes the applet
   SyncRef index in its `0x10` options-word builder (mask `0x5ff`,
   fixed OR table). The applet offers Optical In (SyncRef 2, field 2)
@@ -634,12 +634,12 @@ other channel field unsupported.
   on this model and parses the mic-gain shadows verbatim, without
   clamping. Hardware confirmation of the field map is open.
   A capture while turning the front-panel gain knob decides it.
-- Verification decode (TotalMix FX binary): confirm the profile output
+- Verification decode: confirm the profile output
   pair kinds and ports derived in
   [`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) §2.
 - Analog output level at `0x1a` `wIndex` 2..5: the flush path never
   drives these indices on this model (loop count 2, mic gains only),
-  and the TotalMix FX flush gates its output-level indices 6 and 7
+  and the flush gates its output-level indices 6 and 7
   out for this product before any write.
   Indices 6 and 7 encode as `round(float)` unchanged.
   Indices below 6 encode as `round(2 · float + 243)`.
@@ -652,8 +652,8 @@ other channel field unsupported.
   from this path.
   The driver IOCTL `0x226048` does reach wire indices 2..5
   (logical 0..3) at the driver-API level, with a
-  `2 · float + 243` encoding in TotalMix FX.
-  The TotalMix FX flush builds the float for its indices 6 and 7 from a
+  `2 · float + 243` encoding.
+  The flush builds the float for its indices 6 and 7 from a
   dB value through its curve and the factor `0.15652`, truncated toward
   zero to an integer first.
   The packer passes that float unchanged at indices 6 and above.
@@ -661,11 +661,11 @@ other channel field unsupported.
   their scale, is open. Driving logical 0..3 on a unit and
   measuring the output level decides it.
 - Request `0x20` necessity: the encoding is the Mac/kernel global
-  enable word (§4). The Windows driver and the TotalMix FX Babyface
-  flush never send it. Whether classic firmware needs it is open.
+  enable word (§4). The Windows flush never sends it.
+  Whether classic firmware needs it is open.
   A boot test omitting and sending it decides it.
 - Hardware re-measurement: confirm the mic gain scale
   `gain = 6 + 3 · wValue` with a clean source at a known level.
-  The encoding law is closed by binary decode (§11).
+  The encoding law is closed (§11).
   Per-step measured gain, including raw 0 and the Hi-Z input-2
   floor, remains hardware-only.

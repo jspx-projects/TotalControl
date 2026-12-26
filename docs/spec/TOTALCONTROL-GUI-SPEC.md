@@ -1007,7 +1007,7 @@ marks.
 
 Peak hold applies only to the peak line. The RMS bar is never held; it
 continues to follow the RMS value. The whole region above 0 dB is red. The
-bar follows TotalMix's sine-normalised RMS with the `RMS +3dB` setting
+bar follows the sine-normalised RMS law with the `RMS +3dB` setting
 on (1.3): a full-scale sine reads 0 dB
 on the bar, and programme whose true RMS is within about 3 dB of full
 scale enters the red section above 0 dB. The peak line follows the true
@@ -3633,8 +3633,6 @@ A `listbox` with `span_label_stack` starts in the first stack.
 It spans the first stack and the second stack.
 Its right edge aligns with the right edge of the second stack.
 With `label_above`, its label stands above it, starting in the first stack.
-The reference host dialogs lay the encoder-function listbox and
-the usage listbox out this way.
 A side control (`action_button`, `action_buttons`, `action_checkbox`)
 is an attached element.
 It hugs the primary element of its row.

@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Fireface UFX III (TotalMix FX product `0x28`)
+This document defines the Fireface UFX III (product `0x28`)
 control protocol.
-The UFX III uses the CUFXP model class.
+The UFX III uses the UfxP model class.
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md)
 applies to the UFX III unless this document states a difference.
 This document is the complete list of differences.
@@ -26,16 +26,16 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x28` | The UFX III model identity in TotalMix FX. |
+| Product | Product code `0x28` | The UFX III model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
 
 | Property | Value |
 |---|---|
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
+| Model class | UfxP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > 9 |
 | Record arm | yes |
 | USB product ID | `0x3f83` and `0x3f84` |
@@ -45,7 +45,7 @@ The two USB product IDs name the same model.
 
 Record arm is yes by the three gates.
 Gate B grants synthetic bit 35 to product `0x28`.
-Gate C: the CUFXP flush writes field 15.
+Gate C: the UfxP flush writes field 15.
 
 ## 3. Channel model
 
@@ -118,7 +118,7 @@ Every output channel adds bit 19 (`0x80000`) by the tail OR.
 
 ## 6. Descriptor differences
 
-Descriptor tables are the CUFXP tables of
+Descriptor tables are the UfxP tables of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5
 with product-`0x28` register increments.
 
@@ -134,11 +134,11 @@ and ORs capability bit `0x1000`.
 Version > `0x11` writes the fixed float words (2.0 at model offsets
 `0xc51c`/`0xc578`/`0x10234`/`0x10290`, and the 9.9/0.4 pair).
 
-Settings entries are unchanged from the CUFXP table.
+Settings entries are unchanged from the UfxP table.
 
 ## 7. Flush differences
 
-The flush law is the CUFXP packed flush of
+The flush law is the UfxP packed flush of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §6.
 One difference applies.
 
@@ -148,7 +148,7 @@ For products `0x1c`/`0x1f` it runs only with capability bit `0x1000`.
 
 ## 8. Clock sources
 
-The UFX III is in the CUFXP sibling group of the shared Settings-app
+The UFX III is in the UfxP sibling group of the shared Settings-app
 table (Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In,
 MADI optical, MADI coaxial).
 Membership of the MADI entries for this product is open item 1.
@@ -159,13 +159,13 @@ The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
 The macOS driver geometry is 15 pages of 512 bytes at USB product ID `0x3f84`
 and 8 pages of 1024 bytes at USB product ID `0x3f83`.
 The control interface is 1.
-This product takes the explicit CUFXP branch with the UFX+.
+This product takes the explicit UfxP branch with the UFX+.
 The branch processes 6 blocks per read.
 Source block stride is `0x10` dwords.
 Destination block stride is `0xe0` dwords.
 The second sequential pass runs only for destination groups 0 and 4.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.

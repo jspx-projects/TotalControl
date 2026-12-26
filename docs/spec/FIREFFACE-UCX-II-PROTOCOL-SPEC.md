@@ -2,10 +2,10 @@
 
 Support status: experimental.
 
-This document defines the Fireface UCX II (TotalMix FX product `0x25`,
+This document defines the Fireface UCX II (product `0x25`,
 USB product `0x3f82`) control protocol.
-The UCX II uses the USBH19 model class.
-The UCX II does not use the CUCXUFX class of the UCX and UFX.
+The UCX II uses the UsbH19 model class.
+The UCX II does not use the UcxUfx class of the UCX and UFX.
 No UCX section applies by reference.
 
 The clock table in §7 is the Settings-app table for that ID.
@@ -27,11 +27,11 @@ The clock table in §7 is the Settings-app table for that ID.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x25` | The UCX II model identity in TotalMix FX. |
+| Product | Product code `0x25` | The UCX II model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | stride 42. |
+| Cell setter | Stride 42. | The per-cell level write law. |
 
 ## 2. Device model
 
@@ -39,13 +39,12 @@ The clock table in §7 is the Settings-app table for that ID.
 |---|---|
 | USB product ID | `0x3f82` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x300008bc` |
-| Cell setter | at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
-| Strip flush | at `+0xa8` |
-| Sync | at `+0xb0` |
-| Mix receiver | at `+0xf8` |
-| Patcher | at `+0x100` |
+| Cell setter | Level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; mode 2 writes nothing |
+| Strip flush | Law in this table group (§6). |
+| Sync | Law in §6. |
+| Mix receiver | Law in §9. |
 | Record arm | yes |
 
 Record arm is yes by the three gates.
@@ -121,7 +120,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -179,12 +178,12 @@ Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20, 0x29, 0x2c,
 0x2d, 0x2e, 0x2f, 0x26, 0x27, 0x28`, else 1.0.
 
 Output-DSP block (32 entries).
-The block is the CUFXP block of
+The block is the UfxP block of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5.
 For the UCX II the block applies only when version > `0x1b`.
 Version > `0x1b` also adds two output entries
 (`0x34→0x0a ×1.0`, `0x05→0x0b ×100.0`) and ORs capability bit `0x1000`.
-Below version `0x1e` the patcher returns before the fixed float block.
+Below version `0x1e` no fixed float block is defined.
 
 Settings (26 entries, shared `0x25`/`0x2b`).
 Fields in order: `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30,
@@ -195,19 +194,19 @@ Fields in order: `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30,
 0x3016, 0x3017, 0x3018, 0x3019, 0x301a, 0x3053, 0x3051, 0x3055, 0x3054,
 0x3056`.
 The registers carry the `0x3000` base.
-Factors match the CUFXP settings table.
+Factors match the UfxP settings table.
 
 ## 6. Flush law
 
 The flush returns early when gate word
 model `+0xf7b1c` is nonzero.
-It writes through device vtable `+0xa8`.
+It writes to the device.
 
 | Family | Word form |
 |---|---|
 | Input | channels < input count, fields < `0x33`; flag byte bit 0 skips ch >= 8; register < 0 skips; field `0x0b` clamped; fields 6 and `0x0e` flush only on ch < 4 for products `0x24`/`0x25`; `(value & 0xffff) + register·0x10000 + ch·0x400000`; field `0x00` on even channels writes a second word `+0x400000` |
 | Playback cells | products `0x25`/`0x2b` only; host pan law; cell setter called with destinations `0x1e` then `0x1f` |
-| Output | bound `0x33` (`0x35` with capability bit `0x1000`); `in_count·0x400000 + register·0x10000 + ch·0x400000 + (value & 0xffff)`; field `0x00` even channels second word `+0x400000`; field `0x03` clamped; field `0x0c` via device vtable `+0xe0` |
+| Output | bound `0x33` (`0x35` with capability bit `0x1000`); `in_count·0x400000 + register·0x10000 + ch·0x400000 + (value & 0xffff)`; field `0x00` even channels second word `+0x400000`; field `0x03` clamped; field `0x0c` via the pan writer |
 | Output-DSP | base `0x34000000`, `+0x200000` per block index |
 | Settings | 0x42 entries; `register·0x10000 + (value & 0xffff)`; field `0x2d` adjust +8 if < 7 else −3; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` base `0x30500000` for `0x25`/`0x2b` |
 
@@ -242,7 +241,7 @@ Any other wire selects no entry.
 ## 8. Metering
 
 Driver models `0x20` and `0x2b` share one meter handler.
-Driver model codes are a separate namespace from TMFX products.
+Driver model codes are a separate namespace from product ids.
 The meter endpoint is bulk IN `0x85`.
 One read performs one transfer.
 The driver requests `0x200` bytes.
@@ -264,17 +263,11 @@ The macOS driver geometry is 5 pages of 272 bytes.
 
 ## 9. Startup dump
 
-The reference host requests the stored state with the packed word
-`0x3e0467cd` through device vtable `+0xa8` (register `0x3e04`, value
-`0x67cd`). The send runs at countdown `0xaa` of the receiver's tick
-window (maximum below `0xb5`); the finish call, device vtable
-`+0xf8` with arguments `(0, 0, 1)`, runs at countdown 1. A matrix
-overflow during the upload sets the countdown to 2. One tick is
-about 15.6 ms: the tick body runs when the millisecond clock has
-advanced more than 10 ms since the previous tick, and the binary
-raises no timer resolution above the default 15.625 ms granularity.
-The receive window after the request (169 ticks) is then about
-2.6 s.
+The stored state is requested with the packed word `0x3e0467cd`
+(register `0x3e04`, value `0x67cd`).
+The receive window after the request is 169 ticks.
+One tick is about 15.6 ms.
+The receive window is then about 2.6 s.
 
 In the UsbH19 receive path the stream word carries the address in
 bits 16..30, the value in the low 16 bits and parity in bit 31. The
@@ -282,20 +275,20 @@ globals occupy `0x3000..0x317f`. The version word is `0x3080`; the
 stored version is `(value >> 8) & 0xff`, and it starts at 1000 when no
 upload has been parsed (§4).
 
-The reference host ends the receive on the countdown. It tests no
-sentinel word and counts no words. TotalControl's completion evidence
-for this class is the sentinel `0x3080` plus drained-batch stability,
-with no minimum word count stated
+TotalControl's completion evidence for this class is the sentinel
+`0x3080` plus drained-batch stability, with no minimum word count
+stated
 ([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md),
-startup capture). Both hosts receive the same finite dump; they differ
-in what counts as proof that it ended.
+startup capture).
+Elapsed time decides no completion.
+Elapsed time only bounds the wait at 150% of the receive window.
 
-Receive specials in the UsbH19 dispatcher:
+Receive specials:
 
 - A channel word matches the input or output descriptor registers in
   ascending field order.
   The matched value is divided by the descriptor factor.
-  Matches on field `0x00` go through the model setter with flag 1.
+  Matches on field `0x00` are stored with setter flag 1.
 - Input register `0x09` matches field `0x04` before field `0x0d`.
   On product `0x25`, inputs 0–1 store that word into field `0x0d`.
   On product `0x25`, inputs 2 and above store that word into field `0x04`.
@@ -308,8 +301,8 @@ Receive specials in the UsbH19 dispatcher:
   Wire value 1 becomes 1.0.
 - Word `0x3080` carries the version in bits 8..15.
   The low byte is stored as a float in the model.
-  A changed version byte re-runs the patcher (vtable `+0x100` with product
-  and version) and writes 1 to a fixed set of model dirty words.
+  A changed version byte reinstalls the descriptor tables (product
+  and version applied) and writes 1 to a fixed set of dirty words.
 - Word `0x3081` is stored verbatim (low 16 bits) into a model word.
 - Word `0x3082` is the rolling status word.
   Bits 8..15 select a channel index.
@@ -320,15 +313,14 @@ Receive specials in the UsbH19 dispatcher:
   by `0xbe` outside those bits, on products `0x25` and `0x2b`.
   On other products the flags word is `0x0f` when value bit 0 is 0 and
   `0x00` when value bit 0 is 1.
-  The dispatcher passes index, group and flags to the status handler.
+  Index, group and flags go to status handling.
 
 Open items for the receive path:
 
 - The meaning of word `0x3081` is open.
-- The status handler behind word `0x3082` is open.
+- Status handling behind word `0x3082` is open.
 
-This section is decoded from the reference host binary. No unit dump
-has been measured for this class yet.
+No unit dump has been measured for this class yet.
 
 ## 10. Open items
 

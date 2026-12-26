@@ -2,20 +2,19 @@
 
 Support status: experimental.
 
-This document defines the Fireface UC II (TotalMix FX product `0x24`)
+This document defines the Fireface UC II (product `0x24`)
 control protocol.
-The UC II uses the USBH19 model class.
+The UC II uses the UsbH19 model class.
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
 defines the class laws (cell setter, flush word forms).
 This document states the UC II differences.
 The UC II takes the shared-tail descriptor set, not the UCX II set.
-The name Fireface UC II is the device identity in the RME USB driver INF
-and in TotalMix FX.
-RME lists no retail product under that name.
+Fireface UC II is the protocol name for product `0x24`.
+No retail product carries that name.
 Product `0x24` is not the UC2 board revision.
 The firmware 138 Hw Rev 6 unit speaks the UC options-word protocol
 ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
-This product speaks the USBH19 descriptor protocol.
+This product speaks the UsbH19 descriptor protocol.
 
 ## Contents
 
@@ -33,9 +32,9 @@ This product speaks the USBH19 descriptor protocol.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x24` | The UC II model identity in TotalMix FX. |
+| Product | Product code `0x24` | The UC II model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -44,7 +43,7 @@ This product speaks the USBH19 descriptor protocol.
 |---|---|
 | USB product ID | `0x3f81` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
 
@@ -127,7 +126,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -215,7 +214,7 @@ Any other wire selects no entry.
 ## 8. Metering
 
 This product shares the UCX meter handler (driver model `0x21`, USB product ID `0x3f81`).
-Driver model codes are a separate namespace from TMFX products.
+Driver model codes are a separate namespace from product ids.
 The meter endpoint is bulk IN `0x85`.
 One read performs one transfer.
 The driver requests `0x200` bytes.

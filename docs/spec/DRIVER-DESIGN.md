@@ -10,8 +10,7 @@ Terminology:
 
 | Term | Meaning |
 |---|---|
-| host | Any userspace client of the driver's PCM/hwdep interface: TotalControl, a command-line tool, or the vendor reference host on Windows or macOS. |
-| reference host | The vendor's host driver, used as protocol evidence. |
+| host | Any userspace client of the driver's PCM/hwdep interface: TotalControl or a command-line tool. |
 | transport | The USB streaming path: interrupt or isochronous. |
 | USB interface | A numbered `bInterfaceNumber` in the active configuration (IF0 audio, IF1 state/meter, IF2 MIDI, IF3 firmware programming, IF4 page stream, IF5 status). The protocol specifications own the numbering. |
 | userspace interface | An ALSA node the host opens: PCM, hwdep or rawmidi. |
@@ -816,8 +815,8 @@ of a run is that ramp resync. It re-seeds the continuity expectation and
 is not counted. Later discontinuities count as `in_pos_gap`. The
 unwrapped field model carries the resync; rate_meas uses the continuous
 count model.
-Whether the macOS reference host additionally consumes phase for
-fractional prediction is an open item (§12).
+Whether phase is additionally consumed for fractional prediction
+is an open item (§12).
 
 The field names below are the protocol-spec terms; the bit layouts and
 the phase law live in
@@ -890,10 +889,10 @@ truncation under 1 Hz, far inside the ±1% band. A legitimate varispeed offset
 therefore converges inside the band and is not a mismatch. The reference
 resets to the nominal rate on a rate commit and at engine start.
 
-The macOS reference host reads the position and phase to schedule OUT
-packets against the device clock and uses the output-latch status to
-detect underrun. The driver's ISO path reproduces that model; the
-interrupt path (§4.4) reproduces the Windows session model.
+OUT packets are scheduled against the device clock from the position
+and phase. The output-latch status detects underrun. The driver's ISO
+path implements that model. The interrupt path (§4.4) implements the
+session model.
 
 ### 4.4 Interrupt transport (PC mode)
 
@@ -1158,10 +1157,8 @@ The UC Windows-personality path uses three timed gaps:
 | close -> rate write | 200 ms | capture-derived gap after the close word before the rate write |
 | close -> session trio | 200 ms | capture-derived gap after the close word before the session trio |
 
-These gaps are fixed approximations of the reference host's bounded
-readiness polling. The Windows rate orchestrator polls a readiness
-condition instead of sleeping; the gaps in the USBPcap captures are the
-device's actual ready time. The exact UC session-readiness condition is
+These gaps are fixed approximations of bounded readiness polling.
+The gaps in captures are the device's actual ready time. The exact UC session-readiness condition is
 unknown (UC spec §9.1); the fixed gaps stay until it is pinned. The AP
 personality sends the session words back-to-back.
 
@@ -1383,8 +1380,8 @@ is the refinement.
 A **heuristic wait** is a fixed sleep used where a readiness condition or
 flow control could decide the next step.
 
-- The session gaps (§7) are capture-derived approximations of the
-  reference host's readiness polling, implemented as fixed sleeps.
+- The session gaps (§7) are capture-derived approximations of
+  readiness polling, implemented as fixed sleeps.
   **[`WIN_SESSION`]**
 - The **ISO start margin** (§7) is a 20 ms submission delay that lets the
   device's stream-counter reset complete before the first URB. The device
@@ -1449,10 +1446,10 @@ driver's transports. The owning sections carry the full detail:
 | Bulk role of `0x03`/`0x84` at 1x/2x; they are interrupt at 4x | UC PC | a capture of the bulk traffic at 1x/2x |
 | Interrupt URB size: the UC PC uses `uc_pc_frames` (default 16); the device contract is the packet size and the rate class | UC PC | documentation item |
 | IF0 header rate-band scaling: the position width and modulus widen to 16384/32768 at 2x/4x; the phase field is fixed 11-bit (bits 21-31) at every band with a 60 MHz reference (implemented). The 1x layout is capture-verified; the 2x/4x widening and phase field need device confirmation. The modern-UCX modulus is the 8192 family (the 3072 flag is old-firmware UFX/Babyface/UC-Mac only) | UCX IF0, UC AP, Babyface | a 2x/4x ISO raw-header capture on the device; isolated add/drop events away from the wrap |
-| IF5 alternate selection at 2x/4x: alt 1/2/3 carry 18/14/6 input words; the receive URB uses the current alternate's words (implemented and bench-verified at 88.2/96/176.4/192) | UCX IF5 | the Windows reference host's exact selection order |
+| IF5 alternate selection at 2x/4x: alt 1/2/3 carry 18/14/6 input words; the receive URB uses the current alternate's words (implemented and bench-verified at 88.2/96/176.4/192) | UCX IF5 | the exact selection order at 2x/4x |
 | Optional audible characterization of the rate transition: the protocol is bench-verified (cadence follows, lead intact); an analog output capture across the switch measures the audible gap | UCX | a tone-playing round-trip with the output recorded across each switch |
 | UC PC connect init: the shipped 36-slot init is bench-verified; the UC Windows reference uses a 60-slot block | UC PC | a UC Windows connect capture comparison |
-| Phase consumption by the reference host: the scheduler records the phase accumulator and mirrors the frame count, which carries the add/drop; whether the macOS host additionally consumes phase for fractional prediction is unverified | ISO | a kext disassembly of the OUT scheduling path |
+| Phase consumption: the scheduler records the phase accumulator and mirrors the frame count, which carries the add/drop; whether phase is additionally consumed for fractional prediction is unverified | ISO | a capture separating phase consumption from fractional prediction |
 | MIDI port 2 physical output: packets carry both ports | UC | a loopback on the candidate output |
 
 ### Metering
@@ -1491,8 +1488,7 @@ model-independent.
 ### 14.1 Minimum evidence gate
 
 A new device is accepted only when every personality it exposes has the
-minimum evidence below, captured from the reference host and the device
-itself. The evidence must support implementing the personality the way
+minimum evidence below, captured from the wire and the device itself. The evidence must support implementing the personality the way
 this driver works: the transport-keyed wire format (§3), the authentic
 mode setup, and delegation through the descriptor/quirk/ops mechanism
 (§2). A personality without its minimum evidence is not implemented.
@@ -1501,7 +1497,7 @@ mode setup, and delegation through the descriptor/quirk/ops mechanism
 |---|---|
 | Descriptors | configurations, interfaces, alternate settings, endpoint addresses, transfer types and packet sizes, captured on Linux (the Windows capture path carries no descriptor payloads) |
 | Streaming layout | sample word format; packet layout (planar or interleaved); the ISO IN header bit layout with position wrap modulus and phase law, or the interrupt URB geometry; the OUT lead-word semantics; channel counts per rate band (1x/2x/4x) |
-| Mode setup | the reference host's cold-connect block in order: channel-init slot ranges and format values, settings/enable words, any clock/DDS words and settles; the stream open/close words |
+| Mode setup | the cold-connect block in order: channel-init slot ranges and format values, settings/enable words, any clock/DDS words and settles; the stream open/close words |
 | Rate sequence | the rate words (family, commit, DDS as applicable), which personality takes which, and the rate-readback form if one exists |
 | Session timing | any device-mandated gap, measured, with the failure that occurs without it |
 | Control transport | the EP0 request map (read and write forms); the register-word channel with addressing, parity and burst limit; the device's burst drain behaviour (the pacing bound) |

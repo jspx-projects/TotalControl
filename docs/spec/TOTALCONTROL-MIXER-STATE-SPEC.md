@@ -359,7 +359,7 @@ Wire to leaf is the inverse permutation.
 The **legacy generation** has a 7-entry picker table.
 Leaf and wire indices coincide in the legacy generation.
 
-The generation is selected by TMFX product id and DSP-software version word.
+The generation is selected by product id and DSP-software version word.
 
 | Product id | Model | Current generation from version |
 |---|---|---|
@@ -835,7 +835,7 @@ by its even side; a split pair contributes both sides. The display pan is the
 mean over the destinations that contribute a pan: a linked destination pair or
 a linked source pair. A split source into a split destination contributes to
 the level but not to the pan. Device cell-array row 1 has no wire record and is
-not modelled. The binary scan also counts a pan contributor at a destination
+not modelled. The scan also counts a pan contributor at a destination
 outside the present set.
 
 A source-pair split addressed to the odd member derives both Main rows from
@@ -961,8 +961,8 @@ The group rewrite is:
 field `0x04` on an input at or above 4 rewrites inputs 4..7, and field `0x04`
 on an output below 6 rewrites outputs 0..5. Inputs 3/4 are the per-channel
 form. The device registers are the UCX reference group registers in
-`FIREFFACE-UCX-PROTOCOL-SPEC.md`. The binary decode rewrites exactly the six
-AN members. The binary decode rewrites no Phones leaf. The Phones group is a
+`FIREFFACE-UCX-PROTOCOL-SPEC.md`. The rewrite covers exactly the six
+AN members. No Phones leaf is rewritten. The Phones group is a
 TotalControl model statement.
 
 ### 6.7 Monitor and effects
@@ -990,8 +990,8 @@ and global fields from the device result, so the model owns the value between
 polls.
 
 An assignment write for properties `0x13`..`0x16` also rewrites Phones strip
-leaf `0x11`. The binary stores the previous assignment value 0.0 and the new
-value 1.0 there. TotalControl serves the base projection of that leaf.
+leaf `0x11`. The previous assignment value 0.0 and the new
+value 1.0 are stored there. TotalControl serves the base projection of that leaf.
 
 Effect parameters are fields in the address space they belong to. There is no
 separate live processor store.
@@ -1073,7 +1073,7 @@ the monitoring state.
 
 The Cue/PFL target is a selector, not an output channel. The target record
 value 0 selects the current Main Out assignment; values 1..4 select the
-Phones 1..4 assignments. The binary assignment branch writes no cue leaf.
+Phones 1..4 assignments. The assignment branch writes no cue leaf.
 Whether target 0 follows a Main Out reassignment stays open in §14.1. In Full Mode a cue-channel write stores
 the selector leaf only. It rewrites no cell. In DAW Mode the same write
 sets the PF Listen field of the selected input and clears it on every
@@ -1097,7 +1097,7 @@ button or the PFL button. Changing PFL Mode does not convert, save, clear or
 restore either state. PFL Solo Exclusive (block-3 `0x0041`) alone selects the
 PFL clear path. PFL Mode (block-3 `0x0023`) does not select the clear path.
 The stored result of an exclusive engage is one active control in its kind.
-The binary decode states no engage-direction wire order. The net effect
+No engage-direction wire order is stated. The net effect
 comes from the final stored state.
 
 PFL Solo Exclusive applies to both kinds independently. Engaging a PFL clears
@@ -1133,7 +1133,7 @@ Membership is carried by the leaf flag bits themselves, and the served
 records carry the stored leaves verbatim. No served record carries an
 effective value: clients compute effective mute, solo and fader
 membership from the stored bits and the block-3 enable leaves, exactly
-as the reference resolver does. A source channel carries its bits on
+as the resolver law states. A source channel carries its bits on
 individual destination cells. Assigning a channel writes the bit on the
 one cell at its active submix destination, including the selected side
 of a split output pair. A stored-group assignment with Main as the
@@ -1227,7 +1227,7 @@ follows only same-family source cells (input move to inputs, playback move
 to playbacks, output move to output faders), and a candidate carrying any
 enabled stored-group bit is excluded from free moves. Stored groups cross
 families. An output fader record is a block-2 kind-1 field-0 cell write
-in the reference setter and takes that same cell follow-up law. After the
+and takes that same cell follow-up law. After the
 follow-up, the Main/MainB Speaker B link cross-writes the other monitor
 pair's fader only when the two fader leaves do not already share an
 enabled stored group or the free group; a direct rise over 130 dB on a
@@ -1327,7 +1327,7 @@ The action defines the complete postcondition of the affected scope, including
 hidden values and derived state. A default value is one input, not the whole
 reset.
 
-Reset is fixed and preprogrammed. The reference `reset_mix` function dispatches
+Reset is fixed and preprogrammed. The reset dispatches
 on `(family, selector)` and runs a fixed helper order: field pass, settings,
 link transition, routing, matrix clear, width, straight playback, monitor pass,
 linked copy and group rebuild. The action table is the semantic form of that
@@ -1335,7 +1335,7 @@ dispatch. The Reset row's body is the action script; the `Reset*` laws name its
 phases and postconditions. The script is not decomposed into per-field laws.
 
 A Reset Mix command is an action, not state. The command travels as a set
-record and is not stored. The reference served state can still carry the
+record and is not stored. The served state can still carry the
 action-scalar record at its previous value; that record is an echo, not state,
 and the comparison counts it separately.
 
@@ -1370,7 +1370,7 @@ device: link state, the routing diagonal, output levels and solo flags. The
 steps are idempotent. A reset is applied once; a failed postcondition is
 logged with the failing scope and is not retried.
 
-Selectors `1`, `4`, `5`, `6` and `7` are family 0. The reference returns to the
+Selectors `1`, `4`, `5`, `6` and `7` are family 0. The reset returns to the
 tail directly after the field pass or link transition: no routing pass and no
 Main pass. The Main row changes only through the link transition's pair
 recompute. The reset row for those selectors runs the field or link pass and
@@ -2038,7 +2038,7 @@ is not a reason to start another pass.
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
-| Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the reference rewrite is decode-verified; the strip-leaf coupling remains open |
+| Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the output rewrite is decode-verified; the strip-leaf coupling remains open |
 | Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition, SoloPflExclusive | §7.1; every input and playback scalar set and every block-3 global monitor field resolves and validates the Set row; the PFL field applies the exclusive law |
 | Reconfigure | ReconfigureRetain, ReconfigureRestore, MainScan, MainMirror, MainSend | §7.7; retention, restoration and the Main derivation |
 
@@ -2050,7 +2050,7 @@ not a row.
 The reset action table and the ordered load are the declared scripts for their
 transitions. They run in their measured order. The row supplies the law
 inventory and the postcondition. The script is the row body; a per-field law
-decomposition is not required. The reference reset dispatch and the Windows
+decomposition is not required. The reset dispatch and the Windows
 set-body wire order are the evidence for the script shape.
 
 The Windows state blob is built as block-5 scalars, input strips, playback
@@ -2134,8 +2134,8 @@ comparison is the confirmation.
 
 ### 12.7 Startup input-mix law
 
-The binary raises two startup dialogs. The first is the channel/FX group. The
-second is the mixer group. Both are raised by `ReceiveUploadMixUfx`.
+Two startup dialogs are raised. The first is the channel/FX group. The
+second is the mixer group.
 
 The comparison source is the `0xa0`/`0xc0`/`0xe0` input-mix record in the
 `0x3f99 = 0x0812` upload. The `0x4000` live matrix is not the source. The upload
@@ -2158,7 +2158,7 @@ The comparator reads the record shape and compares the stored cell display
 value with the record. A normal record carries one level and one pan. A split
 record carries two signed 12-bit tenths levels: the left side and the right
 side. The split record has no pan. A normal record at a split destination is
-parsed with the equal-power law. The binary pan comparison runs only at
+parsed with the equal-power law. The pan comparison runs only at
 linked destinations. Odd destinations of a linked pair are skipped. The
 level comparison still runs at split destinations.
 
@@ -2178,12 +2178,12 @@ more than 0.01. A zero count writes nothing. Adoption requires
 |stored − device| above 0.1 dB. Either side must exceed −65 dB. Both sides
 at or above 6 dB do not adopt. A stored level at or below −65 dB adopts as
 −300 dB. A pan adoption requires the adopted level above −65 dB and a pan
-difference above 0.01. The binary send and compare fold no trim. TotalControl
-untrims per record and trims on send. That conversion is a TotalControl
-choice. Mute and solo flags do not enter the TotalControl comparison. A
-muted source compares and adopts on its stored send level in TotalControl.
-The binary adoption reads the silent record and adopts −300 dB into the live
-host cell.
+difference above 0.01. Send and compare fold no trim in the record
+form. TotalControl
+untrims per record and trims on send.
+Mute and solo flags do not enter the comparison. A
+muted source compares and adopts on its stored send level.
+A silent record adopts −300 dB into the live cell.
 
 Adoption stores the display value the served cell carries:
 
@@ -2211,7 +2211,7 @@ A pan write rewrites the side contributions from the stored level and
 the new pan.
 Both side cells are stored under the even source member.
 
-Equivalence with the binary comparison is a differential-test claim, not a
+Equivalence of the shape round-trip is a differential-test claim, not a
 design assumption. Every source/destination/link/trim/mute class needs a
 captured or generated device response. A class without that evidence is blocked
 from authoritative adoption and remains in §14.1.
@@ -2223,7 +2223,7 @@ The evidence order is:
 3. split destination cases.
 
 Each class compares both the comparator verdict and the adoption result against
-the binary. A class that is not proven stays non-authoritative.
+the device response. A class that is not proven stays non-authoritative.
 
 | Source | Destination | Law |
 |---|---|---|
@@ -2231,7 +2231,7 @@ the binary. A class that is not proven stays non-authoritative.
 | split | split | the split record left and right sides map to the two destination cells; each side is post-trim under that side's trim predicate; pan is stored and not compared |
 | linked | linked | two records are the effective left/right; solve `(V,P)`; write both source cells |
 | linked | split | split-shape records solve per destination side from both records' same-side effective gains; M/S on: gain sum level, sum/difference ratio pan; M/S off: twice-the-larger gain level, gain-ratio pan; the solved values map to the even source cells. Crossed-off diagonal records keep the diagonal mapping: the even record left side maps to the even source and left destination; the odd record right side maps to the even source and right destination; each side is post-trim under that side's trim predicate; each carries the `+6.02 dB` display offset |
-| any | any, muted or soloed | TotalControl compares and adopts the stored level; the binary adopts the silent record as −300 dB |
+| any | any, muted or soloed | compare and adopt the stored level; a silent record adopts as −300 dB |
 | any | any, No-Trim | use the destination side's trim predicate |
 | any | any, missing record | skip comparison and adoption; retain the stored send |
 
@@ -2399,15 +2399,14 @@ working sub-law names, not `LawId` values.
 
 `SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
 implemented by the core device setters. `SetCuePflListen` applies only in
-TotalMix DAW Mode and is not a TCS mode. DAW Mode is TotalMix FX's
+TotalMix DAW Mode and is not a TCS mode. DAW Mode is a
 straight-playback routing mode: software playback routes straight to the
 hardware outputs instead of through an input mix. In DAW Mode the served
 state carries the straight assignments at 0 dB with every other playback
 destination at -65 dB, input sends are absent, and input/playback cell
 writes are refused. A cue-channel write of 200 plus an input index sets
 that input's PF Listen field and clears it on every other input; a value
-below 200 only stores the selector leaf. Both verified on the UC with
-TotalMix FX in DAW Mode (2026-12-10). `SetTalkSourceCells` and
+below 200 only stores the selector leaf. Both verified on the UC in DAW Mode. `SetTalkSourceCells` and
 `SetListenSourceCells` are implemented: the old Talk source cells are cleared,
 the new source is initialised to 0/0/0, and the Listen law updates only the
 Main row.  A UCX device pass confirmed both laws on 2026-12-06.
@@ -2489,16 +2488,16 @@ These items need evidence. None changes the model shape.
 |---|---|---|
 | Read-back versus authority axes | Device-backed field | `ObservedMixer` and the per-field `Authority`/`Sync` axes both describe the device relationship. The first slice keeps both. Decide later whether device-backed fields drop the duplicate authority. |
 | Adoption branch closed form | UCX input-mix record | The normal and split record shapes are implemented and verified on the UCX for linked-source and split-source classes at split destinations. Classes on other products have no capture and remain non-authoritative. |
-| Pre-trim or post-trim host matrix | UCX input-mix record | The binary folds no trim. TotalControl stores pre-trim fader levels and converts per record. That conversion is a TotalControl choice. Trim matrix variants pass on the UCX. |
-| Solo interaction | Input-mix record | The binary adoption of a silent record writes −300 dB to the live host cell. TotalControl compares and adopts a muted source on its stored send level. The two laws diverge by design. |
-| Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
+| Pre-trim or post-trim host matrix | UCX input-mix record | TotalControl stores pre-trim fader levels and converts per record. Trim matrix variants pass on the UCX. |
+| Solo interaction | Input-mix record | Adoption of a silent record writes −300 dB to the live cell. A muted source compares and adopts on its stored send level. |
+| Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
 | Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
-| `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX reference rewrite is decode-settled. The exact UC path and the UCX early-return removal need a device test. |
+| `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX rewrite is decode-settled. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
-| Playback PFL target | Playback PFL | The input PFL target is captured. A TotalMix FX playback PFL engage rewrites no target-pair cell in the served state, for the pair base and the odd member alike. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement for the device routing. |
+| Playback PFL target | Playback PFL | The input PFL target is captured. A playback PFL engage rewrites no target-pair cell in the served state, for the pair base and the odd member alike. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement for the device routing. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
-| Exclusive Solo wire records | Solo, exclusive on | A wire cell-flag Solo write clears no other source's Solo bit, with PFL Mode on or off, at the Main row and at hardware destinations (verified on the UC). The binary clear path belongs to the host strip action. |
+| Exclusive Solo wire records | Solo, exclusive on | A wire cell-flag Solo write clears no other source's Solo bit, with PFL Mode on or off, at the Main row and at hardware destinations (verified on the UC). The clear path belongs to the strip action. |
 | Group fan-out membership semantics | Fader-group cell write | Membership, enable, delta rule and constants are decode-settled. Verified identically on UC and UCX. The exact family index arithmetic for the fan-out scan remains open. |
 | UC mixer laws | UC cell, link and fader writes | The setters share one conversion and write shape (level ×32768 with ±0.5 rounding, device write through the model device object). Per class: FF800 stride 28, HDSP stride 64, Hm queued, UcBf stride 20, UcxUfx stride 32 with packed words, UsbH19 stride 42, Df presence predicate. The product-to-class binding for all 43 products is fixed. The UFX+ strip flush writes packed words through descriptor register indices; per-product flush branch enumeration is open. The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 

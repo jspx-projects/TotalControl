@@ -30,7 +30,7 @@ Units and ranges are the values used by the backend. A register value is
 
 | Property | Value |
 |---|---|
-| Settings class | `UcxUfx` (`CUCXUFXDevSettings`), product `0x06` |
+| Settings class | `UcxUfx`, product `0x06` |
 | Logical inputs | 18 |
 | Logical outputs | 18 |
 | Software playback channels | 18 |
@@ -181,14 +181,12 @@ backend waits 5 ms after a burst of up to 8 words and 16 ms after a larger
 burst. A full scene is sent as 63-word bursts; closer spacing overflows the
 device receive FIFO and the bulk transfer times out.
 
-The reference host sends one bulk transfer per burst. A PFL engage wrote 26
+One bulk transfer is sent per burst. A PFL engage wrote 26
 matrix words as one 104-byte transfer. A Total Reset wrote 390 words as six
 63-word transfers and a 12-word tail. The gaps between those transfers were
 51.2, 38.3, 20.4, 24.4 and 24.4 ms. A small action therefore carries no
 per-word delay; a larger action is chunked at 63 words and spaced at roughly
-a 30 Hz host cadence. The reference host timer behind that cadence has a
-30 ms due time and a 20 ms period, and its callback runs at time-critical
-priority. The reference writes only the matrix cells that differ.
+a 30 Hz host cadence. Only the matrix cells that differ are written.
 
 Live width, pan and volume changes use the same queue: one control event is
 sent as one or more bursts rather than one transfer per register. A live
@@ -296,7 +294,8 @@ the `NN00` or `NN01` of the output selected on the unit's display; `PH` emits
 `0x1800`/`0x1801` and `0x1900`/`0x1901`. A balance word updates both sides of
 a linked output pair.
 
-Arrays A and B are firmware load telemetry. Each word carries the same byte in both halves. At idle, array A emits `0x7070` and array B emits `0`. Dynamics raises the emitted array A byte (one dynamics pair emitted `0x8181`). Array B emitted `0` in every capture taken. The emission slot rotates under dynamics or Auto Level load and sticks on one slot at rest. The slot-selection law is an open item (§12.4 item 7). Neither array carries the displayed DSP load percentage. TotalMix FX computes that percentage host-side (TOTALMIX-REMOTE-PROTOCOL-SPEC §4.12).
+Arrays A and B are firmware load telemetry. Each word carries the same byte in both halves. At idle, array A emits `0x7070` and array B emits `0`. Dynamics raises the emitted array A byte (one dynamics pair emitted `0x8181`). Array B emitted `0` in every capture taken. The emission slot rotates under dynamics or Auto Level load and sticks on one slot at rest. The slot-selection law is an open item (§12.4 item 7). Neither array carries the displayed DSP load percentage.
+The percentage is computed host-side (TOTALMIX-REMOTE-PROTOCOL-SPEC §4.12).
 
 Front-panel gain and output-volume changes are reported as `NN07` and
 `NN00`. 48 V, Inst and Level are host-written; the unit stores them but emits
@@ -491,7 +490,7 @@ change the audio.
 | `0x3d02` | Main Dim amount | 0.1 dB, signed |
 | `0x3d03` | Dim active | 0/1 |
 | `0x3d04` | Main Recall level | 0.1 dB, signed |
-| `0x3d20` | clock-source mirror, not used on the USB path | reads `0`; a TotalMix clock change writes only the options word |
+| `0x3d20` | clock-source mirror, not used on the USB path | reads `0`; a clock change writes only the options word |
 | `0x3d21` | rate index | 0–8 for 32k … 192k |
 | `0x3d22` | word-clock output single speed | 0/1 |
 | `0x3d40` | word-clock input termination | 0/1 |
@@ -556,9 +555,9 @@ Assigning Speaker B while inactive sets bit 1 on the new pair.
 Clearing or moving the assignment clears bit 1 on the old pair.
 Bit 0 is the output mute and is preserved in every mode-word write.
 
-Mute FX is host-driven.  In the TotalMix FX model law it writes the Main
-FX-return leaf only.  Speaker B follows the Main FX return through the
-field-`0x03` fanout.  Speaker B is not a mute-FX target in the model law.
+Mute FX is host-driven. It writes the Main
+FX-return leaf only. Speaker B follows the Main FX return through the
+field-`0x03` fanout. Speaker B is not a mute-FX target.
 TotalControl's device path saves the FX-return levels (`NN03`) of both sides
 of the assigned Main Out pair and the assigned Speaker B pair.  It writes
 `0xFD76` (−65 dB) to them directly.  It restores the saved levels when
@@ -574,7 +573,7 @@ configured gain, writes `0xFD76` to both FX returns of both pairs, and sets
 model, restores the saved FX-return levels and clears bit 5. Phones and the
 other outputs keep their own mixes. The source is a stereo hardware-input
 pair; playback sources are not eligible.  No source or routing records for
-External Input exist in the TotalMix FX `model_setter` law.  The crosspoint
+External Input exist at the model layer.  The crosspoint
 zeroing above is the TotalControl device-layer behaviour.
 
 PFL is a host-driven alternative to Solo for input channels. The selected
@@ -588,9 +587,9 @@ device flag; the monitor mask and other monitor flags are not changed.
 
 Open items:
 
-- Dim active `0x3d03` and the Recall trigger: the device holds the words,
-  but the TotalMix OSC paths in the 2026-11-28 round did not write them.
-  A TotalMix GUI capture of the Dim and Recall buttons decides the writes.
+- Dim active `0x3d03` and the Recall trigger: the device holds the words.
+  The writes are unconfirmed.
+  A GUI capture of the Dim and Recall buttons decides the writes.
 
 ### 4.5 Setup store
 
@@ -669,7 +668,7 @@ Gain is reported back when the physical encoder moves: the IF1 state stream
 carries `NN07` in 0.1 dB. AN1/2 step in 1 dB; AN3/4 step in 0.5 dB, stored as
 raw half-dB units 0..24. 48 V, Level and Inst have no observed readback.
 
-The TotalMix FX range law for this product sets the maximum to 65 dB
+The range law for this product sets the maximum to 65 dB
 on inputs 1 and 2.
 The range law sets the maximum to 12 dB on inputs 3 and 4.
 The range-law step is 1.0 dB by default.
@@ -685,10 +684,10 @@ The manual range is 10 to 65 dB in 1 dB steps plus a 0 dB setting on
 inputs 1 and 2.
 The manual range is 0 to 12 dB in 0.5 dB steps on inputs 3 and 4.
 
-TotalMix FX marks these fields `device_read` at the model layer.  No wire
+These fields are `device_read` at the model layer.  No wire
 readback was observed for them.
 
-The TotalMix FX model carries an Input Pad field (`0x14`).  The field has
+The model carries an Input Pad field (`0x14`).  The field has
 no device register.  The UCX device level therefore has no Pad.
 
 ### 6.2 Signal processing
@@ -711,7 +710,7 @@ the affected sends:
   copy is written. The `0x44xx` anchors are the same matrix family with
   the ADAT 7/8 submix (DSP outputs 16/17) selected.
 
-  The law was measured from the TMFX USB writes on the UCX with a -6 dB
+  The law was measured from USB writes on the UCX with a -6 dB
   send: width `0.5` wrote `0.750`/`0.250`, width `0.0` wrote
   `0.500`/`0.500`, and width `-1.0` wrote `0`/`1` (swapped). This is a
   linear crossfade, not an equal-power law. The requested dump does not
@@ -725,7 +724,7 @@ the affected sends:
   mid/side encoder is applied before the width crossfade.  With source
   gains `gl`/`gr` and width `w`, the coefficients are
   `(L→L) = gl/2`, `(R→L) = gr*w/2`, `(L→R) = gl/2` and
-  `(R→R) = -gr*w/2`.  The equal-gain case was measured from the TMFX USB
+  `(R→R) = -gr*w/2`.  The equal-gain case was measured from USB
   writes: width `1.0` gave `0.5`/`0.5`/`0.5`/`-0.5`, and width `0.5` gave
   `0.5`/`0.25`/`0.5`/`-0.25`.  MS Proc is stored per channel with no
   pair-state gate: a split pair member accepts its own MS Proc write, and a
@@ -740,7 +739,7 @@ the affected sends:
   the display leaf, the +6.02 dB offset and the hard-pan rule are in
   `TOTALCONTROL-GUI-SPEC.md` §8.1.1.
 
-  The laws were measured from the TMFX USB writes on the UCX. A mono input
+  The laws were measured from USB writes on the UCX. A mono input
   at -6 dB centre wrote `0.354370` to both cells, which is
   `0.500977 / sqrt(2)`; a linked pair at balance -0.5 wrote `0.500977` and
   `0.250580` on the two sides with no cross cells.
@@ -993,9 +992,9 @@ output.
 
 The writer maps frequency directly in Hz and Q as Q × 10.
 
-The band 3 type enumeration is not settled.  The TotalMix FX descriptor
-maximum for the type field is 1.0.  The TotalMix FX server accepts the
-values 2 and 3.  TotalControl writes 2 for Low Pass.
+The band 3 type enumeration is not settled.  The descriptor
+maximum for the type field is 1.0.  Values 2 and 3 are accepted.
+TotalControl writes 2 for Low Pass.
 
 ### 8.2 Low cut
 
@@ -1032,8 +1031,8 @@ Dynamics are available on every hardware input and every hardware output.
 | AutoLevel rise time | 0.1..9.9 s | `NN83` | 0.1 s |
 
 Gain, attack and release are shared between compressor and expander.
-The TotalMix FX model stores raw milliseconds for attack and release.
-Its flush scales the stored value by factor 1 only.
+Attack and release are stored as raw milliseconds.
+The flush scales the stored value by factor 1 only.
 
 ## 10. FX bus
 
@@ -1058,7 +1057,7 @@ IF1 burst each.
 | Term | Context | Definition |
 |---|---|---|
 | ISO rate sequence | every engine start | one DDS divisor word for the target family, then the family selector; the actual clock |
-| Windows settings-dialog rate apply | stream idle | the reference host's full apply: options word (§11.5), level word (`0x17/0x0fc0`), four-word `0x1b` DDS quad |
+| Windows settings-dialog rate apply | stream idle | the full apply: options word (§11.5), level word (`0x17/0x0fc0`), four-word `0x1b` DDS quad |
 | IF5 connect preload | connect | the four-word DDS quad in the interrupt connect sequence (§11.3) |
 | base-rate family | 0, 1, 2 | the DDS divisor group: 0 = 32/64/128 kHz, 1 = 44.1/88.2/176.4 kHz, 2 = 48/96/192 kHz |
 | band | 1x, 2x, 4x | the streaming multiplier, selected by the alternate setting |
@@ -1252,7 +1251,7 @@ not write the level word.
 
 The group-write shape is verified.  Inputs 4–7 rewrite on a group-0 write
 of 4 or more.  Outputs 0–5 rewrite on a group-2 write below 6.  The
-TotalMix FX descriptor register for output field 4 is register 6.  A USB
+The descriptor register for output field 4 is register 6.  A USB
 capture of an output reference-level change shows one frame carrying
 registers `0x1208` through `0x1708` with one shared index value (0, 1 or
 2).  The device-object packing maps descriptor register 6 onto the
@@ -1274,7 +1273,7 @@ Request `0x19` (IN, 4 bytes) returns the rate status word:
 
 | Bits | Field | Encoding |
 |---|---|---|
-| 0–1 | readiness | 0 = ready; the reference host polls until these bits clear |
+| 0–1 | readiness | 0 = ready; readiness is polled until these bits clear |
 | 2 | constant 1 | set at every rate and engine state observed |
 | 7–8 | constant 1 | set at every rate and engine state observed |
 | 11–12 | base-rate family | 0 = 32 kHz, 1 = 44.1 kHz, 2 = 48 kHz |
@@ -1415,9 +1414,9 @@ Output packet:
   two-URB queue is 32/64/128 frames; the unit is 74/112/192 frames. The
   unit split is symmetric: 37/37, 56/56, 96/96 frames.
 
-The reference host selects alt 1 once at connect and streams 1x on it.
-Alt 2/3 carry the 2x/4x bands; the Windows reference host's exact
-selection order is an open item (§12.4).
+Alt 1 is selected once at connect and 1x streams on it.
+Alt 2/3 carry the 2x/4x bands. The exact selection order at 2x/4x is
+an open item (§12.4).
 
 ### 12.3 Stream setup
 
@@ -1477,7 +1476,7 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
    alt 1/2/3. Alt 1 carries 18 input words, alt 2 carries 14, and alt 3
    carries two input endpoints of 6 words. The Linux IF5 path selects
    alt 2 at 88.2/96 kHz and alt 3 at 176.4/192 kHz and streams duplex
-   cleanly (28/28 checks). The Windows reference host's exact selection
+   cleanly (28/28 checks). The exact selection
    order is not captured.
 2. Settings-group field semantics: the `0x10` indices 0x3000/0x0800
    connect sequence, values and the ~110 ms gap are capture-verified
@@ -1625,7 +1624,7 @@ MainB and Phones reset to −20 dB.  The other outputs reset to 0 dB.
 | Inst | inputs 3/4 |
 | Input Level | inputs 3/4 |
 | AutoSet | inputs 1/2 |
-| PAD | no at the device level (the TotalMix FX model carries an Input Pad field with no device register) |
+| PAD | no at the device level (the model carries an Input Pad field with no device register) |
 | Output balance | yes |
 | FX Return | yes |
 | Reverb and Echo | yes |
@@ -1680,22 +1679,17 @@ way. The request word, sentinel and minimum count above are the
 verified instance for this product; another class states its own words in
 the profile store (`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`, startup capture).
 
-The reference host receives the dump in its UcxUfx dispatcher. The
-dispatcher decodes each word by address page and element through the
-class tables and stores it in the model. The `0xa0`/`0xc0`/`0xe0`
-element families go to the input-mix receiver. The globals page is
-`0x3f`; the version word is `0x3f00`.
+Each dump word is decoded by address page and element through the
+class tables and stored in the model.
+The `0xa0`/`0xc0`/`0xe0` element families are input-mix words.
+The globals page is `0x3f`; the version word is `0x3f00`.
 
-The reference host ends the receive on a countdown in its tick handler:
-the request is sent at countdown `0x46` and the finish call runs at
-countdown 1. The tick body runs when the millisecond clock has
-advanced more than 10 ms since the previous tick. The binary raises
-no timer resolution, so the millisecond clock steps at the default
-15.625 ms granularity and one tick is about 15.6 ms; the UcxUfx
-receive window after the request (69 ticks) is then about 1.1 s. The reference host tests neither word `0x3d46` nor a word
-count. The sentinel, the minimum count and drained-batch stability
-above are TotalControl's completion evidence. Both hosts receive the
-same finite dump; they differ in what counts as proof that it ended.
+The receive window after the request is 69 ticks.
+One tick is about 15.6 ms.
+The receive window is then about 1.1 s.
+Completion is decided by the sentinel, the minimum count and
+drained-batch stability above.
+Elapsed time decides no completion.
 
 An incomplete dump is not compared.
 An incomplete dump does not seed the model.
@@ -1729,7 +1723,7 @@ The firmware also executes the encoder standalone on the selected monitor output
 The host applies the same delta as an absolute write.
 The echoed volume words converge the model on the firmware value.
 Execution is the shared ProgramKeys executor (`program_keys` in totalcontrol-core) with the
-TotalMix FX device-bank defaults: Prog Speaker B, A Talkback (Push),
+Device-bank defaults: Prog Speaker B, A Talkback (Push),
 B Mono, C Mute Main, D Cue Phones 1, E Cue Phones 2, F External Input.
 The encoder default target is Volume Main in 0.5 dB steps.
 The active pair is the Speaker B pair while Speaker B is on.
@@ -1745,7 +1739,7 @@ The device also holds the host Control Room recall level in word `0x3d04`.
 A long-press store shifts the `0x3d04` value by the store delta.
 The device emits the shifted `0x3d04` word once.
 The host adopts the emitted recall level.
-Observed (TotalMix FX, 2026-12-18): a long-press store from `-52 dB` to `-20 dB`
+Observed: a long-press store from `-52 dB` to `-20 dB`
 moved the host Control Room recall from `-38 dB` to `-6 dB`.
 The host delta (`+32 dB`) equals the firmware store delta (`+32 dB`).
 A second store from `-20 dB` to `-15 dB`
@@ -1890,7 +1884,7 @@ Software-playback sends have no record in this snapshot.
 The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.
 `0x3f00`..`0x3f50` are heartbeat/status words, not state.
 
-### Reference-host receive descriptors
+### Receive descriptors
 
 | Term | Definition |
 |---|---|
@@ -1899,22 +1893,23 @@ The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.
 | settings address | The full 16-bit address named by a settings descriptor row. |
 | factor | The f32 at descriptor row +4; the flush multiplies by it. |
 
-The reference-host patcher installs a static set of descriptor rows and then
-applies product and version overrides.
+The descriptor tables consist of a static set of descriptor rows
+with product and version overrides.
 The input descriptor base is model `+0xb8f0`.
 The output descriptor base is model `+0xf608`.
 The settings descriptor base is model `+0x11494`.
-The receive dispatcher matches a dump word's low byte against the channel
+On receive, a dump word's low byte is matched against the channel
 descriptor registers.
-The receive dispatcher matches a settings word's full address against the
-settings descriptor addresses.
-The dispatcher scans fields in ascending order and the first matching row
-wins.
+A settings word's full address is matched against the settings
+descriptor addresses.
+Fields are scanned in ascending order.
+The first matching row wins.
 Every input offset in the input table above has a UCX descriptor row.
 Every output offset from `0x02` to `0x08` has a UCX descriptor row.
 Output offset `0x00` (volume) and offset `0x01` (balance) have no head
 descriptor row.
-The dispatcher handles those two properties directly, at ×0.1 and ×0.01.
+Those two properties are received directly, at ×0.1 and ×0.01,
+with no descriptor row.
 
 Input head rows after the product-6 (UCX) override:
 
@@ -2009,7 +2004,7 @@ Version word `0x19` and above replaces the last three rows as shown.
 | 63 | `0x3c24` / `0x3c25` (version ≥ `0x19`) | Echo high cut / Echo volume | 10.0 |
 | 64 | `0x3c25` / `0x3c26` (version ≥ `0x19`) | Echo volume / Echo width | 100.0 |
 
-Receive specials in the UcxUfx dispatcher:
+Receive specials:
 
 - The `0x07` input word matches field 4 first.
   On product 6, inputs 0–3 store that word into field 5.
@@ -2017,8 +2012,8 @@ Receive specials in the UcxUfx dispatcher:
 - The `0x08` input word matches field 13 first.
   On product 6, inputs 2–3 store that word into field 4.
   Other inputs store that word into field 13.
-- Field 0 (the `0x02` input word on product 6) is stored through the model
-  setter with flag 1.
+- Field 0 (the `0x02` input word on product 6) is stored with
+  setter flag 1.
 - Settings field 26 (`0x3d03`, Dim active) is received as a float.
   Wire value 0 becomes 0.0.
   Wire value 1 becomes 1.0.
@@ -2026,13 +2021,13 @@ Receive specials in the UcxUfx dispatcher:
   and 10.
   Product 4 has no such store.
 - Word `0x3f00` carries the version in its high byte.
-  A changed version byte re-runs the patcher.
+  A changed version byte reinstalls the descriptor tables.
 
-The receive dispatcher stores no settings word for `0x3d00`, `0x3d20`,
+No settings word is stored for `0x3d00`, `0x3d20`,
 `0x3d21`, `0x3d22`, `0x3d40`, `0x3d41`, `0x3d42`, `0x3d44`, `0x3d45` or
 `0x3d46`.
 Below version `0x19` it also stores no word for `0x3c26`.
-This list covers the receive dispatcher only.
+The list covers the receive path only.
 
 Open items:
 

@@ -29,39 +29,35 @@ protocol specifications.
 | Reported fact | A connection value the driver reports in `HwdepInfo`. |
 | Requirement | A minimum or exact value a profile needs from a reported fact. |
 | Profile data | A value supplied by the profile. |
-| Settings class | `SettingsClass` | The reference host's settings class of the profile. |
-| Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
+| Settings class | `SettingsClass` | The settings class of the profile. The classes are tabled below. |
+| Serving connection class | `IoClass` | The serving connection class that claims the profile's product. The classes are tabled below. |
 | Startup capture | `StartupCapture` | How the unit reports its stored state before the first device write. |
 | Word-dump spec | `WordDumpSpec` | The named request, completion sentinel and minimum word count of one word-dump class. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
 
-Settings classes, in TotalControl terms:
+Settings classes:
 
-| Settings class | Reference-host class | Products | Models |
-|---|---|---|---|
-| `UcBf` | `CUCBFDevSettings` | `0x03`, `0x05`, `0x1b`, `0x1d` | Fireface UC, Babyface-classic, Babyface Pro, MADIface Pro |
-| `UcxUfx` | `CUCXUFXDevSettings` | `0x04`, `0x06`, `0x0a` | Fireface UFX, Fireface UCX, Fireface 802 |
-| `UfxP` | `CUFXPDevSettings` | `0x1c`, `0x1f`, `0x28` | Fireface UFX+, Fireface UFX II, Fireface UFX III |
-| `UsbH19` | `CUSBH19DevSettings` | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Multiface III, Multiface Dante, Fireface UC II, Fireface UCX II, Digiface AES, Babyface Pro FX |
-| `Df` | `CDFDevSettings` | `0x1e`, `0x21`, `0x27`, `0x29` | Digiface AVB, Digiface Dante, Digiface Ravenna, RME USB.IO |
-| `Hm` | `CHMDevSettings` | `0x08`, `0x09`, `0x20`, `0x2c` | MADIface XT, MADIface USB, Digiface USB, USB.MADI |
+| Settings class | Products | Models |
+|---|---|---|
+| `UcBf` | `0x03`, `0x05`, `0x1b`, `0x1d` | Fireface UC, Babyface-classic, Babyface Pro, MADIface Pro |
+| `UcxUfx` | `0x04`, `0x06`, `0x0a` | Fireface UFX, Fireface UCX, Fireface 802 |
+| `UfxP` | `0x1c`, `0x1f`, `0x28` | Fireface UFX+, Fireface UFX II, Fireface UFX III |
+| `UsbH19` | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Multiface III, Multiface Dante, Fireface UC II, Fireface UCX II, Digiface AES, Babyface Pro FX |
+| `Df` | `0x1e`, `0x21`, `0x27`, `0x29` | Digiface AVB, Digiface Dante, Digiface Ravenna, RME USB.IO |
+| `Hm` | `0x08`, `0x09`, `0x20`, `0x2c` | MADIface XT, MADIface USB, Digiface USB, USB.MADI |
 
-Serving connection classes, in TotalControl terms:
+Serving connection classes:
 
-| Serving connection class | Reference-host class | Products | Models |
-|---|---|---|---|
-| `Uc` | `CCardIOUC` | `0x03` | Fireface UC |
-| `Ux` | `CCardIOUX` | `0x04` | Fireface UFX |
-| `Bf` | `CCardIOBF` | `0x05`, `0x1b` | Babyface-classic, Babyface Pro |
-| `Ucx` | `CCardIOUCX` | `0x06`, `0x24`, `0x25`, `0x2b` | Fireface UCX, Fireface UC II, Fireface UCX II, Babyface Pro FX |
-| `Ff802` | `CCardIOFF802` | `0x0a` | Fireface 802 |
-| `MfxtUsb3` | `CCardIOMfxtUsb3` | `0x08`, `0x09`, `0x1c`, `0x1d`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2c` | MADIface XT, MADIface USB, Fireface UFX+, MADIface Pro, Digiface AVB, Fireface UFX II, Digiface USB, Digiface Dante, Multiface III, Multiface Dante, Digiface AES, Digiface Ravenna, Fireface UFX III, RME USB.IO, USB.MADI |
-| `UfxPtb` | `CCardIOUFXpTb` | — | Fireface UFX+ over Thunderbolt. No profile carries this class. |
-
-The protocol specifications name the reference-host classes.
-This specification names the TotalControl classes.
-Both names denote the same class in the tables above.
+| Serving connection class | Products | Models |
+|---|---|---|
+| `Uc` | `0x03` | Fireface UC |
+| `Ux` | `0x04` | Fireface UFX |
+| `Bf` | `0x05`, `0x1b` | Babyface-classic, Babyface Pro |
+| `Ucx` | `0x06`, `0x24`, `0x25`, `0x2b` | Fireface UCX, Fireface UC II, Fireface UCX II, Babyface Pro FX |
+| `Ff802` | `0x0a` | Fireface 802 |
+| `MfxtUsb3` | `0x08`, `0x09`, `0x1c`, `0x1d`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2c` | MADIface XT, MADIface USB, Fireface UFX+, MADIface Pro, Digiface AVB, Fireface UFX II, Digiface USB, Digiface Dante, Multiface III, Multiface Dante, Digiface AES, Digiface Ravenna, Fireface UFX III, RME USB.IO, USB.MADI |
+| `UfxPtb` | — | Fireface UFX+ over Thunderbolt. No profile carries this class. |
 
 ## 2. Profile table
 
@@ -74,28 +70,28 @@ the code. It contains one entry per supported profile.
 | `uc_ap` | `uc` | isochronous | USB | Fireface UC, AP | 2 | production |
 | `ucx_if0` | `ucx` | isochronous | USB | Fireface UCX | 2 | production |
 | `ucx_if5` | `ucx` | interrupt | USB | Fireface UCX, IF5 | 2 | production |
-| `babyface_classic` | `babyface_classic` | isochronous | USB | Babyface-classic | 1 | experimental |
-| `babyface_pro` | `babyface_pro` | isochronous | USB | Babyface Pro | 1 | experimental |
-| `babyface_pro_fx` | `babyface_pro_fx` | isochronous | USB | Babyface Pro FX | 1 | experimental |
-| `ufx` | `ufx` | isochronous | USB | Fireface UFX | 2 | experimental |
-| `ufx_ii` | `ufx_ii` | isochronous | USB | Fireface UFX II | 2 | experimental |
-| `ufx_iii` | `ufx_iii` | isochronous | USB | Fireface UFX III | 2 | experimental |
-| `ucx_ii` | `ucx_ii` | isochronous | USB | Fireface UCX II | 2 | experimental |
-| `digiface_usb` | `digiface_usb` | isochronous | USB | Digiface USB | 0 | experimental |
-| `ufx_plus` | `ufx_plus` | isochronous | USB | Fireface UFX+ | 1 | experimental |
-| `fireface_802` | `fireface_802` | isochronous | USB | Fireface 802 | 1 | experimental |
-| `uc_ii` | `uc_ii` | isochronous | USB | Fireface UC II | 1 | experimental |
-| `madiface_pro` | `madiface_pro` | isochronous | USB | MADIface Pro | 0 | experimental |
-| `madiface_usb` | `madiface_usb` | isochronous | USB | MADIface USB | 0 | experimental |
-| `digiface_aes` | `digiface_aes` | isochronous | USB | Digiface AES | 0 | experimental |
-| `digiface_dante` | `digiface_dante` | isochronous | USB | Digiface Dante | 0 | experimental |
-| `digiface_ravenna` | `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
-| `multiface_iii` | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
-| `multiface_dante` | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
-| `madiface_xt` | `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
-| `digiface_avb` | `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
-| `rme_usb_io` | `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
-| `usb_madi` | `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
+| `babyface_classic` | isochronous | USB | Babyface-classic | 1 | experimental |
+| `babyface_pro` | isochronous | USB | Babyface Pro | 1 | experimental |
+| `babyface_pro_fx` | isochronous | USB | Babyface Pro FX | 1 | experimental |
+| `ufx` | isochronous | USB | Fireface UFX | 2 | experimental |
+| `ufx_ii` | isochronous | USB | Fireface UFX II | 2 | experimental |
+| `ufx_iii` | isochronous | USB | Fireface UFX III | 2 | experimental |
+| `ucx_ii` | isochronous | USB | Fireface UCX II | 2 | experimental |
+| `digiface_usb` | isochronous | USB | Digiface USB | 0 | experimental |
+| `ufx_plus` | isochronous | USB | Fireface UFX+ | 1 | experimental |
+| `fireface_802` | isochronous | USB | Fireface 802 | 1 | experimental |
+| `uc_ii` | isochronous | USB | Fireface UC II | 1 | experimental |
+| `madiface_pro` | isochronous | USB | MADIface Pro | 0 | experimental |
+| `madiface_usb` | isochronous | USB | MADIface USB | 0 | experimental |
+| `digiface_aes` | isochronous | USB | Digiface AES | 0 | experimental |
+| `digiface_dante` | isochronous | USB | Digiface Dante | 0 | experimental |
+| `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
+| `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
+| `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
+| `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
+| `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
+| `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
+| `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -113,9 +109,8 @@ only. The mock simulation selects them. Hardware selection reaches them
 when a driver and a backend land.
 
 The new-model profiles carry 1x channel counts.
-Their factory channel names are the TotalMix FX name-table names.
-Their preamp gain ranges on the profiled rows follow the TotalMix FX
-gain-range law.
+Their factory channel names are the name-table names.
+Their preamp gain ranges on the profiled rows follow the gain-range law.
 The UCX II clock-source list is the clock table for USB product `0x3f82`:
 Internal, Word Clock, SPDIF In, AES In, Optical In.
 The Babyface Pro FX USB product ID is `0x3f87`.
@@ -139,12 +134,12 @@ Channel interconnects (MADI, AES, SPDIF, ADAT, Dante and Ravenna audio)
 are per-channel types in §6.
 They do not change the host connection.
 
-Every profile carries the two reference-host class assignments.
-The settings class is derived from the profile product id by the factory product table.
-The serving connection class is derived from the product id by the per-class device claim lists.
+Every profile carries two class assignments: a settings class and a serving connection class.
+The settings class is derived from the profile product id by the product-to-class table.
+The serving connection class is derived from the product id by the per-class claim lists.
 Both assignments are accessors on the profile.
 Both assignments are derived from the profile id in one place.
-A gate keyed on a class in the reference host is stated once for the class.
+A gate keyed on a settings class is stated once for the class.
 
 One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
@@ -167,7 +162,7 @@ A client derives topology, display order and device kind from that label.
 | Output pair kind | The `kind` of the output pair in the profile entry. |
 | Port and lane identity | Analogue and SPDIF channel pairs form one port of two lanes. An ADAT, MADI or network run forms one port with continuing lane numbers. |
 | Playback port | The port of the same-named output pair. |
-| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. TMFX carries four Phones slots on every product. |
+| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. Every product carries four Phones slots. |
 | Matrix counts | The input, playback and output counts of the derived profile. |
 | Matrix fader column | Present exactly when the profile routing mode is cell routing. |
 
@@ -176,7 +171,7 @@ The default kind is line.
 A Phones pair declares the phones kind.
 The phones path count is profile data.
 Every entry declares four paths.
-TMFX carries Phones slots 1 to 4 as block-3 properties `0x0013` to `0x0016` on every product.
+Phones slots 1 to 4 are block-3 properties `0x0013` to `0x0016` on every product.
 A zero value keeps the legacy derivation from Phones-kind output pairs for profiles that state no measured count.
 
 Host capability flags are derived in core from the one profile entry.
@@ -250,7 +245,7 @@ Every settings class declares one startup capture.
 The table below states the transfer per class.
 
 | Settings class | Products | Startup capture | State read path |
-|---|---|---|---|
+|---|---|---|
 | `UcBf` | `0x03`, `0x05`, `0x1b`, `0x1d` | Device settings on `0x03`. None on `0x05`, `0x1b`, `0x1d`. | The UC and Babyface protocol specifications. |
 | `UcxUfx` | `0x04`, `0x06`, `0x0a` | Word dump. | [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md) Appendix A. |
 | `UfxP` | `0x1c`, `0x1f`, `0x28` | Word dump. | [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §9. |
@@ -287,9 +282,8 @@ Digiface AES, Multiface III, Multiface Dante, MADIface XT, Digiface AVB,
 RME USB.IO and USB.MADI profiles carry `false`.
 The Digiface Dante and Digiface Ravenna record-arm values are unknown and
 carry `false`. The new-model
-values match the three TotalMix FX record-enable gates.  The gates are
-the `model_setter` cap-word test, the field-support bit, and the device
-flush register.
+values match the three record-enable gates. The gates are
+the cap-word test, the field-support bit, and the flush register.
 Record arm is distinct from DURec storage, which the UC and
 first-generation UCX both lack.
 
@@ -297,8 +291,8 @@ A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
 
 Every profile declares exactly one startup capture. The declaration is
-derived from the product id in one place, following the reference host's
-per-class upload receivers, in the same pattern as the settings class and
+derived from the product id in one place, following the per-class
+startup transfers, in the same pattern as the settings class and
 the serving connection class. Call sites read the declared words from this
 store; no call site carries the literals.
 
@@ -306,16 +300,13 @@ store; no call site carries the literals.
 |---|---|---|
 | Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |
 | Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
-| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Decoded from the reference host's UcxUfx receive dispatcher; measured on the UCX only. |
-| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. Decoded from the reference host's UsbH19 receive dispatcher and its version-word site; no unit has measured the dump yet. |
-| Word dump | `0x1c`, `0x1f`, `0x28` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3200`, no minimum word count stated. Decoded from the reference host's UfxP receive dispatcher and its version-word site; no unit has measured the dump yet. |
+| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Measured on the UCX only. |
+| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. No unit has measured the dump yet. |
+| Word dump | `0x1c`, `0x1f`, `0x28` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3200`, no minimum word count stated. No unit has measured the dump yet. |
 | Undetermined | `0x08`, `0x09`, `0x1e`, `0x20`, `0x21`, `0x27`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
-| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
+| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists. `0x05` is verified dump-less. |
 
-The reference host ends its receive window on a tick countdown and
-tests neither the sentinel nor a word count of its class spec. The
-completion evidence below is TotalControl's. Both hosts receive the
-same finite dump; they differ in what counts as proof that it ended.
+Completion evidence is TotalControl's. Elapsed time proves nothing.
 
 A backend begins a word-dump capture only when the profile declares a
 word dump and the transport reports the word capability. A capture is
@@ -323,7 +314,7 @@ complete when its words satisfy the class spec — the sentinel is present
 and the word count reaches the stated minimum — and two consecutive
 drained batches add no new distinct address. No elapsed-time deadline
 decides completion. Elapsed time only bounds the wait: the class states
-its reference window in ticks (69 on UcxUfx, 169 on UsbH19, 179 on
+its receive window in ticks (69 on UcxUfx, 169 on UsbH19, 179 on
 UfxP, one tick about 15.625 ms), and at 150% of that window the capture
 ends incomplete with no retry. A transport error also ends the capture. The
 state heartbeat cadence (100 ms) is the unit's session pacing, not
@@ -380,7 +371,7 @@ The UC has no effect block.
 The Babyface-classic reverb returns are host-side.
 
 A new device profile must state three things.
-It states its TMFX product id.
+It states its product id.
 It states its version-word source, or that none exists.
 It states its threshold evidence, or that the default-current rule applies.
 
@@ -407,8 +398,8 @@ Room EQ band-type code meanings remain open in
 | `preamps` | Per-input type, gain range and step, switches, references and read policy. The gain maximum is fixed or version-gated (§8) |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
-| `settings_class` | Reference-host settings class, derived from the product id |
-| `io_class` | Reference-host serving connection class, derived from the product id |
+| `settings_class` | Settings class, derived from the product id |
+| `io_class` | Serving connection class, derived from the product id |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 
@@ -560,7 +551,7 @@ values. When `layout` is none, the host audio tap supplies the levels.
 
 The meter layout ids are `UcClass1`, `UcxIf1`, `BabyfaceClassic`,
 `BabyfaceProExpanded`, `UfxVerbatim`, `UcxIiRing` and `Unified`, or none.
-`Unified` is the TMFX unified meter reader format.
+`Unified` is the unified meter reader format.
 Each protocol specification that carries `Unified` defines its branch of that format.
 Each protocol specification defines its layout id.
 
@@ -575,12 +566,12 @@ A profile with no stated geometry carries no value.
 `layout` selects the channel template and the control flags a unit uses.
 
 `device_layout` is the device-reported layout value when characterised.
-TMFX reads the value from the connection-class status word.
-TMFX derives the layout kind as `clamp(layout / 3, 0, 3)`.
+The value comes from the connection-class status word.
+The layout kind is `clamp(layout / 3, 0, 3)`.
 Kind 0 is the 1x presence row.
 Kind 1 is the 2x presence row.
 Kind 2 is the 4x presence row.
-Kind 3 is unreachable from the decoded status mappings.
+Kind 3 is unreachable from the status mappings.
 
 A rate band is single, double or quad.
 Single is rates under 88200 Hz.
@@ -595,11 +586,11 @@ Present playback pairs equal the present output-pair count.
 `main_display_pairs` carries the present output-pair count per band, indexed
 single, double, quad.
 A profile without a characterised value scans every output pair at every rate.
-Presence is a per-product table in TMFX.
+Presence is a per-product table.
 The Digiface Dante and Digiface Ravenna profiles carry no characterised value.
-Their presence is arithmetic in TMFX, and the Ravenna form depends on device-reported flags.
+Their presence is arithmetic, and the Ravenna form depends on device-reported flags.
 The Ravenna flag origin is characterised in the Ravenna protocol specification.
-The host count table and the presence table diverge on the UfxP products at 2x and 4x.
+The count table and the presence table diverge on the UfxP products at 2x and 4x.
 The profile states the presence count.
 Which pairs are present inside the count is property of the protocol specification.
 
@@ -649,4 +640,4 @@ differ between the two.
 
 | Item | Missing |
 |---|---|
-| Startup transfer of the Df and Hm classes | A decode of each class's receive dispatcher in the reference host, checked against a measured unit dump. The UsbH19 and UfxP words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Startup transfer of the Df and Hm classes | A decode of each class's receive path, checked against a measured unit dump. The UsbH19 and UfxP words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |

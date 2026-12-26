@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the MADIface USB (TotalMix FX product `0x09`,
+This document defines the MADIface USB (product `0x09`,
 USB product `0x3fcc`) control protocol.
-The MADIface USB uses the CHM model class.
+The MADIface USB uses the Hm model class.
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md)
 applies to the MADIface USB unless this document states a difference.
 This document is the complete list of differences.
@@ -25,8 +25,8 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x09` | The MADIface USB model identity in TotalMix FX. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Product | Product code `0x09` | The MADIface USB model identity. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -35,7 +35,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fcc` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` (settings class `Hm`) |
+| Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400024`, OR `0x1000` when version >= `0x20` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0xffffffff` |
 | Record arm | no |
@@ -43,7 +43,7 @@ This document is the complete list of differences.
 Record arm is no by the three gates.
 Gate A passes: `0x400024 & 0xa020000` clears gate A.
 Gate B fails: product `0x09` receives no synthetic bit 35.
-Gate C fails: CHM has no field-15 register entry in either family.
+Gate C fails: Hm has no field-15 register entry in either family.
 The profile sets `record_arm: false`.
 
 No preamps exist on this product.
@@ -84,7 +84,7 @@ The cell probe passes fields from 3 upward unconditionally.
 
 ## 5. Descriptor tables
 
-The shared CHM tables of
+The shared Hm tables of
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §5 apply
 unchanged: input head (8 entries), output head (4 entries),
 DSP loop (27 entries), settings (20 entries).
@@ -146,7 +146,7 @@ This product takes the shared window branch with the MADIface Pro.
 Page kinds 1 to 4 use destination index windows of `0x40` dwords.
 Page kinds 5 and 6 use destination index windows of `0x80` dwords.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -167,7 +167,7 @@ The `LevelFX` setting selects the alternative groups.
 ## 9. Open items
 
 1. FX-inclusive direction of the alternative meter groups.
-2. Queue-drain caller and cadence for slot `+0xa0`.
+2. Queue-drain caller and cadence.
 3. HM strip-flush law and sync law.
-4. Device-write encoding behind device vtable `+0x90`.
+4. Device-write encoding.
 5. USB descriptors, streaming format and sample-rate encoding.

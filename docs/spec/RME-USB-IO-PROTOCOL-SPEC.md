@@ -2,10 +2,10 @@
 
 Support status: experimental.
 
-This document defines the RME USB.IO (TotalMix FX product `0x29`)
+This document defines the RME USB.IO (product `0x29`)
 control protocol.
 The RME USB.IO is a USB interface board for a host device.
-It uses the CDF model class.
+It uses the Df model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -25,7 +25,7 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x29` | The RME USB.IO model identity in TotalMix FX. |
+| Product | Product code `0x29` | The RME USB.IO model identity. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -34,11 +34,11 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | not recorded in the decoded corpus |
 | Host connection | USB |
-| Model class | CDF (settings class `Df`) |
+| Model class | Df |
 | Capability word | `0x400000` |
 | Record arm | no |
 
-The CDF patcher ORs `0x400000` into the capability word.
+Capability word `0x400000` is set for this class.
 Gate A blocks the record-arm flush section.
 The gate A term `(word & 0xa020000) == 0` holds for `0x400000`.
 Gate B fails: product `0x29` receives no synthetic bit 35.
@@ -78,30 +78,30 @@ All input channels carry type Network.
 Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs.
 Mask 0 does not suppress a field.
-Channel presence is decided by the CDF visibility predicate of
+Channel presence is decided by the Df visibility predicate of
 [`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §4.
 
 ## 5. Descriptor patching
 
-The CDF patcher writes no descriptor registers.
-The patcher writes no descriptor triples at the three channel heads
+This class defines no descriptor registers.
+No descriptor triples are defined at the three channel heads
 or at the settings head.
 The descriptor heads are the shared templates of
 [`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §5.
 
 ## 6. Flush law
 
-The CDF strip flush walks block structures and does not walk channel
+The Df strip flush walks block structures and does not walk channel
 descriptors.
 The flush law for fields is unknown (open item 1).
 
 ## 7. Clock sources
 
-TMFX carries no clock-source list or setter for the CDF class.
+No clock-source list or setter exists for this class.
 The user guide driver dialog lists the clock source options USB Interface and Device.
 USB Interface uses the clock of the USB.IO board.
 Device uses the clock of the host device.
-The profile lists Internal only, because no selectable TMFX clock source exists for this product.
+The profile lists Internal only, because no selectable clock source exists for this product.
 
 ## 8. Metering
 
@@ -110,7 +110,7 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 ## 9. Open items
 
-1. Strip-flush law at slot `+0xa8`, including field 15.
+1. Strip-flush law, including field 15.
 2. Meter geometry and reader law for this product.
 3. USB product ID of the board.
-4. CDF patcher count-word writes for product `0x29`.
+4. Count-word writes for product `0x29`.

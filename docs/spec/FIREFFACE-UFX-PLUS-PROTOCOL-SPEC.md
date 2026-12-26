@@ -2,12 +2,12 @@
 
 Support status: experimental.
 
-This document defines the Fireface UFX+ (TotalMix FX product `0x1c`,
+This document defines the Fireface UFX+ (product `0x1c`,
 USB product `0x3fc1` or `0x3fc2`) control protocol.
-The UFX+ uses the CUFXP model class.
+The UFX+ uses the UfxP model class.
 [`FIREFFACE-UFX-III-PROTOCOL-SPEC.md`](FIREFFACE-UFX-III-PROTOCOL-SPEC.md)
 applies to the UFX+ unless this document states a difference.
-The UFX III specification in turn references the CUFXP tables of the
+The UFX III specification in turn references the UfxP tables of the
 UFX II specification.
 This document is the complete list of differences.
 
@@ -28,9 +28,9 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x1c` | The UFX+ model identity in TotalMix FX. |
+| Product | Product code `0x1c` | The UFX+ model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -39,13 +39,13 @@ This document is the complete list of differences.
 |---|---|
 | USB product IDs | `0x3fc1` and `0x3fc2` |
 | Host connection | USB |
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
+| Model class | UfxP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x2e` |
 | Record arm | yes |
 
 Record arm is yes by the three gates.
 Gate B grants synthetic bit 35 to product `0x1c`.
-Gate C: the CUFXP flush writes field 15 (input register 3, output register 5).
+Gate C: the UfxP flush writes field 15 (input register 3, output register 5).
 The two USB product IDs name the same model.
 The init words differ between the two IDs.
 
@@ -106,7 +106,7 @@ channels 8 and 10 `0x101c0300`, all other channels `0x100c0300`.
 
 ## 6. Descriptor differences
 
-Descriptor tables are the CUFXP tables of
+Descriptor tables are the UfxP tables of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5
 with no product-`0x1c` register increments.
 The increments of the UFX III specification do not apply.
@@ -120,14 +120,14 @@ and the 9.9/0.4 pairs).
 
 ## 7. Flush differences
 
-The flush law is the CUFXP packed flush of
+The flush law is the UfxP packed flush of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §6.
 The input-mix tail runs for product `0x1c` only with capability bit `0x1000`.
 The unconditional form of the UFX III specification does not apply here.
 
 ## 8. Clock sources
 
-The UFX+ shares the CUFXP Settings-app table with the UFX II:
+The UFX+ shares the UfxP Settings-app table with the UFX II:
 Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In,
 MADI optical, MADI coaxial.
 The MADI entries belong to the UFX+.
@@ -140,13 +140,13 @@ specification and applies here for the UFX II side only.
 The macOS driver geometry is 8 pages of 1024 bytes at USB product ID `0x3fc1`
 and 15 pages of 512 bytes at USB product ID `0x3fc2`.
 The control interface is 1.
-This product takes the explicit CUFXP branch with the UFX III.
+This product takes the explicit UfxP branch with the UFX III.
 The branch processes 6 blocks per read.
 Source block stride is `0x10` dwords.
 Destination block stride is `0xe0` dwords.
 The second sequential pass runs only for destination groups 0 and 4.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.

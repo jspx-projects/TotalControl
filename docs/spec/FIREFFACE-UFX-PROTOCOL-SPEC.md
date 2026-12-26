@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Fireface UFX (TotalMix FX product `0x04`,
+This document defines the Fireface UFX (product `0x04`,
 USB product `0x3fc8`) control protocol.
-The UFX shares the CUCXUFX model class with the Fireface UCX.
+The UFX shares the UcxUfx model class with the Fireface UCX.
 Every section of [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)
 applies to the UFX unless this document states a difference.
 This document is the complete list of differences.
@@ -26,7 +26,7 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x04` | The UFX model identity in TotalMix FX. |
+| Product | Product code `0x04` | The UFX model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
 | Descriptor | 0x5c-byte strip-field record | One field of one channel family. |
 | Register | u16 at descriptor `+0x50` | The device register a field writes. |
@@ -38,7 +38,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fc8` |
 | Host connection | USB |
-| Model class | CUCXUFX, shared with the UCX (settings class `UcxUfx`) |
+| Model class | UcxUfx, shared with the UCX |
 | Capability word | `0x4003d`, or `0x400bd` when version word > `0x9c` |
 | Record arm | yes |
 | Rate bands | 1x / 2x / 4x channel counts in §3 |
@@ -95,7 +95,7 @@ The profile keeps gain rows on inputs 0..3 at 0..65 dB.
 
 ## 5. Descriptor patching
 
-The shared CUCXUFX patcher writes the same input head, output head, DSP
+The shared UcxUfx descriptor tables define the same input head, output head, DSP
 loop and settings tables for all products of the class.
 The UFX then applies product-4 overrides by version band.
 The input field-5 factor is 1.0 in every band.
@@ -115,7 +115,7 @@ The descriptor row for field *f* is at base + *f*·0x5c.
 Version `>= 0x80` also writes the f32 value 2.0 to model words
 `+0xc578`, `+0xe404` and `+0x10290`.
 Version `> 0x8b` writes the same three words.
-Version `>= 0xa0` continues into the shared patcher tail.
+Version `>= 0xa0` continues into the shared descriptor tail.
 
 ## 6. Flush differences
 

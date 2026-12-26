@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Digiface AES (TotalMix FX product `0x26`)
+This document defines the Digiface AES (product `0x26`)
 control protocol.
-The Digiface AES uses the USBH19 model class.
+The Digiface AES uses the UsbH19 model class.
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
 defines the class laws (cell setter, flush word forms).
 This document states the Digiface AES differences.
@@ -27,8 +27,8 @@ DSP loop and settings tail.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x26` | The Digiface AES model identity in TotalMix FX. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Product | Product code `0x26` | The Digiface AES model identity. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -37,7 +37,7 @@ DSP loop and settings tail.
 |---|---|
 | USB product ID | `0x3f89` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` (settings class `UsbH19`) |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100000bc` (the class default, retained) |
 | Record arm | no |
 
@@ -100,7 +100,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -198,7 +198,7 @@ This product takes the shared else branch with the UFX II and the Multiface III.
 The peak pass starts at source offset `0xa0` bytes.
 The RMS-style pass writes 32 sequential channels first.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.

@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Digiface AVB (TotalMix FX product `0x1e`,
+This document defines the Digiface AVB (product `0x1e`,
 USB product `0x3ff1` and `0x3ff2`) control protocol.
-The Digiface AVB uses the CDF model class.
+The Digiface AVB uses the Df model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -24,7 +24,7 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x1e` | The Digiface AVB model identity in TotalMix FX. |
+| Product | Product code `0x1e` | The Digiface AVB model identity. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 
 ## 2. Device model
@@ -33,11 +33,11 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3ff1` and `0x3ff2` |
 | Host connection | USB |
-| Model class | CDF (settings class `Df`) |
+| Model class | Df |
 | Capability word | `0x400000` |
 | Record arm | no |
 
-The CDF patcher ORs `0x400000` into the capability word.
+Capability word `0x400000` is set for this class.
 Gate A blocks the record-arm flush section.
 The gate A term `(word & 0xa020000) == 0` holds for `0x400000`.
 Gate B fails: product `0x1e` receives no synthetic bit 35.
@@ -83,27 +83,27 @@ Bit 19 is the Loopback field bit.
 The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
 Mask 0 does not suppress a field.
-Channel presence is decided by the CDF visibility predicate of
+Channel presence is decided by the Df visibility predicate of
 [`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §4.
 
 ## 5. Descriptor patching
 
-The CDF patcher writes no descriptor registers.
-The patcher writes no descriptor triples at the three channel heads
+This class defines no descriptor registers.
+No descriptor triples are defined at the three channel heads
 or at the settings head.
 The descriptor heads are the shared templates of
 [`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §5.
 
 ## 6. Flush law
 
-The CDF strip flush walks block structures and does not walk channel
+The Df strip flush walks block structures and does not walk channel
 descriptors.
 The flush law for fields is unknown (open item 1).
 
 ## 7. Clock sources
 
-TMFX carries no clock-source list or setter for the CDF class.
-The profile lists Internal only, because no selectable clock source exists for this product in TMFX.
+No clock-source list or setter exists for this class.
+The profile lists Internal only, because no selectable clock source exists for this product.
 The AVB network clock configuration belongs to the network dialog, not to the mixer clock source.
 
 ## 8. Metering
@@ -111,7 +111,7 @@ The AVB network clock configuration belongs to the network dialog, not to the mi
 The macOS driver geometry for this product is 6 pages of 1024 bytes, shared with the Digiface Dante.
 The control interface is 1.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader laws of
 [`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §8 apply:
 reader output buffer `0x410` bytes, data dwords at offsets `0x00..0x3ff`,
@@ -121,9 +121,9 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 
 ## 9. Open items
 
-1. Strip-flush law at slot `+0xa8`, including field 15.
+1. Strip-flush law, including field 15.
 2. FX-inclusive direction of the alternative meter groups.
 3. Presence bits of the connection status field for this product.
-4. CDF patcher count-word writes for product `0x1e`.
+4. Count-word writes for product `0x1e`.
 5. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
 6. GUI supply of the `LevelFX` selection. No code supplies it today.

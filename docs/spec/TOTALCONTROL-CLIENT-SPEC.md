@@ -532,8 +532,8 @@ A write of an unavailable choice is invalid.
 Assignment values are stored per served unit.
 A unit switch shows the incoming unit's stored values.
 A unit with no stored values shows the defaults TCS supplies.
-This follows the per-device storage of the reference host:
-one assignment set per device, presented for the selected device.
+One assignment set is stored per device.
+It is presented for the selected device.
 
 #### 9.1.1 Levels and shape
 
@@ -705,7 +705,7 @@ A client may show its unconfirmed value as pending until the broadcast (§5).
 #### 9.1.5 First consumer: the ARC menus
 
 The ARC settings page carries one menu definition with two tabs.
-The tab titles are the reference host's tab titles, verbatim.
+The tab titles are used verbatim.
 The client presents the definition from `Options > ARC & Function Keys`
 ([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1.4.1).
 Emission of the definition is not gated by the `midi` page's enabled value.
@@ -958,7 +958,7 @@ Stored groups synchronize as they are built. Membership is per destination cell:
 
 ### 12.2 TM Remote clients — compatibility with the RME host
 
-A TM Remote client receives the behaviour of an RME TotalMix FX host serving TotalMix Remote clients, as specified in `TOTALMIX-REMOTE-PROTOCOL-SPEC.md`. Connection and session behaviour follow that specification. Record order and scales follow that specification. Per-session submix selection and meter frames follow that specification. A divergence from the specified host behaviour is a defect.
+A TM Remote client receives the behaviour of a host serving TotalMix Remote clients, as specified in `TOTALMIX-REMOTE-PROTOCOL-SPEC.md`. Connection and session behaviour follow that specification. Record order and scales follow that specification. Per-session submix selection and meter frames follow that specification. A divergence from the specified host behaviour is a defect.
 
 The host selection is served state as block-5 property `0x0032`. A TotalControl GUI client's selection writes that property for TM Remote followers. A TotalControl GUI client never adopts it. A TM Remote client's own selection is per-session state.
 
@@ -1032,9 +1032,9 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Item | Condition |
 |---|---|
 | Remote-protocol redo record | One captured redo gesture from the real Remote client against a host, with the set frame and the answering delta. |
-| Undo origin on the RME host | One captured sequence: Remote-only change, Remote undo, host delta reverting that change. Decides whether TMFX undo reverts Remote-originated sets. TCS journal behavior (§6) does not depend on the answer. |
+| Undo origin on the RME host | One captured sequence: Remote-only change, Remote undo, host delta reverting that change. Decides whether vendor-host undo reverts Remote-originated sets. TCS journal behavior (§6) does not depend on the answer. |
 | Meter value encoding | Fixed-point tenths of dB, or float. Decided by the first bandwidth measurement; the frame kind does not change. |
-| Remote refusal form for out-of-rights sets | One captured out-of-scope set from a rights-limited Remote user against a TMFX host, with the host reply. TCS behavior is defined in §10 pending the capture. |
+| Remote refusal form for out-of-rights sets | One captured out-of-scope set from a rights-limited Remote user against a vendor host, with the host reply. TCS behavior is defined in §10 pending the capture. |
 | Filtered read projection for scoped clients | A snapshot containing only the scope and the meter sources. Deferred; §10 reads are unfiltered in this version. |
 | Talkback from a scoped client to the engineer | A talkback direction from a stage input to the engineer output. Not in the current monitor model. |
 | Journal persistence | Whether the journal survives a TCS restart. The entry count bound is 50. |
@@ -1042,5 +1042,5 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
 | Cross-GUI same-channel rename masking | A stale GUI-local user label masks a later served rename from another TotalControl GUI on the same channel. Decided by origin-aware label adoption in the link publish path. |
 | Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
-| Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. The projector follows per-channel solo flags as served. |
+| Unlinked right-channel solo in the RME host | Observation from a vendor-host experiment: right input channels, when unlinked, do not solo. The projector follows per-channel solo flags as served. |
 | Exhaustive TC widget census | The settings-app widget inventory outside `controllers/map.rs` is by example. Completed before the element catalogue is declared frozen. |

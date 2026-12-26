@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Digiface USB (TotalMix FX product `0x20`,
+This document defines the Digiface USB (product `0x20`,
 USB product `0x3fa0`) control protocol.
-The Digiface USB uses the CHM model class.
+The Digiface USB uses the Hm model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -25,8 +25,8 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x20` | The Digiface USB model identity in TotalMix FX. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Product | Product code `0x20` | The Digiface USB model identity. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 | Slot table | u16 table at model `+0xffb34` | The queued-cell state table. |
 | Queue words | words at model `+0x13fb34`/`+0x13fb36`/`+0x13fb38` | Queue head, count and tail. |
@@ -37,20 +37,19 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fa0` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` (settings class `Hm`) |
+| Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400020` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
-| Cell setter | queued, vtable slot `+0xd8` |
-| Queue drain | vtable slot `+0xa0` |
-| Strip flush | vtable slot `+0xa8`; law unknown (open item 4) |
-| Sync | vtable slot `+0xb0`; law unknown (open item 4) |
-| Patcher | vtable slot `+0x100` |
+| Cell setter | Queued per-cell level write. |
+| Queue drain | Law in §6. |
+| Strip flush | Law unknown (open item 4). |
+| Sync | Law unknown (open item 4). |
 | Record arm | no |
 
 Record arm is no by the three gates.
 Gate A: `0x400020 & 0xa020000` passes the drop condition.
 Gate B: product `0x20` is not in the synthetic-bit-35 set.
-Gate C: CHM has no field-15 register entry in either family.
+Gate C: Hm has no field-15 register entry in either family.
 
 No preamps exist on this product.
 The gain law has no case for `0x20` (default 0..65 step 1 applies to
@@ -96,7 +95,7 @@ Family 0 grants no pair 16 in bands 0, 1 and 2.
 A table value of 0 or more grants existence.
 The table branch also requires the channel to be below `0x70`.
 This mechanism is a table lookup.
-It is not the CDF hard-coded phones arithmetic.
+It is not the Df hard-coded phones arithmetic.
 
 
 The output strip builder gates the reference-level combo.
@@ -154,30 +153,30 @@ A nonzero gate word at model `+0xf7b1c` suppresses all device writes.
 
 | Family | Behaviour |
 |---|---|
-| Output (`param_3 > 1`) | writes directly through device vtable `+0x88`; caches at model `+0x13fb3c + dest·4` on success |
-| Input/playback (`param_3` 0/1) | slot index `dest·0x200 + (param_3 ? 0x100 : 0) + src` into the slot table at model `+0xffb34`; sentinel `0x1000` = queued, `0x1001` = empty |
+| Output (mode > 1) | writes directly to the device; caches at model `+0x13fb3c + dest·4` on success |
+| Input/playback (mode 0/1) | slot index `dest·0x200 + (mode ? 0x100 : 0) + src` into the slot table at model `+0xffb34`; sentinel `0x1000` = queued, `0x1001` = empty |
 
 A new queue entry stores the pending value word `0x7fffffff`, family byte,
 source byte and destination byte, and increments the count word.
-The setter calls device vtable `+0x90` immediately after allocating or
+The setter writes the entry to the device immediately after allocating or
 finding the entry.
-On `+0x90` failure with a new entry it clears the entry, restores
+On device-write failure with a new entry it clears the entry, restores
 sentinel `0x1001`, rewinds the head and decrements the count.
 A level-0 write removes a queued entry and restores `0x1001`.
 
 Family counts bounding the queue are:
-`min(count-function result, device vtable +0x60 count)`, cached at
+`min(count-function result, device count)`, cached at
 model `+0x14034c`/`+0x140350`/`+0x140354`.
 
 The drain iterates slots `0..0xfff`, bounds-checks each
-entry against those family counts, and calls device vtable `+0x90` with
+entry against those family counts, and writes the entry to the device with
 `(slot, 0, 0, 0)`.
 On success it zeroes the entry word, sets the slot to `0x1001`, lowers
 the head word if needed, decrements the count and sets flag bit 2.
 Queue capacity comes from a rate-band table indexed by
 `min(rate_code/3, 2)`, halved for products in mask `0x100100000200`.
 
-Who calls slot `+0xa0`, and at what cadence, is open item 1.
+Who calls the queue drain, and at what cadence, is open item 1.
 
 ## 7. Clock sources
 
@@ -217,7 +216,7 @@ Page kind 1 writes 32 sequential values from buffer dwords 0 to 31.
 Page kind 2 runs 17 iterations of 2 dwords.
 Destination group 4 remaps to 2 in this branch.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -237,11 +236,11 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 10. Open items
 
-1. Queue-drain caller and cadence for slot `+0xa0`.
+1. Queue-drain caller and cadence.
 2. EP0 encodings behind the five SyncRef values.
 3. USB descriptors, streaming format and sample-rate encoding.
 4. HM strip-flush law and sync law.
-5. Device-write encoding behind device vtable `+0x90`.
-6. Startup/upload record mapping for CHM.
+5. Device-write encoding.
+6. Startup/upload record mapping for Hm.
 7. FX-inclusive direction of the alternative meter groups.
 8. Optical SMUX behaviour at 2x/4x, main-display rule.

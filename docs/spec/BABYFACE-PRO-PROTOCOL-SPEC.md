@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Babyface Pro (TotalMix FX product `0x1b`,
+This document defines the Babyface Pro (product `0x1b`,
 USB product `0x3fc0`) control protocol.
-The Babyface Pro shares the CUCBF model class with the Babyface-classic.
+The Babyface Pro shares the UcBf model class with the Babyface-classic.
 [`BABYFACE-CLASSIC-PROTOCOL-SPEC.md`](BABYFACE-CLASSIC-PROTOCOL-SPEC.md)
 applies to the Babyface Pro unless this document states a difference.
 This document is the complete list of differences.
@@ -26,10 +26,10 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x1b` | The Babyface Pro model identity in TotalMix FX. |
+| Product | Product code `0x1b` | The Babyface Pro model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
 | Capability word | word at model `+0xf68f0` | The class capability word. Bit 25 records that record-arm enable is dropped. |
-| Cell setter | vtable slot `+0xd8` | The per-cell level write law. |
+| Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model
 
@@ -37,7 +37,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fc0` |
 | Host connection | USB |
-| Model class | CUCBF, shared with UC and Babyface-classic (settings class `UcBf`) |
+| Model class | UcBf, shared with UC and Babyface-classic |
 | Capability word | previous value OR `0x2000040` |
 | Record arm | no |
 | EQ / Dynamics | no (§5) |
@@ -46,7 +46,7 @@ Record arm is no for three independent reasons.
 Gate A: capability bit 25 is set, so the model setter drops the enable.
 Gate B: field 15 needs synthetic bit 35, which is granted only to
 products `{4, 0x1c, 0x1f, 0x25, 0x28}`.
-Gate C: the CUCBF flush has no field-15 register entry.
+Gate C: the UcBf flush has no field-15 register entry.
 The profile sets `record_arm: false`.
 
 ## 3. Channel model
@@ -103,7 +103,7 @@ Phantom field 13 → bit 3; Instrument field 14 → bit 4;
 Loopback field 12 → bit 19.
 
 Bit 8 is set on inputs 0..1 and bit 9 is not set anywhere.
-The CUCBF class has no EQ and no Dynamics section.
+The UcBf class has no EQ and no Dynamics section.
 The Babyface-classic carries the same bit 8 with EQ disabled.
 The profile therefore carries no EQ and no Dynamics operations.
 
@@ -154,7 +154,7 @@ The profile preamp rows on inputs 0..3 read from the device.
 
 The cell setter law, level scale `int(value · 32768 ± 0.5)`, matrix cache
 index `(family·20 + src)·20 + dest`, output cache, gate word and
-device-object call are the CUCBF laws of the classic specification §10.
+device-object call are the UcBf laws of the classic specification §10.
 
 The flush writes, for the Babyface Pro:
 
@@ -173,8 +173,8 @@ Field `0x2d` codes above 3 are remapped: below 7 → +8, else −3.
 The Windows packer for driver model `0x0d` transforms its logical index
 with divisor `0x12`, pair stride 26 and odd-block bonus 12.
 Request `0x12` packing is the common form of the classic specification.
-The TMFX setter chain is shared with the classic (same settings class
-and device-object slot `+0x88`), so the composed wire law is:
+The setter chain is shared with the classic (same settings class),
+so the composed wire law is:
 inputs `26·dest + source`, playback `26·dest + 12 + source`, output
 master `0x3e0 + dest`. Hardware confirmation is outstanding.
 
@@ -270,11 +270,10 @@ The request `0x17` IN readback for model `0x0d` is a 4-byte read.
 `wValue` is 0.
 The driver stores the returned dword raw at query output `+0xa8`.
 No driver code parses its bits for model `0x0d`.
-Bit meanings for that dword are TotalMix FX-side interpretations.
-TotalMix FX stores bits 6..7 as the rate field.
-TotalMix FX polls bits 8..9 as the input reference code.
-TotalMix FX polls bits 16..19 on the output reference path.
-TotalMix FX decodes bits 0, 1, 25, 26, 28 and 29 as switch bits.
+Bits 6..7 are the rate field.
+Bits 8..9 carry the input reference code.
+Bits 16..19 carry the output reference code.
+Bits 0, 1, 25, 26, 28 and 29 are switch bits.
 
 ## 10. Open items
 
@@ -282,5 +281,5 @@ TotalMix FX decodes bits 0, 1, 25, 26, 28 and 29 as switch bits.
 2. Reference-level codes and groups.
 3. Device-side meaning of the request `0x17` IN dword bits.
    The driver stores the dword raw.
-   TotalMix FX-side bit meanings are stated in §9.
+   Bit meanings are stated in §9.
 4. Device-object packing of `(src, family, dest, level)` into the driver dword.

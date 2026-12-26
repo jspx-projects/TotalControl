@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the MADIface Pro (TotalMix FX product `0x1d`,
+This document defines the MADIface Pro (product `0x1d`,
 USB product `0x3fc3`) control protocol.
-The MADIface Pro shares the CUCBF model class with the UC,
+The MADIface Pro shares the UcBf model class with the UC,
 Babyface-classic and Babyface Pro.
 [`BABYFACE-PRO-PROTOCOL-SPEC.md`](BABYFACE-PRO-PROTOCOL-SPEC.md)
 applies to the MADIface Pro unless this document states a difference.
@@ -26,10 +26,10 @@ This document is the complete list of differences.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x1d` | The MADIface Pro model identity in TotalMix FX. |
+| Product | Product code `0x1d` | The MADIface Pro model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | The per-cell level write law. |
+| Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model
 
@@ -37,7 +37,7 @@ This document is the complete list of differences.
 |---|---|
 | USB product ID | `0x3fc3` |
 | Host connection | USB |
-| Model class | CUCBF, shared with UC, Babyface-classic and Babyface Pro (settings class `UcBf`) |
+| Model class | UcBf, shared with UC, Babyface-classic and Babyface Pro |
 | Capability word | previous value OR `0x8000040` |
 | Count word | model `+0xf8890` = `0x44` (68) |
 | Record arm | no |
@@ -45,7 +45,7 @@ This document is the complete list of differences.
 Record arm is no.
 Gate A passes: the ORed bits clear gate A.
 Gate B fails: product `0x1d` receives no synthetic bit 35.
-Gate C fails: the CUCBF flush has no field-15 register entry.
+Gate C fails: the UcBf flush has no field-15 register entry.
 The profile sets `record_arm: false`.
 
 The cell setter delegates to the queued setter for this product only.
@@ -115,7 +115,7 @@ applies with these values at version 1000:
 The version branches of the Babyface Pro inputs do not apply.
 The channel 0..1 branch ignores the version for this product.
 The channel 2..3 high-version form requires the Babyface Pro product.
-The CUCBF class has no EQ and no Dynamics section.
+The UcBf class has no EQ and no Dynamics section.
 The profile carries no EQ and no Dynamics operations.
 
 ## 6. Mixer writes
@@ -124,7 +124,7 @@ The typed flush opcodes of the Babyface Pro specification §6 apply
 for channels 0..3.
 The settings loop covers fields `0x2c..0x40` with the same field-`0x2d`
 remap.
-The patcher applies the shared settings block (21 entries) and one
+The shared settings block (21 entries) and one
 input entry (field `0x05`, register `0xffff`, factor 10.0).
 No input-head, output-head or DSP-loop block exists in this class.
 No register increments apply to this product.
@@ -175,7 +175,7 @@ This product takes the shared window branch with the MADIface USB.
 Page kinds 1 to 4 use destination index windows of `0x40` dwords.
 Page kinds 5 and 6 use destination index windows of `0x80` dwords.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.

@@ -2,10 +2,10 @@
 
 Support status: experimental.
 
-This document defines the Fireface UFX II (TotalMix FX product `0x1f`)
+This document defines the Fireface UFX II (product `0x1f`)
 control protocol.
-The UFX II uses the CUFXP model class.
-The UFX II does not use the CUCXUFX class of the UCX and UFX.
+The UFX II uses the UfxP model class.
+The UFX II does not use the UcxUfx class of the UCX and UFX.
 No UCX section applies by reference.
 
 ## Contents
@@ -25,9 +25,9 @@ No UCX section applies by reference.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x1f` | The UFX II model identity in TotalMix FX. |
+| Product | Product code `0x1f` | The UFX II model identity. |
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
 | RoomEQ block | output descriptors for fields `0x35..0x54` | The output-DSP entry group. |
 
@@ -37,18 +37,17 @@ No UCX section applies by reference.
 |---|---|
 | USB product ID | `0x3fc4` |
 | Host connection | USB |
-| Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` (settings class `UfxP`) |
+| Model class | UfxP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x0e` |
-| Cell setter | base-class stub at vtable `+0xd8` (no cad28 level setter) |
-| Strip flush | packed flush at vtable `+0xa8` |
-| Pan writer | vtable `+0xe0` |
-| Sync | vtable `+0xb0` |
-| Patcher | vtable `+0x100` |
+| Cell setter | Base stub (no level setter). |
+| Strip flush | Packed flush. |
+| Pan writer | Law in §6. |
+| Sync | Law in §6. |
 | Record arm | yes |
 
 Record arm is yes by the three gates of the UCX specification.
 Gate B grants synthetic bit 35 to product `0x1f`.
-Gate C: the CUFXP flush writes field 15 (input register 3, output register 5).
+Gate C: the UfxP flush writes field 15 (input register 3, output register 5).
 The three-gate verdict for this product is true.
 
 ## 3. Channel model
@@ -148,13 +147,13 @@ at model offsets `0xc51c/0xc578`, `0x10234/0x10290` and the paired slots.
 
 ## 6. Flush law
 
-The packed flush writes through device vtable `+0xa8`.
+The packed flush writes to the device.
 
 | Family | Word form |
 |---|---|
 | Input | `(value & 0xffff) + register·0x10000 + ch·0x300000`; flag byte bit 0 skips ch >= `0xc`; fields `0x0d`/`0x0e`/`0x06` gated ch < 8; field `0x0b` clamped; field `0x00` on even channels writes a second word `+0x300000` |
 | Playback | fields < `0x0c` only; `(in+pb)·0x300000 + ch·0xa0000 + register·0x10000 + value` |
-| Output | loop bound `0x33` (`0x35` with capability bit `0x1000`); field `0x0c` via device vtable `+0xe0` |
+| Output | loop bound `0x33` (`0x35` with capability bit `0x1000`); field `0x0c` via the pan writer |
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
 | Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` adjust +8 if < 7 else −3 |
 
@@ -177,13 +176,13 @@ The macOS driver geometry for the UFX II is 5 pages of 512 bytes.
 The Windows USB driver version 1.277 has no per-model handler for this product.
 Its PID table assigns PID `0x3fc4` the default model `0x00`.
 Its INF does not bind PID `0x3fc4`.
-Driver model codes are a separate namespace from TMFX products.
+Driver model codes are a separate namespace from product ids.
 The macOS driver peak-merge window is at page offset `0x100`, 0x20 dwords.
 This product takes the shared else branch.
 The peak pass starts at source offset `0x100` bytes.
 The RMS-style pass writes 32 sequential channels first.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -203,35 +202,15 @@ The `LevelFX` setting selects the alternative groups.
 
 ## 9. Startup dump
 
-The reference host requests the stored state with the packed word
-`0x3e0467cd` through device vtable `+0xa8` (register `0x3e04`, value
-`0x67cd`).
-The send runs at countdown 1 in dump state 0, only when a host call made
-with the device name returns 0.
-The send sets the countdown to `0xb4` and decrements it in the same tick.
-At countdown 1 in dump state 1 the receiver sends `0x3e03234a`
-(register `0x3e03`, value `0x234a`), sets the receive gate counter to
-100 and marks every cell dirty.
-At countdown 8 the receiver sends a heartbeat word (register `0x3e07`,
-sequence value incremented per send).
-One tick is about 15.6 ms: the tick body runs when the millisecond clock
-has advanced more than 10 ms since the previous tick, and the binary
-raises no timer resolution above the default 15.625 ms granularity.
-The receive window after the request (179 ticks) is then about 2.8 s.
+The stored state is requested with the packed word `0x3e0467cd`
+(register `0x3e04`, value `0x67cd`).
+The receive window after the request is 179 ticks.
+One tick is about 15.6 ms.
+The receive window is then about 2.8 s.
+During the window the receiver sends a heartbeat word (register
+`0x3e07`, sequence value incremented per send).
 
-When the top two value bits of word `0x3203` equal 2 and a model flag
-is zero, the host call runs with mode 0 and enters dump state 1 on
-return 0.
-Otherwise the host call runs with mode 1 and enters dump state 2 on
-return 0.
-At countdown 1 in dump state 2 the receiver sends `0x3e053481`
-(register `0x3e05`, value `0x3481`), sets the countdown to 1000 and
-enters dump state 3.
-At countdown 1 in dump state 3 the receiver reconciles the matrix cache
-into the cells, then sends `0x3e03234a`, sets the receive gate counter
-to 100 and marks every cell dirty.
-
-In the CUFXP receive path the stream word carries the address in
+In the UfxP receive path the stream word carries the address in
 bits 16..30, the value in the low 16 bits and a parity bit in bit 31.
 The word is valid when its set-bit count is odd.
 An invalid word becomes the default record (property 1, element 0).
@@ -249,8 +228,7 @@ An output element scans output fields below `0x35` in ascending order.
 Input register `0x09` matches field `0x04` first.
 Inputs 0–7 store that word into field `0x04`.
 Inputs 8 and above store that word into field `0x0d`.
-Field `0x00` is stored through the model setter with flag 1, on both
-families.
+Field `0x00` is stored with setter flag 1, on both families.
 Output register `0x00` is the volume property (×0.1).
 Output register `0x01` is the balance property (×0.01).
 
@@ -263,8 +241,8 @@ Wire value 1 becomes 1.0.
 
 Word `0x3200` carries the version in bits 8..15 of the value.
 The low byte of the value is stored as a float in the model.
-A changed version byte re-runs the patcher (vtable `+0x100` with product
-and version) and writes 1 to a fixed set of model dirty words.
+A changed version byte reinstalls the descriptor tables (product
+and version applied) and writes 1 to a fixed set of dirty words.
 Word `0x3201` is stored verbatim (low 16 bits) into a model word.
 Word `0x3202` is the rolling status word.
 Bits 8..15 of the value select a channel index.
@@ -273,29 +251,28 @@ An index at or above the input count selects group 2 with the input
 count subtracted.
 The flags word is the inverted value with bits 0 and 6 swapped, masked
 by `0xbe` outside those bits.
-The receiver passes index, group and flags to the status handler.
+Index, group and flags go to status handling.
 Word `0x3203` stores value >> 14 into a model word.
 Value bit 13 set ORs `0xc000` into the value.
 Value bit 13 clear masks the value to `0x3fff`.
 When the receive gate counter is zero and the result is nonzero, bits
-8..15 of the result go to a second handler with mode 2.
+8..15 of the result go to a second status step with mode 2.
 Word `0x3204` reports bit changes against the previous `0x3204` value
 at keys 12–27.
 Word `0x3205` stores value & `0xfff` into a model word.
 Word `0x3206` stores (value & `0xf`) × 2 and reports its bit changes at
 keys 0–4.
 Word `0x3207` passes the same index/group partition as word `0x3202`
-with flags `~value & 0xff` to the status handler.
+with flags `~value & 0xff` to status handling.
 
 Addresses `0x3426..0x3fe5` are output-DSP words.
 The element is (address − `0x3426`) / `0x20`.
 The register is (address − `0x3426`) mod `0x20`.
 The word matches output fields `0x35..0x54` by register.
 Addresses `0x4000` and above are matrix words.
-A word whose bits 15–21 are `0x5e` or above sets the countdown to 2.
+A word whose bits 15–21 are `0x5e` or above ends the receive window early.
 
-This section is decoded from the reference host binary. No unit dump
-has been measured for this class yet.
+No unit dump has been measured for this class yet.
 
 ## 10. Open items
 
@@ -304,6 +281,6 @@ has been measured for this class yet.
 3. FX-inclusive direction of the alternative meter groups.
 4. Windows driver model code and handler bodies for this product.
 5. The meaning of word `0x3201`.
-6. The status handler behind words `0x3202` and `0x3207`.
+6. Status handling behind words `0x3202` and `0x3207`.
 7. Which units take dump state 2, and what the `0x3e05` stage transfers.
 8. The byte-pair stores at addresses `0x3264..0x3425`.
