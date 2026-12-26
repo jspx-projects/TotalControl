@@ -1137,6 +1137,8 @@ that word (§4.13).
 The host sources the word from the device.
 On the UCX the word is the high byte of dump word `0x3f00`.
 The host serves the word as a float equal to the word's integer value.
+Property `0x0003` is the DSP load percentage. The host computes the value from the enabled strip features and the sample rate. No device word carries the value. The percentage rounds half up to an integer in the range 0..100. Playback strips carry no EQ or dynamics records and contribute nothing. On the UCX at 44.1 and 48 kHz the terms are: reverb 16.9 when on, echo 0.03 when on, dynamics 2.716 per enabled input-or-output stereo pair, EQ 1.842 per pair, Auto Level 2.804 per pair, and low cut 1.442 per two pairs. The low-cut pair count combines the input and output rows under one ceiling division by two. Above 48 kHz the host scales the strip terms by rate/44100. Above 48 kHz the host scales the reverb and echo terms by (rate/44100)^0.645. At 96 kHz the ADAT pairs that S/MUX makes inactive contribute nothing. TotalControl implements the same law from the core profile weights.
+
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
 
@@ -1353,8 +1355,8 @@ exercised by the UC or UCX.
 
 The host-to-client direction of the action scalars carries status indicators.
 Property `0x0001` is a global refresh word. The client stores it and, when it
-changes, refreshes every window. Property `0x0003` is a global float scalar
-the client feeds to a type-4 control. Property `0x0008` is the control-room
+changes, refreshes every window. Property `0x0003` is the DSP load percentage (§4.12).
+The client feeds it to a type-4 control. Property `0x0008` is the control-room
 monitor-assignment mode word. The client name builder reads its low nibble and
 bit 0 to select the monitor-assignment channel-name modes. Properties
 `0x000a`..`0x0012` are the channel-highlight ranges: three ranges for each of
@@ -1389,12 +1391,12 @@ complete for these devices. Verified against the TMFX state-delta builder, the
 `CCardIOUC`/`CCardIOUX`/`CCardIOUCX`/`CCardIO` vtables and the `return 0` stub,
 and the TotalMix Remote 2.0 client record-apply and channel-list builder.
 
-The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0. The
-TotalControl server serves the same idle values. These three and the ranges are
+The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 in the captured idle scene. The
+TotalControl server serves `0x0001` and `0x0008` at the same idle values. It serves `0x0003` as the computed DSP load percentage (§4.12). These three and the ranges are
 session-derived display status, not mixer state, and are dropped from the
 persisted state; several share a client command key, so a stored one would
-replay as a command on a legacy load. The live trigger of `0x0001`, the exact
-role of the `0x0003` scalar and the live value of `0x0008` remain open. Verified
+replay as a command on a legacy load. The live trigger of `0x0001` and the
+live value of `0x0008` remain open. Verified
 against the TotalMix Remote 2.0 client record-apply and the monitor-assignment
 name builder.
 
@@ -1650,7 +1652,8 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send (client) and the product-id record (host), `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (a global float scalar) and `0x0008` (monitor-assignment mode) are decoded and served at their idle values. The channel-highlight ranges `0x000a`..`0x0012` are served at a constant -1.0: the device range getter is a `return 0` stub on the base and Fireface USB classes, so these devices never emit a range. The live trigger of `0x0001`, the exact role of the `0x0003` scalar, the live value of `0x0008`, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset, undo and redo commands are known. Property `0x0002` is the version word, `0x0004` the sample-rate code, `0x0009` the device-settings send (client) and the product-id record (host), `0x000d` the workspace load and `0x0032` the current submix. Properties `0x0006`/`0x0007` are the host undo/redo availability flags. The host status words `0x0001` (global refresh), `0x0003` (the DSP load percentage, §4.12) and `0x0008` (monitor-assignment mode) are decoded. TCS serves `0x0001` and `0x0008` at their idle values and `0x0003` as the computed percentage. The channel-highlight ranges `0x000a`..`0x0012` are served at a constant -1.0: the device range getter is a `return 0` stub on the base and Fireface USB classes, so these devices never emit a range. The live trigger of `0x0001`, the live value of `0x0008`, and property `0x0013` remain open | Their live-selection mapping and, for DUREC, the transport framing |
+| DSP load at other rates | The percentage law is measured on the UCX at 44.1, 48 and 96 kHz (§4.12). The rate factors at those rates are exact fits to the displayed values | Measurements at 32, 64, 88.2, 128, 176.4 and 192 kHz decide the factors there |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table

@@ -593,6 +593,53 @@ pub struct DeviceProfile {
     /// pair each. Every profile states its count (0 = no MIDI ports),
     /// per the profile table in `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` §2.
     pub midi_ports: u8,
+    /// Host-DSP load weights for this device, in percent at the
+    /// 44.1/48 kHz reference rates. Zero weights mean no measured
+    /// law; the computed load is then 0.
+    pub dsp_weights: DspWeights,
+}
+
+/// Per-pair host-DSP load weights, in percent at the 44.1/48 kHz
+/// reference rates. Measured on the Fireface UCX against the
+/// TotalMix FX load display (TD block-5 property `0x0003`) at
+/// 44.1, 48 and 96 kHz: dynamics, EQ and Auto Level count per
+/// enabled input-or-output stereo pair; low cut counts in units
+/// of two pairs (ceil(pairs / 2)); playback strips carry no
+/// EQ/dynamics records and count zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DspWeights {
+    pub reverb: f32,
+    pub echo: f32,
+    pub dynamics: f32,
+    pub eq: f32,
+    pub auto_level: f32,
+    pub low_cut_unit: f32,
+}
+
+impl DspWeights {
+    pub const ZERO: Self = Self {
+        reverb: 0.0,
+        echo: 0.0,
+        dynamics: 0.0,
+        eq: 0.0,
+        auto_level: 0.0,
+        low_cut_unit: 0.0,
+    };
+}
+
+/// Enabled-feature pair counts feeding the DSP load law.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DspCounts {
+    pub reverb_on: bool,
+    pub echo_on: bool,
+    /// Input plus output stereo pairs with dynamics on.
+    pub dynamics_pairs: u32,
+    /// Input plus output stereo pairs with EQ on.
+    pub eq_pairs: u32,
+    /// Input plus output stereo pairs with Auto Level on.
+    pub auto_level_pairs: u32,
+    /// Input plus output stereo pairs with low cut on.
+    pub low_cut_pairs: u32,
 }
 
 impl DeviceProfile {
@@ -602,6 +649,116 @@ impl DeviceProfile {
 
     pub fn output_pair_count(&self) -> usize {
         self.channels.output_pair_count()
+    }
+
+    /// The host-computed DSP load percentage for the given enabled
+    /// counts at the given sample rate. The device reports no load
+    /// word; TotalMix FX computes this value host-side from the
+    /// same counts. Strip weights scale with the sample rate above
+    /// 48 kHz; the FX (reverb/echo) component scales sublinearly.
+    /// Rates 32, 64, 88.2, 128, 176.4 and 192 kHz are unmeasured;
+    /// the factors there are the fitted law's extrapolation.
+    pub fn dsp_load_percent(&self, counts: DspCounts, rate_hz: u32) -> u8 {
+        let w = &self.dsp_weights;
+        let fx = (counts.reverb_on as u32 as f32) * w.reverb
+            + (counts.echo_on as u32 as f32) * w.echo;
+        let low_cut_units = (counts.low_cut_pairs + 1) / 2;
+        let strips = counts.dynamics_pairs as f32 * w.dynamics
+            + counts.eq_pairs as f32 * w.eq
+            + counts.auto_level_pairs as f32 * w.auto_level
+            + low_cut_units as f32 * w.low_cut_unit;
+        let rate = if rate_hz == 0 { 44_100 } else { rate_hz };
+        let (fx_factor, strip_factor) = if rate <= 48_000 {
+            (1.0, 1.0)
+        } else {
+            let s = rate as f32 / 44_100.0;
+            (s.powf(0.645), s)
+        };
+        let total = fx * fx_factor + strips * strip_factor;
+        (total + 0.5).floor().clamp(0.0, 100.0) as u8
+    }
+
+    /// Enabled-feature counts for [`Self::dsp_load_percent`] from a
+    /// live scene at the given sample rate. Pairs are formed by
+    /// list position, two channels per pair. A pair counts a
+    /// feature when either side carries it. The input and output
+    /// rows count. Playback rows never count. Above 48 kHz the
+    /// ADAT pairs that S/MUX makes inactive do not count: the
+    /// first two ADAT pairs at double rates, the first ADAT pair
+    /// at quadruple rates. An output pair is an ADAT pair when
+    /// either side carries the factory name of an ADAT-typed input
+    /// in this profile's channel table.
+    pub fn dsp_counts(
+        &self,
+        inputs: &[InputChannel],
+        outputs: &[OutputChannel],
+        settings: &crate::device::DeviceSettings,
+        rate_hz: u32,
+    ) -> DspCounts {
+        let adat_limit = if rate_hz <= 48_000 {
+            usize::MAX
+        } else if rate_hz <= 96_000 {
+            2
+        } else {
+            1
+        };
+        let adat_output_names: Vec<&str> = self
+            .channels
+            .inputs
+            .iter()
+            .filter(|i| i.channel_type == ChannelType::ADAT)
+            .map(|i| i.name)
+            .collect();
+        let mut counts = DspCounts {
+            reverb_on: settings.reverb.is_some_and(|r| r.on),
+            echo_on: settings.echo.is_some_and(|e| e.on),
+            ..Default::default()
+        };
+        let mut add = |dyn_on: bool, auto_level: bool, eq_on: bool, low_cut: bool| {
+            if dyn_on {
+                counts.dynamics_pairs += 1;
+            }
+            if auto_level {
+                counts.auto_level_pairs += 1;
+            }
+            if eq_on {
+                counts.eq_pairs += 1;
+            }
+            if low_cut {
+                counts.low_cut_pairs += 1;
+            }
+        };
+        let mut adat_ordinal = 0usize;
+        for pair in inputs.chunks(2) {
+            if pair[0].channel_type == ChannelType::ADAT {
+                adat_ordinal += 1;
+                if adat_ordinal > adat_limit {
+                    continue;
+                }
+            }
+            add(
+                pair.iter().any(|c| c.dynamics.is_some_and(|d| d.on)),
+                pair.iter().any(|c| c.dynamics.is_some_and(|d| d.auto_level)),
+                pair.iter().any(|c| c.eq.is_some_and(|e| e.enabled)),
+                pair.iter().any(|c| c.eq.is_some_and(|e| e.low_cut_enabled)),
+            );
+        }
+        let mut adat_ordinal = 0usize;
+        for pair in outputs.chunks(2) {
+            if pair.iter().any(|c| adat_output_names.contains(&c.name.as_str())) {
+                adat_ordinal += 1;
+                if adat_ordinal > adat_limit {
+                    continue;
+                }
+            }
+            add(
+                pair.iter().any(|c| c.dynamics.is_some_and(|d| d.on)),
+                pair.iter().any(|c| c.dynamics.is_some_and(|d| d.auto_level)),
+                pair.iter().any(|c| c.eq.is_some_and(|e| e.enabled)),
+                pair.iter().any(|c| c.eq.is_some_and(|e| e.low_cut_enabled)),
+            );
+        }
+        counts
     }
 
     /// The factory (profile) name of one channel, if this profile
@@ -738,5 +895,226 @@ impl DeviceProfile {
             optical_out: has_global(GlobalControl::OpticalFormat),
             word_clock_termination: has_global(GlobalControl::WordClockTermination),
         }
+    }
+}
+
+#[cfg(test)]
+mod dsp_load_tests {
+    use super::*;
+    use crate::profiles::profile;
+
+    fn counts(rev: bool, echo: bool) -> DspCounts {
+        DspCounts {
+            reverb_on: rev,
+            echo_on: echo,
+            ..Default::default()
+        }
+    }
+
+    /// Every vector below is a TotalMix FX displayed-load reading
+    /// taken on a Fireface UCX (firmware 49) at the stated rate.
+    #[test]
+    fn ucx_load_matches_totalmixfx_readings() {
+        let ucx = profile(ProfileId::UcxIf0);
+        let load = |c: DspCounts, rate: u32| ucx.dsp_load_percent(c, rate);
+
+        // 44.1 kHz baselines.
+        assert_eq!(load(counts(false, false), 44_100), 0);
+        assert_eq!(load(counts(true, true), 44_100), 17);
+        assert_eq!(load(counts(true, false), 44_100), 17);
+        assert_eq!(load(counts(false, true), 44_100), 0);
+
+        // 44.1 kHz per-pair increments over the reverb+echo baseline.
+        let dyn_seq = [20, 22, 25, 28, 31, 33, 36, 39, 41];
+        let eq_seq = [19, 21, 22, 24, 26, 28, 30, 32, 34];
+        let lc_seq = [18, 18, 20, 20, 21, 21, 23, 23, 24];
+        let al_seq = [20, 23, 25, 28, 31, 34, 37, 39, 42];
+        for n in 1..=9u32 {
+            let base = counts(true, true);
+            assert_eq!(
+                load(
+                    DspCounts {
+                        dynamics_pairs: n,
+                        ..base
+                    },
+                    44_100
+                ),
+                dyn_seq[(n - 1) as usize],
+                "dyn {n}"
+            );
+            assert_eq!(
+                load(
+                    DspCounts {
+                        eq_pairs: n,
+                        ..base
+                    },
+                    44_100
+                ),
+                eq_seq[(n - 1) as usize],
+                "eq {n}"
+            );
+            assert_eq!(
+                load(
+                    DspCounts {
+                        low_cut_pairs: n,
+                        ..base
+                    },
+                    44_100
+                ),
+                lc_seq[(n - 1) as usize],
+                "lc {n}"
+            );
+            assert_eq!(
+                load(
+                    DspCounts {
+                        auto_level_pairs: n,
+                        ..base
+                    },
+                    44_100
+                ),
+                al_seq[(n - 1) as usize],
+                "al {n}"
+            );
+        }
+
+        // Pair-0 combinations at 44.1 kHz.
+        let one = |c: DspCounts| load(c, 44_100);
+        assert_eq!(
+            one(DspCounts {
+                eq_pairs: 1,
+                low_cut_pairs: 1,
+                ..counts(true, true)
+            }),
+            20
+        );
+        assert_eq!(
+            one(DspCounts {
+                eq_pairs: 1,
+                dynamics_pairs: 1,
+                low_cut_pairs: 1,
+                ..counts(true, true)
+            }),
+            23
+        );
+        assert_eq!(
+            one(DspCounts {
+                eq_pairs: 1,
+                dynamics_pairs: 1,
+                ..counts(true, true)
+            }),
+            21
+        );
+
+        // Echo-only and reverb-only with dynamics on all pairs.
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 9,
+                    ..counts(false, true)
+                },
+                44_100
+            ),
+            24
+        );
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 9,
+                    ..counts(true, false)
+                },
+                44_100
+            ),
+            41
+        );
+
+        // 48 kHz shares the 44.1 kHz factors.
+        assert_eq!(load(counts(true, true), 48_000), 17);
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 9,
+                    ..counts(true, true)
+                },
+                48_000
+            ),
+            41
+        );
+
+        // 96 kHz: seven active input pairs (ADAT halves under
+        // S/MUX); counts name the active pairs.
+        assert_eq!(load(counts(true, true), 96_000), 28);
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 1,
+                    ..counts(true, true)
+                },
+                96_000
+            ),
+            34
+        );
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 7,
+                    ..counts(true, true)
+                },
+                96_000
+            ),
+            69
+        );
+        assert_eq!(
+            load(
+                DspCounts {
+                    eq_pairs: 7,
+                    ..counts(true, true)
+                },
+                96_000
+            ),
+            56
+        );
+        assert_eq!(
+            load(
+                DspCounts {
+                    dynamics_pairs: 7,
+                    ..counts(false, false)
+                },
+                96_000
+            ),
+            41
+        );
+
+        // The displayed value clamps at 100.
+        assert_eq!(
+            load(
+                DspCounts {
+                    reverb_on: true,
+                    echo_on: true,
+                    dynamics_pairs: 18,
+                    eq_pairs: 18,
+                    auto_level_pairs: 18,
+                    low_cut_pairs: 18,
+                },
+                44_100
+            ),
+            100
+        );
+    }
+
+    #[test]
+    fn unmeasured_profile_has_zero_load() {
+        let uc = profile(ProfileId::UcPc);
+        assert_eq!(
+            uc.dsp_load_percent(
+                DspCounts {
+                    reverb_on: true,
+                    echo_on: true,
+                    dynamics_pairs: 9,
+                    ..Default::default()
+                },
+                44_100
+            ),
+            0
+        );
     }
 }

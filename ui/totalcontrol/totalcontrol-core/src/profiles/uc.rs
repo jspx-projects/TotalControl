@@ -197,6 +197,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     output_strip_level_is_ref_code: false,
     // Two logical MIDI ports (FIREFFACE-UC-PROTOCOL-SPEC §11.3).
     midi_ports: 2,
+    dsp_weights: crate::profile::DspWeights::ZERO,
 };
 
 pub const AP: DeviceProfile = DeviceProfile {

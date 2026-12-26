@@ -246,6 +246,16 @@ pub const IF0: DeviceProfile = DeviceProfile {
     output_strip_level_is_ref_code: true,
     // Two logical MIDI ports (FIREFFACE-UCX-PROTOCOL-SPEC §2.5).
     midi_ports: 2,
+    // Measured against the TotalMix FX load display at 44.1 kHz
+    // (43 calibration states, 2026-12-26); see `DspWeights`.
+    dsp_weights: crate::profile::DspWeights {
+        reverb: 16.9,
+        echo: 0.03,
+        dynamics: 2.716,
+        eq: 1.842,
+        auto_level: 2.804,
+        low_cut_unit: 1.442,
+    },
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {

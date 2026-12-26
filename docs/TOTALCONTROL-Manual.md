@@ -623,7 +623,8 @@ Hardware Outputs row; it holds your monitoring destinations (see
 [section 10](#10-control-room)).
 
 The right sidebar holds the device card (rate, buffer), Undo/Redo, global
-mute and solo, the Show FX checkmark, group and snapshot controls and
+mute and solo, the Show FX button with the DSP load percentage beside it,
+group and snapshot controls and
 layout. Its face matches an unfocused output strip, and its M/S/F
 masters are normal strip buttons. It
 stays visible as the window narrows and can be collapsed. In Matrix view
@@ -1573,7 +1574,9 @@ knob updates the whole dynamics block of that channel.
 ## 9. FX: sends, reverb and echo
 
 The `FX` knob in the right sidebar opens the FX column, when the unit has an
-FX bus. It lights while the column is out. Every input and playback strip can
+FX bus. It lights while the column is out. Beside the button, the sidebar
+shows the DSP load percentage: the share of the unit's processing that the
+enabled EQ, dynamics, Auto Level, low cut and FX currently use. Every input and playback strip can
 send to it:
 
 - the thin fader at the top of the strip (or `send FX` in the Settings

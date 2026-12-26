@@ -270,8 +270,8 @@ stream state changes.
 | `0x3f02` | rolling status value |
 | `0x3f03` | constant `0` |
 | `0x3f04`, `0x3f05`, `0x3f08` | clock direct stores |
-| `0x3f10` | constant `0x7070` |
-| `0x3f50` | constant `0` |
+| `0x3f10`..`0x3f18` | load telemetry array A (see below) |
+| `0x3f50`..`0x3f58` | load telemetry array B (see below) |
 
 The upload also stores words whose low byte is in `0x10`–`0x2d` and in
 `0x50`–`0x6d` (byte-array stores).  It stores words whose low byte is in
@@ -294,6 +294,8 @@ balance state is mapped to the Phones-first output order. The encoder reports
 the `NN00` or `NN01` of the output selected on the unit's display; `PH` emits
 `0x1800`/`0x1801` and `0x1900`/`0x1901`. A balance word updates both sides of
 a linked output pair.
+
+Arrays A and B are firmware load telemetry. Each word carries the same byte in both halves. At idle, array A emits `0x7070` and array B emits `0`. Dynamics raises the emitted array A byte (one dynamics pair emitted `0x8181`). Array B emitted `0` in every capture taken. The emission slot rotates under dynamics or Auto Level load and sticks on one slot at rest. The slot-selection law is an open item (§12.4 item 7). Neither array carries the displayed DSP load percentage. TotalMix FX computes that percentage host-side (TOTALMIX-REMOTE-PROTOCOL-SPEC §4.12).
 
 Front-panel gain and output-volume changes are reported as `NN07` and
 `NN00`. 48 V, Inst and Level are host-written; the unit stores them but emits
@@ -1478,7 +1480,13 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
    cadence follows the requested rate across family and band changes with
    the output lead intact. An analog output capture across a tone-playing
    round-trip measures the audible gap.
-6. ISO position-counter rate-band scaling: the position field width and
+7. Load telemetry emission slot: arrays A/B (§3.2) emit on `0x8d` at
+   about 50 words per second. The emission slot sticks at rest and
+   rotates under dynamics or Auto Level load. The slot-selection law
+   and the meaning of the emitted bytes are unknown. Captures that
+   vary one strip feature at a time and record the slot sequence
+   decide the law. Array B's nonzero condition is also unmeasured.
+8. ISO position-counter rate-band scaling: the position field width and
    modulus widen to 14-bit / 16384 at 2x and 15-bit / 32768 at 4x; the
    phase field is fixed 11-bit (bits 21-31) at every band, a 60 MHz
    accumulator. The 1x layout (13-bit / 8192) is capture-verified; a 2x/4x
@@ -1637,8 +1645,8 @@ covering the hardware inputs, hardware outputs, their stand-alone input-mix
 records and the global FX/monitor words.  The dump is not a live stream; it is
 a connect snapshot.
 
-The dump ends with word `0x3f50 = 0x0000`.
-The penultimate word is `0x3f10 = 0x7070`.
+The dump ends with word `0x3f50`.
+At idle the penultimate word is `0x3f10 = 0x7070`.
 Word `0x3d46` is third-to-last.
 The repeating live cycle follows the dump at once: `0x3f00`, then
 `0x3f01` or `0x3f03`, then `0x3f02`, then `0x3f10`, then `0x3f50`.
