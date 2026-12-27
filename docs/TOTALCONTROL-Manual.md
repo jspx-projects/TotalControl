@@ -68,10 +68,15 @@ profiles (Fireface UCX II, Fireface UC II, Babyface Pro FX, Multiface III,
 Multiface Dante, Digiface AES, Fireface UFX II, Fireface UFX III, Fireface UFX+
 and MADIface XT) are served by TCS through its packed backend when the kernel
 driver binds the unit; the unit is selected by its USB product id.
-Profiles for the Babyface Pro, Fireface UFX, Fireface 802, MADIface Pro,
-MADIface USB, Digiface USB, Digiface Dante, Digiface Ravenna, Digiface AVB,
-RME USB.IO and USB.MADI exist for simulation. Hardware support for them is
-not implemented.
+Profiles for the Babyface Pro, Fireface UFX, Fireface 802 and MADIface Pro
+exist for simulation. Hardware support for them is not implemented.
+The MADIface USB, Digiface USB, USB.MADI, Digiface Dante, Digiface Ravenna,
+Digiface AVB and RME USB.IO are served by the userspace packed backend
+through the queued cell law: they report no stored state at connect, so
+changes made after start send through the queue, and the Digiface Dante
+and Digiface Ravenna also take one startup register write. The kernel
+driver does not bind these units yet, so they are not discovered on real
+hardware until that binding lands.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the

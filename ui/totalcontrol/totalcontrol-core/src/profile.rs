@@ -614,6 +614,18 @@ impl ProfileId {
             product => unreachable!("no startup capture for product {product:#x}"),
         }
     }
+
+    /// The queued-send decoder of this profile, when the profile
+    /// reports no startup dump and sends matrix cells through the
+    /// queued cell law: the Hm products `0x09`, `0x20` and `0x2c`,
+    /// and every Df product. `None` for every other profile.
+    pub fn queued_dump_decoder(self) -> Option<DumpDecoder> {
+        match self.tmfx_product() {
+            0x09 | 0x20 | 0x2c => Some(DumpDecoder::Hm),
+            0x1e | 0x21 | 0x27 | 0x29 => Some(DumpDecoder::Df),
+            _ => None,
+        }
+    }
 }
 
 /// The named words of a requested word-dump startup transfer.
@@ -651,6 +663,9 @@ pub enum DumpDecoder {
     UfxP,
     /// Packed 32-bit stream, divisor `0x26` (product `0x08` only).
     Hm,
+    /// Df class: no startup dump and no descriptor registers.
+    /// Matrix sends use the queued cell law of the Hm class.
+    Df,
 }
 
 impl WordDumpSpec {

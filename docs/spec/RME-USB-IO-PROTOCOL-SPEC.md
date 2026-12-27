@@ -6,8 +6,10 @@ This document defines the RME USB.IO (product `0x29`)
 control protocol.
 The RME USB.IO is a USB interface board for a host device.
 It uses the Df model class.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The userspace packed backend serves this model over the hwdep
+transport through the queued cell law of §6.
+No kernel driver binds this product yet, so hardware discovery
+awaits the kernel binding.
 
 ## Contents
 
@@ -32,7 +34,7 @@ The profile is reachable through the mock simulation only.
 
 | Property | Value |
 |---|---|
-| USB product ID | not recorded in the decoded corpus |
+| USB product ID | `0x3f8d` and `0x3f8e` |
 | Host connection | USB |
 | Model class | Df |
 | Capability word | `0x400000` |
@@ -94,9 +96,12 @@ The descriptor heads are the shared templates of
 This class reports no stored state at connect.
 No startup word dump is requested or received for this class.
 
-The Df strip flush walks block structures and does not walk channel
-descriptors.
-The flush law for fields is unknown (open item 1).
+Descriptor strip fields are stored and dirty-marked.
+The flush sends no strip words for this class.
+The flush law is the Df law of
+[`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §6:
+queued matrix cells and the single-bit loopback tail.
+This product takes no one-shot send.
 
 ## 7. Clock sources
 
@@ -113,7 +118,6 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 ## 9. Open items
 
-1. Strip-flush law, including field 15.
+1. Queued-cell pan send law.
 2. Meter geometry and reader law for this product.
-3. USB product ID of the board.
-4. Count-word writes for product `0x29`.
+3. Count-word writes for product `0x29`.

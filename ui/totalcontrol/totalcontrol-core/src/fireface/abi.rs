@@ -49,6 +49,17 @@ pub const PRODUCT_UFX_III_USB3: u32 = 0x3f83;
 pub const PRODUCT_UFX_III_USB2: u32 = 0x3f84;
 pub const PRODUCT_MADIFACE_XT_USB3: u32 = 0x3fca;
 pub const PRODUCT_MADIFACE_XT_USB2: u32 = 0x3fcb;
+pub const PRODUCT_MADIFACE_USB: u32 = 0x3fcc;
+pub const PRODUCT_DIGIFACE_USB: u32 = 0x3fa0;
+pub const PRODUCT_USB_MADI: u32 = 0x3f8f;
+pub const PRODUCT_DIGIFACE_AVB_USB2: u32 = 0x3ff1;
+pub const PRODUCT_DIGIFACE_AVB_USB3: u32 = 0x3ff2;
+pub const PRODUCT_DIGIFACE_DANTE_USB2: u32 = 0x3fa1;
+pub const PRODUCT_DIGIFACE_DANTE_USB3: u32 = 0x3fa2;
+pub const PRODUCT_DIGIFACE_RAVENNA_USB2: u32 = 0x3f8a;
+pub const PRODUCT_DIGIFACE_RAVENNA_USB3: u32 = 0x3f8b;
+pub const PRODUCT_RME_USB_IO_USB2: u32 = 0x3f8d;
+pub const PRODUCT_RME_USB_IO_USB3: u32 = 0x3f8e;
 
 /// The reference-host product id a packed-class USB product id
 /// selects, or `None` when the USB product id states no packed unit.
@@ -64,6 +75,13 @@ pub fn packed_tmfx_product(usb_product: u32) -> Option<u32> {
         PRODUCT_UFX_II => 0x1f,
         PRODUCT_UFX_III_USB3 | PRODUCT_UFX_III_USB2 => 0x28,
         PRODUCT_MADIFACE_XT_USB3 | PRODUCT_MADIFACE_XT_USB2 => 0x08,
+        PRODUCT_MADIFACE_USB => 0x09,
+        PRODUCT_DIGIFACE_USB => 0x20,
+        PRODUCT_USB_MADI => 0x2c,
+        PRODUCT_DIGIFACE_AVB_USB2 | PRODUCT_DIGIFACE_AVB_USB3 => 0x1e,
+        PRODUCT_DIGIFACE_DANTE_USB2 | PRODUCT_DIGIFACE_DANTE_USB3 => 0x21,
+        PRODUCT_DIGIFACE_RAVENNA_USB2 | PRODUCT_DIGIFACE_RAVENNA_USB3 => 0x27,
+        PRODUCT_RME_USB_IO_USB2 | PRODUCT_RME_USB_IO_USB3 => 0x29,
         _ => return None,
     })
 }
@@ -112,7 +130,13 @@ pub struct HwdepInfo {
     pub product: u32,
     pub bcd_device: u32,
     pub serial: [u8; 32],
-    pub reserved: [u32; 16],
+    /// Packed-class register `0x1c` word (zero until the kernel
+    /// packed binding fills it).
+    pub info_reg1c: u32,
+    /// Packed-class register `0x11` block, five dwords in block
+    /// order (zero until the kernel packed binding fills it).
+    pub info_reg11: [u32; 5],
+    pub reserved: [u32; 10],
 }
 
 #[repr(C)]

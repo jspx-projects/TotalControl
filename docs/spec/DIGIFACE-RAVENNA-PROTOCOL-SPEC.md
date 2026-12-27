@@ -5,8 +5,10 @@ Support status: experimental.
 This document defines the Digiface Ravenna (product `0x27`)
 control protocol.
 The Digiface Ravenna uses the Df model class.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The userspace packed backend serves this model over the hwdep
+transport through the queued cell law of §6.
+No kernel driver binds this product yet, so hardware discovery
+awaits the kernel binding.
 
 ## Contents
 
@@ -144,11 +146,12 @@ No output-DSP block evidence exists for this class.
 This class reports no stored state at connect.
 No startup word dump is requested or received for this class.
 
-The strip flush walks block structures and clears
-a leaf through the device-object calls.
-It does not walk channel descriptors.
-It is not a register-list flush of the UCX form.
-The flush law for fields, including field 15, is unknown (open item 1).
+Descriptor strip fields are stored and dirty-marked.
+The flush sends no strip words for this class.
+The flush law is the Df law of
+[`DIGIFACE-DANTE-PROTOCOL-SPEC.md`](DIGIFACE-DANTE-PROTOCOL-SPEC.md) §6:
+queued matrix cells, the single-bit loopback tail, and the
+one-shot send.
 
 ## 7. Clock sources
 
@@ -209,5 +212,5 @@ Flag bit 0 is set when status bit `0x100000` is clear and the primary geometry i
 
 ## 9. Open items
 
-1. Strip-flush law, including field 15.
+1. Queued-cell pan send law.
 2. Ravenna master-clock selection path outside the applet.

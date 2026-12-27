@@ -74,7 +74,9 @@ struct ff_hwdep_info {
 	__u32 product;		/* USB idProduct */
 	__u32 bcd_device;	/* USB bcdDevice */
 	char serial[32];	/* USB serial string, may be empty */
-	__u32 reserved[16];
+	__u32 info_reg1c;	/* packed-class register 0x1c word, 0 until filled */
+	__u32 info_reg11[5];	/* packed-class register 0x11 block, 0 until filled */
+	__u32 reserved[10];
 };
 
 /*

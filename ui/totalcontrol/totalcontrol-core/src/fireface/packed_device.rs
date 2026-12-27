@@ -24,11 +24,11 @@
 //!
 //! Binding scope follows the stated send laws
 //! ([`super::packed::main_flush_present`]): every UsbH19 product,
-//! every UfxP product, and Hm product 8. Hm products `0x09`, `0x20`
-//! and `0x2c` and the Df class send matrix cells through the
-//! queued cell law and state no main flush scan and no startup
-//! word dump; they carry no packed dump spec to bind, so they are
-//! refused here. On UfxP profiles matrix cells send in the
+//! every UfxP product, and Hm product 8 bind through the main
+//! flush. Hm products `0x09`, `0x20` and `0x2c` and the Df class
+//! state no main flush scan and no startup word dump; they bind
+//! through the queued cell law with the profile model as the
+//! seed. On UfxP profiles matrix cells send in the
 //! per-crosspoint form ([`super::packed::ufxp_matrix_words`]).
 //!
 //! Profile selection at open is by the USB product-id table
@@ -62,6 +62,18 @@ pub trait PackedTransport {
     fn read_word(&mut self, timeout: Duration) -> Result<Option<u32>, Error>;
     /// Whether the transport handle still answers.
     fn is_connected(&self) -> bool;
+    /// Send one single-bit (loopback field `0x0c`) value through
+    /// the EP0 pan writer: register `0x16`, wValue the boolean,
+    /// wIndex `0x100` plus the index low byte. Reports device
+    /// success; a failed send keeps the output dirty.
+    fn send_index_bool(&mut self, _index: u32, _on: bool) -> bool {
+        false
+    }
+    /// Send the Df one-shot EP0 write: register `0x10`, wValue
+    /// and wIndex `0x400`. Reports device success.
+    fn send_one_shot(&mut self) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -106,6 +118,32 @@ impl PackedTransport for HwdepPackedTransport {
     fn is_connected(&self) -> bool {
         self.dev.is_connected()
     }
+
+    fn send_index_bool(&mut self, index: u32, on: bool) -> bool {
+        let (value, windex) = queued_pan_ep0(index, on);
+        self.dev
+            .vendor(
+                PAN_BOOL_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                windex,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_one_shot(&mut self) -> bool {
+        let (value, windex) = df_one_shot_ep0();
+        self.dev
+            .vendor(
+                DF_ONE_SHOT_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                windex,
+                &[],
+            )
+            .is_ok()
+    }
 }
 
 /// One matrix cell in device units, extracted from the pair model.
@@ -144,6 +182,8 @@ struct CellState {
     input_names: Vec<String>,
     output_names: Vec<String>,
     selector: Option<f32>,
+    /// The loopback flag of each output, in output order.
+    loopbacks: Vec<bool>,
 }
 
 fn bool_cell(on: bool) -> Option<f32> {
@@ -567,6 +607,7 @@ fn extract_cells(
         input_names: inner.inputs().iter().map(|c| c.name.clone()).collect(),
         output_names: inner.outputs().iter().map(|c| c.name.clone()).collect(),
         selector,
+        loopbacks: inner.outputs().iter().map(|c| c.loopback).collect(),
     }
 }
 
@@ -623,6 +664,18 @@ pub struct PackedFireface<T: PackedTransport> {
     serial: String,
     capture: Option<CaptureState>,
     captured_dump: Option<DecodedDump>,
+    /// Queued-cell state, present on queued profiles (Hm
+    /// products `0x09`/`0x20`/`0x2c` and the Df class).
+    queued: bool,
+    cell_queue: HmCellQueue,
+    /// Register-block info words the queued mode and rate band
+    /// laws read (second and fourth dwords).
+    info_second: u32,
+    info_fourth: u32,
+    /// The zero-flag word input of the renumbering gate.
+    zero_flag_is_zero: bool,
+    /// Whether the Df one-shot send has succeeded this session.
+    one_shot_sent: bool,
 }
 
 struct CaptureState {
@@ -634,8 +687,10 @@ struct CaptureState {
 impl<T: PackedTransport> PackedFireface<T> {
     /// Open a packed backend for one bound profile over `transport`.
     /// `product` is the reference-host product id and `firmware` the
-    /// unit firmware value the class gates read. Refuses a profile
-    /// whose class states no main flush.
+    /// unit firmware value the class gates read. A profile with a
+    /// startup word dump binds through the main flush laws; a
+    /// queued profile (no dump, queued cell law) binds through the
+    /// queued send laws. Every other profile is refused.
     pub fn with_transport(
         transport: T,
         profile_id: ProfileId,
@@ -643,23 +698,31 @@ impl<T: PackedTransport> PackedFireface<T> {
         firmware: u16,
     ) -> Result<Self, Error> {
         let profile = crate::profiles::profile(profile_id);
-        let decoder = match profile_id.startup_capture() {
-            StartupCapture::WordDump(spec) => spec.decoder,
-            _ => {
-                return Err(Error::InvalidChannel(format!(
-                    "profile {profile_id:?} has no packed word dump"
-                )))
+        let (decoder, queued) = match profile_id.startup_capture() {
+            StartupCapture::WordDump(spec) => {
+                if spec.decoder == DumpDecoder::UcxUfx
+                    || !main_flush_present(spec.decoder, product)
+                {
+                    return Err(Error::InvalidChannel(format!(
+                        "packed class {:?} product {product:#x} states no main flush",
+                        spec.decoder
+                    )));
+                }
+                (spec.decoder, false)
             }
+            _ => match profile_id.queued_dump_decoder() {
+                Some(decoder) => (decoder, true),
+                None => {
+                    return Err(Error::InvalidChannel(format!(
+                        "profile {profile_id:?} has no packed word dump"
+                    )))
+                }
+            },
         };
-        if !main_flush_present(decoder, product) {
-            return Err(Error::InvalidChannel(format!(
-                "packed class {decoder:?} product {product:#x} states no main flush"
-            )));
-        }
         let inner = MockDevice::open_for_profile(profile_id)?;
         let version_byte = firmware as u8;
         let descriptors = descriptor_set(decoder, product, version_byte);
-        Ok(Self {
+        let mut device = Self {
             inner,
             model_name: profile.model_name.to_string(),
             transport,
@@ -677,7 +740,57 @@ impl<T: PackedTransport> PackedFireface<T> {
             serial: String::new(),
             capture: None,
             captured_dump: None,
-        })
+            queued,
+            cell_queue: HmCellQueue::with_capacity(hm_queue_params(product, 0).capacity),
+            info_second: 0,
+            info_fourth: 0,
+            zero_flag_is_zero: false,
+            one_shot_sent: false,
+        };
+        if queued {
+            // No startup dump seeds the model, so the flushed
+            // snapshot starts at the profile defaults: only
+            // changes made after open send.
+            let seeded = device.extract();
+            device.flushed = Some(seeded);
+            if decoder == DumpDecoder::Df {
+                // The Df startup countdown suppresses matrix
+                // sends while the loopback tail and the one-shot
+                // send still fire.
+                device.countdown.set(5);
+            }
+        }
+        Ok(device)
+    }
+
+    /// Whether this backend sends through the queued cell law.
+    pub fn is_queued(&self) -> bool {
+        self.queued
+    }
+
+    /// Supply the register-block info words the queued mode,
+    /// renumbering and rate-band laws read: the second and
+    /// fourth dwords of the register `0x11` block, and the
+    /// zero-flag word state. Rebuilds the cell queue at the
+    /// rate-band capacity; call before the first send.
+    pub fn set_info_words(&mut self, info_second: u32, info_fourth: u32, zero_flag_is_zero: bool) {
+        self.info_second = info_second;
+        self.info_fourth = info_fourth;
+        self.zero_flag_is_zero = zero_flag_is_zero;
+        let rate_code = (info_second >> 24) & 0xf;
+        self.cell_queue = HmCellQueue::with_capacity(hm_queue_params(self.product, rate_code).capacity);
+    }
+
+    fn queued_mode(&self) -> u8 {
+        queued_transport_mode(self.decoder, self.info_second, self.info_fourth)
+    }
+
+    fn queued_renumber(&self) -> bool {
+        queued_renumber_gate(
+            self.product,
+            (self.info_fourth >> 20) & 1 == 1,
+            self.zero_flag_is_zero,
+        )
     }
 
     /// Attach the transport identity of an opened unit.
@@ -758,27 +871,135 @@ impl<T: PackedTransport> PackedFireface<T> {
         self.seed_from_dump(&dump);
     }
 
+    /// Send the single-bit (loopback field `0x0c`) tail: every
+    /// output whose loopback flag changed since the flushed
+    /// snapshot sends through the EP0 pan writer, unless the
+    /// send is suppressed for this product and index. A failed
+    /// send errors the flush; the snapshot does not advance.
+    fn flush_loopback_tail(&mut self) -> Result<(), Error> {
+        let previous_loopbacks: Option<Vec<bool>> =
+            self.flushed.as_ref().map(|state| state.loopbacks.clone());
+        let current_loopbacks: Vec<bool> =
+            self.inner.outputs().iter().map(|c| c.loopback).collect();
+        let mode = self.queued_mode();
+        let renumber = self.queued_renumber();
+        for (index, &on) in current_loopbacks.iter().enumerate() {
+            let unchanged = previous_loopbacks
+                .as_ref()
+                .is_some_and(|state| state.get(index).copied() == Some(on));
+            if unchanged || queued_pan_suppressed(self.product, index as u32) {
+                continue;
+            }
+            let wire_index = queued_pan_index(index as u32, mode, renumber);
+            if !self.transport.send_index_bool(wire_index, on) {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "loopback send failed",
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Send the Df one-shot write once per session, on products
+    /// that take it. A failed send errors the flush and retries
+    /// on the next flush.
+    fn flush_one_shot_tail(&mut self) -> Result<(), Error> {
+        if df_one_shot_present(self.product) && !self.one_shot_sent {
+            if !self.transport.send_one_shot() {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "one-shot send failed",
+                )));
+            }
+            self.one_shot_sent = true;
+        }
+        Ok(())
+    }
+
     /// Send every cell that changed since the last successful
     /// flush, in the class flush order: input strip, matrix,
     /// output strip and triples, output DSP, settings and
-    /// selector, name tails, heartbeat tail. The flushed snapshot
-    /// advances only when the writes succeed. This inherent
-    /// flush carries a different name from the trait flush:
-    /// every setter flushes synchronously, so the trait flush
-    /// (wait for queued writes) is a correct no-op here.
+    /// selector, name tails, heartbeat tail. Queued profiles
+    /// drain the cell queue, send matrix levels through the
+    /// queued cell law, then the loopback tail and the Df
+    /// one-shot. The flushed snapshot advances only when the
+    /// writes succeed. This inherent flush carries a different
+    /// name from the trait flush: every setter flushes
+    /// synchronously, so the trait flush (wait for queued
+    /// writes) is a correct no-op here.
     pub fn flush_cells(&mut self) -> Result<(), Error> {
         if !self.countdown.writes_allowed() {
+            // Queued profiles still fire the loopback tail and
+            // the one-shot send during the startup countdown;
+            // matrix and strip sends stay suppressed.
+            if self.queued {
+                self.flush_loopback_tail()?;
+                self.flush_one_shot_tail()?;
+            }
             return Ok(());
         }
         let current = self.extract();
         let previous = self.flushed.as_ref();
         let mut words: Vec<u32> = Vec::new();
 
+        if self.queued {
+            // The flush drains the queued cell table at entry.
+            // A submit failure stops the drain and errors.
+            let mode = self.queued_mode();
+            let renumber = self.queued_renumber();
+            let mut drain_failed = false;
+            {
+                let entries: Vec<(usize, i32)> = (0..HmCellQueue::SLOT_COUNT)
+                    .filter_map(|slot| {
+                        self.cell_queue
+                            .queued_value(slot)
+                            .map(|scaled| (slot, scaled))
+                    })
+                    .collect();
+                let queue = &mut self.cell_queue;
+                let transport = &mut self.transport;
+                queue.drain(&mut |slot| {
+                    let scaled = entries
+                        .iter()
+                        .find(|(entry_slot, _)| *entry_slot == slot)
+                        .map(|(_, scaled)| *scaled)
+                        .unwrap_or(0);
+                    let dest = (slot >> 9) & 0xff;
+                    let playback = (slot >> 8) & 1 == 1;
+                    let src = slot & 0xff;
+                    let word = queued_submit_word(
+                        playback,
+                        src,
+                        dest,
+                        scaled as f32 / 32768.0,
+                        mode,
+                        renumber,
+                    );
+                    let pair = ((word >> 16) as u16, (word & 0xffff) as u16);
+                    match transport.write_words(&[pair]) {
+                        Ok(()) => true,
+                        Err(_) => {
+                            drain_failed = true;
+                            false
+                        }
+                    }
+                });
+            }
+            if drain_failed {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "queue drain failed",
+                )));
+            }
+        }
+
         let input_count = self.inner.inputs().len();
-        if let (Some(params), Some(layout)) = (
-            input_strip_params(self.decoder, self.product, self.firmware),
-            input_layout(self.decoder),
-        ) {
+        if !self.queued {
+            if let (Some(params), Some(layout)) = (
+                input_strip_params(self.decoder, self.product, self.firmware),
+                input_layout(self.decoder),
+            ) {
             let dirty = changed_rows(
                 &current.inputs,
                 previous.map(|state| state.inputs.as_slice()),
@@ -791,6 +1012,7 @@ impl<T: PackedTransport> PackedFireface<T> {
                 false,
                 &[],
             ));
+            }
         }
 
         if let Some((plane, destinations)) =
@@ -850,8 +1072,73 @@ impl<T: PackedTransport> PackedFireface<T> {
                     cached_pan,
                 ));
             }
+        } else if self.queued {
+            // Queued profiles send matrix levels through the
+            // queued cell law. The pan of a queued cell states
+            // no send law yet, so only level changes send. A
+            // level-0 write removes the queued entry and sends
+            // the zero word directly.
+            let mode = self.queued_mode();
+            let renumber = self.queued_renumber();
+            let previous_matrix = previous.map(|state| state.matrix.as_slice());
+            for cell in &current.matrix {
+                let old = previous_matrix.and_then(|cells| {
+                    cells.iter().find(|old| {
+                        old.source == cell.source && old.destination == cell.destination
+                    })
+                });
+                if old.map(|old| old.level_db) == Some(cell.level_db) {
+                    continue;
+                }
+                let (playback, source) = if cell.source >= input_count {
+                    (true, cell.source - input_count)
+                } else {
+                    (false, cell.source)
+                };
+                let linear = if cell.level_db <= -65.0 {
+                    0.0
+                } else {
+                    10f32.powf(cell.level_db / 20.0)
+                };
+                let word = queued_submit_word(
+                    playback,
+                    source,
+                    cell.destination,
+                    linear,
+                    mode,
+                    renumber,
+                );
+                let pair = ((word >> 16) as u16, (word & 0xffff) as u16);
+                let mut submit_failed = false;
+                {
+                    let queue = &mut self.cell_queue;
+                    let transport = &mut self.transport;
+                    let accepted = queue.enqueue(playback, source, cell.destination, linear, &mut |_, _, _| {
+                        match transport.write_words(&[pair]) {
+                            Ok(()) => true,
+                            Err(_) => {
+                                submit_failed = true;
+                                false
+                            }
+                        }
+                    });
+                    if !accepted && linear != 0.0 {
+                        submit_failed = true;
+                    }
+                }
+                if submit_failed {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "queued cell submit failed",
+                    )));
+                }
+                if linear == 0.0 {
+                    self.transport.write_words(&[pair])?;
+                }
+            }
         }
 
+        if !self.queued {
         if let (Some(params), Some(layout)) = (
             output_strip_params(
                 self.decoder,
@@ -988,6 +1275,7 @@ impl<T: PackedTransport> PackedFireface<T> {
             words.push(heartbeat);
         }
         self.tail.tick_watchdog();
+        }
 
         if !words.is_empty() {
             let mut pairs: Vec<(u16, u16)> = words
@@ -998,6 +1286,8 @@ impl<T: PackedTransport> PackedFireface<T> {
                 self.transport.write_words(chunk)?;
             }
         }
+        self.flush_loopback_tail()?;
+        self.flush_one_shot_tail()?;
         self.flushed = Some(current);
         Ok(())
     }
@@ -1101,6 +1391,10 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error> {
         self.inner.volume(channel, output)
+    }
+
+    fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_loopback(out, on))
     }
 
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
@@ -1376,12 +1670,12 @@ pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileI
     let product = crate::fireface::abi::packed_tmfx_product(usb_product)?;
     ProfileId::ALL.iter().copied().find(|id| {
         id.tmfx_product() == product
-            && matches!(
+            && (matches!(
                 id.startup_capture(),
                 StartupCapture::WordDump(spec)
                     if spec.decoder != DumpDecoder::UcxUfx
                         && main_flush_present(spec.decoder, product)
-            )
+            ) || id.queued_dump_decoder().is_some())
     })
 }
 
@@ -1445,17 +1739,26 @@ impl PackedFireface<HwdepPackedTransport> {
 pub struct FakePackedTransport {
     /// Every `(address, value)` pair written, in order.
     pub writes: Vec<(u16, u16)>,
+    /// Every single-bit send, in order.
+    pub index_bools: Vec<(u32, bool)>,
+    /// Number of one-shot sends.
+    pub one_shots: u32,
     incoming: VecDeque<u32>,
     /// When true, every write fails.
     pub fail_writes: bool,
+    /// When true, every single-bit send fails.
+    pub fail_index_bools: bool,
 }
 
 impl FakePackedTransport {
     pub fn new() -> Self {
         Self {
             writes: Vec::new(),
+            index_bools: Vec::new(),
+            one_shots: 0,
             incoming: VecDeque::new(),
             fail_writes: false,
+            fail_index_bools: false,
         }
     }
 
@@ -1506,6 +1809,19 @@ impl PackedTransport for FakePackedTransport {
     }
 
     fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn send_index_bool(&mut self, index: u32, on: bool) -> bool {
+        if self.fail_index_bools {
+            return false;
+        }
+        self.index_bools.push((index, on));
+        true
+    }
+
+    fn send_one_shot(&mut self) -> bool {
+        self.one_shots += 1;
         true
     }
 }
@@ -1631,14 +1947,116 @@ mod tests {
 
     #[test]
     fn an_unbound_profile_is_refused() {
-        // Digiface USB (Hm product 0x20) states no main flush.
+        // Babyface Classic states no main flush and no queued
+        // cell law, so it stays refused here.
         let result = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::BabyfaceClassic,
+            0x05,
+            0x20,
+        );
+        assert!(result.is_err());
+    }
+
+    fn digiface_usb() -> PackedFireface<FakePackedTransport> {
+        PackedFireface::with_transport(
             FakePackedTransport::new(),
             ProfileId::DigifaceUsb,
             0x20,
             0x20,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_queued_profile_binds_and_sends_the_queued_word() {
+        let mut device = digiface_usb();
+        assert!(device.is_queued());
+        device
+            .set_volume(ChannelId::Input(0), 0, 0.5)
+            .unwrap();
+        let words = device.transport.written_words();
+        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
+        assert!(words.contains(&expected), "got {words:04x?}");
+        // No strip words ride a queued flush.
+        assert_eq!(words.len(), 1, "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_queued_playback_send_carries_the_playback_plane() {
+        let mut device = digiface_usb();
+        device
+            .set_volume(ChannelId::Playback(0), 0, 0.5)
+            .unwrap();
+        let words = device.transport.written_words();
+        let expected = queued_submit_word(true, 0, 0, 0.5, 0, false);
+        assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_failed_queued_submit_keeps_the_cell_dirty() {
+        let mut device = digiface_usb();
+        device.transport.fail_writes = true;
+        assert!(device.set_volume(ChannelId::Input(0), 0, 0.5).is_err());
+        device.transport.fail_writes = false;
+        device.transport.clear_writes();
+        device.poll_events().unwrap();
+        let words = device.transport.written_words();
+        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
+        assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_loopback_change_sends_the_single_bit_tail() {
+        let mut device = digiface_usb();
+        device.set_loopback(1, true).unwrap();
+        assert_eq!(device.transport.index_bools, vec![(1, true)]);
+        device.set_loopback(1, false).unwrap();
+        assert_eq!(
+            device.transport.index_bools,
+            vec![(1, true), (1, false)]
         );
-        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_df_profile_fires_the_one_shot_once_under_countdown() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::DigifaceDante,
+            0x21,
+            0x20,
+        )
+        .unwrap();
+        assert!(device.is_queued());
+        // The Df construction countdown is 5: matrix sends are
+        // suppressed, the one-shot fires once.
+        device
+            .set_volume(ChannelId::Input(0), 0, 0.5)
+            .unwrap();
+        assert!(device.transport.writes.is_empty());
+        assert_eq!(device.transport.one_shots, 1);
+        device.flush_cells().unwrap();
+        assert_eq!(device.transport.one_shots, 1);
+        // After the countdown the queued word sends.
+        device.set_countdown(0);
+        device.flush_cells().unwrap();
+        let words = device.transport.written_words();
+        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
+        assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_df_avb_profile_takes_no_one_shot() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::DigifaceAvb,
+            0x1e,
+            0x20,
+        )
+        .unwrap();
+        device.set_countdown(0);
+        device.flush_cells().unwrap();
+        assert_eq!(device.transport.one_shots, 0);
     }
 
     #[test]
@@ -1659,6 +2077,34 @@ mod tests {
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_UFX_PLUS_USB2),
             Some(ProfileId::UfxPlus)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_MADIFACE_USB),
+            Some(ProfileId::MadifaceUsb)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_USB),
+            Some(ProfileId::DigifaceUsb)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_USB_MADI),
+            Some(ProfileId::UsbMadi)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_AVB_USB3),
+            Some(ProfileId::DigifaceAvb)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_DANTE_USB2),
+            Some(ProfileId::DigifaceDante)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_RAVENNA_USB3),
+            Some(ProfileId::DigifaceRavenna)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_RME_USB_IO_USB2),
+            Some(ProfileId::RmeUsbIo)
         );
         assert_eq!(profile_for_usb_product(0x2a39, 0x9999), None);
         assert_eq!(profile_for_usb_product(0x1234, PRODUCT_UCX_II), None);

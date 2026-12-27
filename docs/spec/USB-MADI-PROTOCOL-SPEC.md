@@ -6,8 +6,11 @@ This document defines the USB.MADI (product `0x2c`)
 control protocol.
 The USB.MADI is a USB interface board for a host device.
 It uses the Hm model class.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The userspace packed backend serves this model over the hwdep
+transport through the queued cell law of
+[`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §6.
+No kernel driver binds this product yet, so hardware discovery
+awaits the kernel binding.
 
 ## Contents
 
@@ -32,7 +35,7 @@ The profile is reachable through the mock simulation only.
 
 | Property | Value |
 |---|---|
-| USB product ID | not recorded in the decoded corpus |
+| USB product ID | `0x3f8f` |
 | Host connection | USB |
 | Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
 | Record arm | no |
@@ -105,7 +108,6 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 1. Descriptor definition, cell setter and queue-drain application to product `0x2c`.
 2. Meter geometry and reader law for this product.
-3. USB product ID of the board.
-4. Capability word of this product.
-5. USB descriptors, streaming format and sample-rate encoding.
-6. Clock wire codes for the USB Interface and Device options.
+3. Capability word of this product.
+4. USB descriptors, streaming format and sample-rate encoding.
+5. Clock wire codes for the USB Interface and Device options.

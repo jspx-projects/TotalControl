@@ -5,8 +5,10 @@ Support status: experimental.
 This document defines the Digiface Dante (product `0x21`)
 control protocol.
 The Digiface Dante uses the Df model class.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The userspace packed backend serves this model over the hwdep
+transport through the queued cell law of §6.
+No kernel driver binds this product yet, so hardware discovery
+awaits the kernel binding.
 
 ## Contents
 
@@ -27,6 +29,8 @@ The profile is reachable through the mock simulation only.
 | Product | Product code `0x21` | The Digiface Dante model identity. |
 | Capability word | word | The class capability word. |
 | Cell setter | Per-cell level write. | The per-cell level write law. |
+| Single-bit send | EP0 write on register `0x16`. | The per-output loopback flag send of §6. |
+| One-shot send | EP0 write on register `0x10`. | The once-per-session send of §6. |
 
 ## 2. Device model
 
@@ -141,12 +145,40 @@ No output-DSP block evidence exists for this class.
 
 This class reports no stored state at connect.
 No startup word dump is requested or received for this class.
+The startup countdown is 5.
+While the countdown is nonzero the matrix sends stay suppressed.
+The single-bit tail and the one-shot send still fire.
 
-The strip flush walks block structures and clears
-a leaf through the device-object calls.
-It does not walk channel descriptors.
-It is not a register-list flush of the UCX form.
-The flush law for fields, including field 15, is unknown (open item 1).
+Descriptor strip fields are stored and dirty-marked.
+The flush sends no strip words for this class.
+The sends of this class are queued matrix cells, the
+single-bit loopback tail, and the one-shot send.
+
+Matrix sends use the queued cell law of
+[`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §6:
+the submit word is the address in bits 16 and above over the
+packed value; the address is destination times `0x200`, plus
+`0x100` for a playback source, plus the source.
+The transport mode comes from bits 0..2 of the fourth
+register-block info word: values 0..6 map to modes
+0, 1, 2, 4, 5, 7, 8; value 7 maps to mode 0.
+The queue drain runs at flush entry.
+A queued cell states no pan send law (open item 1), so only
+level changes send.
+
+The single-bit tail sends each changed loopback flag (field
+`0x0c`) through the single-bit writer.
+The EP0 form is register `0x16`, no data, wValue the flag as
+0 or 1, wIndex `0x100` plus the output index low byte.
+Renumbering applies as in DIGIFACE-USB §6.
+An index at or above `0x80` is suppressed on products `0x1e`,
+`0x21`, `0x27` and `0x29`.
+A suppressed send reports success and transmits nothing.
+
+Products `0x21` and `0x27` send the one-shot write once per
+session: EP0 register `0x10`, wValue and wIndex both `0x400`,
+no data.
+Products `0x1e` and `0x29` take no one-shot send.
 
 ## 7. Clock sources
 
@@ -221,4 +253,4 @@ Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
-1. Strip-flush law, including field 15.
+1. Queued-cell pan send law.

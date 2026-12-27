@@ -5,8 +5,10 @@ Support status: experimental.
 This document defines the Digiface USB (product `0x20`,
 USB product `0x3fa0`) control protocol.
 The Digiface USB uses the Hm model class.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The userspace packed backend serves this model over the hwdep
+transport through the queued cell law of §6.
+No kernel driver binds this product yet, so hardware discovery
+awaits the kernel binding.
 
 ## Contents
 
@@ -202,6 +204,18 @@ The timer callback skips a run when at most 10 ms elapsed
 since the previous run.
 The flush calls the queue drain at entry.
 The drain runs only when the startup countdown is zero.
+
+The single-bit writer sends one loopback flag (field `0x0c`)
+per output.
+The send is synchronous, not queued.
+The EP0 form is register `0x16`, no data, wValue the flag as
+0 or 1, wIndex `0x100` plus the output index low byte.
+In the reference host the writer renumbers the index while
+the renumbering gate is set, as for the queued cell law.
+An index at or above `0x80` is suppressed on products `0x1e`,
+`0x21`, `0x27` and `0x29`; product `0x22` suppresses indexes
+above `0x18` and product `0x23` indexes above `0x28`.
+A suppressed send reports success and transmits nothing.
 
 ## 7. Clock sources
 

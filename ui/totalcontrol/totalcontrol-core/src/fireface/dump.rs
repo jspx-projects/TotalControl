@@ -1107,6 +1107,9 @@ fn classify(
                 (DumpGroup::Other, None, None, None)
             }
         }
+        // The Df class states no startup dump, so no address
+        // classifies into a stored-state group.
+        DumpDecoder::Df => (DumpGroup::Other, None, None, None),
     }
 }
 
