@@ -123,9 +123,12 @@ pub struct DecodedWord {
 /// every word (sorted by address); `raw_stream` keeps the received
 /// packed stream verbatim for the packed classes (empty when the
 /// capture already arrived as a word map). `version` is the version
-/// byte (bits 8..15) of the class's version word. `complete` applies
-/// the class's named evidence: the stated minimum word count and
-/// the completion sentinel; elapsed time never decides it.
+/// byte (bits 8..15) of the class's version word. `product`,
+/// `input_count` and `output_count` are the decode-time profile
+/// facts the labels were computed with; seeding recomputes each
+/// word's family from them. `complete` applies the class's named
+/// evidence: the stated minimum word count and the completion
+/// sentinel; elapsed time never decides it.
 #[derive(Clone, Debug)]
 pub struct DecodedDump {
     pub decoder: crate::profile::DumpDecoder,
@@ -133,6 +136,9 @@ pub struct DecodedDump {
     pub raw_stream: Vec<u32>,
     pub records: Vec<DecodedWord>,
     pub version: Option<u8>,
+    pub product: u32,
+    pub input_count: usize,
+    pub output_count: usize,
     pub complete: bool,
     /// The decoded matrix words, one record per
     /// (destination, source, half), sorted in that order. A
@@ -320,6 +326,9 @@ impl DecodedDump {
             raw_stream,
             records,
             version,
+            product,
+            input_count,
+            output_count,
             complete,
             matrix,
             matrix_overflow,
@@ -352,16 +361,138 @@ impl DecodedDump {
     ///
     /// The UCX class delegates to its verified comparison path,
     /// which applies the unit's fields to the scene clone. The
-    /// packed classes have no backend yet: their labeled decoded
-    /// records above are the complete stored form, and field
-    /// seeding lands with each class's backend, so no decoder
-    /// ever writes a word that has no home.
+    /// packed classes seed the unambiguous strip fields, the
+    /// output-mute-enable and Dim settings, and the Reverb/Echo
+    /// blocks from their labeled records, silently: seeding is
+    /// not a comparison, so it returns no differences. Fields
+    /// whose model meaning splits by class or product (input
+    /// field `0x04`, the 48 V/Level field `0x0d`), the loop DSP
+    /// fields, the output-DSP block and the matrix records keep
+    /// their labeled form until their model slots land.
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         match self.decoder {
-            crate::profile::DumpDecoder::UcxUfx => {
-                self.ucx_dump().differences_into(scene)
+            crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
+            _ => {
+                self.apply_packed_records(scene);
+                Vec::new()
             }
-            _ => Vec::new(),
+        }
+    }
+
+    /// Seed one packed-class dump into the scene from its labeled
+    /// records. Field meanings are the shared descriptor template
+    /// (FIREFFACE-UCX-PROTOCOL-SPEC appendix A); each class supplies
+    /// only its registers and factors through the labels.
+    fn apply_packed_records(&self, scene: &mut Scene) {
+        use crate::profile::DumpDecoder;
+        let mut input_links: Vec<(usize, bool)> = Vec::new();
+        let mut output_links: Vec<(usize, bool)> = Vec::new();
+        let mut effects: HashMap<u16, f32> = HashMap::new();
+        for record in &self.records {
+            let Some(scaled) = record.scaled else {
+                continue;
+            };
+            let on = scaled != 0.0;
+            match record.group {
+                DumpGroup::Channel => {
+                    let Some(element) = record.element else {
+                        continue;
+                    };
+                    let element = element as usize;
+                    if element < self.input_count {
+                        let Some(input) = scene.inputs.get_mut(element) else {
+                            continue;
+                        };
+                        match record.field {
+                            Some(FieldLabel::Field(0x00)) => {
+                                if element % 2 == 0 {
+                                    input_links.push((element / 2, on));
+                                }
+                            }
+                            Some(FieldLabel::Field(0x02)) => input.mute = on,
+                            Some(FieldLabel::Field(0x05)) => {
+                                input.gain = Some(scaled.round().max(0.0) as u32);
+                            }
+                            Some(FieldLabel::Field(0x06)) => input.autoset = on,
+                            Some(FieldLabel::Field(0x07)) => input.phase = on,
+                            Some(FieldLabel::Field(0x08)) => input.ms_proc = on,
+                            Some(FieldLabel::Field(0x0b)) => {
+                                // The Hm receiver suppresses this
+                                // word when the new and current
+                                // values are both above -0.05 or
+                                // both at or below -65.0. Labeling
+                                // is stateless, so the suppression
+                                // applies here against the model.
+                                let suppressed = self.decoder == DumpDecoder::Hm
+                                    && ((scaled > -0.05 && input.fx_send_db > -0.05)
+                                        || (scaled <= -65.0 && input.fx_send_db <= -65.0));
+                                if !suppressed {
+                                    input.fx_send_db = scaled;
+                                }
+                            }
+                            Some(FieldLabel::Field(0x0e)) => input.instrument = on,
+                            Some(FieldLabel::Field(0x0f)) => input.record = on,
+                            _ => {}
+                        }
+                    } else if element < self.input_count + self.output_count {
+                        let out_idx = element - self.input_count;
+                        let Some(output) = scene.outputs.get_mut(out_idx) else {
+                            continue;
+                        };
+                        match record.field {
+                            Some(FieldLabel::Field(0x00)) => {
+                                if out_idx % 2 == 0 {
+                                    output_links.push((out_idx / 2, on));
+                                }
+                            }
+                            Some(FieldLabel::Field(0x02)) => output.mute = on,
+                            Some(FieldLabel::Field(0x03)) => output.fx_return_db = scaled,
+                            Some(FieldLabel::Field(0x07)) => {
+                                if out_idx % 2 == 0 {
+                                    output.phase_l = on;
+                                } else {
+                                    output.phase_r = on;
+                                }
+                            }
+                            Some(FieldLabel::Field(0x0f)) => output.ms_proc = on,
+                            Some(FieldLabel::OutputVolume) => {
+                                output.volume = UcxDump::db_to_linear(scaled);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                DumpGroup::Settings => match record.field {
+                    Some(FieldLabel::Field(0x01)) => {
+                        scene.settings.output_mute_enable = on;
+                    }
+                    Some(FieldLabel::Field(0x1a)) => scene.settings.dim = on,
+                    Some(FieldLabel::Field(0x1b)) => scene.settings.dim_amount_db = scaled,
+                    Some(FieldLabel::Field(field @ 0x2c..=0x40)) => {
+                        effects.insert(field, scaled);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        for (pair, linked) in input_links {
+            if pair >= scene.settings.input_pair_link.len() {
+                scene.settings.input_pair_link.resize(pair + 1, true);
+            }
+            scene.settings.input_pair_link[pair] = linked;
+        }
+        for (pair, linked) in output_links {
+            if pair >= scene.settings.output_link.len() {
+                scene.settings.output_link.resize(pair + 1, true);
+            }
+            scene.settings.output_link[pair] = linked;
+        }
+        if let Some(reverb) = scene.settings.reverb.as_mut() {
+            apply_packed_reverb(&effects, self.product, self.version, reverb);
+        }
+        if let Some(echo) = scene.settings.echo.as_mut() {
+            apply_packed_echo(&effects, echo);
         }
     }
 }
@@ -1738,6 +1869,102 @@ fn apply_dynamics(
                 dyn_.auto_rise_s = rise;
             }
         }
+    }
+}
+
+fn scaled_u16(scaled: f32) -> u16 {
+    scaled.round().max(0.0) as u16
+}
+
+fn scaled_u8(scaled: f32) -> u8 {
+    scaled.round().clamp(0.0, 255.0) as u8
+}
+
+/// Seed the Reverb block from packed-class settings labels. The
+/// scaled values are block-3 units (TOTALCONTROL-MIXER-STATE-SPEC):
+/// reverb time is seconds and width is 0..1, where the model stores
+/// 0.1 s units and 0..100. A dump without its version word uses
+/// version 1000, the host constructor word (see
+/// `reverb_fifteen_name_generation`).
+fn apply_packed_reverb(
+    effects: &HashMap<u16, f32>,
+    product: u32,
+    version: Option<u8>,
+    reverb: &mut Reverb,
+) {
+    if let Some(&wire) = effects.get(&0x2d) {
+        let version = version.map(u16::from).unwrap_or(1000);
+        let fifteen = crate::presets::reverb_fifteen_name_generation(product, version);
+        let wire = wire.round().clamp(0.0, 14.0) as u8;
+        reverb.kind = crate::presets::algorithm_wire_to_leaf_gen(wire, fifteen);
+    }
+    if let Some(&scaled) = effects.get(&0x2c) {
+        reverb.on = scaled != 0.0;
+    }
+    if let Some(&scaled) = effects.get(&0x2e) {
+        reverb.pre_delay_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x2f) {
+        reverb.low_cut_hz = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x30) {
+        reverb.high_cut_hz = scaled_u16(scaled);
+        reverb.high_cut_by_kind[reverb.kind as usize] = f32::from(reverb.high_cut_hz);
+    }
+    if let Some(&scaled) = effects.get(&0x31) {
+        reverb.attack_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x32) {
+        reverb.hold_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x33) {
+        reverb.release_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x34) {
+        reverb.room_scale = scaled;
+        reverb.room_scale_by_kind[reverb.kind as usize] = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x35) {
+        reverb.reverb_time_ds = scaled_u16(scaled * 10.0);
+    }
+    if let Some(&scaled) = effects.get(&0x36) {
+        reverb.high_damp_hz = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x37) {
+        reverb.smoothness = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x38) {
+        reverb.volume_db = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x39) {
+        reverb.width = scaled * 100.0;
+    }
+}
+
+/// Seed the Echo block from packed-class settings labels. Delay is
+/// seconds and width is 0..1 in block-3 units; the model stores
+/// milliseconds and 0..100.
+fn apply_packed_echo(effects: &HashMap<u16, f32>, echo: &mut Echo) {
+    if let Some(&scaled) = effects.get(&0x3a) {
+        echo.on = scaled != 0.0;
+    }
+    if let Some(&scaled) = effects.get(&0x3b) {
+        echo.kind = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3c) {
+        echo.delay_ms = scaled_u16(scaled * 1000.0);
+    }
+    if let Some(&scaled) = effects.get(&0x3d) {
+        echo.feedback = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3e) {
+        echo.high_cut = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3f) {
+        echo.volume_db = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x40) {
+        echo.width = scaled * 100.0;
     }
 }
 
@@ -3139,6 +3366,159 @@ mod tests {
             label_at(0x0a, 0x2000, 8, 0x08),
             (Some(FieldLabel::Field(13)), Some(30.0))
         );
+    }
+
+    #[test]
+    fn packed_seeding_populates_usb_h19_scene_from_labeled_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Input 0: mute (reg 0), FX send (reg 1), link (reg 2),
+            // MS (reg 6), preamp gain (reg 8): 21.5 dB rounds to 22.
+            packed(0 << 6 | 0, 1),
+            packed(0 << 6 | 1, neg(-100)),
+            packed(0 << 6 | 2, 1),
+            packed(0 << 6 | 6, 1),
+            packed(0 << 6 | 8, 215),
+            // Input 1 phase (reg 7).
+            packed(1 << 6 | 7, 1),
+            // Input 2: record (reg 3), Inst (reg 0x0b), link off.
+            packed(2 << 6 | 3, 1),
+            packed(2 << 6 | 0x0b, 1),
+            packed(2 << 6 | 2, 0),
+            // Input 0 AutoSet (reg 0x0a).
+            packed(0 << 6 | 0x0a, 1),
+            // Output 0 (element 8): volume (reg 0) -10 dB, mute
+            // (reg 2), FX return (reg 3) -20 dB, link (reg 4),
+            // MS (reg 5). Output 1 phase (reg 8).
+            packed(8 << 6 | 0, neg(-100)),
+            packed(8 << 6 | 2, 1),
+            packed(8 << 6 | 3, neg(-200)),
+            packed(8 << 6 | 4, 0),
+            packed(8 << 6 | 5, 1),
+            packed(9 << 6 | 8, 1),
+            // Settings: output-mute-enable off, Dim active at -20 dB.
+            packed(0x3053, 0),
+            packed(0x3055, 1),
+            packed(0x3054, neg(-200)),
+            // Reverb on, wire algorithm 4, room scale 1.5, time
+            // 2.0 s, width 0.52. Echo on, delay 0.6 s, width 0.25.
+            packed(0x3000, 1),
+            packed(0x3001, 4),
+            packed(0x3004, 150),
+            packed(0x3009, 20),
+            packed(0x300d, 52),
+            packed(0x3014, 1),
+            packed(0x3016, 600),
+            packed(0x301a, 25),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.settings.reverb = Some(Reverb::default());
+        scene.settings.echo = Some(Echo::default());
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        assert_eq!(scene.inputs[0].fx_send_db, -10.0);
+        assert_eq!(scene.inputs[0].gain, Some(22));
+        assert!(scene.inputs[0].autoset);
+        assert!(scene.inputs[0].ms_proc);
+        assert!(scene.inputs[1].phase);
+        assert!(scene.inputs[2].record);
+        assert!(scene.inputs[2].instrument);
+        assert_eq!(scene.settings.input_pair_link, vec![true, false]);
+        assert!(scene.outputs[0].mute);
+        assert!((scene.outputs[0].volume - 10f32.powf(-10.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.outputs[0].fx_return_db, -20.0);
+        assert!(scene.outputs[0].ms_proc);
+        assert!(scene.outputs[1].phase_r);
+        assert_eq!(scene.settings.output_link, vec![false]);
+        assert!(!scene.settings.output_mute_enable);
+        assert!(scene.settings.dim);
+        assert_eq!(scene.settings.dim_amount_db, -20.0);
+        let reverb = scene.settings.reverb.unwrap();
+        assert!(reverb.on);
+        // Wire 4 in the current generation is leaf 7.
+        assert_eq!(reverb.kind, 7);
+        assert_eq!(reverb.room_scale, 1.5);
+        assert_eq!(reverb.room_scale_by_kind[7], 1.5);
+        assert_eq!(reverb.reverb_time_ds, 20);
+        assert_eq!(reverb.width, 52.0);
+        let echo = scene.settings.echo.unwrap();
+        assert!(echo.on);
+        assert_eq!(echo.delay_ms, 600);
+        assert_eq!(echo.width, 25.0);
+    }
+
+    #[test]
+    fn packed_seeding_populates_ufxp_scene_from_labeled_records() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Input 0: mute (reg 0), link (reg 2).
+            packed(0 * 0x30 + 0, 1),
+            packed(0 * 0x30 + 2, 1),
+            // Input 1: preamp gain (reg 8) 21.5 dB rounds to 22.
+            packed(1 * 0x30 + 8, 215),
+            // Output 0 (element 8): volume (reg 0) -10 dB.
+            // Output 1 phase (reg 7).
+            packed(8 * 0x30 + 0, neg(-100)),
+            packed(9 * 0x30 + 7, 1),
+            // Settings: output-mute-enable (reg 0x52) off, Dim
+            // active (reg 0x54), dim amount (reg 0x53) -20 dB.
+            packed(0x3052, 0),
+            packed(0x3054, 1),
+            packed(0x3053, neg(-200)),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        assert_eq!(scene.settings.input_pair_link, vec![true]);
+        assert_eq!(scene.inputs[1].gain, Some(22));
+        assert!((scene.outputs[0].volume - 10f32.powf(-10.0 / 20.0)).abs() < 1e-6);
+        assert!(scene.outputs[1].phase_r);
+        assert!(!scene.settings.output_mute_enable);
+        assert!(scene.settings.dim);
+        assert_eq!(scene.settings.dim_amount_db, -20.0);
+    }
+
+    #[test]
+    fn packed_seeding_applies_the_hm_fx_send_suppression() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3cb6, 0x0e00),
+            // Input 0: mute (reg 0); FX send (reg 1) at 0 dB.
+            packed(0 * 0x26 + 0, 1),
+            packed(0 * 0x26 + 1, 0),
+            // Input 1: FX send at -65 dB.
+            packed(1 * 0x26 + 1, neg(-650)),
+            // Input 2: FX send at -10 dB.
+            packed(2 * 0x26 + 1, neg(-100)),
+            // Input 3: phase (reg 4). Input 1: preamp gain
+            // (reg 5) 30 dB; on product 8 a flag-bit-0 field
+            // carries a word only at elements 0 and 1.
+            packed(3 * 0x26 + 4, 1),
+            packed(1 * 0x26 + 5, 300),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.inputs[0].fx_send_db = -0.02;
+        scene.inputs[1].fx_send_db = -70.0;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        // Both values above -0.05, and both at or below -65.0:
+        // the Hm receiver stores neither word.
+        assert_eq!(scene.inputs[0].fx_send_db, -0.02);
+        assert_eq!(scene.inputs[1].fx_send_db, -70.0);
+        assert_eq!(scene.inputs[2].fx_send_db, -10.0);
+        assert!(scene.inputs[3].phase);
+        assert_eq!(scene.inputs[1].gain, Some(30));
     }
 
     #[test]

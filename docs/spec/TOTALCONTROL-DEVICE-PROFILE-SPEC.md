@@ -340,8 +340,25 @@ fallthrough scan.
 TotalControl does not label that fallthrough.
 The UCX class seeds the scene from its decoded words through
 its comparison path.
-The packed classes store their decoded records.
-Their scene fields are seeded when a backend lands.
+A packed-class dump seeds the scene from its labeled records.
+Seeding writes no difference list.
+Input fields `0x00`, `0x02`, `0x05`, `0x06`, `0x07`, `0x08`, `0x0b`,
+`0x0e` and `0x0f` seed the input link, mute, preamp gain (rounded
+to whole decibels), AutoSet, phase, M/S processing, FX send,
+instrument and record slots.
+Output fields `0x00`, `0x02`, `0x03`, `0x07` and `0x0f` seed the
+output link, mute, FX return, phase and M/S processing slots.
+The output volume property seeds the output volume slot in
+linear units.
+Settings fields `0x01`, `0x1a` and `0x1b` seed the output-mute
+enable, Dim active and Main Dim amount slots.
+Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in
+block-3 units.
+The Hm input FX-send word is suppressed at seeding when the new
+and current values are both above -0.05 or both at or below
+-65.0.
+Every other labeled record keeps its stored form with no scene
+slot yet.
 
 | Capture | Products | Transfer |
 |---|---|---|
