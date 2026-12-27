@@ -122,6 +122,24 @@ static const struct ff_mode ff_ucx_modes[] = {
 /* Babyface-classic ISO interface 0.  Same packet format as the UCX; the
  * counts follow from wMaxPacketSize: IN = 4 + frames * words * 4,
  * OUT = frames * (1 + out_words) * 4. */
+/* Packed ISO interface 0 (UCX II and Fireface 802 personalities).
+ * Packet totals are wMaxPacketSize times the transaction count from
+ * the unit USB dumps (ucx2-usb-desc, ff802-usb-desc); words and
+ * max_frames decompose them under the UCX packet form (IN header
+ * word, one OUT lead word per frame).  Hardware confirmation of the
+ * stream-open sequence is pending; see the packed ops below. */
+static const struct ff_mode ff_ucx2_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 20, .in_mps = 564, .out_mps = 588, .max_frames = 7 },
+	{ .alt = 2, .neps = 1, .words = 16, .in_mps = 836, .out_mps = 884, .max_frames = 13 },
+	{ .alt = 3, .neps = 1, .words = 14, .in_mps = 1408, .out_mps = 1504, .max_frames = 25 },
+};
+
+static const struct ff_mode ff_802_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 30, .in_mps = 844, .out_mps = 868, .max_frames = 7 },
+	{ .alt = 2, .neps = 1, .words = 22, .in_mps = 1152, .out_mps = 1200, .max_frames = 13 },
+	{ .alt = 3, .neps = 1, .words = 18, .in_mps = 1808, .out_mps = 1904, .max_frames = 25 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -745,6 +763,45 @@ static const struct ff_ops ff_ucx_ops = {
 	.hw_mute = ff_ucx_hw_mute,
 };
 
+/* Packed personalities: the kernel selects the audio alternate
+ * setting only.  Clock, settings and mute words belong to the
+ * userspace packed backend, which owns the device state; the kernel
+ * writes no device words beyond SET_INTERFACE. */
+static int ff_packed_noop(struct ff *chip)
+{
+	(void)chip;
+	return 0;
+}
+
+static int ff_packed_set_rate(struct ff *chip, unsigned int rate)
+{
+	(void)chip;
+	(void)rate;
+	return 0;
+}
+
+static int ff_packed_stream(struct ff *chip, unsigned int channels)
+{
+	(void)chip;
+	(void)channels;
+	return 0;
+}
+
+static int ff_packed_hw_mute(struct ff *chip, bool mute)
+{
+	(void)chip;
+	(void)mute;
+	return 0;
+}
+
+static const struct ff_ops ff_packed_ops = {
+	.init = ff_packed_noop,
+	.set_rate = ff_packed_set_rate,
+	.stream_start = ff_packed_stream,
+	.stream_stop = ff_packed_stream,
+	.hw_mute = ff_packed_hw_mute,
+};
+
 /* UCX interrupt (IF5) connect init: the 60-slot channel init, the
  * DDS/clock quad and the interrupt-transport settings group.  The
  * options word and the level word are device settings, owned by the
@@ -835,6 +892,8 @@ enum {
 	FF_DEV_UCX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC,
 	FF_DEV_UC_WIN_RME,
+	FF_DEV_UCX2_ISO_RME,
+	FF_DEV_802_ISO_RME,
 	FF_DEV_COUNT
 };
 
@@ -1091,6 +1150,58 @@ static const struct ff_device_desc ff_devices[] = {
 		.chan_init = ff_uc_chan_init,
 		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
 		.ops = &ff_uc_ops,
+	}, {
+		/* Packed ISO personality: IF0 audio, IF1 state/meter,
+		 * IF4 status.  Geometry from the unit USB dump. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_F,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ucx2_modes,
+		.n_modes = ARRAY_SIZE(ff_ucx2_modes),
+		.audio_iface = 0,
+		.out_ep = 0x0e,
+		.in_ep = 0x8f,
+		.status_iface = 4,
+		.status_ep = 0x8b,
+		.state_iface = 1,
+		.state_out_ep = 0x0c,
+		.state_in_ep = 0x8d,
+		.meter_in_ep = 0x85,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 20,
+		.max_rate = 192000,
+		.meter_len = 272,
+		.ops = &ff_packed_ops,
+	}, {
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_G,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_802_modes,
+		.n_modes = ARRAY_SIZE(ff_802_modes),
+		.audio_iface = 0,
+		.out_ep = 0x0e,
+		.in_ep = 0x8f,
+		.status_iface = 4,
+		.status_ep = 0x8b,
+		.state_iface = 1,
+		.state_out_ep = 0x0c,
+		.state_in_ep = 0x8d,
+		.meter_in_ep = 0x85,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 30,
+		.max_rate = 192000,
+		.meter_len = 392,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1121,6 +1232,10 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_E, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_F, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UCX2_ISO_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_G, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_802_ISO_RME] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -4293,8 +4408,24 @@ static void ff_read_identity(struct ff *chip)
 	__le32 rev = 0;
 
 	if (ff_vendor_recv(chip, FF_REQ_REVISION, 0, 0, &rev,
-			     sizeof(rev)) == 0)
+			     sizeof(rev)) == 0) {
 		chip->firmware = (le32_to_cpu(rev) >> 16) & 0xff;
+		if (chip->caps & FF_TCAP_PACKED_INFO)
+			chip->info_reg1c = le32_to_cpu(rev);
+	}
+	if (chip->caps & FF_TCAP_PACKED_INFO) {
+		/* Packed register block 0x11: five dwords in block
+		 * order, read with the same bRequest the 4-byte status
+		 * read uses but a 20-byte length.  A short or failed
+		 * read leaves zeroes, matching the hwdep defaults. */
+		__le32 blk[5];
+		unsigned int i;
+
+		if (ff_vendor_recv(chip, FF_REQ_STATUS, 0, 0, blk,
+				     sizeof(blk)) == 0)
+			for (i = 0; i < ARRAY_SIZE(blk); i++)
+				chip->info_reg11[i] = le32_to_cpu(blk[i]);
+	}
 	if (chip->dev->serial)
 		strscpy(chip->serial, chip->dev->serial, sizeof(chip->serial));
 }
@@ -4343,6 +4474,10 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 			FF_TCAP_LEAD_HORIZON |
 			FF_TCAP_MUTE_MASK_18BIT |
 			FF_TCAP_KILL_BOTH;
+		break;
+	case FF_PRODUCT_ID_F:
+	case FF_PRODUCT_ID_G:
+		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO;
 		break;
 	default:
 		break;

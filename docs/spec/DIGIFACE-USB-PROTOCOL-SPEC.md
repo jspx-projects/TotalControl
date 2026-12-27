@@ -175,6 +175,16 @@ no device write.
 Queued cell sends carry the level only.
 On product `0x08` the pan values enter the matrix ring sends.
 
+The driver-side submit handler consumes 16-byte entries
+`[slot u16][packed value][address word][flag]`.
+An entry with a nonzero flag, and every entry on driver models
+`0x27` and `0x28`, goes to the direct EP0 path.
+Other entries accumulate as bulk words; the buffer flushes at
+256 words (1024 bytes) or at the end of the submit.
+The bulk OUT endpoint is `0x0b` on products `0x09`, `0x20` and
+`0x2c`, and `0x05` on the Df products `0x1e`, `0x21`, `0x27`
+and `0x29`.
+
 | Family | Behaviour |
 |---|---|
 | Output (mode > 1) | writes directly to the device; caches the value on success |

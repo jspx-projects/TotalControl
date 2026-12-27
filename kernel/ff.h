@@ -70,6 +70,8 @@
 #define FF_PRODUCT_ID_C		0x3fc6
 #define FF_PRODUCT_ID_D		0x3fc9
 #define FF_PRODUCT_ID_E		0x3fc7
+#define FF_PRODUCT_ID_F		0x3f82
+#define FF_PRODUCT_ID_G		0x3fcd
 
 #define FF_IFACE_NONE		0xff
 
@@ -215,6 +217,7 @@ unsigned int ff_rate_family(unsigned int rate);
 #define FF_TCAP_METER_PAIR		BIT(11)	/* UC paired RMS/peak meter pages */
 #define FF_TCAP_FLASH_GUARD		BIT(12)	/* refuse flash vendor requests/words */
 #define FF_TCAP_SPDIF_CS		BIT(13)	/* collect S/PDIF input channel status */
+#define FF_TCAP_PACKED_INFO		BIT(14)	/* fill the packed info words at probe */
 
 struct ff;
 
@@ -662,6 +665,8 @@ struct ff {
 
 	/* identity */
 	u32 firmware;
+	u32 info_reg1c;		/* packed register 0x1c word, 0 until filled */
+	u32 info_reg11[5];	/* packed register 0x11 block, 0 until filled */
 	bool s32_samples;	/* resolved wire format, see ff_wire_s32() */
 	char serial[32];
 

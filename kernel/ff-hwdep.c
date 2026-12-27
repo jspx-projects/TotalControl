@@ -219,6 +219,8 @@ static int ff_hwdep_info(struct ff *chip,
 	info.pcm_device = 0;
 	info.vendor = chip->desc->vendor;
 	info.product = chip->desc->product;
+	info.info_reg1c = chip->info_reg1c;
+	memcpy(info.info_reg11, chip->info_reg11, sizeof(info.info_reg11));
 	info.bcd_device = le16_to_cpu(chip->dev->descriptor.bcdDevice);
 	strscpy(info.serial, chip->serial, sizeof(info.serial));
 
