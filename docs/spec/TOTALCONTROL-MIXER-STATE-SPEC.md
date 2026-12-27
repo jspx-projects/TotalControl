@@ -2269,11 +2269,15 @@ average over the linked destinations, and a mid/side branch on the
 pair's M/S flag). The pair compares once, at its even member. At a
 linked destination both members take the solved send. At a split
 destination the even member takes the solved send at each
-destination. A destination where either member's level record is
-absent keeps its saved send. An absent pan record reads as -1 for
-the even member and +1 for the odd member. The pair solve is
-verified by analysis and covered by synthetic tests. It is not yet
-measured on a unit. §14.1 carries the cross-check.
+destination. At a destination the dump addressed, absent records
+read at the class cache's initial values. On Hm an absent level
+record reads -65 dB and an absent pan
+record reads -1 for the even member and +1 for the odd member; at a
+split destination an absent even pan record reads both levels as
+-65 dB. On UsbH19 an absent level record reads 0 dB and an absent
+pan record reads 0. An off solved send stores no pan. The pair
+solve is verified by analysis and covered by synthetic tests. It is
+not yet measured on a unit. §14.1 carries the cross-check.
 
 ### 12.8 Coverage and tests
 
@@ -2525,7 +2529,7 @@ These items need evidence. None changes the model shape.
 | Pre-trim or post-trim host matrix | UCX input-mix record | TotalControl stores pre-trim fader levels and converts per record. Trim matrix variants pass on the UCX. |
 | Solo interaction | Input-mix record | Adoption of a silent record writes −300 dB to the live cell. A muted source compares and adopts on its stored send level. |
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
-| Packed linked-pair solve cross-check | UsbH19 or Hm linked input pair | The pair solve of §12.7 is verified by analysis and implemented with synthetic tests. A unit capture of the solve is missing as a cross-check. Two sub-choices are a transcription of the analysis, not a reading of it: an absent level record skips the destination, and the even member alone takes a split destination's solved send. The capture confirms or refutes those two. |
+| Packed linked-pair solve cross-check | UsbH19 or Hm linked input pair | The pair solve of §12.7 is verified by analysis and implemented with synthetic tests, including the per-class absent-record defaults and the even member's split-destination cells. A unit capture of the solve is missing as a cross-check on hardware. |
 | Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX rewrite is settled. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |

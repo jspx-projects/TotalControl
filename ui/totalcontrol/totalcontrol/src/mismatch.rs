@@ -526,7 +526,7 @@ impl DumpComparison {
     /// solved send sets both members' per-pair cell; at a split
     /// destination it sets the even member's cells (the per-pair cell
     /// at the even destination, the odd cell at the odd destination).
-    /// A destination with no solved send keeps the seeded value.
+    /// An off solved send stores no pan.
     fn packed_solved_device_scene(&self, decoder: DumpDecoder) -> Scene {
         let mut scene = self.packed_device_scene();
         if !matches!(decoder, DumpDecoder::UsbH19 | DumpDecoder::Hm) {
@@ -540,7 +540,7 @@ impl DumpComparison {
             if even + 1 >= input_count || !input_pair_linked(&scene.settings, even) {
                 continue;
             }
-            let solved = packed_pair_solve(decoded, &scene, even);
+            let solved = packed_pair_solve(decoded, &scene, even, decoder);
             for (destination, send) in solved.iter().enumerate() {
                 let Some(send) = send else {
                     continue;
@@ -559,6 +559,8 @@ impl DumpComparison {
                     10f32.powf(send.level_db / 20.0)
                 };
                 let pan = (send.pan * 100.0).round().clamp(-100.0, 100.0) as i8;
+                // An off solved send stores no pan.
+                let store_pan = send.level_db > -65.0;
                 if destination_linked {
                     if odd_destination {
                         continue;
@@ -568,7 +570,7 @@ impl DumpComparison {
                         if pair < input.volumes.len() {
                             input.volumes[pair] = level;
                         }
-                        if pair < input.pans.len() {
+                        if store_pan && pair < input.pans.len() {
                             input.pans[pair] = pan;
                         }
                         if pair < input.odd_volumes.len() {
@@ -588,12 +590,14 @@ impl DumpComparison {
                             input.odd_pans.resize(pair + 1, None);
                         }
                         input.odd_volumes[pair] = Some(level);
-                        input.odd_pans[pair] = Some(pan);
+                        if store_pan {
+                            input.odd_pans[pair] = Some(pan);
+                        }
                     } else {
                         if pair < input.volumes.len() {
                             input.volumes[pair] = level;
                         }
-                        if pair < input.pans.len() {
+                        if store_pan && pair < input.pans.len() {
                             input.pans[pair] = pan;
                         }
                     }
@@ -927,8 +931,7 @@ fn packed_solve_sides(side_a: f32, side_b: f32) -> SolvedSend {
 
 /// The solved sends of one linked UsbH19/Hm input pair, one entry per
 /// output channel: the send the vendor pair solve stores into the
-/// even source cell at that destination.  `None` where a level
-/// record of either member is absent at that destination.
+/// even source cell at that destination.
 ///
 /// The solve is the vendor matrix-cache reconcile
 /// (TOTALCONTROL-MIXER-STATE-SPEC §12.7).  Loop A averages a width
@@ -942,12 +945,17 @@ fn packed_solve_sides(side_a: f32, side_b: f32) -> SolvedSend {
 /// a split destination the raw gains enter (their sum and
 /// difference with M/S on, four times the gains divided by
 /// `1 + |width|` with M/S off and the sides swapped at a positive
-/// width).  An absent pan record reads as -1 for the even member
-/// and +1 for the odd member.
+/// width).  Absent records read at the class cache's initial
+/// values: Hm level -65 dB and pan -1 (even) / +1 (odd), with an
+/// absent even pan at a split destination reading both levels as
+/// off; UsbH19 level 0 dB and pan 0.  The Hm width loop skips a
+/// destination whose odd pan record is absent; the UsbH19 width
+/// loop has no such guard.
 fn packed_pair_solve(
     decoded: &DecodedDump,
     device: &Scene,
     even: usize,
+    decoder: DumpDecoder,
 ) -> Vec<Option<SolvedSend>> {
     let odd = even + 1;
     let mut level_of: HashMap<(usize, usize), f32> = HashMap::new();
@@ -962,11 +970,41 @@ fn packed_pair_solve(
             }
         }
     }
+    let absent_level = match decoder {
+        DumpDecoder::Hm => -65.0,
+        _ => 0.0,
+    };
+    // A destination the dump never addressed carries no evidence.
+    // Within an addressed destination a missing half reads at the
+    // class cache's initial value.
     let sides = |destination: usize| -> Option<((f32, f32), (f32, f32), f32, f32)> {
-        let level_even = *level_of.get(&(destination, even))?;
-        let level_odd = *level_of.get(&(destination, odd))?;
-        let pan_even = pan_of.get(&(destination, even)).copied().unwrap_or(-1.0);
-        let pan_odd = pan_of.get(&(destination, odd)).copied().unwrap_or(1.0);
+        let addressed = level_of.contains_key(&(destination, even))
+            || level_of.contains_key(&(destination, odd))
+            || pan_of.contains_key(&(destination, even))
+            || pan_of.contains_key(&(destination, odd));
+        if !addressed {
+            return None;
+        }
+        let level_even = level_of
+            .get(&(destination, even))
+            .copied()
+            .unwrap_or(absent_level);
+        let level_odd = level_of
+            .get(&(destination, odd))
+            .copied()
+            .unwrap_or(absent_level);
+        let (default_pan_even, default_pan_odd) = match decoder {
+            DumpDecoder::Hm => (-1.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        let pan_even = pan_of
+            .get(&(destination, even))
+            .copied()
+            .unwrap_or(default_pan_even);
+        let pan_odd = pan_of
+            .get(&(destination, odd))
+            .copied()
+            .unwrap_or(default_pan_odd);
         Some((
             packed_sides(level_even, pan_even),
             packed_sides(level_odd, pan_odd),
@@ -1007,7 +1045,7 @@ fn packed_pair_solve(
         if level_even <= -65.0 && level_odd <= -65.0 {
             continue;
         }
-        if pan_of.get(&(pair * 2, odd)).is_none() {
+        if decoder == DumpDecoder::Hm && pan_of.get(&(pair * 2, odd)).is_none() {
             continue;
         }
         let candidate = if ms_proc {
@@ -1068,10 +1106,14 @@ fn packed_pair_solve(
                 packed_solve_sides(left_even / divisor, right_odd / divisor)
             }));
         } else if !destination_linked(pair) {
-            let Some((_, _, level_even, level_odd)) = sides(destination) else {
+            let Some((_, _, mut level_even, mut level_odd)) = sides(destination) else {
                 solved.push(None);
                 continue;
             };
+            if decoder == DumpDecoder::Hm && pan_of.get(&(destination, even)).is_none() {
+                level_even = -65.0;
+                level_odd = -65.0;
+            }
             let gain_even = packed_gain(level_even);
             let gain_odd = packed_gain(level_odd);
             solved.push(Some(if ms_proc {
@@ -1778,6 +1820,16 @@ mod tests {
         even_level: f32,
         odd_level: f32,
     ) -> DumpComparison {
+        linked_pair_dump_odd(profile, state, even_level, odd_level, true)
+    }
+
+    fn linked_pair_dump_odd(
+        profile: ProfileId,
+        state: &[u8],
+        even_level: f32,
+        odd_level: f32,
+        odd_present: bool,
+    ) -> DumpComparison {
         use totalcontrol_core::fireface::dump::{MatrixHalf, MatrixRecord};
         let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
         let scene = source.device().capture_scene();
@@ -1807,12 +1859,17 @@ mod tests {
             input_count: scene.inputs.len(),
             output_count: scene.outputs.len(),
             complete: true,
-            matrix: vec![
-                record(0, 0, MatrixHalf::Level, even_level),
-                record(0, 0, MatrixHalf::Pan, -1.0),
-                record(0, 1, MatrixHalf::Level, odd_level),
-                record(0, 1, MatrixHalf::Pan, 1.0),
-            ],
+            matrix: {
+                let mut matrix = vec![
+                    record(0, 0, MatrixHalf::Level, even_level),
+                    record(0, 0, MatrixHalf::Pan, -1.0),
+                ];
+                if odd_present {
+                    matrix.push(record(0, 1, MatrixHalf::Level, odd_level));
+                    matrix.push(record(0, 1, MatrixHalf::Pan, 1.0));
+                }
+                matrix
+            },
             matrix_overflow: false,
         };
         DumpComparison::new_with_decoded(profile, state, decoded).expect("comparison")
@@ -1908,6 +1965,54 @@ mod tests {
             cells.iter().any(|level| level.abs() < 0.05),
             "the document carries the solved 0 dB send; send cells: {cells:?}"
         );
+    }
+
+    #[test]
+    fn an_hm_dump_absent_odd_member_reads_off() {
+        let profile = ProfileId::MadifaceXt;
+        let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        let state = source.persist_live_state();
+        // Only the even member's records are present (0 dB, hard
+        // left).  The Hm cache reads the absent odd level as -65 dB
+        // and the absent odd pan as +1: the odd sides are zero, so
+        // the linked-destination solve is 0 dB at pan -1.
+        let mut comparison = linked_pair_dump_odd(profile, &state, 0.0, 0.0, false);
+        comparison.apply_mixer_device();
+        for member in [&comparison.base.inputs[0], &comparison.base.inputs[1]] {
+            assert!(
+                (member.volumes[0] - 1.0).abs() < 0.001,
+                "both members carry the solved level: {:?}",
+                member.volumes
+            );
+            assert_eq!(member.pans[0], -100, "both members carry the solved pan");
+        }
+    }
+
+    #[test]
+    fn a_usbh19_dump_absent_odd_member_reads_zero() {
+        let profile = ProfileId::UcxIi;
+        let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        let state = source.persist_live_state();
+        // Only the even member's records are present (0 dB, hard
+        // left).  The UsbH19 cache is zero-initialised, so the
+        // absent odd level reads 0 dB and the absent odd pan reads
+        // 0: the odd right side is sin(pi/4), and the solve is
+        // 0 dB at pan sin(pi/4) - 1.
+        let mut comparison = linked_pair_dump_odd(profile, &state, 0.0, 0.0, false);
+        comparison.apply_mixer_device();
+        let expected_pan = ((std::f32::consts::FRAC_PI_4).sin() - 1.0) * 100.0;
+        for member in [&comparison.base.inputs[0], &comparison.base.inputs[1]] {
+            assert!(
+                (member.volumes[0] - 1.0).abs() < 0.001,
+                "both members carry the solved level: {:?}",
+                member.volumes
+            );
+            assert!(
+                (f32::from(member.pans[0]) - expected_pan).abs() < 1.0,
+                "both members carry the solved pan {} (expected {expected_pan})",
+                member.pans[0]
+            );
+        }
     }
 
     #[test]
