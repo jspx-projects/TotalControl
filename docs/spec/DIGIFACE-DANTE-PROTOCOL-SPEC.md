@@ -163,8 +163,8 @@ The transport mode comes from bits 0..2 of the fourth
 register-block info word: values 0..6 map to modes
 0, 1, 2, 4, 5, 7, 8; value 7 maps to mode 0.
 The queue drain runs at flush entry.
-A queued cell states no pan send law (open item 1), so only
-level changes send.
+Queued cell sends carry the level only.
+The pan of a queued cell produces no device write.
 
 The single-bit tail sends each changed loopback flag (field
 `0x0c`) through the single-bit writer.
@@ -253,4 +253,4 @@ Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
-1. Queued-cell pan send law.
+None.

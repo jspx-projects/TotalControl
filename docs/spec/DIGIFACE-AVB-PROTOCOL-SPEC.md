@@ -129,8 +129,7 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 
 ## 9. Open items
 
-1. Queued-cell pan send law.
-2. Presence bits of the connection status field for this product.
-3. Count-word writes for product `0x1e`.
-4. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
+1. Presence bits of the connection status field for this product.
+2. Count-word writes for product `0x1e`.
+3. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
 5. GUI supply of the `LevelFX` selection. No code supplies it today.

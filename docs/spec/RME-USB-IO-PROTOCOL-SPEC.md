@@ -114,10 +114,9 @@ The profile lists Internal only, because no selectable clock source exists for t
 ## 8. Metering
 
 The profile carries meter layout `Unified`.
-The macOS driver geometry for this product is not in the decoded corpus (open item 2).
+The macOS driver geometry for this product is not in the decoded corpus (open item 1).
 
 ## 9. Open items
 
-1. Queued-cell pan send law.
-2. Meter geometry and reader law for this product.
-3. Count-word writes for product `0x29`.
+1. Meter geometry and reader law for this product.
+2. Count-word writes for product `0x29`.

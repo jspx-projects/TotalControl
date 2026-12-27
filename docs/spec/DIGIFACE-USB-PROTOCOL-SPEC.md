@@ -169,6 +169,11 @@ word bit 20 is clear and its zero flag word reads zero.
 The value keeps 15 bits while the scaled level lies in
 -16384..16383; outside that range it shifts right by 3
 (arithmetic) and carries bit 15 set.
+The setter receives the pan values of the cell.
+On products `0x09`, `0x20` and `0x2c` the pan values produce
+no device write.
+Queued cell sends carry the level only.
+On product `0x08` the pan values enter the matrix ring sends.
 
 | Family | Behaviour |
 |---|---|

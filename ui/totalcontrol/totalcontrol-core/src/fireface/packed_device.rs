@@ -1074,10 +1074,11 @@ impl<T: PackedTransport> PackedFireface<T> {
             }
         } else if self.queued {
             // Queued profiles send matrix levels through the
-            // queued cell law. The pan of a queued cell states
-            // no send law yet, so only level changes send. A
-            // level-0 write removes the queued entry and sends
-            // the zero word directly.
+            // queued cell law. Queued sends carry the level
+            // only: the pan of a queued cell produces no device
+            // write (DIGIFACE-USB section 6). A level-0 write
+            // removes the queued entry and sends the zero word
+            // directly.
             let mode = self.queued_mode();
             let renumber = self.queued_renumber();
             let previous_matrix = previous.map(|state| state.matrix.as_slice());
@@ -1991,6 +1992,16 @@ mod tests {
         let words = device.transport.written_words();
         let expected = queued_submit_word(true, 0, 0, 0.5, 0, false);
         assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_queued_pan_only_change_sends_nothing() {
+        // Queued sends carry the level only: a pan change with
+        // no level change produces no device write.
+        let mut device = digiface_usb();
+        device.set_pan(ChannelId::Input(0), 0, 50).unwrap();
+        assert!(device.transport.writes.is_empty());
+        assert!(device.transport.index_bools.is_empty());
     }
 
     #[test]

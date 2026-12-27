@@ -176,7 +176,7 @@ request `0x10` bit `0x80`.
 The packing mask for that request is `0x7b87`.
 On the read path the driver populates config field `0x68` from
 device dword 7.
-Ravenna master-clock selection outside the applet is open item 2.
+Ravenna master-clock selection outside the applet is open item 1.
 
 ## 8. Metering
 
@@ -212,5 +212,4 @@ Flag bit 0 is set when status bit `0x100000` is clear and the primary geometry i
 
 ## 9. Open items
 
-1. Queued-cell pan send law.
-2. Ravenna master-clock selection path outside the applet.
+1. Ravenna master-clock selection path outside the applet.
