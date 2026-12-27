@@ -296,6 +296,13 @@ startup transfers, in the same pattern as the settings class and
 the serving connection class. Call sites read the declared words from this
 store; no call site carries the literals.
 
+A profile whose startup capture is `None` seeds no field from a
+dump.
+Its scene is the profile-construction scene.
+Live reads fill its fields as their owning specifications state.
+A TCS-state restore fills its fields as
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md) states.
+
 A word dump is decoded through one generalized decoder per class
 before the data model is populated.
 The decoded dump keeps the raw stream, every unpacked word, its
