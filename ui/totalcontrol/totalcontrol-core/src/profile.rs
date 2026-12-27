@@ -560,10 +560,20 @@ impl ProfileId {
             // receive dispatcher decodes, with no word count stated
             // until a unit measures one (sentinel plus drained-batch
             // stability decides).
-            0x04 | 0x06 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
+            0x06 => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
+                window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
+            }),
+            // Products `0x04` and `0x0a` share the request and
+            // sentinel; no word count is stated for them, so
+            // sentinel plus drained-batch stability decides.
+            0x04 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3f99, 0x0812),
+                completion_sentinel: 0x3d46,
+                minimum_words: 0,
                 window_ticks: 69,
                 decoder: DumpDecoder::UcxUfx,
             }),
@@ -1597,6 +1607,20 @@ mod dsp_load_tests {
                 decoder: DumpDecoder::UcxUfx,
             })
         );
+        // Products `0x04` and `0x0a` state no word count.
+        for id in [ProfileId::Ufx, ProfileId::Fireface802] {
+            assert_eq!(
+                id.startup_capture(),
+                StartupCapture::WordDump(WordDumpSpec {
+                    request: (0x3f99, 0x0812),
+                    completion_sentinel: 0x3d46,
+                    minimum_words: 0,
+                    window_ticks: 69,
+                    decoder: DumpDecoder::UcxUfx,
+                }),
+                "{id:?}"
+            );
+        }
         // The classic is verified dump-less.
         assert_eq!(
             ProfileId::BabyfaceClassic.startup_capture(),
