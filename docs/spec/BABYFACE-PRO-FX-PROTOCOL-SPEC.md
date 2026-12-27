@@ -154,7 +154,7 @@ The settings registers carry the `0x3000` base.
 Both tables are listed in
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §5.
 
-Output-DSP block (31 entries, same list as the UCX II block).
+Output-DSP block (32 entries, same list as the UCX II block).
 For the Babyface Pro FX the block applies unconditionally.
 Capability bit `0x1000` is set unconditionally.
 
