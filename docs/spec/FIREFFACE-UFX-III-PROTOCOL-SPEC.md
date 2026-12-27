@@ -142,9 +142,13 @@ The flush law is the UfxP packed flush of
 [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §6.
 One difference applies.
 
-The input-mix tail (destinations 0 and 2) runs unconditionally
-for product `0x28`.
+The input-mix tail runs unconditionally for product `0x28`.
 For products `0x1c`/`0x1f` it runs only with capability bit `0x1000`.
+The tail word law is the channel-name word law of
+[`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md)
+§6.
+The tail readback addressing is open item 2 of that
+specification.
 
 ## 8. Clock sources
 
@@ -182,10 +186,10 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 10. Open items
 
 1. Clock-source membership in the shared table (MADI entries).
-2. FX-inclusive direction of the alternative meter groups.
-3. Windows driver model code and handler bodies for this product.
-4. Input-mix tail law, now unconditional here.
+2. Windows driver model code and handler bodies for this product.

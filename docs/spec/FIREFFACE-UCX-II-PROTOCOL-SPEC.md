@@ -413,6 +413,59 @@ A destination at or above the output count ends the receive
 window early.
 A destination at or above the output count stores nothing.
 
+Send law:
+
+- One flush sends, in order: input strip words, output matrix
+  words, output strip words, the output-DSP block, the settings
+  bank, the heartbeat word, the clock word, then product tails.
+- A strip or settings word address is
+  channel × `0x400000` + register × `0x10000`.
+- The payload is the cell value times the descriptor factor,
+  rounded half away from zero, in the low 16 bits.
+- A dirty cell whose descriptor register is below zero sends no
+  word.
+- A flag-bit-0 field on channel 8 and above sends no word.
+- Field `0x0b` clamps the cell to -65..0 before the factor.
+- Output field `0x03` clamps the cell to -65..0 before the
+  factor.
+- Output field `0x03` sends -65.0 while the output mute/link
+  flag is set.
+- Field `0x00` on an even channel also sends the same word at
+  the next channel.
+- The matrix level is clamped to -65..6, multiplied by 10 and
+  rounded half away from zero.
+- The matrix level word sits at the destination's level register.
+- The matrix pan word sits at the level register plus one.
+- The pan payload is the pan cell times 100, rounded half away
+  from zero.
+- The matrix mute word sits at the level register plus two.
+- The mute payload is 2 while the output pair is linked.
+- The mute payload is 1 when the mute cell is above 0.5 and the
+  pair is not linked.
+- The mute payload is 0 otherwise.
+- A cell's dirty flag clears only when its send succeeds.
+- The settings selector cell holds an output channel index.
+- The pair index is the cell with its low bit cleared.
+- A negative cell holds no assignment.
+- The sent selector is the Main B cell when the Speaker B gate
+  cell is above 0.5 and the Main B cell is above -0.5.
+- The sent selector is the Main cell otherwise.
+- The selector payload is the sent selector times 0.5, rounded
+  half away from zero.
+- The selector word base is `0x30000000`.
+- The selector word base is `0x30500000` on products `0x25`
+  and `0x2b`.
+- Field `0x18` packs its selector in the high byte and the sent
+  Main selector in the low byte.
+- The flush sends no word `0x3081`, `0x3082` or `0x3087`.
+- The flush reads no `0x3081` mask cell.
+- The flush sends the stored cell times the factor.
+- The flush applies no status-halfword transform.
+- A counter below 6 sends the word `0x3e060910` plus the
+  counter once.
+- Every fiftieth flush forces the clock word to resend on the
+  next flush.
+
 No unit dump has been measured for this class yet.
 
 ## 10. Open items
@@ -420,3 +473,7 @@ No unit dump has been measured for this class yet.
 1. Measured startup dump.
    A unit capture of the class dump verifying the end-of-dump point and
    the word count behind the `0x3080` sentinel of §9.
+2. Write-side status transform.
+   Whether the host apply-set inverts the getter transform when a
+   value for fields `0x15` or `0x16` is written is undecided.
+   The flush itself applies no transform.

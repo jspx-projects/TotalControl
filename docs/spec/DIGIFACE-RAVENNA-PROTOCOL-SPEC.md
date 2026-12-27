@@ -201,6 +201,8 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 Presence for this product is arithmetic from two connection flags.
 Flag bit 1 is the alternate meter geometry selection.
 Flag bit 0 is set when status bit `0x100000` is clear and the primary geometry is selected.
@@ -209,4 +211,3 @@ Flag bit 0 is set when status bit `0x100000` is clear and the primary geometry i
 
 1. Strip-flush law, including field 15.
 2. Ravenna master-clock selection path outside the applet.
-3. FX-inclusive direction of the alternative meter groups.

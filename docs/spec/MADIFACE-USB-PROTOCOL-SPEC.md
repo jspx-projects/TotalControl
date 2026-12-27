@@ -163,11 +163,9 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. FX-inclusive direction of the alternative meter groups.
-2. Queue-drain caller and cadence.
-3. HM strip-flush law and sync law.
-4. Device-write encoding.
-5. USB descriptors, streaming format and sample-rate encoding.
+1. USB descriptors, streaming format and sample-rate encoding.

@@ -163,9 +163,10 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 10. Open items
 
-1. FX-inclusive direction of the alternative meter groups.
-2. Windows driver model code and handler bodies for this product.
-3. Clock-source wire encodings for this class.
+1. Windows driver model code and handler bodies for this product.
+2. Clock-source wire encodings for this class.

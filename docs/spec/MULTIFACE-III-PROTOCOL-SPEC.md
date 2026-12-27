@@ -119,6 +119,9 @@ All other outputs show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -218,10 +221,9 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. FX-inclusive direction of the alternative meter groups.
-2. Windows driver model code and handler bodies for this product.
-3. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
+1. Windows driver model code and handler bodies for this product.

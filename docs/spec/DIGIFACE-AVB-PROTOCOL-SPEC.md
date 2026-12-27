@@ -125,8 +125,7 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 ## 9. Open items
 
 1. Strip-flush law, including field 15.
-2. FX-inclusive direction of the alternative meter groups.
-3. Presence bits of the connection status field for this product.
-4. Count-word writes for product `0x1e`.
-5. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
-6. GUI supply of the `LevelFX` selection. No code supplies it today.
+2. Presence bits of the connection status field for this product.
+3. Count-word writes for product `0x1e`.
+4. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
+5. GUI supply of the `LevelFX` selection. No code supplies it today.

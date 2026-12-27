@@ -213,6 +213,8 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 Presence for this product reads bits from the connection status field.
 Input presence tests bit `0x40000` of that field.
 Output presence tests bit `0x80000` of that field.
@@ -220,4 +222,3 @@ Output presence tests bit `0x80000` of that field.
 ## 9. Open items
 
 1. Strip-flush law, including field 15.
-2. FX-inclusive direction of the alternative meter groups.

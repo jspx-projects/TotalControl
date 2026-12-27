@@ -157,10 +157,7 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 1. Clock wire codes for the four clock sources.
 2. Meter geometry and reader law for this product.
-3. Queue-drain caller and cadence.
-4. HM strip-flush law and sync law.
-5. Device-write encoding.
-6. USB descriptors, streaming format and sample-rate encoding.
-7. Front-panel gain step granularity against the range-law step.
-8. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
-9. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
+3. USB descriptors, streaming format and sample-rate encoding.
+4. Front-panel gain step granularity against the range-law step.
+5. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
+6. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).

@@ -178,9 +178,21 @@ The packed flush writes to the device.
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
 | Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` adjust +8 if < 7 else −3 |
 
-The input-mix tail (destinations 0 and 2) runs for product
-`0x1c`/`0x1f` only with capability bit `0x1000`.
-The tail law is open item 2.
+The input-mix tail runs for product `0x1c`/`0x1f` only with
+capability bit `0x1000`.
+The tail sends destination 0 for input channels.
+The tail sends destination 2 for output channels.
+Each dirty channel sends six words.
+The word base is `0x28000000` plus channel times `0x80000`.
+Output words add input count times `0x80000`.
+Word index adds its value times `0x10000`.
+Each word carries two channel-name characters.
+The low byte carries the first character.
+The high byte carries the second character.
+A nonzero character below `0x20` sends as `.`.
+A channel dirty flag clears only when its six words send
+successfully.
+The first failed word stops the tail.
 
 ## 7. Clock sources
 
@@ -220,6 +232,8 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Startup dump
 
@@ -349,11 +363,52 @@ Bits 13..15 of the signed value are set when bit 12 is set.
 A word whose bits 15–21 are `0x5e` or above ends the receive window early.
 A word whose bits 15–21 are `0x5e` or above stores nothing.
 
+Send law:
+
+- One flush sends in the order of
+  [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+  §9.
+- A strip or settings word address is
+  channel × `0x300000` + register × `0x10000`.
+- The payload is the cell value times the descriptor factor,
+  rounded half away from zero, in the low 16 bits.
+- A dirty cell whose descriptor register is below zero sends no
+  word.
+- A flag-bit-0 field on channel 12 and above sends no word.
+- A cell's dirty flag clears only when its send succeeds.
+- The matrix level, pan and mute planes send from their own
+  dirty flags.
+- The settings selector cell holds an output channel index.
+- The pair index is the cell with its low bit cleared.
+- A negative cell holds no assignment.
+- The sent selector is the Main B cell when the Speaker B gate
+  cell is above 0.5 and the Main B cell is above -0.5.
+- The sent selector is the Main cell otherwise.
+- The selector payload is the sent selector times 0.5, rounded
+  half away from zero.
+- The selector word base is `0x30500000`.
+- The flush sends no word `0x3201`, `0x3202` or `0x3207`.
+- The flush reads no `0x3201` mask cell.
+- The flush sends the stored cell times the factor.
+- The flush applies no status-halfword transform.
+- Every fiftieth flush forces the clock word to resend on the
+  next flush.
+
 No unit dump has been measured for this class yet.
 
 ## 10. Open items
 
 1. UFX II membership in the shared clock table (MADI entries).
-2. Input-mix tail law.
-3. FX-inclusive direction of the alternative meter groups.
-4. Windows driver model code and handler bodies for this product.
+   Deciding evidence is a Settings-app entry for PID `0x3fc4`
+   listing a MADI source, or a capture selecting a MADI source
+   on this product.
+2. Input-mix tail readback addressing.
+   The tail sends at word base `0x28000000`.
+   The receiver decodes addresses below `0x3000` as striped
+   channel words.
+   Deciding evidence is a unit capture of the tail words.
+3. Matrix send word packing.
+   The level, pan and mute planes send from their own dirty
+   flags.
+   Their word packing is not stated.
+   Deciding evidence is a capture of the sent matrix words.

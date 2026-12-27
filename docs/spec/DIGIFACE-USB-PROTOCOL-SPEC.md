@@ -173,10 +173,19 @@ entry against those family counts, and writes the entry to the device with
 `(slot, 0, 0, 0)`.
 On success it zeroes the entry word, sets the slot to `0x1001`, lowers
 the head word if needed, decrements the count and sets flag bit 2.
-Queue capacity comes from a rate-band table indexed by
-`min(rate_code/3, 2)`, halved for products in mask `0x100100000200`.
+Queue capacity is 4096, 2048 or 1024 entries by rate band
+0, 1 or 2.
+The rate band is `min(rate_code/3, 2)`.
+The halved capacities are 2048, 1024 or 512.
+The halved products are `0x09`, `0x20` and `0x2c`.
 
-Who calls the queue drain, and at what cadence, is open item 1.
+A timer queue timer drives the flush dispatch.
+The first timer delay is 30 ms.
+The timer period is 20 ms.
+The timer callback skips a run when at most 10 ms elapsed
+since the previous run.
+The flush calls the queue drain at entry.
+The drain runs only when the startup countdown is zero.
 
 ## 7. Clock sources
 
@@ -188,7 +197,7 @@ The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
 The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
-The EP0 encodings behind the SyncRef values are open item 2.
+The EP0 encodings behind the SyncRef values are open item 1.
 
 ## 8. Transport facts
 
@@ -200,8 +209,12 @@ The EP0 encodings behind the SyncRef values are open item 2.
 | Audio pipe order | (0, 1), IN/OUT swapped group |
 | Host-declared latencies (format 1) | input 10, output 10 |
 
-USB descriptors, speed class, endpoint addresses and streaming format
-are open item 3.
+The applet status word carries four rate nibbles.
+The nibble fields are bits 12..15, 16..19, 20..23 and 24..27.
+Nibble values 0 to 11 select 32, 44.1, 48, 50, 64, 88.2, 96,
+100, 128, 176.4, 192 and 200 kHz.
+USB descriptors, speed class, endpoint addresses and streaming
+format are open item 2.
 
 ## 9. Startup dump
 
@@ -340,6 +353,50 @@ startup capture).
 Elapsed time decides no completion.
 Elapsed time only bounds the wait at 150% of the receive window.
 
+Send law:
+
+- The flush runs only on products 7..10.
+- One flush sends in the order of
+  [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+  §9.
+- A strip word address is channel × `0x26` + register.
+- The word is the address in bits 16..31.
+- The payload is the cell value times the descriptor factor,
+  rounded half away from zero, in the low 16 bits.
+- A dirty cell whose descriptor register is below zero sends no
+  word.
+- A cell's dirty flag clears only when its send succeeds.
+- The matrix block exists only on product 8.
+- The matrix level is clamped to -65..6, multiplied by 10 and
+  rounded half away from zero.
+- The matrix level sits at register `0x26` × (input count +
+  destination).
+- The matrix pan sits at the level register plus one.
+- The pan payload is the pan cell times 100, rounded half away
+  from zero.
+- The matrix mute sits at the level register plus two.
+- The mute payload is 2 while the output pair is linked.
+- The mute payload is 1 when the mute cell is above 0.5 and the
+  pair is not linked.
+- The mute payload is 0 otherwise.
+- On product 8 at version above `0x34`, the matrix word address
+  shifts by 15 bits and the payload keeps its low 15 bits.
+- The settings selector cell holds an output channel index.
+- The pair index is the cell with its low bit cleared.
+- A negative cell holds no assignment.
+- The sent selector is the Main B cell when the Speaker B gate
+  cell is above 0.5 and the Main B cell is above -0.5.
+- The sent selector is the Main cell otherwise.
+- The selector payload is the sent selector times 0.5, rounded
+  half away from zero.
+- The selector word sends only at version above `0x34`.
+- The selector word base is `0x3bf80000`.
+- The flush sends no word `0x3cb7` or `0x3cb8`.
+- The flush sends the stored cell times the factor.
+- The flush applies no status-halfword transform.
+- Every fiftieth flush forces the clock word to resend on the
+  next flush.
+
 No unit dump has been measured for this class yet.
 
 ## 10. Metering
@@ -372,15 +429,19 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 11. Open items
 
-1. Queue-drain caller and cadence.
-2. EP0 encodings behind the five SyncRef values.
-3. USB descriptors, streaming format and sample-rate encoding.
-4. HM strip-flush law and sync law.
-5. Device-write encoding.
-6. A measured unit dump for products `0x07` and `0x08` is
+1. EP0 encodings behind the five SyncRef values.
+   Deciding evidence is a capture of the EP0 request for each
+   SyncRef value on a unit of this class.
+2. USB descriptors and streaming format.
+   Deciding evidence is a bus capture at enumeration, or a
+   firmware statement of the descriptors.
+3. A measured unit dump for products `0x07` and `0x08` is
    outstanding.
-7. FX-inclusive direction of the alternative meter groups.
-8. Optical SMUX behaviour at 2x/4x, main-display rule.
+4. Optical SMUX behaviour at 2x/4x, main-display rule.
+   Deciding evidence is a capture at 96 kHz and 192 kHz
+   showing the optical channel mapping.

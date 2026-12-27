@@ -143,6 +143,9 @@ Channels 7 and above show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -210,6 +213,12 @@ Wire 1 selects Word.
 Wire 2 selects SPDIF coax.
 Wire 3 selects Optical In.
 Any other wire selects no entry.
+The Settings applet carries a Termination checkbox for this
+product.
+The checkbox refresh reads bit 0 of the termination state.
+The checkbox commit writes bit 0 of the termination state.
+Software termination control exists at applet level for this
+product.
 
 ## 8. Metering
 
@@ -236,13 +245,9 @@ The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
-1. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
-2. Word clock termination on product `0x24`.
+1. Word clock termination wire position on product `0x24`.
+   The applet software control is stated in §7.
    The profile carries no termination global.
-   Software control of termination on this product is unverified.
-   The original UC board (Hw Rev 3) terminates word clock by a manual
-   push switch.
-   The UC2 revision (Hw Rev 6, UCX board) carries termination in software
-   at options-word bit 0
-   ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+   The wire bit position is unverified for this product.
+   Deciding evidence is a capture of the configuration write
+   that carries the termination bit on a unit of this product.

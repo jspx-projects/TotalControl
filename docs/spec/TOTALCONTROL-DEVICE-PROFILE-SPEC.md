@@ -389,6 +389,10 @@ Its scaled value is the zero-based output channel.
 The seeded slot holds the pair index, the scaled value
 divided by 2.
 A negative scaled value seeds no assignment.
+The host cell holds the output channel index.
+The pair index is the cell with its low bit cleared.
+The wire payload is the sent selector times 0.5, rounded
+half away from zero.
 The assignment selector offers the output pairs.
 A bus list carries a None item where its list includes one.
 Input field `0x09` seeds the stereo width slot, clamped to

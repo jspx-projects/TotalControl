@@ -118,6 +118,9 @@ The input head carries field `0x04` at register `0x07`.
 The output head carries field `0x04` at register `0x08`.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -271,5 +274,3 @@ The profile carries `meter_len: None`.
 ## 9. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
