@@ -375,6 +375,19 @@ Band type field `0x23` code 1 selects High Shelf.
 Band type field `0x23` code 2 selects Low Pass.
 Every other band type code selects Bell.
 A Bell type at 0 dB gain does not replace an Off band.
+Matrix records seed the volume and pan slot of each source
+channel for each destination pair.
+A source index below the input count names a hardware input.
+A source index at or above the input count names a playback
+channel.
+The even destination of the pair supplies both halves.
+A linked input source pair supplies the even source's halves
+to both members.
+Playback sources are never pair-collapsed.
+A level at or below -65 dB seeds a volume of 0.
+Any other level seeds the linear volume of its decibel value.
+A pan seeds the pan slot scaled onto -100..100.
+A half with no record leaves its slot unchanged.
 Every other labeled record keeps its stored form with no scene
 slot yet.
 The decoded dump stores every word in its word map verbatim in

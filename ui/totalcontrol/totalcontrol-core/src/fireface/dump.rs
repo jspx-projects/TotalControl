@@ -368,9 +368,9 @@ impl DecodedDump {
     /// blocks from their labeled records, silently: seeding is
     /// not a comparison, so it returns no differences. Fields
     /// whose model meaning splits by class or product (input
-    /// field `0x04`, the 48 V/Level field `0x0d`), the loop DSP
-    /// fields, the output-DSP block and the matrix records keep
-    /// their labeled form until their model slots land.
+    /// field `0x04`, the 48 V/Level field `0x0d`) and the
+    /// output-DSP block keep their labeled form until their
+    /// model slots land.
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         match self.decoder {
             crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
@@ -526,6 +526,60 @@ impl DecodedDump {
                 scene.settings.output_link.resize(pair + 1, true);
             }
             scene.settings.output_link[pair] = linked;
+        }
+        // Matrix records seed the per-pair volumes and pans. A
+        // destination pair has one volume and one pan slot per
+        // source channel. The record that fills a slot is the
+        // even destination's record, at the even source when the
+        // source pair is linked: the vendor reconcile collapses
+        // a linked pair's members to the even member's cell,
+        // each linkage on its own side. A level at or below
+        // -65 dB is off. Pan scales from -1..1 onto -100..100.
+        // A source at or above the input count is a playback
+        // channel, and playback sources carry no pair linkage.
+        let mut level_of: HashMap<(usize, usize), f32> = HashMap::new();
+        let mut pan_of: HashMap<(usize, usize), f32> = HashMap::new();
+        for record in &self.matrix {
+            match record.half {
+                MatrixHalf::Level => {
+                    level_of.insert((record.destination, record.source), record.scaled);
+                }
+                MatrixHalf::Pan => {
+                    pan_of.insert((record.destination, record.source), record.scaled);
+                }
+            }
+        }
+        let input_linked = scene.settings.input_pair_link.clone();
+        let mut seed_cells = |volumes: &mut Vec<f32>, pans: &mut Vec<i8>, source: usize| {
+            let source_linked = source < self.input_count
+                && input_linked.get(source / 2).copied().unwrap_or(true);
+            for pair in 0..volumes.len() {
+                let effective_source = if source_linked { source & !1 } else { source };
+                let destination = pair * 2;
+                if let Some(&scaled) = level_of.get(&(destination, effective_source)) {
+                    volumes[pair] = if scaled <= -65.0 {
+                        0.0
+                    } else {
+                        UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
+                    };
+                }
+                if pair < pans.len() {
+                    if let Some(&scaled) = pan_of.get(&(destination, effective_source)) {
+                        pans[pair] = (scaled * 100.0).round().clamp(-100.0, 100.0) as i8;
+                    }
+                }
+            }
+        };
+        for (index, input) in scene.inputs.iter_mut().enumerate() {
+            seed_cells(&mut input.volumes, &mut input.pans, index);
+        }
+        let input_count = self.input_count;
+        for (index, playback) in scene.playbacks.iter_mut().enumerate() {
+            seed_cells(
+                &mut playback.volumes,
+                &mut playback.pans,
+                input_count + index,
+            );
         }
         if let Some(reverb) = scene.settings.reverb.as_mut() {
             apply_packed_reverb(&effects, self.product, self.version, reverb);
@@ -2271,7 +2325,7 @@ fn linear_db(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel};
+    use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel, PlaybackChannel};
     use std::collections::HashMap;
 
     fn scene() -> Scene {
@@ -2949,6 +3003,95 @@ mod tests {
         assert!((level.unwrap() + 1.0).abs() < 1e-6);
         assert!((pan.unwrap() - 0.25).abs() < 1e-6);
         assert!(!dump.matrix_overflow);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_volumes_and_pans_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Destination pair 0 (even destination 0), source 2:
+            // level -6.0 dB, pan -0.25.
+            packed(0x2000 | (0 << 6) | 2, 0x7fc4),
+            packed(0x2000 | (0 << 6) | 2, 0xffe7),
+            // Destination pair 1 (even destination 2), source 2:
+            // level -1.5 dB, pan +0.5.
+            packed(0x2000 | (2 << 6) | 2, 0x7ff1),
+            packed(0x2000 | (2 << 6) | 2, 0x8032),
+            // Playback source 8 (input count 8), destination 0:
+            // level -65.0 dB, which is off.
+            packed(0x2000 | (0 << 6) | 8, 0x7d76),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.inputs[2].volumes[0] = 0.9;
+        scene.inputs[2].pans[0] = 33;
+        scene.playbacks[0].volumes[0] = 0.7;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.inputs[2].volumes[0] - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[0], -25);
+        assert!((scene.inputs[2].volumes[1] - 10f32.powf(-1.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[1], 50);
+        assert_eq!(scene.playbacks[0].volumes[0], 0.0);
+    }
+
+    #[test]
+    fn packed_matrix_records_collapse_a_linked_source_pair_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        // Source 4, destination pair 3, even destination 6:
+        // level -2.5 dB. The destination pair rides address bits
+        // 0..5 above value bit 15; the odd destination is value
+        // bit 14.
+        let even_source = 0x4000 | (4 << 6) | 1;
+        let odd_source = 0x4000 | (5 << 6) | 1;
+        let stream = vec![
+            packed(even_source, 0x9fe7),
+            packed(even_source, 0xa028),
+            // The odd members carry a different level; neither
+            // fills a slot while both pairs are linked by
+            // default.
+            packed(odd_source, 0xdfe7),
+            packed(odd_source, 0xa028 | (1 << 14)),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        scene.inputs[5].volumes[3] = 0.33;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        // The linked source pair collapses to source 4's cell at
+        // the pair's even destination, so both members seed from
+        // it.
+        assert!((scene.inputs[4].volumes[3] - 10f32.powf(-2.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[4].pans[3], 40);
+        assert!((scene.inputs[5].volumes[3] - 10f32.powf(-2.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[5].pans[3], 40);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_a_playback_source_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let address = 0x7000 | (9 << 4);
+        let stream = vec![
+            packed(address, 0x07f6),
+            packed(address, 0x0819),
+            packed(0x3cb6, 0x0e00),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.playbacks.push(PlaybackChannel::new(1, "PB 2", 9));
+        scene.playbacks[1].volumes[0] = 0.11;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.playbacks[1].volumes[0] - 10f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.playbacks[1].pans[0], 25);
+        // Playback sources are not pair-collapsed, so playback 0
+        // keeps its unrouted slot.
+        assert_eq!(scene.playbacks[0].volumes[0], 0.0);
     }
 
     #[test]
