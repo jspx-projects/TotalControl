@@ -358,10 +358,17 @@ Input fields `0x00`, `0x02`, `0x05`, `0x06`, `0x07`, `0x08`, `0x0b`,
 `0x0e` and `0x0f` seed the input link, mute, preamp gain (rounded
 to whole decibels), AutoSet, phase, M/S processing, FX send,
 instrument and record slots.
+Input field `0x04` seeds the reference-level code slot.
+Codes 0, 1 and 2 also seed the input level slot.
+Input field `0x0d` seeds the 48 V slot.
+Input field `0x14` seeds the pad slot.
 Output fields `0x00`, `0x02`, `0x03`, `0x07` and `0x0f` seed the
 output link, mute, FX return, phase and M/S processing slots.
+Output field `0x04` seeds the output reference-level code slot.
 The output volume property seeds the output volume slot in
 linear units.
+The output balance property seeds the output balance slot,
+clamped to -100..100.
 Settings fields `0x01`, `0x1a` and `0x1b` seed the output-mute
 enable, Dim active and Main Dim amount slots.
 Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in

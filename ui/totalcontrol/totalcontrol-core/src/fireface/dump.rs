@@ -363,13 +363,13 @@ impl DecodedDump {
     ///
     /// The UCX class delegates to its verified comparison path,
     /// which applies the unit's fields to the scene clone. The
-    /// packed classes seed the unambiguous strip fields, the
-    /// output-mute-enable and Dim settings, and the Reverb/Echo
-    /// blocks from their labeled records, silently: seeding is
-    /// not a comparison, so it returns no differences. Fields
-    /// whose model meaning splits by class or product (input
-    /// field `0x04`, the 48 V/Level field `0x0d`) keep their
-    /// labeled form until their model slots land.
+    /// packed classes seed the strip fields (including the
+    /// reference-level code of field `0x04` in both heads, the
+    /// 48 V field `0x0d`, the pad field `0x14` and the output
+    /// balance property), the output-mute-enable and Dim
+    /// settings, and the Reverb/Echo blocks from their labeled
+    /// records, silently: seeding is not a comparison, so it
+    /// returns no differences.
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         match self.decoder {
             crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
@@ -423,9 +423,22 @@ impl DecodedDump {
                                 }
                             }
                             Some(FieldLabel::Field(0x02)) => input.mute = on,
+                            // Field `0x04` is the reference-level
+                            // code (factor 1.0 in both packed
+                            // heads that carry it). The raw code
+                            // seeds `ref_level`; codes 0..=2 also
+                            // name an `InputLevel`.
+                            Some(FieldLabel::Field(0x04)) => {
+                                let code =
+                                    scaled.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+                                input.ref_level = code;
+                                input.level = InputLevel::from_code(code);
+                            }
                             Some(FieldLabel::Field(0x05)) => {
                                 input.gain = Some(scaled.round().max(0.0) as u32);
                             }
+                            Some(FieldLabel::Field(0x0d)) => input.phantom = on,
+                            Some(FieldLabel::Field(0x14)) => input.pad = on,
                             Some(FieldLabel::Field(0x06)) => input.autoset = on,
                             Some(FieldLabel::Field(0x07)) => input.phase = on,
                             Some(FieldLabel::Field(0x08)) => input.ms_proc = on,
@@ -460,6 +473,12 @@ impl DecodedDump {
                             }
                             Some(FieldLabel::Field(0x02)) => output.mute = on,
                             Some(FieldLabel::Field(0x03)) => output.fx_return_db = scaled,
+                            // Output-head field `0x04` is the
+                            // reference-level code, as on inputs.
+                            Some(FieldLabel::Field(0x04)) => {
+                                output.ref_level =
+                                    scaled.round().clamp(0.0, 255.0) as u8;
+                            }
                             Some(FieldLabel::Field(0x07)) => {
                                 if out_idx % 2 == 0 {
                                     output.phase_l = on;
@@ -470,6 +489,10 @@ impl DecodedDump {
                             Some(FieldLabel::Field(0x0f)) => output.ms_proc = on,
                             Some(FieldLabel::OutputVolume) => {
                                 output.volume = UcxDump::db_to_linear(scaled);
+                            }
+                            Some(FieldLabel::OutputBalance) => {
+                                output.balance =
+                                    (scaled * 100.0).round().clamp(-100.0, 100.0) as i8;
                             }
                             _ => {}
                         }
@@ -4044,6 +4067,103 @@ mod tests {
         assert_eq!(scene.inputs[2].fx_send_db, -10.0);
         assert!(scene.inputs[3].phase);
         assert_eq!(scene.inputs[1].gain, Some(30));
+    }
+
+    #[test]
+    fn packed_seeding_populates_reflevel_phantom_and_balance_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Inputs 0-1 carry register 9 in field `0x0d` (48 V)
+            // on product `0x25`.
+            packed(0 << 6 | 9, 1),
+            packed(1 << 6 | 9, 0),
+            // Inputs 2 and above carry register 9 in field `0x04`
+            // (the reference-level code).
+            packed(2 << 6 | 9, 2),
+            packed(3 << 6 | 9, 1),
+            // Output 0 (element 8): balance (register 1) -30,
+            // reference level (register 9, field `0x04`) code 3.
+            // Output 1 (element 9): balance value 150 clamps to
+            // +100.
+            packed(8 << 6 | 1, neg(-30)),
+            packed(8 << 6 | 9, 3),
+            packed(9 << 6 | 1, 150),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.inputs[1].phantom = true;
+        scene.inputs[3].level = Some(InputLevel::Minus10dBV);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].phantom);
+        assert!(!scene.inputs[1].phantom);
+        assert_eq!(scene.inputs[2].ref_level, 2);
+        assert_eq!(scene.inputs[2].level, Some(InputLevel::LoGain));
+        assert_eq!(scene.inputs[3].ref_level, 1);
+        assert_eq!(scene.inputs[3].level, Some(InputLevel::Plus4dBu));
+        assert_eq!(scene.outputs[0].balance, -30);
+        assert_eq!(scene.outputs[0].ref_level, 3);
+        assert_eq!(scene.outputs[1].balance, 100);
+
+        // Product `0x2b` carries register 7 on inputs 0-1 in
+        // field `0x14` (pad).
+        let pad_stream = vec![packed(0x3080, 0x1200), packed(0 << 6 | 7, 1)];
+        let pad_dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &pad_stream, &spec, 0x2b, 8, 8);
+        let mut pad_scene = scene.clone();
+        pad_scene.inputs[0].phantom = false;
+        let diff = pad_dump.apply_to_scene(&mut pad_scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(pad_scene.inputs[0].pad);
+        assert!(!pad_scene.inputs[0].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_reflevel_and_phantom_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Inputs 0-7 carry register 9 in field `0x04` (the
+            // reference-level code).
+            packed(0 * 0x30 + 9, 1),
+            // Inputs 8 and above carry register 9 in field `0x0d`
+            // (48 V).
+            packed(8 * 0x30 + 9, 1),
+            packed(11 * 0x30 + 9, 0),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 12, 8);
+        let mut scene = scene();
+        scene.inputs[11].phantom = true;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.inputs[0].ref_level, 1);
+        assert_eq!(scene.inputs[0].level, Some(InputLevel::Plus4dBu));
+        assert!(scene.inputs[8].phantom);
+        assert!(!scene.inputs[11].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_phantom_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let stream = vec![
+            packed(0x3cb6, 0x0e00),
+            // Field `0x0d` (48 V) sits at register 6. On product
+            // 8 a flag-bit-0 field carries a word only at
+            // elements 0 and 1, so input 2 keeps its slot.
+            packed(0 * 0x26 + 6, 1),
+            packed(1 * 0x26 + 6, 1),
+            packed(2 * 0x26 + 6, 1),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].phantom);
+        assert!(scene.inputs[1].phantom);
+        assert!(!scene.inputs[2].phantom);
     }
 
     #[test]
