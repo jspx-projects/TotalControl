@@ -3075,6 +3075,73 @@ mod tests {
     }
 
     #[test]
+    fn receive_remap_scopes_by_product() {
+        // UsbH19: the field-4 word at inputs 0-1 retargets on
+        // products 0x24/0x25 (field 0x0d) and 0x2b (field 0x14).
+        let uspec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let words_at = |product: u32, element: u16, register: u16| {
+            let stream = vec![
+                packed(0x3080, 0x1200),
+                packed((element << 6) | register, 7),
+            ];
+            let dump =
+                DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &uspec, product, 16, 8);
+            label_of(&dump, (element << 6) | register).0
+        };
+        assert_eq!(words_at(0x24, 1, 5), Some(FieldLabel::Field(0x0d)));
+        assert_eq!(words_at(0x24, 2, 5), Some(FieldLabel::Field(4)));
+        assert_eq!(words_at(0x25, 1, 9), Some(FieldLabel::Field(0x0d)));
+        assert_eq!(words_at(0x25, 2, 9), Some(FieldLabel::Field(4)));
+        assert_eq!(words_at(0x2b, 0, 7), Some(FieldLabel::Field(0x14)));
+        assert_eq!(words_at(0x2b, 2, 7), Some(FieldLabel::Field(4)));
+
+        // UcxUfx product 4: register 0x07 at inputs 8-11 is
+        // field 5; the other inputs carry field 4.
+        let xspec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let label_at = |product: u32, version: u16, element: u16, register: u16| {
+            let words = ucx_words(&[
+                (0x3f00, version),
+                ((element << 8) | register, 30),
+            ]);
+            let dump = DecodedDump::decode_words(
+                DumpDecoder::UcxUfx,
+                words,
+                &xspec,
+                product,
+                18,
+                18,
+            );
+            label_of(&dump, (element << 8) | register)
+        };
+        assert_eq!(
+            label_at(4, 0x9000, 8, 0x07),
+            (Some(FieldLabel::Field(5)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(4, 0x9000, 7, 0x07),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        // UcxUfx register 0x08: field 13 retargets to field 4 at
+        // product 6 inputs 2-3 and product 0x0a inputs 0-7.
+        assert_eq!(
+            label_at(6, 0x2000, 2, 0x08),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(6, 0x2000, 4, 0x08),
+            (Some(FieldLabel::Field(13)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(0x0a, 0x2000, 7, 0x08),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(0x0a, 0x2000, 8, 0x08),
+            (Some(FieldLabel::Field(13)), Some(30.0))
+        );
+    }
+
+    #[test]
     fn ucx_product0x0a_reg7_above_input7_is_dropped_and_bytepairs_classify() {
         let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
         let words = ucx_words(&[

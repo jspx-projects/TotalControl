@@ -294,8 +294,10 @@ Receive specials:
 - Output registers `0x00` and `0x01` are handled before the output
   descriptor scan.
 - Input register `0x09` selects field `0x04` before field `0x0d`.
-  On product `0x25`, inputs 0–1 carry that word in field `0x0d`.
-  On product `0x25`, inputs 2 and above carry that word in field `0x04`.
+  On products `0x24` and `0x25`, inputs 0–1 carry that word in field `0x0d`.
+  On products `0x24` and `0x25`, inputs 2 and above carry that word in field `0x04`.
+  On product `0x2b`, inputs 0–1 carry that word in field `0x14`.
+  On product `0x2b`, inputs 2 and above carry that word in field `0x04`.
 - Output register `0x00` is the volume property (×0.1).
   Output register `0x01` is the balance property (×0.01).
 - A settings word (`0x3000..0x307f`) selects the settings descriptor

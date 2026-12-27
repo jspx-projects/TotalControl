@@ -2008,9 +2008,16 @@ Receive specials:
 - The `0x07` input word selects field 4 first.
   On product 6, inputs 0–3 carry that word in field 5.
   On product 6, inputs 4 and above carry that word in field 4.
+  On product `0x0a`, inputs 0–7 carry that word in field 5.
+  On product `0x0a`, inputs 8 and above carry no field for that word.
+  On product 4, inputs 8–11 carry that word in field 5.
+  On product 4, the other inputs carry that word in field 4.
 - The `0x08` input word selects field 13 first.
   On product 6, inputs 2–3 carry that word in field 4.
-  Other inputs carry that word in field 13.
+  On product 6, the other inputs carry that word in field 13.
+  On product `0x0a`, inputs 0–7 carry that word in field 4.
+  On product `0x0a`, inputs 8 and above carry that word in field 13.
+  On product 4, every input carries that word in field 13.
 - Field 0 receives the `0x02` input word on product 6.
 - Settings field 26 (`0x3d03`, Dim active) is received as a float.
   Wire value 0 becomes 0.0.
