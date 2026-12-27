@@ -455,7 +455,7 @@ at every source on UfxP, and at unlinked input sources and playback
 sources on UsbH19 and Hm.
 A linked UsbH19 or Hm input pair adopts by the pair solve of that
 section, compared once at its even member.
-Unit capture verification of the solve is open in that
+A unit capture cross-check of the solve is open in that
 specification's §14.1.
 Output-DSP records seed the RoomEQ slot of their output.
 Field `0x35` seeds the enable.
