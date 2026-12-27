@@ -25,18 +25,16 @@
 //! Binding scope follows the stated send laws
 //! ([`super::packed::main_flush_present`]): every UsbH19 product,
 //! every UfxP product, and Hm product 8. Hm products `0x09`, `0x20`
-//! and `0x2c` send through the queued cell law, whose submit word
-//! form is not stated, and the Df class states no runtime send law;
-//! both are refused rather than guessed. The UfxP matrix ring word
-//! form is likewise unstated (`matrix_ring_form` is `None`), so on
-//! UfxP profiles matrix cells are adopted on read but no matrix
-//! word is sent.
+//! and `0x2c` and the Df class send matrix cells through the
+//! queued cell law and state no main flush scan and no startup
+//! word dump; they carry no packed dump spec to bind, so they are
+//! refused here. On UfxP profiles matrix cells send in the
+//! per-crosspoint form ([`super::packed::ufxp_matrix_words`]).
 //!
-//! Profile selection at open is by unique topology match: the USB
-//! product-id table for the packed classes is not yet known, so a
-//! candidate card selects the one bound profile whose input,
-//! output and playback counts match the transport INFO counts; an
-//! ambiguous or absent match is refused.
+//! Profile selection at open is by the USB product-id table
+//! ([`super::abi::packed_tmfx_product`]): a candidate card selects
+//! the bound profile whose reference-host product id its USB
+//! product id maps to; an unlisted USB product id is refused.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -140,6 +138,9 @@ struct CellState {
     output_dsp: Vec<Vec<Option<f32>>>,
     matrix: Vec<MatrixCell>,
     triples: Vec<TripleCell>,
+    /// The two host-pan linear values of each playback strip
+    /// (vendor cells: FX send, mute, phase, stereo link, M/S).
+    playback_fx: Vec<[f32; 2]>,
     input_names: Vec<String>,
     output_names: Vec<String>,
     selector: Option<f32>,
@@ -349,10 +350,13 @@ fn settings_row(
             0x1b => Some(settings.dim_amount_db),
             0x1f => Some(settings.recall_db),
             0x22 => bool_cell(settings.mono),
-            // The clock-source remap of field `0x2d` and the
-            // reverb-kind reading of the same field disagree; the
-            // cell is excluded rather than guessed.
-            0x2d => None,
+            // Field `0x2d` is the reverb algorithm leaf; the
+            // flush applies the leaf-to-wire permutation in the
+            // fifteen-name generation.
+            0x2d => settings
+                .reverb
+                .as_ref()
+                .map(|reverb| f32::from(reverb.kind)),
             0x2c..=0x40 => effects_cell(descriptor.field, settings),
             _ => None,
         })
@@ -523,6 +527,22 @@ fn extract_cells(
         })
         .collect();
 
+    let playback_fx: Vec<[f32; 2]> = inner
+        .playbacks()
+        .iter()
+        .enumerate()
+        .map(|(index, playback)| {
+            playback_pan_values(
+                playback.fx_send_db,
+                playback.mute,
+                playback.phase,
+                !playback.split,
+                playback.ms_proc,
+                index % 2 == 1,
+            )
+        })
+        .collect();
+
     let selector = {
         let main = match settings.main_out {
             Some(pair) => pair as f32 * 4.0,
@@ -543,6 +563,7 @@ fn extract_cells(
         output_dsp,
         matrix,
         triples,
+        playback_fx,
         input_names: inner.inputs().iter().map(|c| c.name.clone()).collect(),
         output_names: inner.outputs().iter().map(|c| c.name.clone()).collect(),
         selector,
@@ -769,6 +790,25 @@ impl<T: PackedTransport> PackedFireface<T> {
             ));
         }
 
+        if let Some((plane, destinations)) =
+            playback_submit_params(self.decoder, self.product)
+        {
+            for (index, values) in current.playback_fx.iter().enumerate() {
+                let unchanged = previous.is_some_and(|state| {
+                    state.playback_fx.get(index) == Some(values)
+                });
+                if !unchanged {
+                    for (destination, value) in destinations.iter().zip(values.iter()) {
+                        if let Some(word) =
+                            playback_submit_word(index, plane, *destination, *value)
+                        {
+                            words.push(word);
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(form) = matrix_ring_form(self.decoder, self.product) {
             let previous_matrix = previous.map(|state| state.matrix.as_slice());
             for cell in &current.matrix {
@@ -785,6 +825,27 @@ impl<T: PackedTransport> PackedFireface<T> {
                         matrix_ring_entry(cell.source, cell.destination, cell.level_db, cell.pan);
                     words.extend(matrix_ring_words(&form, &entry));
                 }
+            }
+        } else if ufxp_matrix_present(self.decoder) {
+            let previous_matrix = previous.map(|state| state.matrix.as_slice());
+            for cell in &current.matrix {
+                let old = previous_matrix.and_then(|cells| {
+                    cells.iter().find(|old| {
+                        old.source == cell.source && old.destination == cell.destination
+                    })
+                });
+                let cached_level = old.map(|old| {
+                    round_half_away(old.level_db.clamp(-65.0, 6.0) * 10.0).clamp(-4096, 4095)
+                });
+                let cached_pan = old.map_or(0x7f, |old| round_half_away(old.pan * 100.0));
+                words.extend(ufxp_matrix_words(
+                    cell.source,
+                    cell.destination,
+                    cell.level_db,
+                    cell.pan,
+                    cached_level,
+                    cached_pan,
+                ));
             }
         }
 
@@ -852,7 +913,7 @@ impl<T: PackedTransport> PackedFireface<T> {
             words.extend(output_dsp_words(params, &self.descriptors.output_dsp, &dirty));
         }
 
-        if let Some(params) = settings_params(self.decoder, self.product) {
+        if let Some(params) = settings_params(self.decoder, self.product, self.firmware) {
             let dirty = changed_flat(
                 &current.settings,
                 previous.map(|state| state.settings.as_slice()),
@@ -1301,44 +1362,24 @@ impl<T: PackedTransport> PackedFireface<T> {
     }
 }
 
-/// The bound profile whose topology uniquely matches transport
-/// counts, or `None` when the match is absent or ambiguous.
-pub fn select_profile_by_topology(
-    inputs: usize,
-    outputs: usize,
-    playback_channels: usize,
-) -> Option<ProfileId> {
-    let mut found: Option<ProfileId> = None;
-    for id in ProfileId::ALL {
-        let profile = crate::profiles::profile(id);
-        let decoder = match profile.id.startup_capture() {
-            StartupCapture::WordDump(spec) => spec.decoder,
-            _ => continue,
-        };
-        if decoder == DumpDecoder::UcxUfx {
-            continue;
-        }
-        let product = id.tmfx_product();
-        if !main_flush_present(decoder, product) {
-            continue;
-        }
-        if profile.channels.input_count() != inputs {
-            continue;
-        }
-        let output_channels = profile.channels.outputs.len() * 2;
-        if output_channels != outputs && profile.channels.outputs.len() != outputs {
-            continue;
-        }
-        let playback = profile.channels.playback_pairs.len() * 2;
-        if playback != playback_channels && profile.channels.playback_pairs.len() != playback_channels {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(id);
+/// The bound profile a USB vendor/product id selects, or `None`
+/// when the ids state no bound packed unit.  The vendor is the
+/// RME vendor id or its USB 3.0 alternate; a zero vendor (a driver
+/// that does not report one) still selects by product id alone.
+pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileId> {
+    if vendor != 0 && vendor != 0x2a39 && vendor != 0x0424 {
+        return None;
     }
-    found
+    let product = crate::fireface::abi::packed_tmfx_product(usb_product)?;
+    ProfileId::ALL.iter().copied().find(|id| {
+        id.tmfx_product() == product
+            && matches!(
+                id.startup_capture(),
+                StartupCapture::WordDump(spec)
+                    if spec.decoder != DumpDecoder::UcxUfx
+                        && main_flush_present(spec.decoder, product)
+            )
+    })
 }
 
 /// Open the first bound packed unit the kernel driver exposes.
@@ -1377,8 +1418,7 @@ impl PackedFireface<HwdepPackedTransport> {
     }
 
     /// Every bound packed unit the kernel driver exposes, as
-    /// `(card, profile, serial)` triples, selected by unique
-    /// topology match.
+    /// `(card, profile, serial)` triples, selected by USB product id.
     pub fn discover() -> Vec<(i32, ProfileId, String)> {
         let mut found = Vec::new();
         for card in 0..32 {
@@ -1388,17 +1428,7 @@ impl PackedFireface<HwdepPackedTransport> {
             let Ok(info) = hw.info() else {
                 continue;
             };
-            if crate::fireface::abi::is_uc(info.product)
-                || crate::fireface::abi::is_ucx(info.product)
-                || crate::fireface::abi::is_babyface_classic(info.product)
-            {
-                continue;
-            }
-            let Some(profile_id) = select_profile_by_topology(
-                info.inputs as usize,
-                info.outputs as usize,
-                info.playback as usize,
-            ) else {
+            let Some(profile_id) = profile_for_usb_product(info.vendor, info.product) else {
                 continue;
             };
             found.push((card, profile_id, info.serial_str()));
@@ -1560,6 +1590,43 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_change_on_ufxp_sends_a_matrix_word() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::UfxIi,
+            0x1f,
+            0x20,
+        )
+        .unwrap();
+        device.flushed = Some(device.extract());
+        device.set_volume(ChannelId::Input(0), 0, 0.5).unwrap();
+        let words = device.transport.written_words();
+        // UfxP level word: address (((0|0x100)<<7|0)<<15),
+        // level -6.02 dB -> -60 tenths in 13 bits.
+        let expected = ((((0u32 | 0x100) << 7) | 0) << 15) | ((-60i32 as u32) & 0x1fff);
+        assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_playback_fx_send_change_sends_host_pan_words() {
+        let mut device = ucx_ii();
+        device.flushed = Some(device.extract());
+        // Playback 0: FX send -6 dB, stereo linked, no M/S,
+        // even strip: values [gain, 0].
+        device.inner.playbacks_mut()[0].fx_send_db = -6.0;
+        let values = playback_pan_values(-6.0, false, false, true, false, false);
+        PackedFireface::flush_control_writes(&mut device).unwrap();
+        let words = device.transport.written_words();
+        for (destination, value) in [0x1eu32, 0x1f].iter().zip(values.iter()) {
+            let expected = playback_submit_word(0, 1, *destination, *value).unwrap();
+            assert!(words.contains(&expected), "got {words:04x?}");
+        }
+        // The first word carries the 0x47a0 address of
+        // destination 0x1e, plane 1, source 0.
+        assert!(words.iter().any(|word| word >> 16 == 0x47a0), "got {words:04x?}");
+    }
+
+    #[test]
     fn an_unbound_profile_is_refused() {
         // Digiface USB (Hm product 0x20) states no main flush.
         let result = PackedFireface::with_transport(
@@ -1572,14 +1639,25 @@ mod tests {
     }
 
     #[test]
-    fn topology_selection_is_unique_or_none() {
-        let profile = crate::profiles::profile(ProfileId::UcxIi);
-        let selected = select_profile_by_topology(
-            profile.channels.input_count(),
-            profile.channels.outputs.len() * 2,
-            profile.channels.playback_pairs.len() * 2,
+    fn usb_product_selection_maps_each_bound_pid() {
+        use crate::fireface::abi::*;
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UCX_II),
+            Some(ProfileId::UcxIi)
         );
-        assert_eq!(selected, Some(ProfileId::UcxIi));
-        assert_eq!(select_profile_by_topology(999, 999, 999), None);
+        assert_eq!(
+            profile_for_usb_product(0x0424, PRODUCT_MADIFACE_XT_USB3),
+            Some(ProfileId::MadifaceXt)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_BABYFACE_PRO_FX),
+            Some(ProfileId::BabyfaceProFx)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UFX_PLUS_USB2),
+            Some(ProfileId::UfxPlus)
+        );
+        assert_eq!(profile_for_usb_product(0x2a39, 0x9999), None);
+        assert_eq!(profile_for_usb_product(0x1234, PRODUCT_UCX_II), None);
     }
 }
