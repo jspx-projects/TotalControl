@@ -63,12 +63,15 @@ The supported devices are the Fireface UC and Fireface UCX. Babyface-classic
 support is experimental: it uses the same kernel driver and covers the controls
 described in its protocol specification. TCS serves the Babyface-classic as
 well, loading its saved state at startup without a comparison (the unit has
-no state readback); on a first run it writes the default state. Profiles for the Babyface Pro,
-Babyface Pro FX, Fireface UFX, Fireface UFX II, Fireface UFX III, Fireface UFX+, Fireface 802,
-Fireface UCX II, Fireface UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
-Digiface Dante, Digiface Ravenna, Multiface III, Multiface Dante,
-MADIface XT, Digiface AVB, RME USB.IO and USB.MADI
-exist for simulation. Hardware support for them is not implemented.
+no state readback); on a first run it writes the default state. The packed-class
+profiles (Fireface UCX II, Fireface UC II, Babyface Pro FX, Multiface III,
+Multiface Dante, Digiface AES, Fireface UFX II, Fireface UFX III, Fireface UFX+
+and MADIface XT) are served by TCS through its packed backend when the kernel
+driver binds the unit; the unit is selected by its channel topology.
+Profiles for the Babyface Pro, Fireface UFX, Fireface 802, MADIface Pro,
+MADIface USB, Digiface USB, Digiface Dante, Digiface Ravenna, Digiface AVB,
+RME USB.IO and USB.MADI exist for simulation. Hardware support for them is
+not implemented.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the

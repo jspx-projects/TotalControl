@@ -779,6 +779,10 @@ pub enum Device {
     /// A Babyface-classic on the kernel hwdep transport.
     #[cfg(feature = "alsa")]
     BabyfaceClassic(totalcontrol_core::BabyfaceClassic),
+    /// A packed-class unit (UsbH19, UfxP, Hm product 8) on the
+    /// kernel hwdep transport.
+    #[cfg(feature = "alsa")]
+    Packed(totalcontrol_core::fireface::Packed),
 }
 
 /// The Talkback generator configuration carried by device settings.
@@ -817,8 +821,19 @@ impl Device {
                 .map(Device::BabyfaceClassic)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
+            "packed" => totalcontrol_core::fireface::Packed::open_first()
+                .map(Device::Packed)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            #[cfg(feature = "alsa")]
             "fireface" => {
                 match model.unwrap_or("auto") {
+                    "packed" => {
+                        return totalcontrol_core::fireface::Packed::open_first()
+                            .map(Device::Packed)
+                            .map_err(|error| {
+                                io::Error::new(io::ErrorKind::Other, error.to_string())
+                            });
+                    }
                     "babyface_classic" | "babyface-classic" => {
                         return totalcontrol_core::BabyfaceClassic::open_first()
                             .map(Device::BabyfaceClassic)
@@ -884,8 +899,19 @@ impl Device {
                 .map(Device::BabyfaceClassic)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
+            "packed" => totalcontrol_core::fireface::Packed::open_identity(Some(serial))
+                .map(Device::Packed)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            #[cfg(feature = "alsa")]
             "fireface" => {
                 match model.unwrap_or("auto") {
+                    "packed" => {
+                        return totalcontrol_core::fireface::Packed::open_identity(Some(serial))
+                            .map(Device::Packed)
+                            .map_err(|error| {
+                                io::Error::new(io::ErrorKind::Other, error.to_string())
+                            });
+                    }
                     "babyface_classic" | "babyface-classic" => {
                         return totalcontrol_core::BabyfaceClassic::open_identity(Some(serial))
                             .map(Device::BabyfaceClassic)
@@ -937,6 +963,8 @@ impl Device {
             Device::Fireface(device) => format!("{} (1)", device.info().name),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => format!("{} (1)", device.model_name()),
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => format!("{} (1)", device.model_name()),
         }
     }
 
@@ -960,6 +988,10 @@ impl Device {
                 // by the startup full-mixer write, which arms it.
                 Box::new(CoreBackend::new(device).with_extra(extra))
             }
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => {
+                Box::new(CoreBackend::new_with_seed_import(device, false).with_extra(extra))
+            }
         }
     }
 
@@ -971,6 +1003,8 @@ impl Device {
             Device::Fireface(device) => device.profile_id(),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => device.profile_id(),
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => device.profile_id(),
         }
     }
 
@@ -1021,6 +1055,8 @@ impl Device {
             Device::Fireface(device) => (device.canonical_model(), device.serial_number()),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => (device.canonical_model(), device.serial_number()),
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => (device.canonical_model(), device.serial_number()),
         };
         totalcontrol_core::workspace::unit_key(model, serial)
     }
@@ -1104,6 +1140,28 @@ impl Device {
             // to capture, so startup is a dump-less load (see
             // `open_core_unit`).
             Device::BabyfaceClassic(_) => Ok(None),
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => {
+                let input_count = device.inputs().len();
+                let output_count = device.outputs().len();
+                let Some(_words) = device
+                    .capture_connect_state()
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                let Some(decoded) = device.decoded_connect_dump() else {
+                    return Ok(None);
+                };
+                let complete = decoded.complete;
+                // Seed the inner model from the device's own state
+                // and mark those cells flushed: the startup load
+                // then sends only the cells the adopted scene
+                // actually changes.
+                device.seed_from_dump(&decoded);
+                let _ = (input_count, output_count);
+                Ok(Some((decoded, complete)))
+            }
         }
     }
 
@@ -1126,6 +1184,10 @@ impl Device {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "alsa")]
             Device::BabyfaceClassic(device) => device
+                .readable_device_settings()
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "alsa")]
+            Device::Packed(device) => device
                 .readable_device_settings()
                 .map_err(|error| error.to_string()),
         }
