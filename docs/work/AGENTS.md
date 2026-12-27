@@ -36,6 +36,15 @@ authoritative model lives in `docs/spec/`.
   instead, for example: "update device profiles" or
   "finalize device profiles".
 
+## Scratch decode filing
+
+- Save every binary decode as decompiled C in a `.c` file.
+  Batch each Ghidra decompilation to named `.c` files in the scratch
+  directory.
+  Keep the matching `.log` beside each `.c` file.
+  A decode that exists only in a report or a chat message is not
+  saved.
+
 ## Specification content rule (local note, 2026-12-26)
 
 - Specifications in `docs/spec/` state the device protocol and how
