@@ -147,6 +147,14 @@ pub struct DecodedDump {
     pub matrix_overflow: bool,
 }
 
+/// Unpack one packed stream word. A word is valid when its
+/// set-bit count is odd; the address is bits 16..30 and the
+/// value the low 16 bits. `None` for an invalid-parity word.
+pub fn unpack_packed_word(word: u32) -> Option<(u16, u16)> {
+    (word.count_ones() % 2 == 1)
+        .then(|| (((word >> 16) & 0x7fff) as u16, (word & 0xffff) as u16))
+}
+
 impl DecodedDump {
     /// Decode a capture that already arrived as an address→value map
     /// (the UCX class, and any backend feeding the shared capture).
@@ -193,22 +201,18 @@ impl DecodedDump {
         // word labels under version 0.
         let mut current_version: u8 = stream
             .iter()
-            .filter(|word| word.count_ones() % 2 == 1)
-            .filter_map(|&word| {
-                let address = ((word >> 16) & 0x7fff) as u16;
-                (address == version_address)
-                    .then(|| (((word & 0xffff) >> 8) as u8))
+            .filter_map(|&word| unpack_packed_word(word))
+            .filter_map(|(address, value)| {
+                (address == version_address).then(|| ((value >> 8) as u8))
             })
             .next()
             .unwrap_or(0);
         let mut words: HashMap<u16, u16> = HashMap::new();
         let mut last_versions: HashMap<u16, u8> = HashMap::new();
         for &word in stream {
-            if word.count_ones() % 2 == 0 {
+            let Some((address, value)) = unpack_packed_word(word) else {
                 continue;
-            }
-            let address = ((word >> 16) & 0x7fff) as u16;
-            let value = (word & 0xffff) as u16;
+            };
             if address == version_address {
                 current_version = (value >> 8) as u8;
             }
@@ -477,11 +481,9 @@ fn decode_matrix_stream(
         std::collections::BTreeMap::new();
     let mut overflow = false;
     for &word in stream {
-        if word.count_ones() % 2 == 0 {
+        let Some((address, value)) = unpack_packed_word(word) else {
             continue;
-        }
-        let address = ((word >> 16) & 0x7fff) as u16;
-        let value = (word & 0xffff) as u16;
+        };
         match decode_matrix_word(decoder, address, value, output_count) {
             Some(MatrixWord::Record(record)) => {
                 cells.insert(
