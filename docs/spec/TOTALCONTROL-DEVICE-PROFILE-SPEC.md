@@ -326,6 +326,11 @@ The thresholds are element 8 on UsbH19, element 12 on UfxP,
 element 0 on Hm product 7 and element 2 on Hm product 8, and
 element 8 on UcxUfx product 6 with element 12 on products 4
 and `0x0a`.
+Product `0x07` is the HDSPe MADI FX.
+It is a PCI Express device with no USB product ID.
+No profile names it, because every profiled device attaches
+over USB.
+The decoder still labels its words under the Hm laws above.
 A packed-class stream labels each address under the descriptor
 set active at its last stream occurrence.
 Words before the first version word label under the first
