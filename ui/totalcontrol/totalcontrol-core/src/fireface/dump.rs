@@ -1,7 +1,15 @@
-//! Decode the UCX full state dump into scene fields.
+//! Decode a full state dump into scene fields.
 //!
-//! The dump is requested with `0x3f99 = 0x0812`; see
+//! The UCX dump is requested with `0x3f99 = 0x0812`; see
 //! `docs/spec/FIREFFACE-UCX-PROTOCOL-SPEC.md`, appendix A.
+//!
+//! [`DecodedDump`] is the generalized intermediate stage for every
+//! word-dump class: raw received stream → decoded records → populated
+//! data model, before normal operation commences. It keeps the raw
+//! stream alongside the unpacked words and the classified records, so
+//! a dump is stored completely even where a word's meaning is still
+//! open. Class laws (request, sentinel, window, decoder kind) live
+//! once in the profile store (`WordDumpSpec`); this module reads them.
 
 use std::collections::HashMap;
 
@@ -27,6 +35,270 @@ const TENTHS_TOLERANCE: f32 = 0.06;
 #[derive(Clone, Debug, Default)]
 pub struct UcxDump {
     pub words: HashMap<u16, u16>,
+}
+
+/// The address group one decoded dump word belongs to, under its
+/// class's receive law.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpGroup {
+    /// A channel (input or output strip) word.
+    Channel,
+    /// A settings-descriptor word.
+    Settings,
+    /// A global word (version, verbatim, rolling status, ...).
+    Global,
+    /// An output-DSP (RoomEQ) block word.
+    OutputDsp,
+    /// A matrix word.
+    Matrix,
+    /// A byte-pair array word; its effect is still open.
+    BytePair,
+    /// No group law applies to this address in this class.
+    Other,
+}
+
+/// One decoded dump word: the intermediate record between the raw
+/// stream and the data model. `element` and `register` carry the
+/// class's address decomposition where its law defines one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedWord {
+    pub address: u16,
+    pub value: u16,
+    pub group: DumpGroup,
+    pub element: Option<u32>,
+    pub register: Option<u16>,
+}
+
+/// A completely stored dump, decoded by one class's decoder laws.
+///
+/// `words` is the unpacked address→value map; `records` classifies
+/// every word (sorted by address); `raw_stream` keeps the received
+/// packed stream verbatim for the packed classes (empty when the
+/// capture already arrived as a word map). `version` is the version
+/// byte (bits 8..15) of the class's version word. `complete` applies
+/// the class's named evidence: the stated minimum word count and
+/// the completion sentinel; elapsed time never decides it.
+#[derive(Clone, Debug)]
+pub struct DecodedDump {
+    pub decoder: crate::profile::DumpDecoder,
+    pub words: HashMap<u16, u16>,
+    pub raw_stream: Vec<u32>,
+    pub records: Vec<DecodedWord>,
+    pub version: Option<u8>,
+    pub complete: bool,
+}
+
+impl DecodedDump {
+    /// Decode a capture that already arrived as an address→value map
+    /// (the UCX class, and any backend feeding the shared capture).
+    pub fn decode_words(
+        decoder: crate::profile::DumpDecoder,
+        words: HashMap<u16, u16>,
+        spec: &crate::profile::WordDumpSpec,
+    ) -> Self {
+        Self::from_words(decoder, words, Vec::new(), spec)
+    }
+
+    /// Decode a packed 32-bit stream (UsbH19, UfxP, Hm classes).
+    ///
+    /// A stream word is valid when its set-bit count is odd. The
+    /// address is bits 16..30, the value the low 16 bits, and bit 31
+    /// the parity bit. Invalid words are dropped from the map and
+    /// the records; the raw stream keeps them.
+    pub fn decode_packed(
+        decoder: crate::profile::DumpDecoder,
+        stream: &[u32],
+        spec: &crate::profile::WordDumpSpec,
+    ) -> Self {
+        let mut words: HashMap<u16, u16> = HashMap::new();
+        for &word in stream {
+            if word.count_ones() % 2 == 0 {
+                continue;
+            }
+            let address = ((word >> 16) & 0x7fff) as u16;
+            let value = (word & 0xffff) as u16;
+            words.insert(address, value);
+        }
+        Self::from_words(decoder, words, stream.to_vec(), spec)
+    }
+
+    fn from_words(
+        decoder: crate::profile::DumpDecoder,
+        words: HashMap<u16, u16>,
+        raw_stream: Vec<u32>,
+        spec: &crate::profile::WordDumpSpec,
+    ) -> Self {
+        let complete = words.len() >= spec.minimum_words
+            && words.contains_key(&spec.completion_sentinel);
+        // The version word is the completion sentinel for the packed
+        // classes; the UCX class carries its version at `0x3f00`.
+        let version_address = match decoder {
+            crate::profile::DumpDecoder::UcxUfx => 0x3f00,
+            _ => spec.completion_sentinel,
+        };
+        let version = words
+            .get(&version_address)
+            .map(|value| (value >> 8) as u8);
+        let mut addresses: Vec<u16> = words.keys().copied().collect();
+        addresses.sort_unstable();
+        let records = addresses
+            .iter()
+            .map(|&address| {
+                let (group, element, register) = classify(decoder, address);
+                DecodedWord {
+                    address,
+                    value: words[&address],
+                    group,
+                    element,
+                    register,
+                }
+            })
+            .collect();
+        Self {
+            decoder,
+            words,
+            raw_stream,
+            records,
+            version,
+            complete,
+        }
+    }
+
+    /// The UCX-class view of this dump, for the existing scene
+    /// comparison and seeding path. Only the UCX class has one.
+    pub fn ucx_dump(&self) -> UcxDump {
+        UcxDump::new(self.words.clone())
+    }
+
+    /// Populate the data model from this decoded dump.
+    ///
+    /// The UCX class delegates to its verified comparison path,
+    /// which applies the unit's fields to the scene clone. The
+    /// packed classes have no backend and no descriptor tables in
+    /// the data model yet: their decoded records above are the
+    /// complete stored form, and field seeding lands with each
+    /// class's backend, so no decoder ever writes a word that has
+    /// no home.
+    pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
+        match self.decoder {
+            crate::profile::DumpDecoder::UcxUfx => {
+                self.ucx_dump().differences_into(scene)
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One word's group, element and register under its class's receive
+/// law. Laws: UCX II §9 (UsbH19), UFX II §9 (UfxP), DIGIFACE-USB §9
+/// (Hm). The UCX class keeps its established block addressing.
+fn classify(
+    decoder: crate::profile::DumpDecoder,
+    address: u16,
+) -> (DumpGroup, Option<u32>, Option<u16>) {
+    use crate::profile::DumpDecoder;
+    match decoder {
+        DumpDecoder::UcxUfx => {
+            if address < 0x3c00 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(address >> 8)),
+                    Some(address & 0xff),
+                )
+            } else {
+                (DumpGroup::Other, None, None)
+            }
+        }
+        DumpDecoder::UsbH19 => {
+            if address < 0x2000 {
+                // Channel in stream bits 22..28, register in bits
+                // 16..21 of the stream word.
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from((address >> 6) & 0x7f)),
+                    Some(address & 0x3f),
+                )
+            } else if address < 0x3000 {
+                (DumpGroup::Matrix, None, None)
+            } else if address < 0x3080 {
+                (
+                    DumpGroup::Settings,
+                    None,
+                    Some(address - 0x3000),
+                )
+            } else {
+                (DumpGroup::Global, None, Some(address - 0x3080))
+            }
+        }
+        DumpDecoder::UfxP => {
+            if address < 0x3000 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(address / 0x30)),
+                    Some(address % 0x30),
+                )
+            } else if (0x3000..=0x309f).contains(&address) {
+                (
+                    DumpGroup::Settings,
+                    None,
+                    Some(address - 0x3000),
+                )
+            } else if (0x3200..=0x3207).contains(&address) {
+                (DumpGroup::Global, None, Some(address - 0x3200))
+            } else if (0x3264..=0x3425).contains(&address) {
+                (DumpGroup::BytePair, None, Some(address - 0x3264))
+            } else if (0x3426..=0x3fe5).contains(&address) {
+                let rel = address - 0x3426;
+                (
+                    DumpGroup::OutputDsp,
+                    Some(u32::from(rel / 0x20)),
+                    Some(rel % 0x20),
+                )
+            } else if address >= 0x4000 {
+                (DumpGroup::Matrix, None, None)
+            } else {
+                (DumpGroup::Other, None, None)
+            }
+        }
+        DumpDecoder::Hm => {
+            if address < 0x3b60 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(address / 0x26)),
+                    Some(address % 0x26),
+                )
+            } else if address <= 0x3cb5 {
+                (
+                    DumpGroup::Settings,
+                    Some(u32::from(address / 0x26)),
+                    Some(address - 0x3b60),
+                )
+            } else if address <= 0x3cdb {
+                (
+                    DumpGroup::Global,
+                    Some(u32::from(address / 0x26)),
+                    Some(address - 0x3cb6),
+                )
+            } else if (410 * 0x26..422 * 0x26).contains(&u32::from(address)) {
+                (
+                    DumpGroup::BytePair,
+                    Some(u32::from(address / 0x26)),
+                    Some(address % 0x26),
+                )
+            } else if address > 0x6fff {
+                (DumpGroup::Matrix, None, None)
+            } else if (0x4000..0x4000 + 0x1bd8).contains(&address) {
+                let rel = address - 0x4000;
+                (
+                    DumpGroup::OutputDsp,
+                    Some(u32::from(rel / 0x24)),
+                    Some(rel % 0x24),
+                )
+            } else {
+                (DumpGroup::Other, None, None)
+            }
+        }
+    }
 }
 
 /// Which comparison groups a decode call includes.
@@ -1455,5 +1727,160 @@ mod tests {
         let records = dump.stored_input_mix();
         assert!(records.contains(&(0, 0, -60, 50)));
         assert!(records.contains(&(0, 1, -120, -20)));
+    }
+
+    // --- Generalized decoder: synthetic fixtures only. ---
+
+    use crate::profile::{DumpDecoder, WordDumpSpec};
+
+    fn spec(decoder: DumpDecoder, sentinel: u16, minimum_words: usize) -> WordDumpSpec {
+        WordDumpSpec {
+            request: (0x3e04, 0x67cd),
+            completion_sentinel: sentinel,
+            minimum_words,
+            window_ticks: 179,
+            decoder,
+        }
+    }
+
+    /// A packed stream word with odd parity, as the packed classes
+    /// receive it: address bits 16..30, value low 16, parity bit 31.
+    fn packed(address: u16, value: u16) -> u32 {
+        let mut word = (u32::from(address) << 16) | u32::from(value);
+        if word.count_ones() % 2 == 0 {
+            word |= 1 << 31;
+        }
+        word
+    }
+
+    fn record<'a>(dump: &'a DecodedDump, address: u16) -> &'a DecodedWord {
+        dump.records
+            .iter()
+            .find(|r| r.address == address)
+            .unwrap_or_else(|| panic!("no record for {address:#x}"))
+    }
+
+    #[test]
+    fn usb_h19_packed_decode_classifies_and_checks_parity() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Channel 3, register 9; a settings word; the version word;
+        // a matrix word. A bad-parity word must be dropped.
+        let bad = packed(0x0100, 7) & !(1 << 31);
+        let bad = if bad.count_ones() % 2 == 0 { bad } else { bad ^ (1 << 31) };
+        let stream = vec![
+            packed((3 << 6) | 9, 120),
+            packed(0x3055, 1),
+            packed(0x3080, 0x1204),
+            packed(0x2100, 0x0030),
+            bad,
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x12));
+        assert_eq!(dump.raw_stream.len(), 5);
+        assert!(!dump.words.contains_key(&0x0100));
+        let channel = record(&dump, (3 << 6) | 9);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(3));
+        assert_eq!(channel.register, Some(9));
+        assert_eq!(channel.value, 120);
+        let settings = record(&dump, 0x3055);
+        assert_eq!(settings.group, DumpGroup::Settings);
+        assert_eq!(settings.register, Some(0x55));
+        assert_eq!(record(&dump, 0x3080).group, DumpGroup::Global);
+        assert_eq!(record(&dump, 0x2100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn ufxp_packed_decode_uses_the_0x30_divisor() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(2 * 0x30 + 9, 42),
+            packed(0x3054, 1),
+            packed(0x3200, 0x3600),
+            packed(0x3300, 0x00ff),
+            packed(0x3426 + 0x20 + 3, 9),
+            packed(0x4100, 1),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x36));
+        let channel = record(&dump, 2 * 0x30 + 9);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(2));
+        assert_eq!(channel.register, Some(9));
+        assert_eq!(record(&dump, 0x3054).register, Some(0x54));
+        assert_eq!(record(&dump, 0x3200).group, DumpGroup::Global);
+        assert_eq!(record(&dump, 0x3300).group, DumpGroup::BytePair);
+        let dsp = record(&dump, 0x3426 + 0x20 + 3);
+        assert_eq!(dsp.group, DumpGroup::OutputDsp);
+        assert_eq!(dsp.element, Some(1));
+        assert_eq!(dsp.register, Some(3));
+        assert_eq!(record(&dump, 0x4100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn hm_packed_decode_uses_the_0x26_divisor() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let stream = vec![
+            packed(5 * 0x26 + 4, 11),
+            packed(0x3b60, 2),
+            packed(0x3cb6, 0x0e00),
+            packed(410 * 0x26 + 1, 0x0102),
+            packed(0x4000 + 0x24 + 5, 8),
+            packed(0x7100, 3),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x0e));
+        let channel = record(&dump, 5 * 0x26 + 4);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(5));
+        assert_eq!(channel.register, Some(4));
+        let settings = record(&dump, 0x3b60);
+        assert_eq!(settings.group, DumpGroup::Settings);
+        assert_eq!(settings.element, Some(400));
+        let global = record(&dump, 0x3cb6);
+        assert_eq!(global.group, DumpGroup::Global);
+        assert_eq!(global.register, Some(0));
+        assert_eq!(record(&dump, 410 * 0x26 + 1).group, DumpGroup::BytePair);
+        let dsp = record(&dump, 0x4000 + 0x24 + 5);
+        assert_eq!(dsp.group, DumpGroup::OutputDsp);
+        assert_eq!(dsp.element, Some(1));
+        assert_eq!(dsp.register, Some(5));
+        assert_eq!(record(&dump, 0x7100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn ucx_word_decode_reads_the_version_word_and_applies_to_a_scene() {
+        let mut spec = spec(DumpDecoder::UcxUfx, 0x3d46, 2);
+        spec.request = (0x3f99, 0x0812);
+        let mut words = HashMap::new();
+        words.insert(0x3f00, 0x2a00);
+        words.insert(0x3d46, 1);
+        words.insert(0x1800, (-9i16) as u16);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x2a));
+        assert!(dump.raw_stream.is_empty());
+
+        let mut scene = scene();
+        scene.outputs[0].volume = 10f32.powf(-1.0 / 20.0);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(
+            diff.iter().any(|s| s.contains("output 0 volume")),
+            "{diff:?}"
+        );
+    }
+
+    #[test]
+    fn an_incomplete_dump_is_not_complete() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let dump = DecodedDump::decode_packed(
+            DumpDecoder::UsbH19,
+            &[packed(0x0040, 1)],
+            &spec,
+        );
+        assert!(!dump.complete);
     }
 }

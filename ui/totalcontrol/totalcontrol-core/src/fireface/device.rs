@@ -1172,6 +1172,9 @@ pub struct Fireface {
     state_words: HashMap<u16, u16>,
     /// Pre-connect snapshot once the startup dump completes.
     pre_connect_words: HashMap<u16, u16>,
+    /// The decoded startup dump: the intermediate between the raw
+    /// received stream and the populated data model.
+    startup_dump_decoded: Option<super::dump::DecodedDump>,
     /// At connect, leave an output state word untouched when the
     /// pre-connect dump already holds the scene value.  TotalMix writes
     /// only changed levels and routing during its restore; the mode words
@@ -1710,6 +1713,7 @@ impl Fireface {
             device_output_volume: HashMap::new(),
             state_words: HashMap::new(),
             pre_connect_words: HashMap::new(),
+            startup_dump_decoded: None,
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
             startup_dump_started: Instant::now(),
@@ -4352,6 +4356,7 @@ impl Fireface {
         };
         self.state_words.clear();
         self.pre_connect_words.clear();
+        self.startup_dump_decoded = None;
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
         self.startup_dump_last_len = 0;
@@ -4371,6 +4376,13 @@ impl Fireface {
 
     pub fn pre_connect_words(&self) -> &HashMap<u16, u16> {
         &self.pre_connect_words
+    }
+
+    /// The decoded startup dump, once a capture has finished. This
+    /// is the intermediate store between the raw received stream
+    /// and the populated data model.
+    pub fn decoded_startup_dump(&self) -> Option<&super::dump::DecodedDump> {
+        self.startup_dump_decoded.as_ref()
     }
 
     /// Apply the requested dump's link words to the model.
@@ -4446,9 +4458,19 @@ impl Fireface {
         }
         self.startup_dump_pending = false;
         self.pre_connect_words = self.state_words.clone();
+        // Decode through the generalized intermediate before normal
+        // operation. The raw words stay in `pre_connect_words`; the
+        // decoded dump classifies them and extracts the version.
+        self.startup_dump_decoded = self.startup_dump_spec.map(|spec| {
+            super::dump::DecodedDump::decode_words(
+                spec.decoder,
+                self.pre_connect_words.clone(),
+                &spec,
+            )
+        });
         self.apply_ucx_dump_links();
         log::info!(
-            "captured UCX startup dump: {} words in {:?}",
+            "captured startup dump: {} words in {:?}",
             self.pre_connect_words.len(),
             self.startup_dump_started.elapsed()
         );

@@ -296,6 +296,15 @@ startup transfers, in the same pattern as the settings class and
 the serving connection class. Call sites read the declared words from this
 store; no call site carries the literals.
 
+A word dump is decoded through one generalized decoder per class
+before the data model is populated.
+The decoded dump keeps the raw stream, every unpacked word, its
+classified record, and the version byte.
+The UCX class seeds the scene from its decoded words.
+The packed classes store their decoded records.
+Their scene fields are seeded when a backend and its descriptor
+tables land.
+
 | Capture | Products | Transfer |
 |---|---|---|
 | Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |

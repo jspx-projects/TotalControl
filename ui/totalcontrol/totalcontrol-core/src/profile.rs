@@ -565,12 +565,14 @@ impl ProfileId {
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
                 window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
             }),
             0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3e04, 0x67cd),
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
                 window_ticks: 169,
+                decoder: DumpDecoder::UsbH19,
             }),
             // The UfxP class requests the same packed word as the
             // UsbH19 class. Its version word is `0x3200`.
@@ -579,6 +581,7 @@ impl ProfileId {
                 completion_sentinel: 0x3200,
                 minimum_words: 0,
                 window_ticks: 179,
+                decoder: DumpDecoder::UfxP,
             }),
             // The Hm class requests the same packed word as the
             // UsbH19 and UfxP classes, on product `0x08` only. Its
@@ -588,6 +591,7 @@ impl ProfileId {
                 completion_sentinel: 0x3cb6,
                 minimum_words: 0,
                 window_ticks: 179,
+                decoder: DumpDecoder::Hm,
             }),
             // The Df class and the remaining Hm products report no
             // stored state at connect: no startup word dump is
@@ -617,6 +621,26 @@ pub struct WordDumpSpec {
     /// 15.625 ms there. This states the window only; it never decides
     /// completion.
     pub window_ticks: u32,
+    /// The generalized decoder for this class's stream. Class data
+    /// lives here once; the decoder in `fireface::dump` reads it.
+    pub decoder: DumpDecoder,
+}
+
+/// Which generalized word-dump decoder a class uses. The decoder is
+/// the intermediate stage between the raw received stream and the
+/// populated data model: it unpacks stream words, classifies each
+/// address, and extracts the version word, before normal operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpDecoder {
+    /// UCX/UFX class: words arrive as address/value pairs.
+    UcxUfx,
+    /// Packed 32-bit stream: address bits 16..30, value low 16,
+    /// parity bit 31.
+    UsbH19,
+    /// Packed 32-bit stream, divisor `0x30`.
+    UfxP,
+    /// Packed 32-bit stream, divisor `0x26` (product `0x08` only).
+    Hm,
 }
 
 impl WordDumpSpec {
@@ -1570,6 +1594,7 @@ mod dsp_load_tests {
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
                 window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
             })
         );
         // The classic is verified dump-less.
@@ -1586,6 +1611,7 @@ mod dsp_load_tests {
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
                 window_ticks: 169,
+                decoder: DumpDecoder::UsbH19,
             })
         );
         // The UfxP class carries its decoded request and version
@@ -1597,6 +1623,7 @@ mod dsp_load_tests {
                 completion_sentinel: 0x3200,
                 minimum_words: 0,
                 window_ticks: 179,
+                decoder: DumpDecoder::UfxP,
             })
         );
         // The Hm class states its word dump on product `0x08` only;
@@ -1608,6 +1635,7 @@ mod dsp_load_tests {
                 completion_sentinel: 0x3cb6,
                 minimum_words: 0,
                 window_ticks: 179,
+                decoder: DumpDecoder::Hm,
             })
         );
         assert_eq!(
