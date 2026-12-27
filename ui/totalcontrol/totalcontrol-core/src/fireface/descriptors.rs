@@ -10,9 +10,11 @@
 //! the protocol specifications section 5; the binary bank each
 //! table was transcribed from is named at each constant.
 //!
-//! The runtime descriptor flag bit 0 (the high-channel skip
-//! rules) is set outside the transcribed banks. Layer 3 ignores
-//! it and labels by first match only.
+//! The runtime descriptor flag bit 0 (the high-channel skip)
+//! is carried in the template descriptor flags (bank
+//! `0x1401e70d0`): it is set on fields 4, 5, 6, 13, 14 and 20
+//! only, and every class receiver applies it in its input scan.
+//! [`flag_bit0_threshold`] states each class's element bound.
 
 use crate::profile::DumpDecoder;
 
@@ -23,6 +25,33 @@ pub struct DescriptorEntry {
     pub field: u16,
     pub register: u16,
     pub factor: f32,
+}
+
+/// Fields whose runtime descriptor flag bit 0 is set (template
+/// bank `0x1401e70d0`). A word whose first matching field is one
+/// of these carries no stored value at or above its class's
+/// [`flag_bit0_threshold`].
+pub const FLAG_BIT0_FIELDS: &[u16] = &[4, 5, 6, 13, 14, 20];
+
+/// The first input element at which a flag-bit-0 field carries
+/// no word, for one class and product. Laws: UCX II section 9
+/// (UsbH19, element 8), UFX II section 9 (UfxP, element 12),
+/// DIGIFACE-USB section 9 (Hm, element 0 on product 7 and
+/// element 2 on product 8), UFX section 6 / 802 section 7
+/// (UcxUfx, element 8 on product 6 and element 12 otherwise).
+pub fn flag_bit0_threshold(decoder: DumpDecoder, product: u32) -> usize {
+    match decoder {
+        DumpDecoder::UsbH19 => 8,
+        DumpDecoder::UfxP => 12,
+        DumpDecoder::Hm => match product {
+            8 => 2,
+            _ => 0,
+        },
+        DumpDecoder::UcxUfx => match product {
+            6 => 8,
+            _ => 12,
+        },
+    }
 }
 
 const fn e(field: u16, register: u16, factor: f32) -> DescriptorEntry {
