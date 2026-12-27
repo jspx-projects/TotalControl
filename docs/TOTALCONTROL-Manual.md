@@ -67,7 +67,7 @@ no state readback); on a first run it writes the default state. The packed-class
 profiles (Fireface UCX II, Fireface UC II, Babyface Pro FX, Multiface III,
 Multiface Dante, Digiface AES, Fireface UFX II, Fireface UFX III, Fireface UFX+
 and MADIface XT) are served by TCS through its packed backend when the kernel
-driver binds the unit; the unit is selected by its channel topology.
+driver binds the unit; the unit is selected by its USB product id.
 Profiles for the Babyface Pro, Fireface UFX, Fireface 802, MADIface Pro,
 MADIface USB, Digiface USB, Digiface Dante, Digiface Ravenna, Digiface AVB,
 RME USB.IO and USB.MADI exist for simulation. Hardware support for them is

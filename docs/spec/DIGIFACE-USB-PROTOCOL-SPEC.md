@@ -152,6 +152,22 @@ The cell setter converts level as
 `int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
 A nonzero gate word suppresses all device writes.
 
+The transport submit word of one queued cell is the address in
+bits 16 and above over the packed value.
+The address is destination times `0x200`, plus `0x100` for a
+playback source, plus the source.
+The transport mode comes from bits 24..27 of the transport
+info word: nibble values 0..11 map to modes 0, 1, 2, 2, 3, 4, 5,
+5, 6, 7, 8, 8; every other nibble maps to mode 0.
+While the renumbering gate is set and the transport mode is
+above 2, a source or destination field in `0x40..0x80` loses
+`0x20`, and at mode 6 and above loses a further `0x10`.
+The gate is set only on product `0x27`, only while its status
+word bit 20 is clear and its zero flag word reads zero.
+The value keeps 15 bits while the scaled level lies in
+-16384..16383; outside that range it shifts right by 3
+(arithmetic) and carries bit 15 set.
+
 | Family | Behaviour |
 |---|---|
 | Output (mode > 1) | writes directly to the device; caches the value on success |
@@ -451,3 +467,7 @@ Groups 3 and 2 carry the pre-effects signal.
 4. Optical SMUX behaviour at 2x/4x, main-display rule.
    Deciding evidence is a capture at 96 kHz and 192 kHz
    showing the optical channel mapping.
+5. The transport info word in the TotalControl driver.
+   The mode nibble and the renumbering gate inputs are stated
+   in §6.
+   The kernel info structure carries no mode-nibble field yet.
