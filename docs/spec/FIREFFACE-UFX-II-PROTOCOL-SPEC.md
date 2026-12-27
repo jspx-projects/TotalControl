@@ -176,7 +176,7 @@ The packed flush writes to the device.
 | Playback | fields < `0x0c` only; `(in+pb)·0x300000 + ch·0xa0000 + register·0x10000 + value` |
 | Output | loop bound `0x33` (`0x35` with capability bit `0x1000`); field `0x0c` via the pan writer |
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
-| Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` adjust +8 if < 7 else −3 |
+| Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` values 4..6 gain 8, values 7 and above lose 3 |
 
 The input-mix tail runs for product `0x1c`/`0x1f` only with
 capability bit `0x1000`.
@@ -391,6 +391,8 @@ Send law:
 - The flush reads no `0x3201` mask cell.
 - The flush sends the stored cell times the factor.
 - The flush applies no status-halfword transform.
+- No write path applies the status-halfword transform; the
+  transform is read-side only (§9).
 - Every fiftieth flush forces the clock word to resend on the
   next flush.
 

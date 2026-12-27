@@ -394,6 +394,9 @@ Send law:
 - The flush sends no word `0x3cb7` or `0x3cb8`.
 - The flush sends the stored cell times the factor.
 - The flush applies no status-halfword transform.
+- The cell setter stores the queued value verbatim. No write
+  path applies the status-halfword transform; the transform is
+  read-side only (§9).
 - Every fiftieth flush forces the clock word to resend on the
   next flush.
 

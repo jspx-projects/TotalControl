@@ -13,6 +13,7 @@ pub mod device;
 pub mod dump;
 pub mod hwdep;
 pub mod models;
+pub mod packed;
 pub mod protocol;
 pub mod settings;
 
