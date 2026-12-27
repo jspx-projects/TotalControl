@@ -762,8 +762,11 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// flush, in the class flush order: input strip, matrix,
     /// output strip and triples, output DSP, settings and
     /// selector, name tails, heartbeat tail. The flushed snapshot
-    /// advances only when the writes succeed.
-    pub fn flush_control_writes(&mut self) -> Result<(), Error> {
+    /// advances only when the writes succeed. This inherent
+    /// flush carries a different name from the trait flush:
+    /// every setter flushes synchronously, so the trait flush
+    /// (wait for queued writes) is a correct no-op here.
+    pub fn flush_cells(&mut self) -> Result<(), Error> {
         if !self.countdown.writes_allowed() {
             return Ok(());
         }
@@ -1004,7 +1007,7 @@ impl<T: PackedTransport> PackedFireface<T> {
 macro_rules! delegate_flush {
     ($self:ident, $call:expr) => {{
         $call?;
-        $self.flush_control_writes()?;
+        $self.flush_cells()?;
         Ok(())
     }};
 }
@@ -1197,7 +1200,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             }
             ChannelId::Output(_) => {}
         }
-        self.flush_control_writes()
+        self.flush_cells()
     }
 
     fn set_reverb(&mut self, reverb: &Reverb) -> Result<(), Error> {
@@ -1207,7 +1210,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             ));
         }
         self.inner.settings_mut().reverb = Some(reverb.clone());
-        self.flush_control_writes()
+        self.flush_cells()
     }
 
     fn set_echo(&mut self, echo: &Echo) -> Result<(), Error> {
@@ -1217,7 +1220,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             ));
         }
         self.inner.settings_mut().echo = Some(echo.clone());
-        self.flush_control_writes()
+        self.flush_cells()
     }
 
     fn capture_scene(&self) -> crate::scene::Scene {
@@ -1229,7 +1232,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         // A scene load writes the complete state: clear the
         // flushed snapshot so the flush sends every cell.
         self.flushed = None;
-        self.flush_control_writes()
+        self.flush_cells()
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
@@ -1255,7 +1258,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         if !batch.is_empty() {
             self.apply_live_words(&batch);
         }
-        self.flush_control_writes()
+        self.flush_cells()
     }
 
     fn begin_connect_capture(&mut self) -> Result<bool, Error> {
@@ -1615,7 +1618,7 @@ mod tests {
         // even strip: values [gain, 0].
         device.inner.playbacks_mut()[0].fx_send_db = -6.0;
         let values = playback_pan_values(-6.0, false, false, true, false, false);
-        PackedFireface::flush_control_writes(&mut device).unwrap();
+        device.flush_cells().unwrap();
         let words = device.transport.written_words();
         for (destination, value) in [0x1eu32, 0x1f].iter().zip(values.iter()) {
             let expected = playback_submit_word(0, 1, *destination, *value).unwrap();
