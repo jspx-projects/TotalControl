@@ -493,8 +493,8 @@ impl DumpComparison {
         if let Some(decoder) = self.packed_decoder() {
             if decoder != DumpDecoder::UcxUfx {
                 if packed_mixer_active(decoder) {
-                    let device = self.packed_device_scene();
-                    merge_mixer_sends(&mut self.base, &device, decoder);
+                    let device = self.packed_solved_device_scene(decoder);
+                    merge_mixer_sends(&mut self.base, &device);
                     self.mixer_adopted = true;
                 }
                 return;
@@ -517,6 +517,92 @@ impl DumpComparison {
         scene
     }
 
+    /// The packed device scene with the linked-pair solve applied.
+    ///
+    /// `apply_packed_records` collapses a linked UsbH19/Hm source pair
+    /// to the even member's records, so the device scene alone cannot
+    /// carry the pair solve.  For each linked pair the solve reads the
+    /// decoded matrix records directly: at a linked destination the
+    /// solved send sets both members' per-pair cell; at a split
+    /// destination it sets the even member's cells (the per-pair cell
+    /// at the even destination, the odd cell at the odd destination).
+    /// A destination with no solved send keeps the seeded value.
+    fn packed_solved_device_scene(&self, decoder: DumpDecoder) -> Scene {
+        let mut scene = self.packed_device_scene();
+        if !matches!(decoder, DumpDecoder::UsbH19 | DumpDecoder::Hm) {
+            return scene;
+        }
+        let Some(decoded) = &self.decoded else {
+            return scene;
+        };
+        let input_count = scene.inputs.len();
+        for even in (0..input_count).step_by(2) {
+            if even + 1 >= input_count || !input_pair_linked(&scene.settings, even) {
+                continue;
+            }
+            let solved = packed_pair_solve(decoded, &scene, even);
+            for (destination, send) in solved.iter().enumerate() {
+                let Some(send) = send else {
+                    continue;
+                };
+                let pair = destination / 2;
+                let odd_destination = destination % 2 == 1;
+                let destination_linked = scene
+                    .settings
+                    .output_link
+                    .get(pair)
+                    .copied()
+                    .unwrap_or(true);
+                let level = if send.level_db <= -65.0 {
+                    0.0
+                } else {
+                    10f32.powf(send.level_db / 20.0)
+                };
+                let pan = (send.pan * 100.0).round().clamp(-100.0, 100.0) as i8;
+                if destination_linked {
+                    if odd_destination {
+                        continue;
+                    }
+                    for member in [even, even + 1] {
+                        let input = &mut scene.inputs[member];
+                        if pair < input.volumes.len() {
+                            input.volumes[pair] = level;
+                        }
+                        if pair < input.pans.len() {
+                            input.pans[pair] = pan;
+                        }
+                        if pair < input.odd_volumes.len() {
+                            input.odd_volumes[pair] = None;
+                        }
+                        if pair < input.odd_pans.len() {
+                            input.odd_pans[pair] = None;
+                        }
+                    }
+                } else {
+                    let input = &mut scene.inputs[even];
+                    if odd_destination {
+                        if pair >= input.odd_volumes.len() {
+                            input.odd_volumes.resize(pair + 1, None);
+                        }
+                        if pair >= input.odd_pans.len() {
+                            input.odd_pans.resize(pair + 1, None);
+                        }
+                        input.odd_volumes[pair] = Some(level);
+                        input.odd_pans[pair] = Some(pan);
+                    } else {
+                        if pair < input.volumes.len() {
+                            input.volumes[pair] = level;
+                        }
+                        if pair < input.pans.len() {
+                            input.pans[pair] = pan;
+                        }
+                    }
+                }
+            }
+        }
+        scene
+    }
+
     /// The packed mixer differences: the device scene's sends against
     /// the base sends, per source and destination pair.
     ///
@@ -526,13 +612,16 @@ impl DumpComparison {
     /// both at or above 6.0 dB; a pan differs when the delta exceeds
     /// 0.01 and the device pan lies in -1..1.  A level at or below
     /// -65 dB is off.  For the UsbH19 and Hm classes a linked input
-    /// pair belongs to the vendor pair solve, which is not adopted
-    /// here: its sends are skipped, so the saved values stand.
+    /// pair is compared once, at its even member: the solved device
+    /// scene carries the pair-solve send there (both members at a
+    /// linked destination, the even member at a split destination),
+    /// so the odd member reports no separate difference.
     fn packed_mixer_differences(&self, decoder: DumpDecoder) -> Vec<String> {
         if !packed_mixer_active(decoder) {
             return Vec::new();
         }
-        let device = self.packed_device_scene();
+        let device = self.packed_solved_device_scene(decoder);
+        let pair_solved = matches!(decoder, DumpDecoder::UsbH19 | DumpDecoder::Hm);
         let linked_input: Vec<bool> = (0..device.inputs.len())
             .map(|index| input_pair_linked(&device.settings, index))
             .collect();
@@ -544,7 +633,7 @@ impl DumpComparison {
             .zip(device.inputs.iter())
             .enumerate()
         {
-            if !packed_linked_active(decoder) && linked_input[index] {
+            if pair_solved && index % 2 == 1 && linked_input[index] {
                 continue;
             }
             packed_send_differences(
@@ -613,14 +702,10 @@ impl DumpComparison {
                     // The packed adoption lives in the base scene, which
                     // `apply_mixer_scene` just put on the offline device.
                     // Copy the adopted sends into the host cell store so
-                    // the saved document carries them; a linked input
-                    // pair outside the decoder's law keeps its saved send.
-                    let adopt_input: Vec<bool> = (0..self.base.inputs.len())
-                        .map(|index| {
-                            packed_linked_active(decoder)
-                                || !input_pair_linked(&self.base.settings, index)
-                        })
-                        .collect();
+                    // the saved document carries them.  Every packed
+                    // input is adopted: unlinked sources directly, a
+                    // linked UsbH19/Hm pair by its solved sends.
+                    let adopt_input: Vec<bool> = vec![true; self.base.inputs.len()];
                     self.backend.adopt_device_cells(&adopt_input, true);
                     self.backend.refresh_link_leaves();
                 }
@@ -775,10 +860,8 @@ fn mixer_view(decoded: &DecodedDump) -> DecodedDump {
 
 /// Whether the packed mixer group adopts sends for this decoder.  The
 /// UfxP class stores matrix cells directly for every source.  The
-/// UsbH19 and Hm classes store directly only for unlinked sources
-/// (and playbacks, which never link); their linked source pairs run
-/// a pair solve the mixer group does not yet adopt
-/// (TOTALCONTROL-MIXER-STATE-SPEC §12.7).
+/// UsbH19 and Hm classes store directly at an unlinked source and
+/// solve a linked source pair (TOTALCONTROL-MIXER-STATE-SPEC §12.7).
 fn packed_mixer_active(decoder: DumpDecoder) -> bool {
     matches!(
         decoder,
@@ -786,10 +869,230 @@ fn packed_mixer_active(decoder: DumpDecoder) -> bool {
     )
 }
 
-/// Whether this decoder's linked source pairs adopt sends.  Only the
-/// UfxP direct law covers them.
-fn packed_linked_active(decoder: DumpDecoder) -> bool {
-    decoder == DumpDecoder::UfxP
+/// The vendor reconcile gain law for one matrix level in decibels:
+/// at or above 6 dB the gain is 2.0, at or below -65 dB it is 0.
+fn packed_gain(level_db: f32) -> f32 {
+    if level_db >= 6.0 {
+        2.0
+    } else if level_db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(level_db / 20.0)
+    }
+}
+
+/// The equal-power side gains of one matrix record: the left side
+/// carries `sin((1 - pan) * pi / 4)` of the gain, the right side
+/// carries `sin((1 + pan) * pi / 4)` (the same sine at the
+/// complementary angle).
+fn packed_sides(level_db: f32, pan: f32) -> (f32, f32) {
+    let gain = packed_gain(level_db);
+    let quarter = std::f32::consts::FRAC_PI_4;
+    (
+        gain * ((1.0 - pan) * quarter).sin(),
+        gain * ((1.0 + pan) * quarter).sin(),
+    )
+}
+
+/// One solved send: a level in decibels and a pan in -1..1 (the
+/// split-destination solve can return a pan outside that range,
+/// exactly as the vendor reconcile stores it).
+struct SolvedSend {
+    level_db: f32,
+    pan: f32,
+}
+
+/// The level and pan solved from two side gains: the level is the
+/// doubled larger side, the balance is the side ratio signed toward
+/// the larger side.  A non-positive larger side is off.
+fn packed_solve_sides(side_a: f32, side_b: f32) -> SolvedSend {
+    let (a, b) = (side_a * 2.0, side_b * 2.0);
+    let larger = a.max(b);
+    let pan = if larger <= 0.0 {
+        0.0
+    } else if a <= b {
+        1.0 - a / b
+    } else {
+        b / a - 1.0
+    };
+    SolvedSend {
+        level_db: if larger <= 0.0 {
+            -300.0
+        } else {
+            20.0 * larger.log10()
+        },
+        pan,
+    }
+}
+
+/// The solved sends of one linked UsbH19/Hm input pair, one entry per
+/// output channel: the send the vendor pair solve stores into the
+/// even source cell at that destination.  `None` where a level
+/// record of either member is absent at that destination.
+///
+/// The solve is the vendor matrix-cache reconcile
+/// (TOTALCONTROL-MIXER-STATE-SPEC §12.7).  Loop A averages a width
+/// candidate over the linked destinations and replaces the stored
+/// width when the average differs by more than 0.01.  Loop B solves
+/// each destination from the two members' matrix records: at a
+/// linked destination the cross sides enter (the even member's left
+/// side and the odd member's right side when M/S processing is on;
+/// with M/S off the sides divide by `1 + |width|`, and the second
+/// side is the odd member's left side at a non-positive width); at
+/// a split destination the raw gains enter (their sum and
+/// difference with M/S on, four times the gains divided by
+/// `1 + |width|` with M/S off and the sides swapped at a positive
+/// width).  An absent pan record reads as -1 for the even member
+/// and +1 for the odd member.
+fn packed_pair_solve(
+    decoded: &DecodedDump,
+    device: &Scene,
+    even: usize,
+) -> Vec<Option<SolvedSend>> {
+    let odd = even + 1;
+    let mut level_of: HashMap<(usize, usize), f32> = HashMap::new();
+    let mut pan_of: HashMap<(usize, usize), f32> = HashMap::new();
+    for record in &decoded.matrix {
+        match record.half {
+            totalcontrol_core::fireface::dump::MatrixHalf::Level => {
+                level_of.insert((record.destination, record.source), record.scaled);
+            }
+            totalcontrol_core::fireface::dump::MatrixHalf::Pan => {
+                pan_of.insert((record.destination, record.source), record.scaled);
+            }
+        }
+    }
+    let sides = |destination: usize| -> Option<((f32, f32), (f32, f32), f32, f32)> {
+        let level_even = *level_of.get(&(destination, even))?;
+        let level_odd = *level_of.get(&(destination, odd))?;
+        let pan_even = pan_of.get(&(destination, even)).copied().unwrap_or(-1.0);
+        let pan_odd = pan_of.get(&(destination, odd)).copied().unwrap_or(1.0);
+        Some((
+            packed_sides(level_even, pan_even),
+            packed_sides(level_odd, pan_odd),
+            level_even,
+            level_odd,
+        ))
+    };
+    let destination_linked = |pair: usize| {
+        device
+            .settings
+            .output_link
+            .get(pair)
+            .copied()
+            .unwrap_or(true)
+    };
+    let stored_width = device
+        .inputs
+        .get(even)
+        .map(|input| input.width)
+        .unwrap_or(1.0);
+    let ms_proc = device
+        .inputs
+        .get(even)
+        .map(|input| input.ms_proc)
+        .unwrap_or(false);
+    // Loop A: the width candidates over the linked destinations.
+    let output_count = device.outputs.len();
+    let (mut width_sum, mut width_count) = (0.0f32, 0u32);
+    for pair in 0..output_count / 2 {
+        if !destination_linked(pair) {
+            continue;
+        }
+        let Some(((left_even, right_even), (left_odd, right_odd), level_even, level_odd)) =
+            sides(pair * 2)
+        else {
+            continue;
+        };
+        if level_even <= -65.0 && level_odd <= -65.0 {
+            continue;
+        }
+        if pan_of.get(&(pair * 2, odd)).is_none() {
+            continue;
+        }
+        let candidate = if ms_proc {
+            if left_even <= right_even {
+                if right_even <= 0.0 {
+                    continue;
+                }
+                right_odd / right_even
+            } else {
+                if left_even <= 0.0 {
+                    continue;
+                }
+                left_odd / left_even
+            }
+        } else {
+            if left_even <= 0.0 || left_odd <= 0.0 || right_even <= 0.0 || right_odd <= 0.0 {
+                continue;
+            }
+            if left_odd <= right_odd {
+                let ratio = right_even / right_odd;
+                (1.0 - ratio) / (ratio + 1.0)
+            } else {
+                let ratio = left_even / left_odd;
+                (ratio - 1.0) / (ratio + 1.0)
+            }
+        };
+        if (-1.0..=1.0).contains(&candidate) {
+            width_sum += candidate;
+            width_count += 1;
+        }
+    }
+    let width = if width_count > 0 {
+        let average = width_sum / width_count as f32;
+        if (stored_width - average).abs() > 0.01 {
+            average
+        } else {
+            stored_width
+        }
+    } else {
+        stored_width
+    };
+    // Loop B: one solved send per output channel.
+    let mut solved = Vec::with_capacity(output_count);
+    for destination in 0..output_count {
+        let pair = destination / 2;
+        if destination % 2 == 0 && destination_linked(pair) {
+            let Some(((left_even, _), (left_odd, right_odd), _, _)) = sides(destination) else {
+                solved.push(None);
+                continue;
+            };
+            solved.push(Some(if ms_proc {
+                packed_solve_sides(left_even, right_odd)
+            } else if width <= 0.0 {
+                let divisor = 1.0 - width;
+                packed_solve_sides(left_even / divisor, left_odd / divisor)
+            } else {
+                let divisor = 1.0 + width;
+                packed_solve_sides(left_even / divisor, right_odd / divisor)
+            }));
+        } else if !destination_linked(pair) {
+            let Some((_, _, level_even, level_odd)) = sides(destination) else {
+                solved.push(None);
+                continue;
+            };
+            let gain_even = packed_gain(level_even);
+            let gain_odd = packed_gain(level_odd);
+            solved.push(Some(if ms_proc {
+                packed_solve_sides(gain_even + gain_odd, gain_even - gain_odd)
+            } else if width <= 0.0 {
+                let scale = 4.0 / (1.0 - width);
+                packed_solve_sides(gain_even * scale, gain_odd * scale)
+            } else {
+                let scale = 4.0 / (1.0 + width);
+                packed_solve_sides(gain_odd * scale, gain_even * scale)
+            }));
+        } else {
+            // The odd destination of a linked pair: the even
+            // destination's solve already covers the pair.
+            solved.push(solved[destination - 1].as_ref().map(|send| SolvedSend {
+                level_db: send.level_db,
+                pan: send.pan,
+            }));
+        }
+    }
+    solved
 }
 
 /// The linear volume of one slot in decibels.  A zero volume is off
@@ -928,19 +1231,11 @@ fn input_pair_linked(settings: &totalcontrol_core::DeviceSettings, index: usize)
 }
 
 /// Merge the device scene's sends into the base scene (the mixer
-/// group's adoption).  Channel fields keep the base values.  For a
-/// decoder without the linked-pair law, a linked input pair keeps
-/// its base sends; playbacks always adopt.
-fn merge_mixer_sends(base: &mut Scene, device: &Scene, decoder: DumpDecoder) {
-    for (index, (target, source)) in base
-        .inputs
-        .iter_mut()
-        .zip(device.inputs.iter())
-        .enumerate()
-    {
-        if !packed_linked_active(decoder) && input_pair_linked(&device.settings, index) {
-            continue;
-        }
+/// group's adoption).  Channel fields keep the base values.  The
+/// caller passes the solved packed device scene, so every source
+/// adopts; playbacks always adopt.
+fn merge_mixer_sends(base: &mut Scene, device: &Scene) {
+    for (target, source) in base.inputs.iter_mut().zip(device.inputs.iter()) {
         target.volumes = source.volumes.clone();
         target.pans = source.pans.clone();
         target.odd_volumes = source.odd_volumes.clone();
@@ -1157,7 +1452,6 @@ mod tests {
     fn the_effect_block_is_seeded_not_compared() {
         use crate::record::f32_value;
         use crate::serialize::block3_key;
-        use totalcontrol_core::RmeDevice as _;
 
         let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
         source.apply(&[(block3_key(0x002e), f32_value(300.0))]);
@@ -1409,8 +1703,8 @@ mod tests {
         };
         let mut source =
             CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
-        // The UsbH19 direct law covers an unlinked source pair; the
-        // linked pair belongs to the pair solve, which is not adopted.
+        // Use an unlinked source pair here so the direct law is the
+        // one under test; the linked pair solve has its own case.
         source
             .device_mut()
             .set_input_pair_linked(0, false)
@@ -1478,41 +1772,141 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_hm_dump_adopts_no_sends() {
-        use totalcontrol_core::profile::StartupCapture;
-        let profile = ProfileId::MadifaceXt;
-        let StartupCapture::WordDump(spec) = profile.startup_capture() else {
-            panic!("the MADIface XT profile carries a word dump");
+    fn linked_pair_dump(
+        profile: ProfileId,
+        state: &[u8],
+        even_level: f32,
+        odd_level: f32,
+    ) -> DumpComparison {
+        use totalcontrol_core::fireface::dump::{MatrixHalf, MatrixRecord};
+        let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        let scene = source.device().capture_scene();
+        let decoder = match profile.startup_capture() {
+            totalcontrol_core::profile::StartupCapture::WordDump(spec) => spec.decoder,
+            _ => panic!("the profile carries a word dump"),
         };
+        let record = |destination: usize, source: usize, half: MatrixHalf, scaled: f32| {
+            MatrixRecord {
+                destination,
+                source,
+                half,
+                value: (scaled * 10.0) as i16,
+                scaled,
+            }
+        };
+        // One linked input pair (the mock default) to the linked
+        // destination pair 0: the even member hard left, the odd
+        // member hard right, so the pair solve reads both records.
+        let decoded = DecodedDump {
+            decoder,
+            words: HashMap::from([(0x3cb6, 1)]),
+            raw_stream: Vec::new(),
+            records: Vec::new(),
+            version: None,
+            product: profile.tmfx_product(),
+            input_count: scene.inputs.len(),
+            output_count: scene.outputs.len(),
+            complete: true,
+            matrix: vec![
+                record(0, 0, MatrixHalf::Level, even_level),
+                record(0, 0, MatrixHalf::Pan, -1.0),
+                record(0, 1, MatrixHalf::Level, odd_level),
+                record(0, 1, MatrixHalf::Pan, 1.0),
+            ],
+            matrix_overflow: false,
+        };
+        DumpComparison::new_with_decoded(profile, state, decoded).expect("comparison")
+    }
+
+    #[test]
+    fn an_hm_dump_solves_a_linked_pair() {
+        let profile = ProfileId::MadifaceXt;
         let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
         let state = source.persist_live_state();
-        let scene = source.device().capture_scene();
-        // One Hm matrix cell: source 0 to destination 0 at -6.0 dB.
-        let address = 0x7000;
-        let stream = vec![
-            packed_word(address, 0x0400 | 0x07c4),
-            packed_word(spec.completion_sentinel, 0x1204),
-        ];
-        let decoded = DecodedDump::decode_packed(
-            spec.decoder,
-            &stream,
-            &spec,
-            profile.tmfx_product(),
-            scene.inputs.len(),
-            scene.outputs.len(),
-        );
-        assert_eq!(decoded.matrix.len(), 1);
-        let mut comparison =
-            DumpComparison::new_with_decoded(profile, &state, decoded).expect("comparison");
+        // Both members at -12 dB, hard left/right: the cross sides are
+        // equal, so the solve is -12 dB at pan 0 on both members.
+        let mut comparison = linked_pair_dump(profile, &state, -12.0, -12.0);
+        let items = comparison.mixer_differences();
         assert!(
-            comparison.mixer_differences().is_empty(),
-            "source 0 sits in a linked pair (the mock default); the Hm pair-solve law is open, so no send is adopted"
+            items.iter().any(|item| item.contains("Input 1 -> output pair 1")),
+            "the solved send difference is reported once, at the even member: {items:?}"
+        );
+        assert!(
+            !items.iter().any(|item| item.contains("Input 2 ->")),
+            "the odd member of a solved pair reports no separate difference: {items:?}"
         );
         comparison.apply_mixer_device();
+        let adopted = 10f32.powf(-12.0 / 20.0);
+        for member in [&comparison.base.inputs[0], &comparison.base.inputs[1]] {
+            assert!(
+                (member.volumes[0] - adopted).abs() < 0.001,
+                "both members carry the solved level: {:?}",
+                member.volumes
+            );
+            assert_eq!(member.pans[0], 0, "both members carry the solved pan");
+        }
         assert!(
-            comparison.mixer_differences().is_empty(),
-            "the Hm gate holds after the adoption call"
+            comparison.remaining().is_empty(),
+            "the adopted state compares clean: {:?}",
+            comparison.remaining()
+        );
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        let cells: Vec<f32> = crate::record::decode_records(&restored.blob())
+            .into_iter()
+            .filter(|(key, _)| {
+                key[0] == 0 && crate::state_map::cell_source_block(key).is_some()
+            })
+            .map(|(_, value)| crate::record::value_f32(&value))
+            .collect();
+        assert!(
+            cells.iter().any(|level| (level + 12.0).abs() < 0.05),
+            "the document carries the solved -12 dB send; send cells: {cells:?}"
+        );
+    }
+
+    #[test]
+    fn a_usbh19_dump_solves_a_linked_pair() {
+        let profile = ProfileId::UcxIi;
+        let source = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        let state = source.persist_live_state();
+        // Even member 0 dB hard left, odd member at a quarter gain
+        // (-12.0412 dB) hard right: the solved sides are 1.0 and 0.25
+        // after doubling, so the solve is 0 dB at pan -0.75.
+        let mut comparison = linked_pair_dump(profile, &state, 0.0, -12.0412);
+        let items = comparison.mixer_differences();
+        assert!(
+            items.iter().any(|item| item.contains("Input 1 -> output pair 1")),
+            "the solved send difference is reported: {items:?}"
+        );
+        comparison.apply_mixer_device();
+        for member in [&comparison.base.inputs[0], &comparison.base.inputs[1]] {
+            assert!(
+                (member.volumes[0] - 1.0).abs() < 0.001,
+                "both members carry the solved level: {:?}",
+                member.volumes
+            );
+            assert_eq!(member.pans[0], -75, "both members carry the solved pan");
+        }
+        assert!(
+            comparison.remaining().is_empty(),
+            "the adopted state compares clean: {:?}",
+            comparison.remaining()
+        );
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_for_profile(profile).expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        let cells: Vec<f32> = crate::record::decode_records(&restored.blob())
+            .into_iter()
+            .filter(|(key, _)| {
+                key[0] == 0 && crate::state_map::cell_source_block(key).is_some()
+            })
+            .map(|(_, value)| crate::record::value_f32(&value))
+            .collect();
+        assert!(
+            cells.iter().any(|level| level.abs() < 0.05),
+            "the document carries the solved 0 dB send; send cells: {cells:?}"
         );
     }
 

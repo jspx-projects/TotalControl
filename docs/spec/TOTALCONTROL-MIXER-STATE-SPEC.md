@@ -2261,10 +2261,18 @@ the cell off encoding. Adoption writes the device level and pan into
 the cell store for the compared source.
 
 The UfxP class adopts at every source. The UsbH19 and Hm classes adopt
-at an unlinked input source and at a playback source. A linked input
-pair on those classes keeps its saved sends. The group reports no
-difference for that pair. The pair solve for a linked UsbH19 or Hm
-input pair is open in §14.1.
+at an unlinked input source and at a playback source by the direct
+store above. A linked UsbH19 or Hm input pair adopts by the pair
+solve: both members' matrix records at a destination solve one send
+(equal-power side gains from the record levels and pans, a width
+average over the linked destinations, and a mid/side branch on the
+pair's M/S flag). The pair compares once, at its even member. At a
+linked destination both members take the solved send. At a split
+destination the even member takes the solved send at each
+destination. A destination where either member's level record is
+absent keeps its saved send. An absent pan record reads as -1 for
+the even member and +1 for the odd member. The pair solve is not yet
+measured on a unit. §14.1 carries the deciding capture.
 
 ### 12.8 Coverage and tests
 
@@ -2500,7 +2508,7 @@ These items need evidence. None changes the model shape.
 
 | Item | Condition | Missing |
 |---|---|---|
-| Monitor mapping | Monitor scope | The Remote block-3 mapping is differential-verified (toggles, Dim, External Input and Talkback source guards). The host setter law is decode-settled. The per-model device-API semantics remain to be captured. |
+| Monitor mapping | Monitor scope | The Remote block-3 mapping is differential-verified (toggles, Dim, External Input and Talkback source guards). The host setter law is settled. The per-model device-API semantics remain to be captured. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
@@ -2516,15 +2524,15 @@ These items need evidence. None changes the model shape.
 | Pre-trim or post-trim host matrix | UCX input-mix record | TotalControl stores pre-trim fader levels and converts per record. Trim matrix variants pass on the UCX. |
 | Solo interaction | Input-mix record | Adoption of a silent record writes −300 dB to the live cell. A muted source compares and adopts on its stored send level. |
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
-| Packed linked-pair solve | UsbH19 or Hm linked input pair | The reference-host reconcile is decoded: an unlinked source pair stores its cells directly; a linked source pair solves per destination with equal-power factors, a width average over destinations, and a mid/side branch, at 0.1 dB and 0.01 adoption tolerances (0.07 dB and 0.007 flagging tolerances). A unit capture of the solve is missing. Until it verifies, a linked UsbH19 or Hm input pair keeps its saved sends at startup and reports no difference (§12.7). |
+| Packed linked-pair solve verification | UsbH19 or Hm linked input pair | The pair solve of §12.7 is implemented with synthetic tests. A unit capture of the solve is missing: the choices (absent level record skips the destination, absent pan defaults, the width average) need capture verification before the solve is treated as verified. |
 | Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
-| `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX rewrite is decode-settled. The exact UC path and the UCX early-return removal need a device test. |
+| `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX rewrite is settled. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
 | Playback PFL target | Playback PFL | The input PFL target is captured. A playback PFL engage rewrites no target-pair cell in the served state, for the pair base and the odd member alike. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement for the device routing. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | A wire cell-flag Solo write clears no other source's Solo bit, with PFL Mode on or off, at the Main row and at hardware destinations (verified on the UC). The clear path belongs to the strip action. |
-| Group fan-out membership semantics | Fader-group cell write | Membership, enable, delta rule and constants are decode-settled. Verified identically on UC and UCX. The exact family index arithmetic for the fan-out scan remains open. |
+| Group fan-out membership semantics | Fader-group cell write | Membership, enable, delta rule and constants are settled. Verified identically on UC and UCX. The exact family index arithmetic for the fan-out scan remains open. |
 | UC mixer laws | UC cell, link and fader writes | The setters share one conversion and write shape (level ×32768 with ±0.5 rounding, device write through the model device object). Per class: FF800 stride 28, HDSP stride 64, Hm queued, UcBf stride 20, UcxUfx stride 32 with packed words, UsbH19 stride 42, Df presence predicate. The product-to-class binding for all 43 products is fixed. The UFX+ strip flush writes packed words through descriptor register indices; per-product flush branch enumeration is open. The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
 ### 14.2 Review questions

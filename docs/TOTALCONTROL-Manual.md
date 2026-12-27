@@ -352,8 +352,8 @@ On units whose startup dump carries the whole send matrix, the
 comparison covers input and playback sends too.
 Choosing the unit's values adopts the compared sends into the saved
 state.
-A linked stereo input pair on those units keeps its saved sends for
-now.
+A linked stereo input pair's sends are solved from the unit's matrix
+and adopted as one pair.
 
 Several TotalMix Remote clients can connect at once. They share the current
 mix: a change from one client reaches the others, while each client keeps its
