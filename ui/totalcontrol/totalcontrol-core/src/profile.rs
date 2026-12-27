@@ -560,27 +560,57 @@ impl ProfileId {
             // receive dispatcher decodes, with no word count stated
             // until a unit measures one (sentinel plus drained-batch
             // stability decides).
-            0x04 | 0x06 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
+            0x06 => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
+                window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
+            }),
+            // Products `0x04` and `0x0a` share the request and
+            // sentinel; no word count is stated for them, so
+            // sentinel plus drained-batch stability decides.
+            0x04 | 0x0a => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3f99, 0x0812),
+                completion_sentinel: 0x3d46,
+                minimum_words: 0,
+                window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
             }),
             0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => StartupCapture::WordDump(WordDumpSpec {
                 request: (0x3e04, 0x67cd),
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
+                window_ticks: 169,
+                decoder: DumpDecoder::UsbH19,
             }),
-            // The remaining settings classes have no decoded startup
-            // transfer yet. They state no words of another class;
-            // their receive dispatchers are the deciding evidence.
-            0x1c | 0x1f | 0x28 | 0x1e | 0x21 | 0x27 | 0x29 | 0x08 | 0x09 | 0x20 | 0x2c => {
-                StartupCapture::Undetermined
+            // The UfxP class requests the same packed word as the
+            // UsbH19 class. Its version word is `0x3200`.
+            0x1c | 0x1f | 0x28 => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3200,
+                minimum_words: 0,
+                window_ticks: 179,
+                decoder: DumpDecoder::UfxP,
+            }),
+            // The Hm class requests the same packed word as the
+            // UsbH19 and UfxP classes, on product `0x08` only. Its
+            // version word is `0x3cb6`.
+            0x08 => StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3cb6,
+                minimum_words: 0,
+                window_ticks: 179,
+                decoder: DumpDecoder::Hm,
+            }),
+            // The Df class and the remaining Hm products report no
+            // stored state at connect: no startup word dump is
+            // requested or received for them. Babyface-classic,
+            // Babyface Pro and MADIface Pro likewise carry no
+            // startup transfer; the classic is verified dump-less.
+            0x05 | 0x09 | 0x1b | 0x1d | 0x1e | 0x20 | 0x21 | 0x27 | 0x29 | 0x2c => {
+                StartupCapture::None
             }
-            // Babyface-classic, Babyface Pro and MADIface Pro: no
-            // startup state transfer is decoded. The classic is
-            // verified dump-less; the others keep `None` until a
-            // capture decides their transfer.
-            0x05 | 0x1b | 0x1d => StartupCapture::None,
             product => unreachable!("no startup capture for product {product:#x}"),
         }
     }
@@ -596,6 +626,42 @@ pub struct WordDumpSpec {
     /// The smallest word count a complete dump carries. Zero states
     /// no count law; sentinel and stability decide alone.
     pub minimum_words: usize,
+    /// The reference host's receive-window ticks after the request
+    /// (its finish call runs at countdown 1). One tick is about
+    /// 15.625 ms there. This states the window only; it never decides
+    /// completion.
+    pub window_ticks: u32,
+    /// The generalized decoder for this class's stream. Class data
+    /// lives here once; the decoder in `fireface::dump` reads it.
+    pub decoder: DumpDecoder,
+}
+
+/// Which generalized word-dump decoder a class uses. The decoder is
+/// the intermediate stage between the raw received stream and the
+/// populated data model: it unpacks stream words, classifies each
+/// address, and extracts the version word, before normal operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpDecoder {
+    /// UCX/UFX class: words arrive as address/value pairs.
+    UcxUfx,
+    /// Packed 32-bit stream: address bits 16..30, value low 16,
+    /// parity bit 31.
+    UsbH19,
+    /// Packed 32-bit stream, divisor `0x30`.
+    UfxP,
+    /// Packed 32-bit stream, divisor `0x26` (product `0x08` only).
+    Hm,
+}
+
+impl WordDumpSpec {
+    /// The liveness bound on one capture: the reference window plus
+    /// an extra 50% margin. Reaching it ends the wait as an incomplete
+    /// capture; it accepts nothing. A healthy capture finishes its
+    /// proof well inside it.
+    pub fn capture_outer_bound(&self) -> std::time::Duration {
+        // Ticks are 15.625 ms (15_625 µs); the bound is 3/2 of the window.
+        std::time::Duration::from_micros(u64::from(self.window_ticks) * 15_625 * 3 / 2)
+    }
 }
 
 /// How one profile's unit reports its stored state before the first
@@ -610,9 +676,6 @@ pub enum StartupCapture {
     DeviceSettings,
     /// The unit reports no stored state at connect.
     None,
-    /// The class's startup state transfer is not yet decoded. The
-    /// profile states no words; no other class's words are borrowed.
-    Undetermined,
 }
 
 /// A reference-host settings class. The variants name the class by
@@ -1540,8 +1603,24 @@ mod dsp_load_tests {
                 request: (0x3f99, 0x0812),
                 completion_sentinel: 0x3d46,
                 minimum_words: 1500,
+                window_ticks: 69,
+                decoder: DumpDecoder::UcxUfx,
             })
         );
+        // Products `0x04` and `0x0a` state no word count.
+        for id in [ProfileId::Ufx, ProfileId::Fireface802] {
+            assert_eq!(
+                id.startup_capture(),
+                StartupCapture::WordDump(WordDumpSpec {
+                    request: (0x3f99, 0x0812),
+                    completion_sentinel: 0x3d46,
+                    minimum_words: 0,
+                    window_ticks: 69,
+                    decoder: DumpDecoder::UcxUfx,
+                }),
+                "{id:?}"
+            );
+        }
         // The classic is verified dump-less.
         assert_eq!(
             ProfileId::BabyfaceClassic.startup_capture(),
@@ -1555,16 +1634,53 @@ mod dsp_load_tests {
                 request: (0x3e04, 0x67cd),
                 completion_sentinel: 0x3080,
                 minimum_words: 0,
+                window_ticks: 169,
+                decoder: DumpDecoder::UsbH19,
             })
         );
-        // Every word-dump class states within its own settings class:
-        // the UcxUfx words on the UcxUfx products and the UsbH19 words
-        // on the UsbH19 products; only the verified class states a
-        // word count. The remaining classes state no borrowed words.
+        // The UfxP class carries its decoded request and version
+        // word; it states no word count (sentinel and stability decide).
+        assert_eq!(
+            ProfileId::UfxIi.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3200,
+                minimum_words: 0,
+                window_ticks: 179,
+                decoder: DumpDecoder::UfxP,
+            })
+        );
+        // The Hm class states its word dump on product `0x08` only;
+        // the remaining Hm products and every Df product state none.
+        assert_eq!(
+            ProfileId::MadifaceXt.startup_capture(),
+            StartupCapture::WordDump(WordDumpSpec {
+                request: (0x3e04, 0x67cd),
+                completion_sentinel: 0x3cb6,
+                minimum_words: 0,
+                window_ticks: 179,
+                decoder: DumpDecoder::Hm,
+            })
+        );
+        assert_eq!(
+            ProfileId::MadifaceUsb.startup_capture(),
+            StartupCapture::None
+        );
+        assert_eq!(
+            ProfileId::DigifaceAvb.startup_capture(),
+            StartupCapture::None
+        );
+        // Every word-dump product states within its own settings class:
+        // the UcxUfx words on the UcxUfx products, the UsbH19 words
+        // on the UsbH19 products, the UfxP words on the UfxP products
+        // and the Hm words on product `0x08`; only the verified class
+        // states a word count.
         for id in ProfileId::ALL {
-            let expected = match id.settings_class() {
-                SettingsClass::UcxUfx => Some((0x3f99, 0x0812, 0x3d46)),
-                SettingsClass::UsbH19 => Some((0x3e04, 0x67cd, 0x3080)),
+            let expected = match id.tmfx_product() {
+                0x04 | 0x06 | 0x0a => Some((0x3f99, 0x0812, 0x3d46)),
+                0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x2b => Some((0x3e04, 0x67cd, 0x3080)),
+                0x1c | 0x1f | 0x28 => Some((0x3e04, 0x67cd, 0x3200)),
+                0x08 => Some((0x3e04, 0x67cd, 0x3cb6)),
                 _ => None,
             };
             match id.startup_capture() {
@@ -1573,9 +1689,6 @@ mod dsp_load_tests {
                         .unwrap_or_else(|| panic!("{id:?} states a word dump outside its class"));
                     assert_eq!(spec.request, (register, value), "{id:?}");
                     assert_eq!(spec.completion_sentinel, sentinel, "{id:?}");
-                }
-                StartupCapture::Undetermined => {
-                    assert!(expected.is_none(), "{id:?} is in a decoded class");
                 }
                 StartupCapture::None | StartupCapture::DeviceSettings => {
                     assert!(expected.is_none(), "{id:?} is in a decoded class");

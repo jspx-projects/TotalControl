@@ -95,10 +95,6 @@ The device domain, the TCS-host controllers, OSC and the bridge run in TCS
 with or without a GUI. A controller on the unit's ports keeps working
 while no GUI runs. A GUI-owned controller runs only while that GUI runs.
 It is silent while no GUI is connected on its machine.
-This is the reference split. TotalMix FX runs the device domain and its
-own host controllers. TotalMix Remote runs its own host controllers
-locally and executes no OSC.
-
 One owning process per port. Ownership is decided before any port is
 opened, so two processes never open the same port.
 
@@ -608,10 +604,9 @@ The Channel Layout dialog shows and hides channels. It decides, per
 channel, the main Mixer/Matrix visibility and the visibility for every
 controller slot.
 
-![TotalMix FX Channel Layout dialog](channel-layout-dialog.png)
+![Channel Layout dialog](channel-layout-dialog.png)
 
-The reference dialog (TotalMix FX 2.1, Fireface UC, captured on the desk
-VM) has this layout:
+The dialog (Fireface UC) has this layout:
 
 | Element | Content |
 |---|---|
@@ -771,7 +766,7 @@ action, a new state or a new behaviour.
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
 | open | Precedence of the Mackie remote tint over an assigned name-field colour when a channel with an assigned colour sits in a surface window. Deciding observation: assign a colour to a channel, move a Mackie window onto it, observe the name field |
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
-| open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a TotalMix FX host and record the wire set |
+| open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
 | open | MIDI bridge semantics (§2.1): which port pairs, thru vs merge, feedback direction, and a hardware CC device vs a virtual application port. Deciding evidence: a capture of the reference DIN↔host-CC forwarding |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |

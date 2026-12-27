@@ -1172,6 +1172,9 @@ pub struct Fireface {
     state_words: HashMap<u16, u16>,
     /// Pre-connect snapshot once the startup dump completes.
     pre_connect_words: HashMap<u16, u16>,
+    /// The decoded startup dump: the intermediate between the raw
+    /// received stream and the populated data model.
+    startup_dump_decoded: Option<super::dump::DecodedDump>,
     /// At connect, leave an output state word untouched when the
     /// pre-connect dump already holds the scene value.  TotalMix writes
     /// only changed levels and routing during its restore; the mode words
@@ -1190,6 +1193,11 @@ pub struct Fireface {
     /// decided by these and by drained-batch stability, never by
     /// elapsed time.
     startup_dump_spec: Option<crate::profile::WordDumpSpec>,
+    /// The pending packed-class capture, verbatim and in arrival
+    /// order. Matrix level and pan words share an address, so the
+    /// unpacked word map alone cannot replay them; the raw stream
+    /// is retained for the packed decoder at finish.
+    startup_dump_raw: Vec<u32>,
     /// Load a scene into the model without issuing device writes.
     dry_run: bool,
     /// UCX IF1 heartbeat sequence and next refresh time.  Without this the
@@ -1710,12 +1718,14 @@ impl Fireface {
             device_output_volume: HashMap::new(),
             state_words: HashMap::new(),
             pre_connect_words: HashMap::new(),
+            startup_dump_decoded: None,
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
             startup_dump_started: Instant::now(),
             startup_dump_last_len: 0,
             startup_dump_stable_polls: 0,
             startup_dump_spec: None,
+            startup_dump_raw: Vec::new(),
             dry_run: false,
             ucx_heartbeat: 0,
             ucx_heartbeat_due: Instant::now(),
@@ -4352,11 +4362,13 @@ impl Fireface {
         };
         self.state_words.clear();
         self.pre_connect_words.clear();
+        self.startup_dump_decoded = None;
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
         self.startup_dump_last_len = 0;
         self.startup_dump_stable_polls = 0;
         self.startup_dump_spec = Some(spec);
+        self.startup_dump_raw.clear();
         self.write_word(spec.request.0, spec.request.1)?;
         self.flush_write_batch()
     }
@@ -4371,6 +4383,13 @@ impl Fireface {
 
     pub fn pre_connect_words(&self) -> &HashMap<u16, u16> {
         &self.pre_connect_words
+    }
+
+    /// The decoded startup dump, once a capture has finished. This
+    /// is the intermediate store between the raw received stream
+    /// and the populated data model.
+    pub fn decoded_startup_dump(&self) -> Option<&super::dump::DecodedDump> {
+        self.startup_dump_decoded.as_ref()
     }
 
     /// Apply the requested dump's link words to the model.
@@ -4446,9 +4465,49 @@ impl Fireface {
         }
         self.startup_dump_pending = false;
         self.pre_connect_words = self.state_words.clone();
+        // Decode through the generalized intermediate before normal
+        // operation. The raw words stay in `pre_connect_words`; the
+        // decoded dump classifies them and extracts the version.
+        self.startup_dump_decoded = self.startup_dump_spec.map(|spec| {
+            // The profile class's decoder decides the capture
+            // shape: the word-map class decodes the map; a packed
+            // class decodes its retained raw stream in arrival
+            // order. A packed class fed only through the word map
+            // keeps the map decode (its matrix halves have already
+            // collapsed upstream, as the decoder documents).
+            use crate::profile::DumpDecoder;
+            match spec.decoder {
+                DumpDecoder::UcxUfx => super::dump::DecodedDump::decode_words(
+                    spec.decoder,
+                    self.pre_connect_words.clone(),
+                    &spec,
+                    self.profile.id.tmfx_product(),
+                    self.inputs.len(),
+                    self.outputs.len(),
+                ),
+                _ if !self.startup_dump_raw.is_empty() => {
+                    super::dump::DecodedDump::decode_packed(
+                        spec.decoder,
+                        &self.startup_dump_raw,
+                        &spec,
+                        self.profile.id.tmfx_product(),
+                        self.inputs.len(),
+                        self.outputs.len(),
+                    )
+                }
+                _ => super::dump::DecodedDump::decode_words(
+                    spec.decoder,
+                    self.pre_connect_words.clone(),
+                    &spec,
+                    self.profile.id.tmfx_product(),
+                    self.inputs.len(),
+                    self.outputs.len(),
+                ),
+            }
+        });
         self.apply_ucx_dump_links();
         log::info!(
-            "captured UCX startup dump: {} words in {:?}",
+            "captured startup dump: {} words in {:?}",
             self.pre_connect_words.len(),
             self.startup_dump_started.elapsed()
         );
@@ -4556,9 +4615,20 @@ impl Fireface {
 
     pub fn capture_state_dump(&mut self) -> Result<(), Error> {
         self.begin_startup_state_dump()?;
+        let bound = self.capture_outer_bound();
+        let started = std::time::Instant::now();
         while self.startup_dump_pending() {
             self.poll_events()?;
             if self.startup_dump_pending() {
+                if bound.is_some_and(|limit| started.elapsed() >= limit) {
+                    // The class liveness bound ended the wait without
+                    // proof. This direct capture reports it as an
+                    // error; the shared startup law keeps the partial
+                    // words and marks them incomplete instead.
+                    return Err(Error::Io(std::io::Error::other(
+                        "state dump capture exceeded its outer bound",
+                    )));
+                }
                 self.wait_for_connect_capture()?;
             }
         }
@@ -5724,6 +5794,22 @@ impl Fireface {
         self.program_keys = keys;
     }
 
+
+    /// One packed stream word of a pending startup capture. The
+    /// raw word is retained verbatim in arrival order; a
+    /// parity-valid word also joins the unpacked word map the
+    /// completion check reads. Words outside a pending capture
+    /// are not retained: live packed events belong to the future
+    /// backend's live path, which does not exist yet.
+    fn apply_packed_startup_word(&mut self, word: u32) {
+        if !self.startup_dump_pending {
+            return;
+        }
+        self.startup_dump_raw.push(word);
+        if let Some((addr, value)) = super::dump::unpack_packed_word(word) {
+            self.state_words.insert(addr, value);
+        }
+    }
 
     fn apply_ucx_state_word(&mut self, addr: u16, value: u16) {
         self.state_words.insert(addr, value);
@@ -10768,6 +10854,10 @@ impl RmeDevice for Fireface {
         self.pre_connect_words().clone()
     }
 
+    fn capture_outer_bound(&self) -> Option<std::time::Duration> {
+        self.word_dump_spec().map(|spec| spec.capture_outer_bound())
+    }
+
     fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
         if !self.startup_dump_pending {
             return Ok(());
@@ -13361,6 +13451,50 @@ mod tests {
         assert!(!dev.startup_dump_pending);
         assert!(dev.pre_connect_words.contains_key(&sentinel));
         assert_eq!(dev.inputs()[0].gain, before);
+    }
+
+    #[test]
+    fn packed_startup_capture_decodes_through_the_profile_decoder() {
+        fn packed(address: u16, value: u16) -> u32 {
+            let mut word = (u32::from(address) << 16) | u32::from(value);
+            if word.count_ones() % 2 == 0 {
+                word |= 1 << 31;
+            }
+            word
+        }
+        let (mut dev, _writes) = open(Model::Ucx);
+        // The pending capture's class is the packed UsbH19 class.
+        // The completion poll still reads the unit profile's spec,
+        // so the word map carries that class's sentinel and count.
+        let crate::profile::StartupCapture::WordDump(spec) =
+            crate::profile::ProfileId::UcxIi.startup_capture()
+        else {
+            panic!("the packed class states a word-dump transfer");
+        };
+        assert_eq!(spec.decoder, crate::profile::DumpDecoder::UsbH19);
+        dev.startup_dump_spec = Some(spec);
+        dev.startup_dump_pending = true;
+        dev.startup_dump_started = Instant::now();
+        for addr in 0x8000..0x8000 + 1500 {
+            dev.state_words.insert(addr, 0);
+        }
+        // Level and pan halves of one matrix cell share an address.
+        dev.apply_packed_startup_word(packed(0x2100, 0x0030));
+        dev.apply_packed_startup_word(packed(0x2100, 0x8000 | 50));
+        dev.apply_packed_startup_word(packed(spec.completion_sentinel, 0x1200));
+        dev.apply_ucx_state_word(0x3d46, 0);
+        dev.poll_events().expect("poll records the complete count");
+        dev.poll_events().expect("first stable poll finishes or records");
+        dev.poll_events().expect("second stable poll finishes");
+        assert!(!dev.startup_dump_pending);
+        let dump = dev
+            .decoded_startup_dump()
+            .expect("the finished capture is decoded");
+        assert_eq!(dump.decoder, crate::profile::DumpDecoder::UsbH19);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x12));
+        assert_eq!(dump.raw_stream.len(), 3);
+        assert_eq!(dump.matrix_level_pan(4, 0), (Some(4.8), Some(0.5)));
     }
 
     /// The completion sentinel this unit class declares in the profile

@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Digiface USB (TotalMix FX product `0x20`,
+This document defines the Digiface USB (product `0x20`,
 USB product `0x3fa0`) control protocol.
-The Digiface USB uses the CHM model class.
+The Digiface USB uses the Hm model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -18,18 +18,19 @@ The profile is reachable through the mock simulation only.
 - [6. Cell setter and queue drain](#6-cell-setter-and-queue-drain)
 - [7. Clock sources](#7-clock-sources)
 - [8. Transport facts](#8-transport-facts)
-- [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
+- [9. Startup dump](#9-startup-dump)
+- [10. Metering](#10-metering)
+- [11. Open items](#11-open-items)
 
 ## 1. Terms
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x20` | The Digiface USB model identity in TotalMix FX. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
-| Slot table | u16 table at model `+0xffb34` | The queued-cell state table. |
-| Queue words | words at model `+0x13fb34`/`+0x13fb36`/`+0x13fb38` | Queue head, count and tail. |
+| Product | Product code `0x20` | The Digiface USB model identity. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
+| Capability word | word | The class capability word. |
+| Slot table | u16 table | The queued-cell state table. |
+| Queue words | words | Queue head, count and tail. |
 
 ## 2. Device model
 
@@ -37,20 +38,19 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fa0` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
+| Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400020` |
-| Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
-| Cell setter | queued, vtable slot `+0xd8` |
-| Queue drain | vtable slot `+0xa0` |
-| Strip flush | vtable slot `+0xa8`; law unknown (open item 4) |
-| Sync | vtable slot `+0xb0`; law unknown (open item 4) |
-| Patcher | vtable slot `+0x100` |
+| Family-count words | `0xc4`, `0xc6`, `0x20` in family order. |
+| Cell setter | Queued per-cell level write. |
+| Queue drain | Law in §6. |
+| Strip flush | Law unknown (open item 4). |
+| Sync | Law unknown (open item 4). |
 | Record arm | no |
 
 Record arm is no by the three gates.
 Gate A: `0x400020 & 0xa020000` passes the drop condition.
 Gate B: product `0x20` is not in the synthetic-bit-35 set.
-Gate C: CHM has no field-15 register entry in either family.
+Gate C: Hm has no field-15 register entry in either family.
 
 No preamps exist on this product.
 The gain law has no case for `0x20` (default 0..65 step 1 applies to
@@ -96,7 +96,7 @@ Family 0 grants no pair 16 in bands 0, 1 and 2.
 A table value of 0 or more grants existence.
 The table branch also requires the channel to be below `0x70`.
 This mechanism is a table lookup.
-It is not the CDF hard-coded phones arithmetic.
+It is not the Df hard-coded phones arithmetic.
 
 
 The output strip builder gates the reference-level combo.
@@ -109,8 +109,7 @@ Neither head carries a field `0x04` descriptor.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (8 entries):
 `0x02→0x00 ×1.0`, `0x0b→0x01 ×10.0`, `0x00→0x02 ×1.0`,
@@ -140,44 +139,53 @@ Fields in order: `0x36, 0x35, 0x52, 0x39, 0x37, 0x38, 0x3c, 0x3a, 0x3b,
 0x3f, 0x3d, 0x3e, 0x42, 0x40, 0x41, 0x45, 0x43, 0x44, 0x48, 0x46, 0x47,
 0x4b, 0x49, 0x4a, 0x53, 0x4e, 0x4c, 0x4d, 0x54, 0x51, 0x4f, 0x50`
 → registers `0x00..0x1f`.
+Field `0x36` is the output delay.
+Wire units for field `0x36` are 0.01 ms.
 For non-`0x08` products (including `0x20`) the block applies when
 version >= `0x20`, plus one entry `0x34→0x06 ×1.0`, with capability
 bit `0x1000` ORed.
-Version > `0x17` also writes the fixed words `0x2a` at model `+0x12adc`,
-1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+Version > `0x17` also defines the fixed words `0x2a`, 1.0, `0x2b` and `0x2c`.
 
 ## 6. Cell setter and queue drain
 
 The cell setter converts level as
 `int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
-A nonzero gate word at model `+0xf7b1c` suppresses all device writes.
+A nonzero gate word suppresses all device writes.
 
 | Family | Behaviour |
 |---|---|
-| Output (`param_3 > 1`) | writes directly through device vtable `+0x88`; caches at model `+0x13fb3c + dest·4` on success |
-| Input/playback (`param_3` 0/1) | slot index `dest·0x200 + (param_3 ? 0x100 : 0) + src` into the slot table at model `+0xffb34`; sentinel `0x1000` = queued, `0x1001` = empty |
+| Output (mode > 1) | writes directly to the device; caches the value on success |
+| Input/playback (mode 0/1) | slot index `dest·0x200 + (mode ? 0x100 : 0) + src` into the slot table; sentinel `0x1000` = queued, `0x1001` = empty |
 
 A new queue entry stores the pending value word `0x7fffffff`, family byte,
 source byte and destination byte, and increments the count word.
-The setter calls device vtable `+0x90` immediately after allocating or
+The setter writes the entry to the device immediately after allocating or
 finding the entry.
-On `+0x90` failure with a new entry it clears the entry, restores
+On device-write failure with a new entry it clears the entry, restores
 sentinel `0x1001`, rewinds the head and decrements the count.
 A level-0 write removes a queued entry and restores `0x1001`.
 
 Family counts bounding the queue are:
-`min(count-function result, device vtable +0x60 count)`, cached at
-model `+0x14034c`/`+0x140350`/`+0x140354`.
+`min(count-function result, device count)`.
 
 The drain iterates slots `0..0xfff`, bounds-checks each
-entry against those family counts, and calls device vtable `+0x90` with
+entry against those family counts, and writes the entry to the device with
 `(slot, 0, 0, 0)`.
 On success it zeroes the entry word, sets the slot to `0x1001`, lowers
 the head word if needed, decrements the count and sets flag bit 2.
-Queue capacity comes from a rate-band table indexed by
-`min(rate_code/3, 2)`, halved for products in mask `0x100100000200`.
+Queue capacity is 4096, 2048 or 1024 entries by rate band
+0, 1 or 2.
+The rate band is `min(rate_code/3, 2)`.
+The halved capacities are 2048, 1024 or 512.
+The halved products are `0x09`, `0x20` and `0x2c`.
 
-Who calls slot `+0xa0`, and at what cadence, is open item 1.
+A timer queue timer drives the flush dispatch.
+The first timer delay is 30 ms.
+The timer period is 20 ms.
+The timer callback skips a run when at most 10 ms elapsed
+since the previous run.
+The flush calls the queue drain at entry.
+The drain runs only when the startup countdown is zero.
 
 ## 7. Clock sources
 
@@ -189,7 +197,7 @@ The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
 The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
-The EP0 encodings behind the SyncRef values are open item 2.
+The EP0 encodings behind the SyncRef values are open item 1.
 
 ## 8. Transport facts
 
@@ -201,10 +209,197 @@ The EP0 encodings behind the SyncRef values are open item 2.
 | Audio pipe order | (0, 1), IN/OUT swapped group |
 | Host-declared latencies (format 1) | input 10, output 10 |
 
-USB descriptors, speed class, endpoint addresses and streaming format
-are open item 3.
+The applet status word carries four rate nibbles.
+The nibble fields are bits 12..15, 16..19, 20..23 and 24..27.
+Nibble values 0 to 11 select 32, 44.1, 48, 50, 64, 88.2, 96,
+100, 128, 176.4, 192 and 200 kHz.
+USB descriptors, speed class, endpoint addresses and streaming
+format are open item 2.
 
-## 9. Metering
+## 9. Startup dump
+
+Products `0x07` and `0x08` receive the stored state as a requested
+word dump.
+Products `0x09`, `0x20` and `0x2c` receive no startup word dump.
+
+The stored state is requested with the packed word `0x3e0467cd`
+(register `0x3e04`, value `0x67cd`).
+The receive window after the request is 179 ticks.
+One tick is about 15.6 ms.
+The receive window is then about 2.8 s.
+After the first window the host sends a second-stage word
+`0x3e053481` (register `0x3e05`, value `0x3481`).
+Every unit of this class takes the second stage.
+The remaining stored-state words follow the second-stage word.
+The finish word is `0x3e03234a` (register `0x3e03`, value `0x234a`).
+On product `0x08`, a heartbeat word (register `0x3e07`, sequence
+value incremented per send) and the word `0x3e080010` are sent
+during the window.
+
+The Hm stream word carries the address in bits 16..30, the value in
+the low 16 bits and a parity bit in bit 31.
+The word is valid when its set-bit count is odd.
+
+An address below `0x3b60` is a channel word.
+The element is address / `0x26`.
+The register is address mod `0x26`.
+Input elements below the input count are input words.
+The first field below `0x33` whose descriptor register equals the
+word register selects the word.
+A field with descriptor flag bit 0 set carries no word on product
+`0x07`.
+The flag-bit-0 fields are fields 4, 5, 6, 13, 14 and 20.
+On product `0x08`, such a field carries a word only at elements 0
+and 1.
+Field `0x0b` carries no word when the new value and the current
+value are both above −0.05 or both at or below −65.0.
+Output elements from the input count to the input count plus the
+output count are output words.
+The first field below `0x35` whose descriptor register equals the
+word register selects the word.
+Output register `0x00` with no matching field is the volume
+property (×0.1).
+Output register `0x01` with no matching field is the balance
+property (×0.01).
+No input register selects a second field.
+
+Addresses `0x3b60..0x3cb5` are settings words (elements 400–408).
+The settings descriptor register equals address − `0x3b60`; fields
+below `0x42` are ordered by field.
+Settings field `0x1a` is received as a float.
+Wire value 0 becomes 0.0.
+Wire value 1 becomes 1.0.
+Wire value 2 becomes 1.0.
+Wire value -1 becomes 0.0.
+Every other wire value stores no scalar value.
+
+Element 409 addresses `0x3cb6..0x3cdb` are the global words.
+Register `0x05` of element 409 carries no word.
+Word `0x3cb6` carries the version in bits 8..15 of the value.
+The low byte of the value is a float value.
+A changed version byte selects the descriptor set for the new version.
+Word `0x3cb7` carries its low 16 bits verbatim.
+The value is a partner-propagation mask.
+One bit per affected field and link state selects
+whether a parameter value applies to the partner channel.
+No send-side word carries this mask.
+Word `0x3cb8` is the rolling status word.
+Bits 7..15 of the value select a channel index.
+An index below the input count selects group 0 with the index unchanged.
+An index at or above the input count selects group 2 with the input
+count subtracted.
+The flags word is `(~value & 0x5e)`, plus `0x100` when value bit 0
+is 0 and plus `0x80` when value bit 5 is 0.
+Word `0x3cb8` maintains one per-(group, channel) status halfword.
+A set bit transforms the read-back value of its field.
+Fields `0x10`, `0x34` and `0x36` negate the value.
+Fields `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+`0x35` add 2.0 to the value.
+Word `0x3cb9` carries value >> 14, with value bit 13 set ORing
+`0xc000` and clear masking the value to `0x3fff`.
+A nonzero byte re-applies the currently selected parameter.
+The byte magnitude carries no value.
+Word `0x3cba` carries its low byte verbatim; its high byte divided
+by 256 is a second value.
+Word `0x3cbc` bit changes against the previous `0x3cbc` value map
+to keys 12–27.
+A changed bit applies the parameter change mapped to its key.
+Word `0x3cbd` carries (value & `0xf`) × 2; its bit changes map to
+keys 0–4.
+A changed bit applies the parameter change mapped to its key.
+Word `0x3cbe` carries its high byte divided by 256 and its low
+byte ×0.1 as two values.
+
+Elements 410–421 carry two byte-pair arrays.
+Each array holds one byte per channel, indexed flat from channel 0.
+The even channel of a word takes the high byte.
+The odd channel takes the low byte.
+Each byte is one channel's scalar value in this class.
+The bytes carry per-channel dynamic-meter compensation.
+The first-array byte is the compensation exponent term.
+The second-array byte is the compensation level term.
+The strip meter value takes both terms.
+The first-array term is the byte times 0.83194673, tapered
+against the strip limits.
+The second-array term is the byte times 0.5.
+Each term is preference-gated.
+A first-array byte is compared as a signed char.
+A first-array byte above `0x1e` stores as `0x80`.
+A first-array byte at or above `0x80` passes the comparison unchanged.
+Second-array bytes store verbatim.
+TotalControl stores byte-pair words raw.
+
+Addresses from `0x4000` to below `0x4000 + 0x1bd8` are output-DSP
+words.
+The element is (address − `0x4000`) / `0x24`.
+The register is (address − `0x4000`) mod `0x24`.
+The register selects the output field among fields `0x35..0x54`.
+Addresses above `0x6fff` are matrix words.
+Matrix bits 20..27 select the source index.
+Matrix bits 12..19 select the destination index.
+Matrix bit 11 selects the matrix half.
+Half 0 is the cell level.
+The level is the signed value times 0.1.
+Half 1 is the cell pan.
+The pan is the signed value times 0.01.
+The matrix value is bits 0..10 with bit 10 sign-extended into
+bits 11..15.
+
+TotalControl's completion evidence for this class is the version
+word `0x3cb6` plus drained-batch stability, with no minimum word
+count stated
+([`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md),
+startup capture).
+Elapsed time decides no completion.
+Elapsed time only bounds the wait at 150% of the receive window.
+
+Send law:
+
+- The flush runs only on products 7..10.
+- One flush sends in the order of
+  [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+  §9.
+- A strip word address is channel × `0x26` + register.
+- The word is the address in bits 16..31.
+- The payload is the cell value times the descriptor factor,
+  rounded half away from zero, in the low 16 bits.
+- A dirty cell whose descriptor register is below zero sends no
+  word.
+- A cell's dirty flag clears only when its send succeeds.
+- The matrix block exists only on product 8.
+- The matrix level is clamped to -65..6, multiplied by 10 and
+  rounded half away from zero.
+- The matrix level sits at register `0x26` × (input count +
+  destination).
+- The matrix pan sits at the level register plus one.
+- The pan payload is the pan cell times 100, rounded half away
+  from zero.
+- The matrix mute sits at the level register plus two.
+- The mute payload is 2 while the output pair is linked.
+- The mute payload is 1 when the mute cell is above 0.5 and the
+  pair is not linked.
+- The mute payload is 0 otherwise.
+- On product 8 at version above `0x34`, the matrix word address
+  shifts by 15 bits and the payload keeps its low 15 bits.
+- The settings selector cell holds an output channel index.
+- The pair index is the cell with its low bit cleared.
+- A negative cell holds no assignment.
+- The sent selector is the Main B cell when the Speaker B gate
+  cell is above 0.5 and the Main B cell is above -0.5.
+- The sent selector is the Main cell otherwise.
+- The selector payload is the sent selector times 0.5, rounded
+  half away from zero.
+- The selector word sends only at version above `0x34`.
+- The selector word base is `0x3bf80000`.
+- The flush sends no word `0x3cb7` or `0x3cb8`.
+- The flush sends the stored cell times the factor.
+- The flush applies no status-halfword transform.
+- Every fiftieth flush forces the clock word to resend on the
+  next flush.
+
+No unit dump has been measured for this class yet.
+
+## 10. Metering
 
 The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes.
 The control interface is 1.
@@ -217,7 +412,7 @@ Page kind 1 writes 32 sequential values from buffer dwords 0 to 31.
 Page kind 2 runs 17 iterations of 2 dwords.
 Destination group 4 remaps to 2 in this branch.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -234,14 +429,19 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
-## 10. Open items
+## 11. Open items
 
-1. Queue-drain caller and cadence for slot `+0xa0`.
-2. EP0 encodings behind the five SyncRef values.
-3. USB descriptors, streaming format and sample-rate encoding.
-4. HM strip-flush law and sync law.
-5. Device-write encoding behind device vtable `+0x90`.
-6. Startup/upload record mapping for CHM.
-7. FX-inclusive direction of the alternative meter groups.
-8. Optical SMUX behaviour at 2x/4x, main-display rule.
+1. EP0 encodings behind the five SyncRef values.
+   Deciding evidence is a capture of the EP0 request for each
+   SyncRef value on a unit of this class.
+2. USB descriptors and streaming format.
+   Deciding evidence is a bus capture at enumeration, or a
+   firmware statement of the descriptors.
+3. A measured unit dump for products `0x07` and `0x08` is
+   outstanding.
+4. Optical SMUX behaviour at 2x/4x, main-display rule.
+   Deciding evidence is a capture at 96 kHz and 192 kHz
+   showing the optical channel mapping.

@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Digiface Dante (TotalMix FX product `0x21`)
+This document defines the Digiface Dante (product `0x21`)
 control protocol.
-The Digiface Dante uses the CDF model class.
+The Digiface Dante uses the Df model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -24,9 +24,9 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x21` | The Digiface Dante model identity in TotalMix FX. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | The per-cell level write law. |
+| Product | Product code `0x21` | The Digiface Dante model identity. |
+| Capability word | word | The class capability word. |
+| Cell setter | Per-cell level write. | The per-cell level write law. |
 
 ## 2. Device model
 
@@ -34,22 +34,19 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fa1` and `0x3fa2` |
 | Host connection | USB |
-| Model class | CDF |
+| Model class | Df |
 | Capability word | `0x400000` |
-| Cell setter | vtable slot `+0xd8` |
-| Strip flush | vtable slot `+0xa8` |
-| Patcher | vtable slot `+0x100` |
+| Cell setter | Per-cell level write law. |
+| Strip flush | Law in §6. |
 | Record arm | no |
 
-The factory allocation zeroes the whole CDF object.
-The base constructor zeroes from model `+0xf68f4` with size `0x60c`.
-The base constructor does not zero the word at model `+0xf68f0`.
-The patcher ORs `0x400000` into that word.
+The capability word is not zeroed by the factory allocation.
+`0x400000` is set in the capability word for this class.
 The final capability word is `0x400000`.
 Gate A blocks the record-arm flush section.
 The gate A term `(word & 0xa020000) == 0` holds for `0x400000`.
 Gate B fails: this product receives no synthetic bit 35.
-Gate C has no field-15 descriptor entry in the patcher evidence.
+Gate C has no field-15 descriptor entry in the descriptor tables.
 The profile sets `record_arm: false`.
 
 No preamps exist on this product.
@@ -102,7 +99,7 @@ display-range default.
 Field 4 with mask 0 falls through to the display-range default 2.0.
 Mask 0 does not suppress the field.
 Channel presence is decided by the visibility predicate.
-The predicate requires a nonzero slot `+0x58` result.
+The predicate requires a nonzero resolver result.
 The predicate requires a set bit in the per-family resolver
 type-word cell array.
 The predicate requires a non-null cell at the resolved slot.
@@ -119,21 +116,17 @@ The phones check is not a table lookup.
 
 ## 5. Descriptor patching
 
-The CDF patcher ORs capability bit `0x400000`.
-For the Digiface Dante the patcher also writes the count word `0x80` at model `+0x13ff50`.
-It writes the queue triple at model `+0xf7b30`/`+0xf7b34`/`+0xf7b38`.
+Capability bit `0x400000` is set for this class.
+For the Digiface Dante the count word `0x80` is also defined.
+The queue triple is also defined.
 The triple applies only when the version word exceeds `0x24`.
-The patcher writes no descriptor registers.
-The patcher writes no descriptor triples at the three channel heads
+This class defines no descriptor registers.
+No descriptor triples are defined at the three channel heads
 or at the settings head.
 
 The descriptor heads are the shared templates.
-The base constructor copies the shared channel template to model
-`+0xb8a0`, model `+0xd72c` and model `+0xf5b8`.
-Each channel-head copy is `0x1e8c` bytes.
-The base constructor copies the shared settings template to model
-`+0x11444`.
-The settings copy is `0x17b8` bytes.
+Each channel-head template is `0x1e8c` bytes.
+The settings template is `0x17b8` bytes.
 The channel template has 85 entries of stride `0x5c`.
 The settings template has 66 entries of stride `0x5c`.
 The wire code at entry `+0x50` is -1 for every entry of both
@@ -146,7 +139,10 @@ No output-DSP block evidence exists for this class.
 
 ## 6. Flush law
 
-The strip flush at vtable slot `+0xa8` walks block structures and clears
+This class reports no stored state at connect.
+No startup word dump is requested or received for this class.
+
+The strip flush walks block structures and clears
 a leaf through the device-object calls.
 It does not walk channel descriptors.
 It is not a register-list flush of the UCX form.
@@ -156,7 +152,7 @@ The flush law for fields, including field 15, is unknown (open item 1).
 
 The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
 The applet clock fill skips this product type.
-TMFX carries no clock-source list or setter for the CDF class.
+No clock-source list or setter exists for this class.
 The applet Dante dialog carries the network-clock controls instead.
 Checkbox `0x61d` is Preferred Leader.
 Checkbox `0x646` is Sync To External.
@@ -196,11 +192,11 @@ The driver performs no arithmetic recomputation of config fields
 
 The macOS driver geometry for this product is 6 pages of 1024 bytes.
 The control interface is 1.
-This product takes the CDF branch with the Digiface Ravenna.
+This product takes the Df branch with the Digiface Ravenna.
 Page kind 2 also writes buffer dwords 0 and 1 to destination offsets `0x1c00` and `0x1c38`.
 Page kinds 3 and 4 use peak-style windows of `0x7c` dwords.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -217,11 +213,12 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 Presence for this product reads bits from the connection status field.
 Input presence tests bit `0x40000` of that field.
 Output presence tests bit `0x80000` of that field.
 
 ## 9. Open items
 
-1. Strip-flush law at slot `+0xa8`, including field 15.
-2. FX-inclusive direction of the alternative meter groups.
+1. Strip-flush law, including field 15.

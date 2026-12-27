@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Multiface Dante (TotalMix FX product `0x23`)
+This document defines the Multiface Dante (product `0x23`)
 control protocol.
-The Multiface Dante uses the USBH19 model class.
+The Multiface Dante uses the UsbH19 model class.
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
 defines the class laws (cell setter, flush word forms).
 This document states the Multiface Dante differences.
@@ -26,9 +26,9 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x23` | The Multiface Dante model identity in TotalMix FX. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Product | Product code `0x23` | The Multiface Dante model identity. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -36,7 +36,7 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 |---|---|
 | USB product ID | `0x3f88` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
 
@@ -82,8 +82,8 @@ PH L/R (output only).
 All other inputs carry the default range-law values and no preamp rows.
 The profile carries rows on inputs 0..7 only.
 The input mask carries no phantom bit.
-The TMFX preamp resolver carries no slot for this product.
-Phantom is therefore absent at the TMFX layer.
+The preamp resolver carries no slot for this product.
+Phantom is therefore absent in the profile.
 
 Operation masks at version 1000:
 
@@ -103,7 +103,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -120,6 +120,9 @@ All other outputs show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -129,8 +132,7 @@ The overwrite assigns `[" +13dBu", " +19dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (shared tail, 6 entries for the Multiface products,
 9 entries for the UC II):
@@ -140,8 +142,9 @@ Input head (shared tail, 6 entries for the Multiface products,
 Output head (shared tail, 4 entries):
 `0x02→0x02 ×1.0`, `0x00→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x04→0x05 ×1.0`.
 
-DSP loop (shared tail, 15 entries, both families), registers `0x10..0x14`
-and `0x20..0x2b`:
+DSP loop (shared tail, 15 entries, both families).
+Fields `0x15, 0x18, 0x17` carry registers `0x10, 0x11, 0x12`.
+The remaining fields carry registers `0x20..0x2b` in order:
 Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
 0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20`.
 Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20`, else 1.0.
@@ -169,7 +172,7 @@ The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
 
 The Windows MADIface Settings applet 1.041 carries no clock-source popup for this product.
 The applet places this product type in the disabled-controls group.
-TMFX mirrors the device-uploaded clock word only.
+The clock word mirrors the device upload only.
 The applet Multiface Dante dialog carries the network-clock controls.
 Checkbox `0x61d` is Preferred Master.
 Checkbox `0x646` is Sync to WCK.
@@ -208,7 +211,7 @@ Page kind 2 runs 3 iterations of 8 sequential dwords.
 Each iteration writes a peak-style float and max-merges the overrange nibble.
 Other page kinds fall through to the shared else branch.
 The profile carries meter layout `Unified`.
-TMFX reads these meters through one unified reader.
+These meters use one unified reader.
 The reader output buffer is `0x410` bytes.
 Data dwords occupy buffer offsets `0x00..0x3ff`.
 Offset `0x400` holds the page-kind field.
@@ -225,10 +228,9 @@ Groups 2 and 4 are the alternative output groups.
 The `LevelFX` setting selects the alternative groups.
 `LevelFX` above 0.5 selects input group 0 and output group 4.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
+Groups 0 and 4 carry the post-effects signal.
+Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. FX-inclusive direction of the alternative meter groups.
-2. Windows driver model code and handler bodies for this product.
-3. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
+1. Windows driver model code and handler bodies for this product.

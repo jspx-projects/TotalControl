@@ -19,7 +19,7 @@ protocol specifications.
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ufx_plus`, `fireface_802`, `ucx_ii`, `uc_ii`, `madiface_pro`, `madiface_usb`, `digiface_usb`, `digiface_aes`, `digiface_dante`, `digiface_ravenna`, `multiface_iii`, `multiface_dante`). A scene is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ufx_plus`, `fireface_802`, `ucx_ii`, `uc_ii`, `madiface_pro`, `madiface_usb`, `digiface_usb`, `digiface_aes`, `digiface_dante`, `digiface_ravenna`, `multiface_iii`, `multiface_dante`, `madiface_xt`, `digiface_avb`, `rme_usb_io`, `usb_madi`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
 | Host connection | The link between the unit and the computer: USB, PCIe or network. |
 | Channel interconnect | The audio format a channel carries inside the unit: analogue, MADI, AES, SPDIF, ADAT or Dante/Ravenna network audio. A channel interconnect is per channel. It is not the host connection. |
@@ -29,12 +29,35 @@ protocol specifications.
 | Reported fact | A connection value the driver reports in `HwdepInfo`. |
 | Requirement | A minimum or exact value a profile needs from a reported fact. |
 | Profile data | A value supplied by the profile. |
-| Settings class | `SettingsClass` | The reference host's settings class of the profile. |
-| Serving connection class | `IoClass` | The reference host's connection class that claims the profile's product. |
+| Settings class | `SettingsClass` | The settings class of the profile. The classes are tabled below. |
+| Serving connection class | `IoClass` | The serving connection class that claims the profile's product. The classes are tabled below. |
 | Startup capture | `StartupCapture` | How the unit reports its stored state before the first device write. |
 | Word-dump spec | `WordDumpSpec` | The named request, completion sentinel and minimum word count of one word-dump class. |
 | Host operation | An action TotalControl performs through the control interface. |
 | Front-panel access | The operations and readouts available on the unit's own controls. The protocol specification documents it. |
+
+Settings classes:
+
+| Settings class | Products | Models |
+|---|---|---|
+| `UcBf` | `0x03`, `0x05`, `0x1b`, `0x1d` | Fireface UC, Babyface-classic, Babyface Pro, MADIface Pro |
+| `UcxUfx` | `0x04`, `0x06`, `0x0a` | Fireface UFX, Fireface UCX, Fireface 802 |
+| `UfxP` | `0x1c`, `0x1f`, `0x28` | Fireface UFX+, Fireface UFX II, Fireface UFX III |
+| `UsbH19` | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Multiface III, Multiface Dante, Fireface UC II, Fireface UCX II, Digiface AES, Babyface Pro FX |
+| `Df` | `0x1e`, `0x21`, `0x27`, `0x29` | Digiface AVB, Digiface Dante, Digiface Ravenna, RME USB.IO |
+| `Hm` | `0x08`, `0x09`, `0x20`, `0x2c` | MADIface XT, MADIface USB, Digiface USB, USB.MADI |
+
+Serving connection classes:
+
+| Serving connection class | Products | Models |
+|---|---|---|
+| `Uc` | `0x03` | Fireface UC |
+| `Ux` | `0x04` | Fireface UFX |
+| `Bf` | `0x05`, `0x1b` | Babyface-classic, Babyface Pro |
+| `Ucx` | `0x06`, `0x24`, `0x25`, `0x2b` | Fireface UCX, Fireface UC II, Fireface UCX II, Babyface Pro FX |
+| `Ff802` | `0x0a` | Fireface 802 |
+| `MfxtUsb3` | `0x08`, `0x09`, `0x1c`, `0x1d`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2c` | MADIface XT, MADIface USB, Fireface UFX+, MADIface Pro, Digiface AVB, Fireface UFX II, Digiface USB, Digiface Dante, Multiface III, Multiface Dante, Digiface AES, Digiface Ravenna, Fireface UFX III, RME USB.IO, USB.MADI |
+| `UfxPtb` | — | Fireface UFX+ over Thunderbolt. No profile carries this class. |
 
 ## 2. Profile table
 
@@ -47,28 +70,28 @@ the code. It contains one entry per supported profile.
 | `uc_ap` | `uc` | isochronous | USB | Fireface UC, AP | 2 | production |
 | `ucx_if0` | `ucx` | isochronous | USB | Fireface UCX | 2 | production |
 | `ucx_if5` | `ucx` | interrupt | USB | Fireface UCX, IF5 | 2 | production |
-| `babyface_classic` | `babyface_classic` | isochronous | USB | Babyface-classic | 1 | experimental |
-| `babyface_pro` | `babyface_pro` | isochronous | USB | Babyface Pro | 1 | experimental |
-| `babyface_pro_fx` | `babyface_pro_fx` | isochronous | USB | Babyface Pro FX | 1 | experimental |
-| `ufx` | `ufx` | isochronous | USB | Fireface UFX | 2 | experimental |
-| `ufx_ii` | `ufx_ii` | isochronous | USB | Fireface UFX II | 2 | experimental |
-| `ufx_iii` | `ufx_iii` | isochronous | USB | Fireface UFX III | 2 | experimental |
-| `ucx_ii` | `ucx_ii` | isochronous | USB | Fireface UCX II | 2 | experimental |
-| `digiface_usb` | `digiface_usb` | isochronous | USB | Digiface USB | 0 | experimental |
-| `ufx_plus` | `ufx_plus` | isochronous | USB | Fireface UFX+ | 1 | experimental |
-| `fireface_802` | `fireface_802` | isochronous | USB | Fireface 802 | 1 | experimental |
-| `uc_ii` | `uc_ii` | isochronous | USB | Fireface UC II | 1 | experimental |
-| `madiface_pro` | `madiface_pro` | isochronous | USB | MADIface Pro | 0 | experimental |
-| `madiface_usb` | `madiface_usb` | isochronous | USB | MADIface USB | 0 | experimental |
-| `digiface_aes` | `digiface_aes` | isochronous | USB | Digiface AES | 0 | experimental |
-| `digiface_dante` | `digiface_dante` | isochronous | USB | Digiface Dante | 0 | experimental |
-| `digiface_ravenna` | `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
-| `multiface_iii` | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
-| `multiface_dante` | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
-| `madiface_xt` | `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
-| `digiface_avb` | `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
-| `rme_usb_io` | `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
-| `usb_madi` | `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
+| `babyface_classic` | isochronous | USB | Babyface-classic | 1 | experimental |
+| `babyface_pro` | isochronous | USB | Babyface Pro | 1 | experimental |
+| `babyface_pro_fx` | isochronous | USB | Babyface Pro FX | 1 | experimental |
+| `ufx` | isochronous | USB | Fireface UFX | 2 | experimental |
+| `ufx_ii` | isochronous | USB | Fireface UFX II | 2 | experimental |
+| `ufx_iii` | isochronous | USB | Fireface UFX III | 2 | experimental |
+| `ucx_ii` | isochronous | USB | Fireface UCX II | 2 | experimental |
+| `digiface_usb` | isochronous | USB | Digiface USB | 0 | experimental |
+| `ufx_plus` | isochronous | USB | Fireface UFX+ | 1 | experimental |
+| `fireface_802` | isochronous | USB | Fireface 802 | 1 | experimental |
+| `uc_ii` | isochronous | USB | Fireface UC II | 1 | experimental |
+| `madiface_pro` | isochronous | USB | MADIface Pro | 0 | experimental |
+| `madiface_usb` | isochronous | USB | MADIface USB | 0 | experimental |
+| `digiface_aes` | isochronous | USB | Digiface AES | 0 | experimental |
+| `digiface_dante` | isochronous | USB | Digiface Dante | 0 | experimental |
+| `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
+| `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
+| `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
+| `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
+| `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
+| `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
+| `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -86,9 +109,8 @@ only. The mock simulation selects them. Hardware selection reaches them
 when a driver and a backend land.
 
 The new-model profiles carry 1x channel counts.
-Their factory channel names are the TotalMix FX name-table names.
-Their preamp gain ranges on the profiled rows follow the TotalMix FX
-gain-range law.
+Their factory channel names are the name-table names.
+Their preamp gain ranges on the profiled rows follow the gain-range law.
 The UCX II clock-source list is the clock table for USB product `0x3f82`:
 Internal, Word Clock, SPDIF In, AES In, Optical In.
 The Babyface Pro FX USB product ID is `0x3f87`.
@@ -112,12 +134,12 @@ Channel interconnects (MADI, AES, SPDIF, ADAT, Dante and Ravenna audio)
 are per-channel types in §6.
 They do not change the host connection.
 
-Every profile carries the two reference-host class assignments.
-The settings class is derived from the profile product id by the factory product table.
-The serving connection class is derived from the product id by the per-class device claim lists.
+Every profile carries two class assignments: a settings class and a serving connection class.
+The settings class is derived from the profile product id by the product-to-class table.
+The serving connection class is derived from the product id by the per-class claim lists.
 Both assignments are accessors on the profile.
 Both assignments are derived from the profile id in one place.
-A gate keyed on a class in the reference host is stated once for the class.
+A gate keyed on a settings class is stated once for the class.
 
 One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
@@ -140,7 +162,7 @@ A client derives topology, display order and device kind from that label.
 | Output pair kind | The `kind` of the output pair in the profile entry. |
 | Port and lane identity | Analogue and SPDIF channel pairs form one port of two lanes. An ADAT, MADI or network run forms one port with continuing lane numbers. |
 | Playback port | The port of the same-named output pair. |
-| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. TMFX carries four Phones slots on every product. |
+| Monitor paths | Main always. Main B exists exactly when the Speaker B global is in the profile operation set. The Phones path count is the profile `phones_paths` value. Every product carries four Phones slots. |
 | Matrix counts | The input, playback and output counts of the derived profile. |
 | Matrix fader column | Present exactly when the profile routing mode is cell routing. |
 
@@ -149,7 +171,7 @@ The default kind is line.
 A Phones pair declares the phones kind.
 The phones path count is profile data.
 Every entry declares four paths.
-TMFX carries Phones slots 1 to 4 as block-3 properties `0x0013` to `0x0016` on every product.
+Phones slots 1 to 4 are block-3 properties `0x0013` to `0x0016` on every product.
 A zero value keeps the legacy derivation from Phones-kind output pairs for profiles that state no measured count.
 
 Host capability flags are derived in core from the one profile entry.
@@ -167,9 +189,9 @@ The mock backend returns the stored profile derivation.
 Consumers read the flags.
 Consumers state no device identity to obtain a flag.
 
-The derived values for the UC and UCX profiles are test-locked against the
-previous server tables.
-The derived values for every other profile are provisional.
+The derived values for the production profiles (`uc_pc`, `uc_ap`, `ucx_if0`,
+`ucx_if5`, `babyface_classic`) are test-locked against the previous server tables.
+The derived values for every experimental profile are provisional.
 Verification of those values waits on the device decode named in the open
 items of the owning protocol specification.
 
@@ -219,7 +241,24 @@ application reads it from the card associated with the hwdep node.
 The profile's `state` rows are the per-field source for these groups. The
 model's protocol specification owns the read path and the evidence.
 
-| Group | UCX | UC |
+Every settings class declares one startup capture.
+The table below states the transfer per class.
+
+| Settings class | Products | Startup capture | State read path |
+|---|---|---|
+| `UcBf` | `0x03`, `0x05`, `0x1b`, `0x1d` | Device settings on `0x03`. None on `0x05`, `0x1b`, `0x1d`. | The UC and Babyface protocol specifications. |
+| `UcxUfx` | `0x04`, `0x06`, `0x0a` | Word dump. | [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md) Appendix A. |
+| `UfxP` | `0x1c`, `0x1f`, `0x28` | Word dump. | [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §9. |
+| `UsbH19` | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Word dump. | [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §9. |
+| `Df` | `0x1e`, `0x21`, `0x27`, `0x29` | None. | The owning protocol specification, §6. |
+| `Hm` | `0x08`, `0x09`, `0x20`, `0x2c` | Word dump on `0x08`. None on `0x09`, `0x20`, `0x2c`. | [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §9. |
+
+The per-field table below states the verified groups for the two
+hardware-backed classes.
+The `UcxUfx` column is the UCX (product `0x06`).
+The `UcBf` column is the UC (product `0x03`).
+
+| Group | UcxUfx | UcBf |
 |---|---|---|
 | Input preamp | Requested dump; stored; record enable at `0xNN03` | `0x17` for 48 V, PAD, Inst and references (stored in the unit, retained across a power cycle); gain is live-only; record enable is host-side |
 | Input channel DSP | Requested dump; stored | Not readable; the mixer is host-written |
@@ -243,9 +282,8 @@ Digiface AES, Multiface III, Multiface Dante, MADIface XT, Digiface AVB,
 RME USB.IO and USB.MADI profiles carry `false`.
 The Digiface Dante and Digiface Ravenna record-arm values are unknown and
 carry `false`. The new-model
-values match the three TotalMix FX record-enable gates.  The gates are
-the `model_setter` cap-word test, the field-support bit, and the device
-flush register.
+values match the three record-enable gates. The gates are
+the cap-word test, the field-support bit, and the flush register.
 Record arm is distinct from DURec storage, which the UC and
 first-generation UCX both lack.
 
@@ -253,32 +291,212 @@ A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
 
 Every profile declares exactly one startup capture. The declaration is
-derived from the product id in one place, following the reference host's
-per-class upload receivers, in the same pattern as the settings class and
+derived from the product id in one place, following the per-class
+startup transfers, in the same pattern as the settings class and
 the serving connection class. Call sites read the declared words from this
 store; no call site carries the literals.
+
+A profile whose startup capture is `None` seeds no field from a
+dump.
+Its scene is the profile-construction scene.
+Live reads fill its fields as their owning specifications state.
+A TCS-state restore fills its fields as
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md) states.
+
+A word dump is decoded through one generalized decoder per class
+before the data model is populated.
+The decoded dump keeps the raw stream, every unpacked word, its
+classified record, and the version byte.
+Every word-dump class labels its classified records through the
+same mechanism.
+A channel, settings or output-DSP record carries its field
+label and scaled value where a descriptor row selects the word.
+The label and factor come from the class descriptor table that
+the dump's product and version byte select.
+The first field in ascending order whose register equals the
+word register wins.
+The scaled value is the signed word divided by that field's
+factor.
+Field 0 stores its signed word verbatim.
+Output registers 0 and 1 with no matching field carry the
+volume and balance properties.
+Input-mix records carry no field label.
+Matrix words carry typed matrix records instead.
+A matrix record carries destination, source, half, signed
+value and scaled value.
+A packed stream replays its matrix words in stream order.
+The last matrix word for one destination, source and half wins.
+A first-matched input field with descriptor flag bit 0 set
+(fields 4, 5, 6, 13, 14 and 20) carries no label at or above
+its class element threshold.
+The thresholds are element 8 on UsbH19, element 12 on UfxP,
+element 0 on Hm product 7 and element 2 on Hm product 8, and
+element 8 on UcxUfx product 6 with element 12 on products 4
+and `0x0a`.
+Product `0x07` is the HDSPe MADI FX.
+It is a PCI Express device with no USB product ID.
+No profile names it, because every profiled device attaches
+over USB.
+The decoder still labels its words under the Hm laws above.
+A packed-class stream labels each address under the descriptor
+set active at its last stream occurrence.
+Words before the first version word label under the first
+version byte in the stream.
+A stream without a version word labels under version 0.
+The UcxUfx capture arrives as an unordered word map and labels
+every word under the dump's final version byte.
+One known omission remains: on UcxUfx product `0x0a` at
+version `0x1c` and above, an input word that matches no input
+field can select an output-DSP field in the receiver's
+fallthrough scan.
+TotalControl does not label that fallthrough.
+The UCX class seeds the scene from its decoded words through
+its comparison path.
+The UCX class has no dump word for width, crossfeed, output
+delay, RoomEQ, recall level, Main Mono or the Main Out
+assignment.
+Width is host-computed into the send matrix.
+Main Mono and the Main Out assignment are host-owned monitor
+state.
+Live capture seeds them.
+Recall is an action on the Main fader values.
+Crossfeed, output delay and RoomEQ do not exist on the UCX
+class.
+A packed-class dump seeds the scene from its labeled records.
+Seeding writes no difference list.
+Input fields `0x00`, `0x02`, `0x05`, `0x06`, `0x07`, `0x08`, `0x0b`,
+`0x0e` and `0x0f` seed the input link, mute, preamp gain (rounded
+to whole decibels), AutoSet, phase, M/S processing, FX send,
+instrument and record slots.
+Input field `0x04` seeds the reference-level code slot.
+Codes 0, 1 and 2 also seed the input level slot.
+Input field `0x0d` seeds the 48 V slot.
+Input field `0x14` seeds the pad slot.
+Output fields `0x00`, `0x02`, `0x03`, `0x07` and `0x0f` seed the
+output link, mute, FX return, phase and M/S processing slots.
+Output field `0x04` seeds the output reference-level code slot.
+The output volume property seeds the output volume slot in
+linear units.
+The output balance property seeds the output balance slot,
+clamped to -100..100.
+Settings fields `0x01`, `0x1a` and `0x1b` seed the output-mute
+enable, Dim active and Main Dim amount slots.
+Settings field `0x22` seeds the Main Mono slot.
+Settings field `0x1f` seeds the recall listening level slot
+in dB.
+Settings field `0x11` seeds the Main Out assignment slot.
+Its scaled value is the zero-based output channel.
+The seeded slot holds the pair index, the scaled value
+divided by 2.
+A negative scaled value seeds no assignment.
+The host cell holds the output channel index.
+The pair index is the cell with its low bit cleared.
+The wire payload is the sent selector times 0.5, rounded
+half away from zero.
+The assignment selector offers the output pairs.
+A bus list carries a None item where its list includes one.
+Input field `0x09` seeds the stereo width slot, clamped to
+-1..1.
+Input and output field `0x10` seed the play-channel slot.
+The play-channel slot holds the scaled value as an integer.
+Code 0 is Off.
+In the single-channel family code n selects channel n.
+In the pair family code n selects the channel pair n/n+1.
+The selector limit is 60 by default.
+Device classes `0x1c` and `0x28` raise the limit to 80.
+Output field `0x34` seeds the crossfeed slot.
+The crossfeed slot holds the scaled value as an integer.
+Crossfeed code 0 is Off.
+Crossfeed codes 1..5 are the five strengths.
+Output field `0x05` seeds the channel-gain slot.
+On a RoomEQ output the same slot is the RoomEQ volume
+calibration in dB.
+The calibration range is -24 to +3 dB in 0.1 dB steps.
+Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in
+block-3 units.
+The Hm input FX-send word is suppressed at seeding when the new
+and current values are both above -0.05 or both at or below
+-65.0.
+Input and output loop fields `0x15`..`0x2f` seed the EQ and
+dynamics slots where the strip carries them.
+Frequencies are in Hz.
+Gains and thresholds are in dB.
+Q factors and ratios are unitless.
+Attack and release are in milliseconds.
+AutoLevel rise time is in seconds.
+The low-cut slope code selects 6, 12, 18 or 24 dB/octave.
+Band type field `0x22` code 1 selects Low Shelf.
+Band type field `0x23` code 1 selects High Shelf.
+Band type field `0x23` code 2 selects Low Pass.
+Every other band type code selects Bell.
+A Bell type at 0 dB gain does not replace an Off band.
+Matrix records seed the volume and pan slot of each source
+channel for each destination pair.
+A source index below the input count names a hardware input.
+A source index at or above the input count names a playback
+channel.
+The even destination of the pair supplies the per-pair slot.
+A split output pair additionally seeds the source channel's
+odd-destination slots from the odd destination's records.
+A linked output pair leaves the odd slots following the
+per-pair slots.
+Normalization clears the odd slots of a linked output pair.
+A linked input source pair supplies the even source's halves
+to both members.
+Playback sources are never pair-collapsed.
+A level at or below -65 dB seeds a volume of 0.
+Any other level seeds the linear volume of its decibel value.
+A pan seeds the pan slot scaled onto -100..100.
+A half with no record leaves its slot unchanged.
+Output-DSP records seed the RoomEQ slot of their output.
+Field `0x35` seeds the enable.
+Fields `0x37`..`0x51` seed the nine bands' frequencies, Q
+factors and gains.
+Fields `0x52`, `0x53` and `0x54` seed the type codes of bands
+1, 8 and 9.
+Field `0x36` seeds the output delay slot.
+The delay slot holds the scaled value in milliseconds.
+The delay range is 0 to 42.5 ms in 0.01 ms steps.
+An output with no output-DSP record keeps no RoomEQ slot.
+A playback strip carries no channel word in the packed-class
+receive stream.
+Playback volumes and pans seed from matrix records only.
+Byte-pair records keep their stored form with no scene slot.
+Recording records keep their stored form with no scene slot.
+The decoded dump stores every word in its word map verbatim in
+its records, including global and `Other` words.
+A global word carries no field label.
+The UsbH19 global-word transformations in
+`FIREFFACE-UCX-II-PROTOCOL-SPEC.md` §9 apply when a model slot
+consumes the word.
+An `Other` word carries no label and no scene slot.
+The static completeness check on a decoded dump is the stated
+minimum word count met and the completion sentinel present.
+Capture completeness additionally requires the two stable
+drained batches stated below.
 
 | Capture | Products | Transfer |
 |---|---|---|
 | Device settings | `0x03` | No dump and no mixer readback. The device-settings group is read from its register words before any write. Verified on the UC. |
 | Word dump | `0x06` | The unit emits its stored state as a requested word dump. Request `(0x3f99, 0x0812)`, completion sentinel `0x3d46`, minimum 1500 words. Verified on the UCX (see `FIREFFACE-UCX-PROTOCOL-SPEC.md` Appendix A). |
-| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Decoded from the reference host's UcxUfx receive dispatcher; measured on the UCX only. |
-| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. Decoded from the reference host's UsbH19 receive dispatcher and its version-word site; no unit has measured the dump yet. |
-| Undetermined | `0x08`, `0x09`, `0x1c`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x27`, `0x28`, `0x29`, `0x2c` | The class's startup transfer is not yet decoded. The profile states no words of another class. |
-| None | `0x05`, `0x1b`, `0x1d` | No startup transfer exists in the decoded reference-host behaviour. `0x05` is verified dump-less. |
+| Word dump | `0x04`, `0x0a` | The same UcxUfx request and sentinel as `0x06` are stated; no minimum word count is stated. Measured on the UCX only. |
+| Word dump | `0x22`, `0x23`, `0x24`, `0x25`, `0x26`, `0x2b` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3080`, no minimum word count stated. No unit has measured the dump yet. |
+| Word dump | `0x1c`, `0x1f`, `0x28` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3200`, no minimum word count stated. No unit has measured the dump yet. |
+| Word dump | `0x08` | Request `(0x3e04, 0x67cd)`, completion sentinel `0x3cb6`, no minimum word count stated. No unit has measured the dump yet. |
+| None | `0x05`, `0x09`, `0x1b`, `0x1d`, `0x1e`, `0x20`, `0x21`, `0x27`, `0x29`, `0x2c` | No startup transfer exists. `0x05` is verified dump-less. |
 
-The reference host ends its receive window on a tick countdown and
-tests neither the sentinel nor a word count of its class spec. The
-completion evidence below is TotalControl's. Both hosts receive the
-same finite dump; they differ in what counts as proof that it ended.
+Completion evidence is TotalControl's. Elapsed time proves nothing.
 
 A backend begins a word-dump capture only when the profile declares a
 word dump and the transport reports the word capability. A capture is
 complete when its words satisfy the class spec — the sentinel is present
 and the word count reaches the stated minimum — and two consecutive
 drained batches add no new distinct address. No elapsed-time deadline
-decides completion; a transport error ends the capture. The state
-heartbeat cadence (100 ms) is the unit's session pacing, not
+decides completion. Elapsed time only bounds the wait: the class states
+its receive window in ticks (69 on UcxUfx, 169 on UsbH19, 179 on
+UfxP and on Hm product `0x08`, one tick about 15.625 ms), and at 150% of that window the capture
+ends incomplete with no retry. A transport error also ends the capture. The
+state heartbeat cadence (100 ms) is the unit's session pacing, not
 synchronization.
 
 ### 4.2 Reverb generation
@@ -321,7 +539,9 @@ Product 0 takes the current generation on every version word.
 The version word is a reported fact, not profile data.
 The driver and device own the value.
 The protocol specification owns its source.
-The UCX source is the high byte of dump word `0x3f00`.
+The UcxUfx source is the high byte of dump word `0x3f00`.
+The UsbH19 source is bits 8..15 of dump word `0x3080`.
+The UfxP source is bits 8..15 of dump word `0x3200`.
 
 The generation is derived at runtime from product id and version word.
 The generation is never a static profile constant.
@@ -330,7 +550,7 @@ The UC has no effect block.
 The Babyface-classic reverb returns are host-side.
 
 A new device profile must state three things.
-It states its TMFX product id.
+It states its product id.
 It states its version-word source, or that none exists.
 It states its threshold evidence, or that the default-current rule applies.
 
@@ -339,8 +559,10 @@ Echo, EQ band types, low-cut slopes, reference levels, sample rates and
 cue targets use fixed tables on every profile.
 Preset slot counts are protocol constants.
 Room EQ presence is a profile capability.
-Room EQ band-type code meanings remain open in
-[`TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](TOTALMIX-REMOTE-PROTOCOL-SPEC.md) §4.5.4.
+Room EQ band type codes are band-relative.
+Band 1 codes are Bell, Shelf, High Pass and Low Pass.
+Band 8 and band 9 codes are Bell, Shelf, Low Pass and High Pass.
+Room EQ type codes run 0..3.
 
 ## 5. Schema
 
@@ -357,8 +579,8 @@ Room EQ band-type code meanings remain open in
 | `preamps` | Per-input type, gain range and step, switches, references and read policy. The gain maximum is fixed or version-gated (§8) |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
-| `settings_class` | Reference-host settings class, derived from the product id |
-| `io_class` | Reference-host serving connection class, derived from the product id |
+| `settings_class` | Settings class, derived from the product id |
+| `io_class` | Serving connection class, derived from the product id |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 
@@ -448,12 +670,13 @@ when it addresses individual matrix cells.
 
 Each global has the same `set` and `read` policy as a channel operation.
 
-The UC and UCX expose the global controls listed above. Physical controls that
+A profile exposes the global controls its `globals` set lists. Physical controls that
 only the unit itself uses are part of the device, not of the profile.
 
 Front-panel access is a per-operation property of the unit, and the protocol
 specification documents both directions: which operations the front panel can
-set, which values it reads, and the step of each value. On the UC and UCX the
+set, which values it reads, and the step of each value. The protocol
+specification states the front panel for its model. On the UC and UCX the
 front panel reads and sets input gain on inputs 1-4 and output volume on the
 outputs, each with its own step size. The host interface additionally sets
 sends, preamp switches and the remaining channel operations. `set` and `read`
@@ -509,7 +732,7 @@ values. When `layout` is none, the host audio tap supplies the levels.
 
 The meter layout ids are `UcClass1`, `UcxIf1`, `BabyfaceClassic`,
 `BabyfaceProExpanded`, `UfxVerbatim`, `UcxIiRing` and `Unified`, or none.
-`Unified` is the TMFX unified meter reader format.
+`Unified` is the unified meter reader format.
 Each protocol specification that carries `Unified` defines its branch of that format.
 Each protocol specification defines its layout id.
 
@@ -524,12 +747,12 @@ A profile with no stated geometry carries no value.
 `layout` selects the channel template and the control flags a unit uses.
 
 `device_layout` is the device-reported layout value when characterised.
-TMFX reads the value from the connection-class status word.
-TMFX derives the layout kind as `clamp(layout / 3, 0, 3)`.
+The value comes from the connection-class status word.
+The layout kind is `clamp(layout / 3, 0, 3)`.
 Kind 0 is the 1x presence row.
 Kind 1 is the 2x presence row.
 Kind 2 is the 4x presence row.
-Kind 3 is unreachable from the decoded status mappings.
+Kind 3 is unreachable from the status mappings.
 
 A rate band is single, double or quad.
 Single is rates under 88200 Hz.
@@ -544,11 +767,11 @@ Present playback pairs equal the present output-pair count.
 `main_display_pairs` carries the present output-pair count per band, indexed
 single, double, quad.
 A profile without a characterised value scans every output pair at every rate.
-Presence is a per-product table in TMFX.
+Presence is a per-product table.
 The Digiface Dante and Digiface Ravenna profiles carry no characterised value.
-Their presence is arithmetic in TMFX, and the Ravenna form depends on device-reported flags.
+Their presence is arithmetic, and the Ravenna form depends on device-reported flags.
 The Ravenna flag origin is characterised in the Ravenna protocol specification.
-The host count table and the presence table diverge on the CUFXP products at 2x and 4x.
+The count table and the presence table diverge on the UfxP products at 2x and 4x.
 The profile states the presence count.
 Which pairs are present inside the count is property of the protocol specification.
 
@@ -587,7 +810,7 @@ The implementation is checked by hardware-free tests:
 | Operation consistency | Every scene field group has a gate, and every gate names a host operation |
 | Layout reference | Every meter layout and template id resolves |
 | Transport equivalence | Profiles that share a model differ only in the fields the specification classifies as transport-specific |
-| Capability snapshot | UC, UCX and Babyface-classic capability rows equal the verified support-matrix values on every flag |
+| Capability snapshot | Production-profile capability rows (`uc_pc`, `uc_ap`, `ucx_if0`, `ucx_if5`, `babyface_classic`) equal the verified support-matrix values on every flag |
 | Capability evidence | Experimental-profile flags equal the descriptor and mask evidence stated in the owning protocol specification |
 
 The equivalence test covers `uc_pc` against `uc_ap`, and `ucx_if0` against
@@ -598,4 +821,5 @@ differ between the two.
 
 | Item | Missing |
 |---|---|
-| Startup transfer of the UfxP, Df and Hm classes | A decode of each class's receive dispatcher in the reference host, checked against a measured unit dump. The UsbH19 words likewise await a measured unit dump when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |
+

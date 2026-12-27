@@ -1,12 +1,12 @@
 # TotalMix Remote protocol
 
-How TotalMix Remote reads and writes the state of TotalMix FX.
+How TotalMix Remote reads and writes the state of a Remote host server.
 
 ## 1. Terms
 
 | Term | Address or shape | Definition |
 |---|---|---|
-| Remote server | TCP and UDP on the Remote port | The service that TotalMix FX runs for TotalMix Remote |
+| Remote server | TCP and UDP on the Remote port | The service a host runs for TotalMix Remote |
 | Remote port | integer, default 7009 | The shared configured port both sides use; a client preference can set another value on both sides |
 | Remote client | — | TotalMix Remote |
 | Device list | JSON array | The devices the Remote server offers, followed by one polynomial |
@@ -86,8 +86,8 @@ uses that value. The server echoes the nonce in its replies.
 `<device>` is the device name with spaces replaced by hyphens and parentheses
 kept, for example `Fireface-UCX-(1)`. The TotalControl server serves one
 device. A state request for any other name returns `HTTP/1.1 404 Not Found`
-with `Content-length: 0` and no body on the TotalControl server; TotalMix FX
-returns an empty `200` body for the same request (§3.1). The device list and
+with `Content-length: 0` and no body on the TotalControl server; a peer
+server returns an empty `200` body for the same request (§3.1). The device list and
 the state of the served name remain available. The client builds the URLs
 `http://<host>/?t=deviceList` and `http://<host>/totalmix/<device>?t=all`; the
 request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
@@ -130,7 +130,7 @@ client reads the body by `Content-length`, then recycles the fetch slot;
 a missing, zero or unreadably long length header still completes the
 fetch with an empty body and recycles the slot.
 
-The TotalMix FX handler answers `?t=all` and `?t=deviceList` from the
+The peer handler answers `?t=all` and `?t=deviceList` from the
 request line, before it parses the headers. For every other path it
 sends no reply. Its only response sender writes the `200` header above
 with the body length; there is no `404` path. An unknown device name and
@@ -176,7 +176,7 @@ defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 The `?t=all` body is the state blob of one device, for example 24648 bytes
 for 3081 records.
 
-| Request | TotalMix FX 2.1 reply |
+| Request | Peer reply |
 |---|---|
 | `?new=<n>` | No reply sent |
 | `?level=<n>` | No reply sent |
@@ -226,7 +226,7 @@ client compares the body with the literal text, sets its auth-error
 flag, and shows `(no access)` (§6.7).
 
 An entry with rights level 1 is limited to one submix. The host passes
-the entry submix and submix device name to the command dispatcher for
+the entry submix and submix device name to the command handling for
 such a session. The exact command filter and the refusal reply for a
 target outside the allowed submix are open items (§6.8).
 The vendor manual names three rights classes: viewing only, changing a
@@ -248,7 +248,7 @@ With user management on, the token must match a listed user.
 An empty user list accepts no fetch.
 A session carries its user's rights.
 A set outside the user's rights is acked and not applied.
-The TMFX refusal form for such a set is an open item (§6.8).
+The refusal form for such a set is an open item (§6.8).
 The host signal for user management off is an open item (§6.8).
 
 ## 4. State blob
@@ -348,7 +348,7 @@ order.
 | Key | Value |
 |---|---|
 | `00 00 00 d0` | State-session id, 32 bits, low 16 bits are the UDP nonce |
-| `09 00 00 d0` | Product id, an ordinary float equal to the TMFX product id |
+| `09 00 00 d0` | Product id, an ordinary float equal to the product id |
 
 A `?t=all` fetch allocates a state-session id and writes it into the block-5
 subcommand 0 record; a new fetch carries a new id. The host assigns the
@@ -540,7 +540,10 @@ Field presence is per device class.
 The UFX III and UCX II classes carry the range.
 The UCX and UFX classes do not.
 
-Open item: the meaning of the type codes 1, 2 and 3.
+Band 1 type codes are: 0 Bell, 1 Shelf, 2 High Pass, 3 Low Pass.
+Band 8 and band 9 type codes are: 0 Bell, 1 Shelf, 2 Low Pass,
+3 High Pass.
+Crossfeed selector values are: 0 Off, 1..5 the five strengths.
 
 #### 4.5.5 Channel Layout hide state and layout mask
 
@@ -735,7 +738,7 @@ channel is the low byte of the element.
 | 1 | Output pan | -1 … 1 |
 | 2 | Fader group mask | bits 12–15 Fader Groups 1–4; bit 16 Free FaderGroup; 0 = no group |
 
-Verified by a TMFX state diff after editing Fader Group 1: the member
+Verified by a state diff after editing Fader Group 1: the member
 channels moved from `0` to `4096` (`0x1000`), and the previous members moved
 back to `0`.
 
@@ -816,7 +819,7 @@ applies to a direct cell write. Main-loop writes take the plain delta.
 
 The host owns group membership.  The Remote's Groups card displays the host
 groups and can use them, but it does not add or remove members.  The Remote
-manual states that groups can only be stored by TotalMix FX in a Workspace on
+manual states that groups can only be stored by the host in a Workspace on
 the host computer.  The host writes the mask; the server stores the membership,
 serves the mask and moves the members.  The Remote colours the member faders
 from the served mask and the block-3 flags.
@@ -1091,7 +1094,7 @@ The group bit is the bit that makes the 32-bit key have odd parity.
 A writer computes the bit from the parameter. The client serializer folds
 the parity over the whole 32-bit key for every record it emits. The client
 apply path drops a received record whose whole-key parity is even.
-The TotalMix FX set apply folds the whole 32-bit key at the top of its
+The set apply folds the whole 32-bit key at the top of its
 record loop. It proceeds only when the folded parity is odd. It skips an
 even-parity record for every branch before dispatch. The fader branch
 otherwise ignores the kind byte except for copying its low two bits into
@@ -1101,7 +1104,7 @@ path before apply. The session-registration echo is not a model record.
 
 The rules were checked against 13621 channel and fader records and 5292 cell
 records from eleven state blobs of the same unit, with no mismatch. The mixer
-cell rule was confirmed against the TotalMix FX 2.1 server: the set apply
+cell rule was confirmed against a peer server: the set apply
 gates every record on whole-key odd parity, and the state-record builder
 sets bit 7 from the parity of the whole key.
 
@@ -1137,7 +1140,7 @@ that word (§4.13).
 The host sources the word from the device.
 On the UCX the word is the high byte of dump word `0x3f00`.
 The host serves the word as a float equal to the word's integer value.
-Property `0x0003` is the DSP load percentage. The host computes the value from the enabled strip features and the sample rate. TMFX-local displays source a device-reported load byte from the class upload word instead. The percentage rounds half up to an integer in the range 0..100. Playback strips carry no EQ or dynamics records and contribute nothing. On the UCX at 44.1 and 48 kHz the terms are: reverb 16.9 when on, echo 0.03 when on, dynamics 2.716 per enabled input-or-output stereo pair, EQ 1.842 per pair, Auto Level 2.804 per pair, and low cut 1.442 per two pairs. The low-cut pair count combines the input and output rows under one ceiling division by two. Above 48 kHz the host scales the strip terms by rate/44100. Above 48 kHz the host scales the reverb and echo terms by (rate/44100)^0.645. At 96 kHz the ADAT pairs that S/MUX makes inactive contribute nothing. TotalControl implements the same law from the core profile weights.
+Property `0x0003` is the DSP load percentage. The host computes the value from the enabled strip features and the sample rate. The percentage rounds half up to an integer in the range 0..100. Playback strips carry no EQ or dynamics records and contribute nothing. On the UCX at 44.1 and 48 kHz the terms are: reverb 16.9 when on, echo 0.03 when on, dynamics 2.716 per enabled input-or-output stereo pair, EQ 1.842 per pair, Auto Level 2.804 per pair, and low cut 1.442 per two pairs. The low-cut pair count combines the input and output rows under one ceiling division by two. Above 48 kHz the host scales the strip terms by rate/44100. Above 48 kHz the host scales the reverb and echo terms by (rate/44100)^0.645. At 96 kHz the ADAT pairs that S/MUX makes inactive contribute nothing. TotalControl implements the same law from the core profile weights.
 
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
@@ -1273,18 +1276,14 @@ stores the record and does not dispatch it (§7.3).
 
 Block-5 property `0x0009` packs two fields into one integer value. The
 first field is `value / 100000`. The second field is the low 16 bits of
-`value % 100000`. The host dispatch passes both fields to the
-device-settings object at vtable slot `+0x70`. Most device-settings
-families inherit a no-op at that slot. Three families override it:
-`CUFXPDevSettings`, `CUCXUFXDevSettings` and `CUSBH19DevSettings`.
-`CUFXPDevSettings` and `CUSBH19DevSettings` forward the call to a shared
-sender on their settings block. `CUCXUFXDevSettings` implements the same
-sender inline, gated on its family word being 4. The sender forms the
-wire key from the first field plus a block offset in the high 16 bits,
-with the second field in the low 16 bits. On success, key part `0x009b`
-deletes element `second & 0x7fff` from the 16-byte-entry list and
-decrements its count. Key part `0x009a` with flag word 6 sets its flag
-word to 1. The slot `+0x68` getter copies the 88-byte settings block.
+`value % 100000`. Only the `UfxP`, `UcxUfx` and `UsbH19` families act on this command.
+On those families the device write key is formed from the first field
+plus a block offset in the high 16 bits, with the second field in the
+low 16 bits. On `UcxUfx` the write acts only when its family word is 4.
+On success, key part `0x009b` deletes element `second & 0x7fff` from
+the 16-byte-entry list and decrements its count. Key part `0x009a` with
+flag word 6 sets its flag word to 1. The paired getter copies the
+88-byte settings block.
 
 Block-5 property `0x0009` is dual-use. The table above gives its
 client-to-host command direction. In the host-to-client direction the record
@@ -1349,7 +1348,7 @@ A snapshot recall leaves strip name records unchanged.
 
 Property `0x0013` has no decoded host-to-client status role; the client
 record-apply treats it as a no-op. It is not the DUREC transport. The recorder
-UI descriptor table at `0x14017ddc0` is a UI label table; its indices are not
+UI descriptor table is a UI label table; its indices are not
 wire block 5 properties. DUREC transport framing remains open and is not
 exercised by the UC or UCX.
 
@@ -1377,21 +1376,17 @@ property-to-range mapping is:
 | `0x0011` | 2 | 1 |
 | `0x0012` | 2 | 2 |
 
-The host computes the ranges per channel family through a range getter on the
-device object (the `CCardIO` vtable slot at `+0x60`). The getter returns a count
-of 0..3 ranges; the host packs each present range as `start*1000 + end` and
-emits -1 for a family with no ranges. On the base `CCardIO` class and on every
-Fireface USB device class (`CCardIOUC`, `CCardIOUX`, `CCardIOUCX`) the range
-getter is the shared `return 0` stub. These devices therefore serve
-`0x000a`..`0x0012` at -1.0 in every state, not only at idle. The ranges feed the
+Each channel family serves 0..3 ranges. A present range is packed as
+`start*1000 + end`. A family with no ranges serves -1.
+The `Uc`, `Ux` and `Ucx` serving classes serve no ranges.
+These devices therefore serve `0x000a`..`0x0012` at -1.0 in every state,
+not only at idle. The ranges feed the
 TotalMix Remote Channel Layout dialog, where they highlight channels for the
 MIDI/OSC controller-visibility columns; with a zero count no range highlight is
 produced. The TotalControl server serves the same constant -1.0, which is
-complete for these devices. Verified against the TMFX state-delta builder, the
-`CCardIOUC`/`CCardIOUX`/`CCardIOUCX`/`CCardIO` vtables and the `return 0` stub,
-and the TotalMix Remote 2.0 client record-apply and channel-list builder.
+complete for these devices.
 
-The TMFX fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 in the captured idle scene. The
+The fetch state serves `0x0001`, `0x0003` and `0x0008` at 0.0 in the captured idle scene. The
 TotalControl server serves `0x0001` and `0x0008` at the same idle values. It serves `0x0003` as the computed DSP load percentage (§4.12). These three and the ranges are
 session-derived display status, not mixer state, and are dropped from the
 persisted state; several share a client command key, so a stored one would
@@ -1520,8 +1515,8 @@ A factory preset is applied with property `0x000c`. The value is
 
 The factory index is the one-based position in the family table. The factory
 names and the preset values are host data and are not part of the state blob.
-The host tables are at `0x1401ec230` (EQ), `0x1401eb530` (Dynamics),
-`0x1401ec410` (Reverb), `0x1401ebfb0` (Echo) and `0x1401eb210` (Room EQ).
+The factory tables are the EQ, Dynamics, Reverb, Echo and Room EQ
+family tables.
 
 A factory preset selection does not enable the processor. Enabling is a
 separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
@@ -1740,21 +1735,20 @@ mismatch.
 | `0x0040` | Echo Stereo Width | 0..1, default 0.6 |
 | `0x0041` | PFL Solo Exlusive | 1 = exclusive |
 
-The property names and ranges come from the server descriptor template at
-`0x1401e8f60` (66 entries of `0x5c` bytes). Each entry carries the property
+The property names and ranges come from the server descriptor template
+(66 entries of `0x5c` bytes). Each entry carries the property
 index, the label, the minimum, the maximum, the default, the step, the flags,
-the scale and the type. The runtime descriptor table is at model `+0x12c00`,
-66 entries of `0xc8`; the current value is at entry `+0`. The template is
-copied to `this+0x11444`.
+the scale and the type. The runtime descriptor table has
+66 entries of `0xc8`; the current value is at entry `+0`.
 
 The default is the third float of an entry. A captured offline state matches
 the template default for every transmitted property, except the phone channel
 assignments `0x0013` and `0x0014`, which carry the workspace assignment.
 
 The `Algorithm` selector carries the model-leaf index.
-The descriptor range is 0..14 in both binaries.
+The descriptor range is 0..14 on both ends.
 Kind names are never served.
-Each binary renders names from its own compiled-in tables.
+Each end renders names from its own compiled-in tables.
 The served version word (block-5 property `0x0002`) and the product id select
 the generation.
 The client takes the product id from the device name at connect and corrects
@@ -1837,7 +1831,7 @@ this protocol.
 
 ### 4.14 Synchronization scope
 
-This section states what the host synchronizes with a Remote client and what it does not. The host is TotalMix FX or a compatible server. The client is a TM Remote client.
+This section states what the host synchronizes with a Remote client and what it does not. The host is a Remote server. The client is a TM Remote client.
 
 | Element | Host to Remote | Remote to host | Rule |
 |---|---|---|---|
@@ -1872,7 +1866,7 @@ is dirty. The selection it displays stays local.
 |---|---|
 | Channel wide/narrow in snapshots | One capture: hide nothing, collapse one channel, store a snapshot, expand it, recall the snapshot, and read the served strip field set. The manual registers wide/narrow in snapshots; the field range evidence is open. |
 | External-controller hide client writes | One capture of a TM Remote Channel Layout dialog edit per controller column, with the resulting record set. |
-| Wire property `0x0010` naming | The TMFX descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One TMFX GUI toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
+| Wire property `0x0010` naming | The descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
 | Edit-session cancel | Open a Groups edit session, toggle one membership, press Esc. Screenshot and fetch decide whether the toggle was stored or reverted. |
 | Stored fader cap colours F2–F4 | F1 member caps read red in the host GUI. One screenshot per remaining stored group decides its cap colour. |
 | Linked-pair group membership | Join one channel of a linked stereo pair to a mute group. Screenshot decides whether the partner joins and shows the circle. |
@@ -1910,7 +1904,7 @@ acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
-TotalMix FX 2.1 acknowledges the session registration (`1e 00 00 b0`) with
+A peer server acknowledges the session registration (`1e 00 00 b0`) with
 `09` and sends no `0b` delta for it. The client marks the session live on the
 acknowledgement. A server may also echo the registration record in a `0b`
 delta; the client treats that record as ordinary state.
@@ -1944,7 +1938,7 @@ that needs the applied value reads the full state. Records the transition
 derives from the write (a relinked pair, the Main row, a cue target, cells and
 balances) are not the client's own records and are sent to every session,
 including the origin. Other sessions receive all changed records in their
-`0b` deltas. TotalMix FX applies the frame before it acknowledges it;
+`0b` deltas. A peer server applies the frame before it acknowledges it;
 the TotalControl server acknowledges on accept and applies after (§5.5).
 
 An acknowledged set whose written values the server keeps is a result, not a
@@ -2053,12 +2047,12 @@ acknowledgement, not a fixed delay, sets the rate.
 
 ### 5.5 Server apply order
 
-#### 5.5.1 TotalMix FX apply order
+#### 5.5.1 Apply order
 
-TotalMix FX applies a set on its receive thread, before it acknowledges
-it. There is no apply worker and no accept-then-apply split in the host.
+A set is applied before it is acknowledged.
+There is no accept-then-apply split.
 
-- The dispatcher stores the set sequence, copies the body, applies the
+- The receive handling stores the set sequence, copies the body, applies the
   records to the model, and only then sends `09` with the set sequence.
   A repeated sequence is acknowledged and applied zero times (§5.6).
 - The apply appends each generic record to the shared change log with
@@ -2070,13 +2064,9 @@ it. There is no apply worker and no accept-then-apply split in the host.
 - The registration record (`0x1e`, with the capability present) sets a
   per-session flag and never enters the change log. The host sends no
   registration delta.
-- Each device slot has a dirty word in the model. A setter stamps the
-  addressed slot's word with 1. The session delta builder reads and
-  clears the word. It skips the session delta build when the word was 0
-  under its countdown conditions. Six per-family flush wrappers read and
-  clear the word. Each wrapper skips its device send when the word was 0
-  and its init flag is 0. The model apply itself contains no device call
-  and does not wait for one.
+- A slot changed by the apply is written to the device. An unchanged
+  slot is not written. The acknowledgement does not wait for the
+  device write.
 
 #### 5.5.2 TotalControl server apply order
 
@@ -2096,15 +2086,12 @@ rules in this subsection are TotalControl behaviour. They differ from
   accepted before the request has reached the model and the change log. The
   fetch then allocates its state session at the end of the log. The returned
   state holds those sets, and the session receives only later changes as
-  deltas. TotalMix FX has no barrier: its fetch reads the model at fetch
-  time, and a set in flight on the receive thread is either fully before
-  or fully after the fetch snapshot.
+  deltas.
 - After a set applies, the records it wrote are queued to every other live
   session. The origin session receives no echo of its own written records.
   Records the transition derives from the write are queued to every live
   session, including the origin. The registration record is echoed to the
-  origin session only. TotalMix FX echoes no registration record and
-  applies the origin omission of §5.5.1 to derived records as well.
+  origin session only.
 - Every set, device poll and load reconciles each link leaf from the device.
   A join or split law runs only for a pair whose link actually changed; a
   stale cache cannot keep serving a link the device does not have.
@@ -2113,8 +2100,7 @@ rules in this subsection are TotalControl behaviour. They differ from
   in apply order.
 - A session that fell behind the change-log ring is resynced from the model
   with the complete served state, or closed when that state does not fit one
-  frame (§6.2). TotalMix FX wraps its ring and loses overwritten entries
-  (§6.2); the resync is a TotalControl recovery.
+  frame (§6.2).
 - A repeated sequence is acknowledged and not queued for apply.
 - A repeated frame that carries the registration record still queues the
   registration echo; only its parameter records are suppressed.
@@ -2131,7 +2117,7 @@ rules in this subsection are TotalControl behaviour. They differ from
 
 ### 5.6 Error handling
 
-Both dispatchers compare the full 16-bit type word and walk concatenated
+Both ends compare the full 16-bit type word and walk concatenated
 frames by the length field. A datagram may carry several frames; each
 frame is handled in order by the same receive call.
 
@@ -2145,10 +2131,10 @@ frame is handled in order by the same receive call.
 | Set session is not among the ten state sessions, or the device is invalid | `09` is still sent on a matched UDP entry; the apply is skipped | — |
 | Delta acknowledgement with a wrong sequence | Ignored | — |
 | Duplicate delta sequence | — | Acknowledged with `0e` again; not re-applied |
-| Delta body at or above `0xff00` bytes | One `11` is sent; the entry is not freed by the dispatcher (§6.1.3) | State 2; refetch (§5.3) |
+| Delta body at or above `0xff00` bytes | One `11` is sent; the entry is not freed (§6.1.3) | State 2; refetch (§5.3) |
 | Delta unacknowledged through 15 retransmits | UDP entry freed, socket closed, nothing sent (§6.1.3) | Watchdog refetch (§5.3) |
-| HTTP pool full, or unknown device name in `?t=all` | Empty `200` body (TotalMix FX); `404` for an unknown name on the TotalControl server (§3.1) | Empty body completes the fetch with no state change |
-| HTTP path is none of `?t=all`, `?t=deviceList` | No reply sent (TotalMix FX) | The fetch slot times out on the watchdog |
+| HTTP pool full, or unknown device name in `?t=all` | Empty `200` body; `404` for an unknown name on the TotalControl server (§3.1) | Empty body completes the fetch with no state change |
+| HTTP path is none of `?t=all`, `?t=deviceList` | No reply sent | The fetch slot times out on the watchdog |
 
 ## 6. UDP channel
 
@@ -2200,7 +2186,7 @@ The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
 `05` frame whose body is the registration key `1e 00 00 b0` and the value 0.
 The key is block 3, property `0x1e`, record group 1. The heartbeat and the
 registration carry the nonce of the state session from the state response
-(§6.1.1). The client binds the Remote port number for replies. The TotalMix FX
+(§6.1.1). The client binds the Remote port number for replies. The
 server accepts the session from that port, replies there with `09`, and starts
 the meter stream and the state deltas.
 
@@ -2208,7 +2194,7 @@ The server answers every registration with `09`. The `09` completes the
 pending set and frees its retransmit body; it does not clear the session
 watchdog. A meter frame, a full state, a `0b` delta and an `11` close clear
 the watchdog (§5.3). The client retransmits the registration as `05` with
-the same sequence until the acknowledgement arrives; TotalMix FX 2.1 sends
+the same sequence until the acknowledgement arrives; a peer server sends
 no registration delta. The TCS server also echoes the registration record
 in a `0b` delta, and a client treats it as ordinary state. A session that
 receives no meter frame, full state or delta for 250 session ticks
@@ -2312,7 +2298,7 @@ The ten state sessions are per device. When all ten are occupied, `?t=all`
 returns `200 OK` with a zero-length body. A state session lives 15 s from its
 allocation; a client can therefore hold more than one while it refetches.
 
-TotalMix FX allocates the first free slot, where free means session id 0
+A peer server allocates the first free slot, where free means session id 0
 and meter buffer absent. It never reuses a slot whose countdown is still
 running, including an abandoned fetch. The TotalControl server diverges:
 it reuses an abandoned slot (a state session whose UDP entry expired)
@@ -2321,7 +2307,7 @@ the pool with dead fetches.
 
 ### 6.1.4 Device change
 
-TotalMix FX behaviour on a device change is unknown (§6.8). The
+Peer behaviour on a device change is unknown (§6.8). The
 TotalControl server closes every live session with `11` carrying the
 session nonce when it changes the unit it serves. The client returns to
 the state-fetch state, fetches the state, and registers against the new
@@ -2338,12 +2324,12 @@ therefore not optional for a server that swaps units under live clients.
 The TotalControl server closes every live session with `11` carrying the
 session nonce before it exits. The client returns to the state-fetch
 state. The next server start supplies a new state session and nonce, so
-the client registers against the new process. TotalMix FX shutdown
+the client registers against the new process. Peer shutdown
 closing is unknown (§6.8); the client watchdog and refetch path
 recover a restart without it.
 
 A heartbeat or registration set that reaches a server process with a
-stale nonce receives `11` carrying that nonce. The TotalMix FX host
+stale nonce receives `11` carrying that nonce. A peer host
 drops such a frame without a reply (§5.6). The TotalControl server
 sends the close instead. The client fetches the state and registers
 under the new nonce. An already-running client therefore attaches to a
@@ -2368,7 +2354,7 @@ record advances the ring and records the session that applied it. At drain
 time the server copies the entries accumulated since that session's previous
 send into the pending buffer. Every delta first prepends the tick-buffer
 span since the session's first cursor (§4.3.1), then the ring span since
-its second cursor. TotalMix FX wraps both rings modulo their capacities:
+its second cursor. Both rings wrap modulo their capacities on a peer server:
 entries overwritten between two heartbeats are lost silently, and no
 full-state rebuild replaces them. The TotalControl server diverges: when
 a session's cursor falls below the oldest ring entry it sends the complete
@@ -2503,9 +2489,9 @@ client then draws its own factory table for the model. The server writes the
 empty value for a factory name.
 
 The frame carries no version or layout field. The client therefore decodes it
-with the table of its own build. TotalMix Remote 1.43 against a TotalMix FX
-2.1 host receives byte-identical frames and renders the levels on the wrong
-channels with false over indicators; TotalMix Remote 2.0 against the same host
+with the table of its own build. A 1.43 client against a peer host
+receives byte-identical frames and renders the levels on the wrong
+channels with false over indicators; a 2.0 client against the same host
 renders them correctly. The bank structure, the little-endian bank counts and
 the reply routing hold for both. A client and a host of different generations
 are not a meter reference.
@@ -2545,7 +2531,7 @@ seed.
 The saved blob is the model serialization plus every seed key the serializer
 does not emit. Those keys (channel status properties, block-3 fields and
 cells outside the model) are kept opaquely. The state is complete relative to
-the client seed, not a decoded TotalMix FX workspace. The client view
+the client seed, not a decoded host workspace. The client view
 survives a restart; the mapping work for those records remains open.
 
 ### 6.7 Connection states
@@ -2589,7 +2575,7 @@ reset by a meter frame, a state delta, a full state and a `11` close. At the
 30 ms tick, 51 ticks is 1.53 s and 250 ticks is 7.5 s.
 
 `(offline)` is the Remote UDP data state. The host title
-`RME TotalMix FX: <name> - disconnected` reports the host's audio-device link
+The ` - disconnected` host title reports the host's audio-device link
 and is independent of the Remote session.
 
 #### Teardown
@@ -2607,9 +2593,9 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 | Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are unknown. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
-| Authentication: user-management-off signal | Each TM Remote client supports one manually entered user. The client computes the token from the device-list polynomial (§3.1, §3.2). No host-to-client user-management signal is known. Hypothesis: the host serves a zero polynomial while user management is off. | A TotalMix FX capture with user management off and on, recording the device-list polynomial and whether the fetch carries a token suffix. |
-| Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
-| Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |
+| Authentication: user-management-off signal | Each TM Remote client supports one manually entered user. The client computes the token from the device-list polynomial (§3.1, §3.2). No host-to-client user-management signal is known. Hypothesis: the host serves a zero polynomial while user management is off. | A peer capture with user management off and on, recording the device-list polynomial and whether the fetch carries a token suffix. |
+| Device change and shutdown closing | Whether a peer server sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
+| Model concurrency | The model lock rule between set apply and the tick is open. | A second body showing lock acquisition on the apply path, or a stress capture. |
 | TCP control session | A TCP control path exists only against a non-RME server. Its trigger is unknown. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |
 | Layout mask source fields | `0x0033` is computed from six sub-values of `0x0030` (§4.5.5). The meaning of each sub-value beyond the six layout bits is not stated. | A builder dump naming the six compared floats. |
 | Client scene-load replay order | The client blob-apply entry and its in-order, parity-gated walk are decoded (§4.3.1). The exact per-array flush order mapping is not stated. | A dump mapping each per-block model array to its flush position. |
@@ -2672,7 +2658,7 @@ block-3 rows above.
 | HTTP requests, framing and URL templates | Yes | Yes |
 | User authentication | Yes for the token law and failure reply (§3.2); the per-submix filter and polynomial draw limits are open | Yes |
 | State blob key layout, record order and group rules | Yes | Yes |
-| Fader click and current submix | Partial: client-side selection decoded; the host update of block-5 `0x0032` from a property-2 set is not in the binary evidence set | Yes |
+| Fader click and current submix | Partial: client-side selection decoded; the host update of block-5 `0x0032` from a property-2 set is not in the evidence set | Yes |
 | Fader group mask and gang law | Yes: mask bits 12..15 and 16, the moved cell's mask selects the groups | Yes |
 | Channel Layout state | Partial: `0x0030` hide state, computed `0x0033` mask and store/recall actions `0x000e`/`0x000f` decoded; the six mask source fields are open (§6.8) | Yes |
 | Client set vocabulary | Yes: state map plus registration | Yes |
@@ -2719,7 +2705,7 @@ host reads the device talkback switch and serves the record.
 ## 8. Evidence
 
 The state map and the control keys were established from captures of a
-Fireface UCX with TotalMix FX and the Remote client.  The captures are kept
+Fireface UCX with a peer host and the Remote client.  The captures are kept
 outside the repository.
 
 | Capture | What it establishes |
@@ -2745,8 +2731,8 @@ outside the repository.
 | Preset trace | user store/recall keys and family offsets; factory apply key and channel/index encoding |
 | Processor enable trace | EQ enable `0x0016` and Dynamics enable `0x0025` with value 1.0 |
 | Offline model states | block 3 defaults, 1012-default and 1027-workspace block 5 counts, and the Room EQ range on UFX III and UCX II |
-| Client serializer decode | the property-2 destination byte of a fader click (§4.7.1); the host update of block-5 `0x0032` from that set is not in the binary evidence set (§6.8) |
-| Binary decode, authentication | the passkey and token CRC laws, the `Error:UnknownUser` reply and the device-list polynomial (§3.2); established from the TotalMix FX 2.1 and TotalMix Remote 2.0 disassembly, not from a capture |
+| Client serializer | the property-2 destination byte of a fader click (§4.7.1); the host update of block-5 `0x0032` from that set is not in the evidence set (§6.8) |
+| Authentication | the passkey and token CRC laws, the `Error:UnknownUser` reply and the device-list polynomial (§3.2); established from peer and client evidence, not from a capture |
 | Restore | snapshot 1 after each run |
 
 The sweep covered every channel field for all 18 channels of each channel

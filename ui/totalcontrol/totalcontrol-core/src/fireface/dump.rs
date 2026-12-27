@@ -1,12 +1,20 @@
-//! Decode the UCX full state dump into scene fields.
+//! Decode a full state dump into scene fields.
 //!
-//! The dump is requested with `0x3f99 = 0x0812`; see
+//! The UCX dump is requested with `0x3f99 = 0x0812`; see
 //! `docs/spec/FIREFFACE-UCX-PROTOCOL-SPEC.md`, appendix A.
+//!
+//! [`DecodedDump`] is the generalized intermediate stage for every
+//! word-dump class: raw received stream → decoded records → populated
+//! data model, before normal operation commences. It keeps the raw
+//! stream alongside the unpacked words and the classified records, so
+//! a dump is stored completely even where a word's meaning is still
+//! open. Class laws (request, sentinel, window, decoder kind) live
+//! once in the profile store (`WordDumpSpec`); this module reads them.
 
 use std::collections::HashMap;
 
 use crate::channel::{
-    Dynamics, Echo, EqBandType, InputEq, InputLevel, Reverb,
+    Dynamics, Echo, EqBandType, InputEq, InputLevel, Reverb, RoomEq,
 };
 use crate::scene::Scene;
 
@@ -27,6 +35,1262 @@ const TENTHS_TOLERANCE: f32 = 0.06;
 #[derive(Clone, Debug, Default)]
 pub struct UcxDump {
     pub words: HashMap<u16, u16>,
+}
+
+/// The address group one decoded dump word belongs to, under its
+/// class's receive law.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpGroup {
+    /// A channel (input or output strip) word.
+    Channel,
+    /// A settings-descriptor word.
+    Settings,
+    /// A stand-alone input-mix record word (UCX class).
+    InputMix,
+    /// A global word (version, verbatim, rolling status, ...).
+    Global,
+    /// An output-DSP (RoomEQ) block word.
+    OutputDsp,
+    /// A matrix word.
+    Matrix,
+    /// A byte-pair array word; its effect is still open.
+    BytePair,
+    /// A recording-handler word. The register is the handler
+    /// index; indices 0..0x10 store recording state.
+    Recording,
+    /// No group law applies to this address in this class.
+    Other,
+}
+
+/// The semantic label layer 3 assigns to one decoded word: the
+/// descriptor field the word's register selects, or one of the
+/// output volume and balance properties that carry no field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldLabel {
+    /// The descriptor field the register selects.
+    Field(u16),
+    /// Output register 0 with no matching field: output volume.
+    OutputVolume,
+    /// Output register 1 with no matching field: output balance.
+    OutputBalance,
+}
+
+/// Which half of a matrix cell one matrix word carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MatrixHalf {
+    /// The cell level, scaled by 0.1.
+    Level,
+    /// The cell pan, scaled by 0.01.
+    Pan,
+}
+
+/// One decoded matrix word: one half of one matrix cell. `value`
+/// is the sign-extended word value under the class's matrix law;
+/// `scaled` is `value` × 0.1 for a level half and × 0.01 for a
+/// pan half. Laws: FIREFFACE-UCX-II-PROTOCOL-SPEC §9 (UsbH19),
+/// FIREFFACE-UFX-II-PROTOCOL-SPEC §9 (UfxP),
+/// DIGIFACE-USB-PROTOCOL-SPEC §9 (Hm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatrixRecord {
+    pub destination: usize,
+    pub source: usize,
+    pub half: MatrixHalf,
+    pub value: i16,
+    pub scaled: f32,
+}
+
+/// One decoded dump word: the intermediate record between the raw
+/// stream and the data model. `element` and `register` carry the
+/// class's address decomposition where its law defines one.
+/// `field` and `scaled` carry layer 3: the register's field
+/// meaning and the stored value (the signed word divided by the
+/// descriptor factor; field 0 stores its signed word verbatim).
+/// Both are `None` where no descriptor row selects the word.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecodedWord {
+    pub address: u16,
+    pub value: u16,
+    pub group: DumpGroup,
+    pub element: Option<u32>,
+    pub register: Option<u16>,
+    pub field: Option<FieldLabel>,
+    pub scaled: Option<f32>,
+}
+
+/// A completely stored dump, decoded by one class's decoder laws.
+///
+/// `words` is the unpacked address→value map; `records` classifies
+/// every word (sorted by address); `raw_stream` keeps the received
+/// packed stream verbatim for the packed classes (empty when the
+/// capture already arrived as a word map). `version` is the version
+/// byte (bits 8..15) of the class's version word. `product`,
+/// `input_count` and `output_count` are the decode-time profile
+/// facts the labels were computed with; seeding recomputes each
+/// word's family from them. `complete` is the static check only:
+/// the stated minimum word count met and the completion sentinel
+/// present. Capture completeness additionally requires two
+/// consecutive drained batches with no new distinct address (the
+/// capture path in `device.rs`); elapsed time never decides it.
+#[derive(Clone, Debug)]
+pub struct DecodedDump {
+    pub decoder: crate::profile::DumpDecoder,
+    pub words: HashMap<u16, u16>,
+    pub raw_stream: Vec<u32>,
+    pub records: Vec<DecodedWord>,
+    pub version: Option<u8>,
+    pub product: u32,
+    pub input_count: usize,
+    pub output_count: usize,
+    pub complete: bool,
+    /// The decoded matrix words, one record per
+    /// (destination, source, half), sorted in that order. A
+    /// later stream word for the same cell replaces the earlier
+    /// one. The UCX class carries no matrix records here; its
+    /// stored input-mix records are read from `words`.
+    pub matrix: Vec<MatrixRecord>,
+    /// A matrix word addressed a destination outside the
+    /// profile's output range (UsbH19) or a destination pair at
+    /// or above 0x5e (UfxP). Such a word ends the receive
+    /// window early in the packed classes and stores nothing.
+    pub matrix_overflow: bool,
+}
+
+/// Unpack one packed stream word. A word is valid when its
+/// set-bit count is odd; the address is bits 16..30 and the
+/// value the low 16 bits. `None` for an invalid-parity word.
+pub fn unpack_packed_word(word: u32) -> Option<(u16, u16)> {
+    (word.count_ones() % 2 == 1)
+        .then(|| (((word >> 16) & 0x7fff) as u16, (word & 0xffff) as u16))
+}
+
+impl DecodedDump {
+    /// Decode a capture that already arrived as an address→value map
+    /// (the UCX class, and any backend feeding the shared capture).
+    pub fn decode_words(
+        decoder: crate::profile::DumpDecoder,
+        words: HashMap<u16, u16>,
+        spec: &crate::profile::WordDumpSpec,
+        product: u32,
+        input_count: usize,
+        output_count: usize,
+    ) -> Self {
+        Self::from_words(
+            decoder,
+            words,
+            Vec::new(),
+            spec,
+            product,
+            input_count,
+            output_count,
+            None,
+        )
+    }
+
+    /// Decode a packed 32-bit stream (UsbH19, UfxP, Hm classes).
+    ///
+    /// A stream word is valid when its set-bit count is odd. The
+    /// address is bits 16..30, the value the low 16 bits, and bit 31
+    /// the parity bit. Invalid words are dropped from the map and
+    /// the records; the raw stream keeps them.
+    pub fn decode_packed(
+        decoder: crate::profile::DumpDecoder,
+        stream: &[u32],
+        spec: &crate::profile::WordDumpSpec,
+        product: u32,
+        input_count: usize,
+        output_count: usize,
+    ) -> Self {
+        let version_address = spec.completion_sentinel;
+        // Replay the stream order: a receiver reinstalls its
+        // descriptor set when the version byte changes, so each
+        // address labels under the set active at its last stream
+        // occurrence. Words before the first version word label
+        // under that first version byte; a stream with no version
+        // word labels under version 0.
+        let mut current_version: u8 = stream
+            .iter()
+            .filter_map(|&word| unpack_packed_word(word))
+            .filter_map(|(address, value)| {
+                (address == version_address).then(|| ((value >> 8) as u8))
+            })
+            .next()
+            .unwrap_or(0);
+        let mut words: HashMap<u16, u16> = HashMap::new();
+        let mut last_versions: HashMap<u16, u8> = HashMap::new();
+        for &word in stream {
+            let Some((address, value)) = unpack_packed_word(word) else {
+                continue;
+            };
+            if address == version_address {
+                current_version = (value >> 8) as u8;
+            }
+            words.insert(address, value);
+            last_versions.insert(address, current_version);
+        }
+        Self::from_words(
+            decoder,
+            words,
+            stream.to_vec(),
+            spec,
+            product,
+            input_count,
+            output_count,
+            Some(last_versions),
+        )
+    }
+
+    fn from_words(
+        decoder: crate::profile::DumpDecoder,
+        words: HashMap<u16, u16>,
+        raw_stream: Vec<u32>,
+        spec: &crate::profile::WordDumpSpec,
+        product: u32,
+        input_count: usize,
+        output_count: usize,
+        last_versions: Option<HashMap<u16, u8>>,
+    ) -> Self {
+        let complete = words.len() >= spec.minimum_words
+            && words.contains_key(&spec.completion_sentinel);
+        // The version word is the completion sentinel for the packed
+        // classes; the UCX class carries its version at `0x3f00`.
+        let version_address = match decoder {
+            crate::profile::DumpDecoder::UcxUfx => 0x3f00,
+            _ => spec.completion_sentinel,
+        };
+        let version = words
+            .get(&version_address)
+            .map(|value| (value >> 8) as u8);
+        // Layer 3 selects its descriptor set by version byte. A
+        // packed stream replays its order, so each address uses
+        // the set active at its last occurrence; a word-map
+        // capture has no order and uses the dump's final version
+        // byte for every word. A dump without its version word
+        // selects the version-0 set and still stores every word.
+        let final_version = version.unwrap_or(0);
+        let mut descriptor_cache: HashMap<u8, super::descriptors::DescriptorSet> = HashMap::new();
+        for byte in last_versions
+            .as_ref()
+            .map(|versions| versions.values().copied().collect::<Vec<u8>>())
+            .unwrap_or_else(|| vec![final_version])
+        {
+            descriptor_cache
+                .entry(byte)
+                .or_insert_with(|| super::descriptors::descriptor_set(decoder, product, byte));
+        }
+        let mut addresses: Vec<u16> = words.keys().copied().collect();
+        addresses.sort_unstable();
+        let records = addresses
+            .iter()
+            .map(|&address| {
+                let (group, element, register, family) = classify(decoder, address);
+                let value = words[&address];
+                let active_version = last_versions
+                    .as_ref()
+                    .and_then(|versions| versions.get(&address).copied())
+                    .unwrap_or(final_version);
+                let descriptors = descriptor_cache
+                    .entry(active_version)
+                    .or_insert_with(|| {
+                        super::descriptors::descriptor_set(decoder, product, active_version)
+                    });
+                let (field, scaled) = label_word(
+                    decoder,
+                    product,
+                    input_count,
+                    output_count,
+                    descriptors,
+                    address,
+                    value,
+                    group,
+                    element,
+                    register,
+                    family,
+                );
+                DecodedWord {
+                    address,
+                    value,
+                    group,
+                    element,
+                    register,
+                    field,
+                    scaled,
+                }
+            })
+            .collect();
+        let (matrix, matrix_overflow) = if raw_stream.is_empty() {
+            decode_matrix_words(decoder, &words, output_count)
+        } else {
+            decode_matrix_stream(decoder, &raw_stream, output_count)
+        };
+        Self {
+            decoder,
+            words,
+            raw_stream,
+            records,
+            version,
+            product,
+            input_count,
+            output_count,
+            complete,
+            matrix,
+            matrix_overflow,
+        }
+    }
+
+    /// The scaled level and pan of one matrix cell. A half with
+    /// no record is `None`; no default is applied here.
+    pub fn matrix_level_pan(&self, destination: usize, source: usize) -> (Option<f32>, Option<f32>) {
+        let mut level = None;
+        let mut pan = None;
+        for record in &self.matrix {
+            if record.destination == destination && record.source == source {
+                match record.half {
+                    MatrixHalf::Level => level = Some(record.scaled),
+                    MatrixHalf::Pan => pan = Some(record.scaled),
+                }
+            }
+        }
+        (level, pan)
+    }
+
+    /// The UCX-class view of this dump, for the existing scene
+    /// comparison and seeding path. Only the UCX class has one.
+    pub fn ucx_dump(&self) -> UcxDump {
+        UcxDump::new(self.words.clone())
+    }
+
+    /// Populate the data model from this decoded dump.
+    ///
+    /// The UCX class delegates to its verified comparison path,
+    /// which applies the unit's fields to the scene clone. The
+    /// packed classes seed the strip fields (including the
+    /// reference-level code of field `0x04` in both heads, the
+    /// 48 V field `0x0d`, the pad field `0x14` and the output
+    /// balance property), the output-mute-enable and Dim
+    /// settings, and the Reverb/Echo blocks from their labeled
+    /// records, silently: seeding is not a comparison, so it
+    /// returns no differences.
+    pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
+        match self.decoder {
+            crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
+            _ => {
+                self.apply_packed_records(scene);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Seed one packed-class dump into the scene from its labeled
+    /// records. Field meanings are the shared descriptor template
+    /// (FIREFFACE-UCX-PROTOCOL-SPEC appendix A); each class supplies
+    /// only its registers and factors through the labels.
+    fn apply_packed_records(&self, scene: &mut Scene) {
+        use crate::profile::DumpDecoder;
+        let mut input_links: Vec<(usize, bool)> = Vec::new();
+        let mut output_links: Vec<(usize, bool)> = Vec::new();
+        let mut effects: HashMap<u16, f32> = HashMap::new();
+        // Loop-DSP fields (`0x15`..`0x2f`) are collected per
+        // element and applied after the loop, so an EQ band's
+        // gain lands before its type (see `apply_packed_dsp`).
+        let mut dsp: HashMap<(usize, u16), f32> = HashMap::new();
+        // Output-DSP (RoomEQ) fields are collected per output
+        // element and applied after the loop.
+        let mut room_eq: HashMap<usize, HashMap<u16, f32>> = HashMap::new();
+        for record in &self.records {
+            let Some(scaled) = record.scaled else {
+                continue;
+            };
+            let on = scaled != 0.0;
+            match record.group {
+                DumpGroup::Channel => {
+                    let Some(element) = record.element else {
+                        continue;
+                    };
+                    let element = element as usize;
+                    if element < self.input_count + self.output_count {
+                        if let Some(FieldLabel::Field(field @ 0x15..=0x2f)) = record.field {
+                            dsp.insert((element, field), scaled);
+                        }
+                    }
+                    if element < self.input_count {
+                        let Some(input) = scene.inputs.get_mut(element) else {
+                            continue;
+                        };
+                        match record.field {
+                            Some(FieldLabel::Field(0x00)) => {
+                                if element % 2 == 0 {
+                                    input_links.push((element / 2, on));
+                                }
+                            }
+                            Some(FieldLabel::Field(0x02)) => input.mute = on,
+                            // Field `0x04` is the reference-level
+                            // code (factor 1.0 in both packed
+                            // heads that carry it). The raw code
+                            // seeds `ref_level`; codes 0..=2 also
+                            // name an `InputLevel`.
+                            Some(FieldLabel::Field(0x04)) => {
+                                let code =
+                                    scaled.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+                                input.ref_level = code;
+                                input.level = InputLevel::from_code(code);
+                            }
+                            Some(FieldLabel::Field(0x05)) => {
+                                input.gain = Some(scaled.round().max(0.0) as u32);
+                            }
+                            Some(FieldLabel::Field(0x0d)) => input.phantom = on,
+                            Some(FieldLabel::Field(0x14)) => input.pad = on,
+                            Some(FieldLabel::Field(0x06)) => input.autoset = on,
+                            Some(FieldLabel::Field(0x07)) => input.phase = on,
+                            Some(FieldLabel::Field(0x08)) => input.ms_proc = on,
+                            Some(FieldLabel::Field(0x0b)) => {
+                                // The Hm receiver suppresses this
+                                // word when the new and current
+                                // values are both above -0.05 or
+                                // both at or below -65.0. Labeling
+                                // is stateless, so the suppression
+                                // applies here against the model.
+                                let suppressed = self.decoder == DumpDecoder::Hm
+                                    && ((scaled > -0.05 && input.fx_send_db > -0.05)
+                                        || (scaled <= -65.0 && input.fx_send_db <= -65.0));
+                                if !suppressed {
+                                    input.fx_send_db = scaled;
+                                }
+                            }
+                            Some(FieldLabel::Field(0x0e)) => input.instrument = on,
+                            Some(FieldLabel::Field(0x0f)) => input.record = on,
+                            // Field `0x09` is the stereo width
+                            // (factor 100.0): 1.0 full stereo,
+                            // 0.0 mono, -1.0 swapped.
+                            Some(FieldLabel::Field(0x09)) => {
+                                input.width = scaled.clamp(-1.0, 1.0);
+                            }
+                            // Field `0x10` is the play-channel
+                            // index, stored raw.
+                            Some(FieldLabel::Field(0x10)) => {
+                                input.play_channel = scaled.round() as i32;
+                            }
+                            _ => {}
+                        }
+                    } else if element < self.input_count + self.output_count {
+                        let out_idx = element - self.input_count;
+                        let Some(output) = scene.outputs.get_mut(out_idx) else {
+                            continue;
+                        };
+                        match record.field {
+                            Some(FieldLabel::Field(0x00)) => {
+                                if out_idx % 2 == 0 {
+                                    output_links.push((out_idx / 2, on));
+                                }
+                            }
+                            Some(FieldLabel::Field(0x02)) => output.mute = on,
+                            Some(FieldLabel::Field(0x03)) => output.fx_return_db = scaled,
+                            // Output-head field `0x04` is the
+                            // reference-level code, as on inputs.
+                            Some(FieldLabel::Field(0x04)) => {
+                                output.ref_level =
+                                    scaled.round().clamp(0.0, 255.0) as u8;
+                            }
+                            Some(FieldLabel::Field(0x07)) => {
+                                if out_idx % 2 == 0 {
+                                    output.phase_l = on;
+                                } else {
+                                    output.phase_r = on;
+                                }
+                            }
+                            Some(FieldLabel::Field(0x0f)) => output.ms_proc = on,
+                            // Field `0x10` is the play-channel
+                            // index, stored raw.
+                            Some(FieldLabel::Field(0x10)) => {
+                                output.play_channel = scaled.round() as i32;
+                            }
+                            // The output-tail fields: `0x34` is
+                            // the crossfeed code, stored raw;
+                            // `0x05` is the slot-A gain field
+                            // (factor 100.0) and seeds the
+                            // channel-gain slot.
+                            Some(FieldLabel::Field(0x34)) => {
+                                output.crossfeed = scaled.round() as i32;
+                            }
+                            Some(FieldLabel::Field(0x05)) => {
+                                output.gain_value = scaled;
+                            }
+                            Some(FieldLabel::OutputVolume) => {
+                                output.volume = UcxDump::db_to_linear(scaled);
+                            }
+                            Some(FieldLabel::OutputBalance) => {
+                                output.balance =
+                                    (scaled * 100.0).round().clamp(-100.0, 100.0) as i8;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                DumpGroup::Settings => match record.field {
+                    Some(FieldLabel::Field(0x01)) => {
+                        scene.settings.output_mute_enable = on;
+                    }
+                    Some(FieldLabel::Field(0x1a)) => scene.settings.dim = on,
+                    Some(FieldLabel::Field(0x1b)) => scene.settings.dim_amount_db = scaled,
+                    Some(FieldLabel::Field(0x22)) => scene.settings.mono = on,
+                    Some(FieldLabel::Field(0x1f)) => scene.settings.recall_db = scaled,
+                    // Hm gated field `0x11` is the Main Out
+                    // assignment (factor 0.5): the scaled value
+                    // is the zero-based output channel, and
+                    // the model stores the pair. A negative
+                    // scaled value carries no assignment.
+                    Some(FieldLabel::Field(0x11)) => {
+                        let pair = (scaled.round() / 2.0) as i32;
+                        if pair < 0 {
+                            scene.settings.main_out = None;
+                        } else if (pair as usize) < self.output_count / 2 {
+                            scene.settings.main_out = Some(pair as usize);
+                        }
+                    }
+                    Some(FieldLabel::Field(field @ 0x2c..=0x40)) => {
+                        effects.insert(field, scaled);
+                    }
+                    _ => {}
+                },
+                DumpGroup::OutputDsp => {
+                    if let (Some(element), Some(FieldLabel::Field(field))) =
+                        (record.element, record.field)
+                    {
+                        room_eq
+                            .entry(element as usize)
+                            .or_default()
+                            .insert(field, scaled);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut dsp_elements: Vec<usize> = dsp.keys().map(|(element, _)| *element).collect();
+        dsp_elements.sort_unstable();
+        dsp_elements.dedup();
+        for element in dsp_elements {
+            let fields: HashMap<u16, f32> = dsp
+                .iter()
+                .filter(|((el, _), _)| *el == element)
+                .map(|((_, field), value)| (*field, *value))
+                .collect();
+            if element < self.input_count {
+                if let Some(input) = scene.inputs.get_mut(element) {
+                    apply_packed_dsp(
+                        &fields,
+                        input.eq.as_mut(),
+                        input.dynamics.as_mut(),
+                    );
+                }
+            } else if element < self.input_count + self.output_count {
+                let out_idx = element - self.input_count;
+                if let Some(output) = scene.outputs.get_mut(out_idx) {
+                    apply_packed_dsp(
+                        &fields,
+                        output.eq.as_mut(),
+                        output.dynamics.as_mut(),
+                    );
+                }
+            }
+        }
+        for (element, fields) in &room_eq {
+            if let Some(output) = scene.outputs.get_mut(*element) {
+                // Field `0x36` is the output delay; wire units
+                // are 0.01 ms (factor 100.0), so the scaled
+                // value is milliseconds.
+                if let Some(&scaled) = fields.get(&0x36) {
+                    output.delay_ms = scaled.max(0.0);
+                }
+                let room = output.roomeq.get_or_insert_with(RoomEq::default);
+                apply_packed_roomeq(fields, room);
+            }
+        }
+        for (pair, linked) in input_links {
+            if pair >= scene.settings.input_pair_link.len() {
+                scene.settings.input_pair_link.resize(pair + 1, true);
+            }
+            scene.settings.input_pair_link[pair] = linked;
+        }
+        for (pair, linked) in output_links {
+            if pair >= scene.settings.output_link.len() {
+                scene.settings.output_link.resize(pair + 1, true);
+            }
+            scene.settings.output_link[pair] = linked;
+        }
+        // Matrix records seed the per-pair volumes and pans. A
+        // destination pair has one volume and one pan slot per
+        // source channel. The record that fills a slot is the
+        // even destination's record, at the even source when the
+        // source pair is linked: the vendor reconcile collapses
+        // a linked pair's members to the even member's cell,
+        // each linkage on its own side. A split output pair
+        // additionally seeds the source channel's odd-destination
+        // slots from the odd destination's record. A linked
+        // output pair leaves the odd slots following the per-pair
+        // slots. A level at or below -65 dB is off. Pan scales
+        // from -1..1 onto -100..100. A source at or above the
+        // input count is a playback channel, and playback
+        // sources carry no pair linkage.
+        let mut level_of: HashMap<(usize, usize), f32> = HashMap::new();
+        let mut pan_of: HashMap<(usize, usize), f32> = HashMap::new();
+        for record in &self.matrix {
+            match record.half {
+                MatrixHalf::Level => {
+                    level_of.insert((record.destination, record.source), record.scaled);
+                }
+                MatrixHalf::Pan => {
+                    pan_of.insert((record.destination, record.source), record.scaled);
+                }
+            }
+        }
+        let input_linked = scene.settings.input_pair_link.clone();
+        let output_linked = scene.settings.output_link.clone();
+        let seed_cells = |volumes: &mut Vec<f32>,
+                          pans: &mut Vec<i8>,
+                          odd_volumes: &mut Vec<Option<f32>>,
+                          odd_pans: &mut Vec<Option<i8>>,
+                          source: usize| {
+            let source_linked = source < self.input_count
+                && input_linked.get(source / 2).copied().unwrap_or(true);
+            for pair in 0..volumes.len() {
+                let effective_source = if source_linked { source & !1 } else { source };
+                let destination = pair * 2;
+                if let Some(&scaled) = level_of.get(&(destination, effective_source)) {
+                    volumes[pair] = if scaled <= -65.0 {
+                        0.0
+                    } else {
+                        UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
+                    };
+                }
+                if pair < pans.len() {
+                    if let Some(&scaled) = pan_of.get(&(destination, effective_source)) {
+                        pans[pair] = (scaled * 100.0).round().clamp(-100.0, 100.0) as i8;
+                    }
+                }
+                if output_linked.get(pair).copied().unwrap_or(true) {
+                    if pair < odd_volumes.len() {
+                        odd_volumes[pair] = None;
+                    }
+                    if pair < odd_pans.len() {
+                        odd_pans[pair] = None;
+                    }
+                } else {
+                    let odd_destination = destination + 1;
+                    if let Some(&scaled) = level_of.get(&(odd_destination, effective_source)) {
+                        if pair >= odd_volumes.len() {
+                            odd_volumes.resize(pair + 1, None);
+                        }
+                        odd_volumes[pair] = Some(if scaled <= -65.0 {
+                            0.0
+                        } else {
+                            UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
+                        });
+                    }
+                    if let Some(&scaled) = pan_of.get(&(odd_destination, effective_source)) {
+                        if pair >= odd_pans.len() {
+                            odd_pans.resize(pair + 1, None);
+                        }
+                        odd_pans[pair] =
+                            Some((scaled * 100.0).round().clamp(-100.0, 100.0) as i8);
+                    }
+                }
+            }
+        };
+        for (index, input) in scene.inputs.iter_mut().enumerate() {
+            seed_cells(
+                &mut input.volumes,
+                &mut input.pans,
+                &mut input.odd_volumes,
+                &mut input.odd_pans,
+                index,
+            );
+        }
+        let input_count = self.input_count;
+        for (index, playback) in scene.playbacks.iter_mut().enumerate() {
+            seed_cells(
+                &mut playback.volumes,
+                &mut playback.pans,
+                &mut playback.odd_volumes,
+                &mut playback.odd_pans,
+                input_count + index,
+            );
+        }
+        if let Some(reverb) = scene.settings.reverb.as_mut() {
+            apply_packed_reverb(&effects, self.product, self.version, reverb);
+        }
+        if let Some(echo) = scene.settings.echo.as_mut() {
+            apply_packed_echo(&effects, echo);
+        }
+    }
+}
+
+/// One matrix word's decomposition, or the early-end mark for a
+/// matrix word outside the destination range.
+enum MatrixWord {
+    Record(MatrixRecord),
+    Overflow,
+}
+
+/// Decompose one packed matrix word from its address and value.
+/// The half and group bits ride the value half of the stream
+/// word, so the decomposition needs both halves. Laws:
+/// FIREFFACE-UCX-II-PROTOCOL-SPEC §9 (UsbH19 addresses
+/// `0x2000..0x3000`: destination address bits 6..11, source
+/// address bits 0..5, value bit 15 selects the half, value bit
+/// 14 sets the sign bit above the low 15 bits; a destination at
+/// or above the output count stores nothing),
+/// FIREFFACE-UFX-II-PROTOCOL-SPEC §9 (UfxP addresses `0x4000`
+/// and above: source address bits 6..13, destination pair from
+/// address bits 0..5 and value bit 15, value bit 14 selects the
+/// odd destination of the pair, value bit 13 selects the pan
+/// half, the value is the low 13 bits sign-extended from bit
+/// 12; a destination pair at or above `0x5e` stores nothing),
+/// DIGIFACE-USB-PROTOCOL-SPEC §9 (Hm addresses above `0x6fff`:
+/// source is address bits 4..11, destination is address bits
+/// 0..3 above value bits 12..15, value bit 11 selects the half,
+/// the value is the low 11 bits sign-extended from bit 10).
+fn decode_matrix_word(
+    decoder: crate::profile::DumpDecoder,
+    address: u16,
+    value: u16,
+    output_count: usize,
+) -> Option<MatrixWord> {
+    use crate::profile::DumpDecoder;
+    let scaled = |raw: i16, half: MatrixHalf| f32::from(raw)
+        * match half {
+            MatrixHalf::Level => 0.1,
+            MatrixHalf::Pan => 0.01,
+        };
+    match decoder {
+        DumpDecoder::UsbH19 if (0x2000..0x3000).contains(&address) => {
+            let destination = ((address >> 6) & 0x3f) as usize;
+            if destination >= output_count {
+                return Some(MatrixWord::Overflow);
+            }
+            let half = if value & (1 << 15) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let raw = (value & 0x7fff) | if value & (1 << 14) != 0 { 0x8000 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: (address & 0x3f) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        DumpDecoder::UfxP if address >= 0x4000 => {
+            let dest_pair = (((address & 0x3f) as usize) << 1) | ((value >> 15) & 1) as usize;
+            if dest_pair >= 0x5e {
+                return Some(MatrixWord::Overflow);
+            }
+            let half = if value & (1 << 13) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let destination = dest_pair * 2 + ((value >> 14) & 1) as usize;
+            let raw = (value & 0x1fff) | if value & (1 << 12) != 0 { 0xf000 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: ((address >> 6) & 0xff) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        DumpDecoder::Hm if address > 0x6fff => {
+            let half = if value & (1 << 11) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let destination =
+                (((address & 0xf) as usize) << 4) | ((value >> 12) & 0xf) as usize;
+            let raw = (value & 0x7ff) | if value & (1 << 10) != 0 { 0xf800 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: ((address >> 4) & 0xff) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Collect matrix records from a packed stream in stream order.
+/// The last word for one (destination, source, half) wins. This
+/// replay is load-bearing: level and pan words for one cell
+/// share an address and differ only in value bits, so the
+/// address→value map has already collapsed them.
+fn decode_matrix_stream(
+    decoder: crate::profile::DumpDecoder,
+    stream: &[u32],
+    output_count: usize,
+) -> (Vec<MatrixRecord>, bool) {
+    let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
+        std::collections::BTreeMap::new();
+    let mut overflow = false;
+    for &word in stream {
+        let Some((address, value)) = unpack_packed_word(word) else {
+            continue;
+        };
+        match decode_matrix_word(decoder, address, value, output_count) {
+            Some(MatrixWord::Record(record)) => {
+                cells.insert(
+                    (record.destination, record.source, record.half),
+                    record,
+                );
+            }
+            Some(MatrixWord::Overflow) => overflow = true,
+            None => {}
+        }
+    }
+    (cells.into_values().collect(), overflow)
+}
+
+/// Collect matrix records from an address→value map capture.
+/// Each map entry yields at most one record; cells that shared
+/// an address in the stream have already collapsed upstream.
+fn decode_matrix_words(
+    decoder: crate::profile::DumpDecoder,
+    words: &HashMap<u16, u16>,
+    output_count: usize,
+) -> (Vec<MatrixRecord>, bool) {
+    let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
+        std::collections::BTreeMap::new();
+    let mut overflow = false;
+    let mut addresses: Vec<u16> = words.keys().copied().collect();
+    addresses.sort_unstable();
+    for address in addresses {
+        match decode_matrix_word(decoder, address, words[&address], output_count) {
+            Some(MatrixWord::Record(record)) => {
+                cells.insert(
+                    (record.destination, record.source, record.half),
+                    record,
+                );
+            }
+            Some(MatrixWord::Overflow) => overflow = true,
+            None => {}
+        }
+    }
+    (cells.into_values().collect(), overflow)
+}
+
+/// The channel family of one UCX-class word. The packed classes
+/// carry one unified channel index, so their family comes from
+/// the element ranges; the UCX class addresses inputs and
+/// outputs in separate block ranges that overlap as indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelFamily {
+    Input,
+    Output,
+}
+
+/// One word's group, element and register under its class's receive
+/// law. Laws: FIREFFACE-UCX-PROTOCOL-SPEC appendix A (UcxUfx),
+/// UCX II §9 (UsbH19), UFX II §9 (UfxP), DIGIFACE-USB §9 (Hm).
+fn classify(
+    decoder: crate::profile::DumpDecoder,
+    address: u16,
+) -> (DumpGroup, Option<u32>, Option<u16>, Option<ChannelFamily>) {
+    use crate::profile::DumpDecoder;
+    match decoder {
+        DumpDecoder::UcxUfx => {
+            let block = address >> 8;
+            let register = address & 0xff;
+            if (0x3f10..=0x3f2d).contains(&address) || (0x3f50..=0x3f6d).contains(&address) {
+                (
+                    DumpGroup::BytePair,
+                    None,
+                    Some(address - 0x3f00),
+                    None,
+                )
+            } else if (0x3f32..=0x3f42).contains(&address) {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x3f32),
+                    None,
+                )
+            } else if address >= 0x3f00 {
+                (
+                    DumpGroup::Global,
+                    None,
+                    Some(address - 0x3f00),
+                    None,
+                )
+            } else if address >= 0x3c00 {
+                // The settings register is the full address.
+                (DumpGroup::Settings, None, Some(address), None)
+            } else if block <= 0x11 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(block)),
+                    Some(register),
+                    Some(ChannelFamily::Input),
+                )
+            } else if (0x12..=0x23).contains(&block) {
+                let pair = OUTPUT_BLOCKS
+                    .iter()
+                    .position(|&base| base == block & !1)
+                    .expect("output block pair");
+                let element = (pair * 2 + usize::from(block & 1)) as u32;
+                if matches!(register & 0xe0, 0xa0 | 0xc0 | 0xe0) {
+                    (
+                        DumpGroup::InputMix,
+                        Some(element),
+                        Some(register),
+                        None,
+                    )
+                } else {
+                    (
+                        DumpGroup::Channel,
+                        Some(element),
+                        Some(register),
+                        Some(ChannelFamily::Output),
+                    )
+                }
+            } else {
+                (DumpGroup::Other, None, None, None)
+            }
+        }
+        DumpDecoder::UsbH19 => {
+            if address < 0x2000 {
+                // Channel in stream bits 22..28, register in bits
+                // 16..21 of the stream word.
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from((address >> 6) & 0x7f)),
+                    Some(address & 0x3f),
+                    None,
+                )
+            } else if address < 0x3000 {
+                (DumpGroup::Matrix, None, None, None)
+            } else if address < 0x3080 {
+                (
+                    DumpGroup::Settings,
+                    None,
+                    Some(address - 0x3000),
+                    None,
+                )
+            } else if address <= 0x317f {
+                (DumpGroup::Global, None, Some(address - 0x3080), None)
+            } else if address <= 0x3281 {
+                (
+                    DumpGroup::BytePair,
+                    None,
+                    Some(address - 0x3180),
+                    None,
+                )
+            } else if address < 0x3380 {
+                (DumpGroup::Other, None, None, None)
+            } else if address <= 0x3481 {
+                (
+                    DumpGroup::BytePair,
+                    None,
+                    Some(address - 0x3380),
+                    None,
+                )
+            } else if address < 0x3580 {
+                // `0x3482..0x357f` has no receiver branch.
+                (DumpGroup::Other, None, None, None)
+            } else if address <= 0x35cf {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x3580),
+                    None,
+                )
+            } else if address <= 0x384f {
+                let rel = address - 0x35d0;
+                (
+                    DumpGroup::OutputDsp,
+                    Some(u32::from(rel / 0x20)),
+                    Some(rel % 0x20),
+                    None,
+                )
+            } else {
+                (DumpGroup::Other, None, None, None)
+            }
+        }
+        DumpDecoder::UfxP => {
+            if address < 0x3000 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(address / 0x30)),
+                    Some(address % 0x30),
+                    None,
+                )
+            } else if (0x3000..=0x309f).contains(&address) {
+                (
+                    DumpGroup::Settings,
+                    None,
+                    Some(address - 0x3000),
+                    None,
+                )
+            } else if (0x3200..=0x3207).contains(&address) {
+                (DumpGroup::Global, None, Some(address - 0x3200), None)
+            } else if (0x3264..=0x332b).contains(&address) {
+                (DumpGroup::BytePair, None, Some(address - 0x3264), None)
+            } else if (0x332c..=0x33f3).contains(&address) {
+                (DumpGroup::BytePair, None, Some(address - 0x332c), None)
+            } else if (0x33f4..=0x3425).contains(&address) {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x33f4),
+                    None,
+                )
+            } else if (0x3426..=0x3fe5).contains(&address) {
+                let rel = address - 0x3426;
+                (
+                    DumpGroup::OutputDsp,
+                    Some(u32::from(rel / 0x20)),
+                    Some(rel % 0x20),
+                    None,
+                )
+            } else if address >= 0x4000 {
+                (DumpGroup::Matrix, None, None, None)
+            } else {
+                (DumpGroup::Other, None, None, None)
+            }
+        }
+        DumpDecoder::Hm => {
+            if address < 0x3b60 {
+                (
+                    DumpGroup::Channel,
+                    Some(u32::from(address / 0x26)),
+                    Some(address % 0x26),
+                    None,
+                )
+            } else if address <= 0x3cb5 {
+                (
+                    DumpGroup::Settings,
+                    Some(u32::from(address / 0x26)),
+                    Some(address - 0x3b60),
+                    None,
+                )
+            } else if address <= 0x3cdb {
+                (
+                    DumpGroup::Global,
+                    Some(u32::from(address / 0x26)),
+                    Some(address - 0x3cb6),
+                    None,
+                )
+            } else if (410 * 0x26..422 * 0x26).contains(&u32::from(address)) {
+                (
+                    DumpGroup::BytePair,
+                    Some(u32::from(address / 0x26)),
+                    Some(address % 0x26),
+                    None,
+                )
+            } else if address > 0x6fff {
+                (DumpGroup::Matrix, None, None, None)
+            } else if (0x4000..0x4000 + 0x1bd8).contains(&address) {
+                let rel = address - 0x4000;
+                (
+                    DumpGroup::OutputDsp,
+                    Some(u32::from(rel / 0x24)),
+                    Some(rel % 0x24),
+                    None,
+                )
+            } else {
+                (DumpGroup::Other, None, None, None)
+            }
+        }
+    }
+}
+
+/// Layer 3: the field meaning and stored value of one word.
+///
+/// The packed classes carry one unified channel index: an
+/// element below the input count is an input word, an element
+/// from the input count to the input plus output counts is an
+/// output word, and beyond them no family applies. The UCX
+/// class carries its family from its block ranges. The scan
+/// runs in ascending field order and the first matching field
+/// wins. The stored value is the signed word divided by the
+/// descriptor factor, except field 0, which stores its signed
+/// word verbatim. Laws: FIREFFACE-UCX-PROTOCOL-SPEC appendix A
+/// receive descriptors (UcxUfx), UCX II section 9 (UsbH19),
+/// UFX II section 9 (UfxP), DIGIFACE-USB section 9 (Hm). The
+/// A first-matched input field with runtime flag bit 0 set
+/// carries no word at or above its class's element threshold
+/// (see [`super::descriptors::flag_bit0_threshold`]); the check
+/// runs on the first-matched field before every receive remap.
+#[allow(clippy::too_many_arguments)]
+fn label_word(
+    decoder: crate::profile::DumpDecoder,
+    product: u32,
+    input_count: usize,
+    output_count: usize,
+    descriptors: &super::descriptors::DescriptorSet,
+    address: u16,
+    value: u16,
+    group: DumpGroup,
+    element: Option<u32>,
+    register: Option<u16>,
+    family: Option<ChannelFamily>,
+) -> (Option<FieldLabel>, Option<f32>) {
+    use crate::profile::DumpDecoder;
+    let signed = f32::from(value as i16);
+    let first_match = |rows: &[super::descriptors::DescriptorEntry],
+                       key: u16,
+                       bound: u16|
+     -> Option<super::descriptors::DescriptorEntry> {
+        rows.iter()
+            .filter(|entry| entry.register == key && entry.field < bound)
+            .min_by_key(|entry| entry.field)
+            .copied()
+    };
+    let scaled = |entry: &super::descriptors::DescriptorEntry| {
+        if entry.field == 0 {
+            signed
+        } else {
+            signed / entry.factor
+        }
+    };
+    match group {
+        DumpGroup::Channel => {
+            let (Some(element), Some(register)) = (element, register) else {
+                return (None, None);
+            };
+            let element = element as usize;
+            let is_input = match family {
+                Some(ChannelFamily::Input) => true,
+                Some(ChannelFamily::Output) => false,
+                None => element < input_count,
+            };
+            let is_output = match family {
+                Some(ChannelFamily::Output) => true,
+                Some(ChannelFamily::Input) => false,
+                None => !is_input && element < input_count + output_count,
+            };
+            if is_input {
+                let Some(entry) = first_match(&descriptors.input, register, 0x33) else {
+                    return (None, None);
+                };
+                if super::descriptors::FLAG_BIT0_FIELDS.contains(&entry.field)
+                    && element
+                        >= super::descriptors::flag_bit0_threshold(decoder, product)
+                {
+                    return (None, None);
+                }
+                let mut field = entry.field;
+                match decoder {
+                    DumpDecoder::UsbH19 if field == 4 && element < 2 => {
+                        if matches!(product, 0x24 | 0x25) {
+                            field = 0x0d;
+                        } else if product == 0x2b {
+                            field = 0x14;
+                        }
+                    }
+                    DumpDecoder::UfxP if entry.field == 4 && element >= 8 => {
+                        field = 0x0d;
+                    }
+                    DumpDecoder::UcxUfx if entry.field == 4 => {
+                        if product == 0x0a && element > 7 {
+                            return (None, None);
+                        }
+                        field = match product {
+                            6 if element < 4 => 5,
+                            0x0a if element <= 7 => 5,
+                            4 if (8..=11).contains(&element) => 5,
+                            _ => 4,
+                        };
+                    }
+                    DumpDecoder::UcxUfx if entry.field == 13 => {
+                        field = match product {
+                            6 if (2..=3).contains(&element) => 4,
+                            0x0a if element <= 7 => 4,
+                            _ => 13,
+                        };
+                    }
+                    _ => {}
+                }
+                // A retargeted field carries its own factor.
+                let factor = descriptors
+                    .input
+                    .iter()
+                    .find(|row| row.field == field)
+                    .map(|row| row.factor)
+                    .unwrap_or(entry.factor);
+                let value_scaled = if field == 0 {
+                    signed
+                } else {
+                    signed / factor
+                };
+                (Some(FieldLabel::Field(field)), Some(value_scaled))
+            } else if is_output {
+                // The UsbH19 receiver handles output registers 0
+                // and 1 before its output scan; every other class
+                // scans first and applies them only on no match.
+                if matches!(decoder, DumpDecoder::UsbH19) {
+                    match register {
+                        0 => return (Some(FieldLabel::OutputVolume), Some(signed * 0.1)),
+                        1 => return (Some(FieldLabel::OutputBalance), Some(signed * 0.01)),
+                        _ => {}
+                    }
+                }
+                if let Some(entry) = first_match(&descriptors.output, register, 0x35) {
+                    return (Some(FieldLabel::Field(entry.field)), Some(scaled(&entry)));
+                }
+                match register {
+                    0 => (Some(FieldLabel::OutputVolume), Some(signed * 0.1)),
+                    1 => (Some(FieldLabel::OutputBalance), Some(signed * 0.01)),
+                    _ => (None, None),
+                }
+            } else {
+                (None, None)
+            }
+        }
+        DumpGroup::Settings => {
+            let Some(register) = register else {
+                return (None, None);
+            };
+            // UsbH19 and UcxUfx settings rows carry the absolute
+            // address; the UfxP and Hm rows carry address minus
+            // their base.
+            let key = match decoder {
+                DumpDecoder::UsbH19 | DumpDecoder::UcxUfx => address,
+                _ => register,
+            };
+            let Some(entry) = first_match(&descriptors.settings, key, 0x42) else {
+                return (None, None);
+            };
+            // Settings field 0x1a is received as a float: wire
+            // values -1 and 0 store 0.0, values 1 and 2 store
+            // 1.0, and every other wire value stores nothing.
+            // Laws: UCX II section 9, UFX II section 9,
+            // DIGIFACE-USB section 9, UCX appendix A receive
+            // specials.
+            if entry.field == 0x1a {
+                return match value {
+                    0 | 0xffff => (Some(FieldLabel::Field(0x1a)), Some(0.0)),
+                    1 | 2 => (Some(FieldLabel::Field(0x1a)), Some(1.0)),
+                    _ => (None, None),
+                };
+            }
+            (Some(FieldLabel::Field(entry.field)), Some(scaled(&entry)))
+        }
+        DumpGroup::OutputDsp => {
+            let Some(register) = register else {
+                return (None, None);
+            };
+            match first_match(&descriptors.output_dsp, register, u16::MAX) {
+                Some(entry) => (Some(FieldLabel::Field(entry.field)), Some(scaled(&entry))),
+                None => (None, None),
+            }
+        }
+        _ => (None, None),
+    }
 }
 
 /// Which comparison groups a decode call includes.
@@ -838,6 +2102,258 @@ fn apply_dynamics(
     }
 }
 
+fn scaled_u16(scaled: f32) -> u16 {
+    scaled.round().max(0.0) as u16
+}
+
+fn scaled_u8(scaled: f32) -> u8 {
+    scaled.round().clamp(0.0, 255.0) as u8
+}
+
+/// Seed one output's RoomEQ slot from its labeled output-DSP
+/// fields (`0x35`..`0x54`). Field meanings are the vendor
+/// parameter-name table: field `0x35` is the enable, fields
+/// `0x37`..`0x51` are the nine bands' frequency, Q and gain in
+/// consecutive triples, and fields `0x52`, `0x53` and `0x54`
+/// are the type codes of bands 1, 8 and 9. Gains and Q factors
+/// arrive scaled by 10 and frequencies in Hz, so the scaled
+/// values are already model units. Field `0x36` is the output
+/// delay; `apply_packed_records` seeds it into the output's
+/// delay slot, not into this block.
+fn apply_packed_roomeq(fields: &HashMap<u16, f32>, room: &mut RoomEq) {
+    if let Some(&scaled) = fields.get(&0x35) {
+        room.enabled = scaled != 0.0;
+    }
+    let band_fields: [(u16, u16, u16); 9] = [
+        (0x37, 0x38, 0x39),
+        (0x3a, 0x3b, 0x3c),
+        (0x3d, 0x3e, 0x3f),
+        (0x40, 0x41, 0x42),
+        (0x43, 0x44, 0x45),
+        (0x46, 0x47, 0x48),
+        (0x49, 0x4a, 0x4b),
+        (0x4c, 0x4d, 0x4e),
+        (0x4f, 0x50, 0x51),
+    ];
+    for (band, (freq_field, q_field, gain_field)) in band_fields.into_iter().enumerate() {
+        if let Some(&scaled) = fields.get(&freq_field) {
+            room.bands[band].freq_hz = scaled_u16(scaled);
+        }
+        if let Some(&scaled) = fields.get(&q_field) {
+            room.bands[band].q = scaled;
+        }
+        if let Some(&scaled) = fields.get(&gain_field) {
+            room.bands[band].gain_db = scaled;
+        }
+    }
+    for (band, type_field) in [(0usize, 0x52u16), (7, 0x53), (8, 0x54)] {
+        if let Some(&scaled) = fields.get(&type_field) {
+            room.bands[band].type_code = Some(scaled.round() as i32);
+        }
+    }
+}
+
+/// Seed one strip's EQ and dynamics slots from its labeled
+/// loop-DSP fields (`0x15`..`0x2f`, the shared descriptor
+/// template in FIREFFACE-UCX-PROTOCOL-SPEC appendix A). The
+/// scaled values are already model units: the packed factors
+/// are 1.0 for frequencies, enables, slope and band types and
+/// 10.0 for gains, thresholds, Q and ratios, and
+/// attack/release are raw milliseconds. Application order
+/// mirrors the UCX compare path (`apply_eq`/`apply_dynamics`):
+/// a band's gain lands before its type, and a Bell type at
+/// 0 dB keeps an Off band Off.
+fn apply_packed_dsp(
+    fields: &HashMap<u16, f32>,
+    eq: Option<&mut InputEq>,
+    dynamics: Option<&mut Dynamics>,
+) {
+    let get = |field: u16| fields.get(&field).copied();
+    if let Some(mut eq) = eq {
+        if let Some(scaled) = get(0x15) {
+            eq.low_cut_enabled = scaled != 0.0;
+        }
+        if let Some(scaled) = get(0x18) {
+            eq.low_cut_freq_hz = scaled_u16(scaled);
+        }
+        if let Some(scaled) = get(0x17) {
+            eq.low_cut_slope_db_oct = match scaled.round() as i32 {
+                0 => 6,
+                1 => 12,
+                2 => 18,
+                3 => 24,
+                _ => 6,
+            };
+        }
+        if let Some(scaled) = get(0x16) {
+            eq.enabled = scaled != 0.0;
+        }
+        let band_fields: [(u16, u16, u16); 3] = [
+            (0x19, 0x1a, 0x1b),
+            (0x1c, 0x1d, 0x1e),
+            (0x1f, 0x20, 0x21),
+        ];
+        for (band, (freq_field, q_field, gain_field)) in band_fields.into_iter().enumerate() {
+            if let Some(db) = get(gain_field) {
+                eq.bands[band].gain_db = db;
+            }
+            let type_field = match band {
+                0 => Some(0x22),
+                2 => Some(0x23),
+                _ => None,
+            };
+            if let Some(type_field) = type_field {
+                if let Some(scaled) = get(type_field) {
+                    let kind = match (band, scaled.round() as i32) {
+                        (0, 1) => EqBandType::LowShelf,
+                        (2, 1) => EqBandType::HighShelf,
+                        (2, 2) => EqBandType::LowPass,
+                        _ => EqBandType::Bell,
+                    };
+                    let off_is_bell = eq.bands[band].band_type == EqBandType::Off
+                        && kind == EqBandType::Bell
+                        && eq.bands[band].gain_db.abs() < 0.05;
+                    if !off_is_bell {
+                        eq.bands[band].band_type = kind;
+                    }
+                }
+            }
+            if let Some(scaled) = get(freq_field) {
+                eq.bands[band].freq_hz = scaled_u16(scaled);
+            }
+            if let Some(q) = get(q_field) {
+                eq.bands[band].q = q;
+            }
+        }
+    }
+    if let Some(dyn_) = dynamics {
+        if let Some(scaled) = get(0x25) {
+            dyn_.on = scaled != 0.0;
+        }
+        if let Some(db) = get(0x29) {
+            dyn_.gain_db = db;
+        }
+        if let Some(scaled) = get(0x2a) {
+            dyn_.attack_ms = scaled_u16(scaled);
+        }
+        if let Some(scaled) = get(0x2b) {
+            dyn_.release_ms = scaled_u16(scaled);
+        }
+        if let Some(db) = get(0x2c) {
+            dyn_.comp_threshold_db = db;
+        }
+        if let Some(ratio) = get(0x2d) {
+            dyn_.comp_ratio = ratio;
+        }
+        if let Some(db) = get(0x2e) {
+            dyn_.exp_threshold_db = db;
+        }
+        if let Some(ratio) = get(0x2f) {
+            dyn_.exp_ratio = ratio;
+        }
+        if let Some(scaled) = get(0x24) {
+            dyn_.auto_level = scaled != 0.0;
+        }
+        if let Some(db) = get(0x26) {
+            dyn_.auto_max_gain_db = db;
+        }
+        if let Some(db) = get(0x27) {
+            dyn_.auto_headroom_db = db;
+        }
+        if let Some(rise) = get(0x28) {
+            dyn_.auto_rise_s = rise;
+        }
+    }
+}
+
+/// Seed the Reverb block from packed-class settings labels. The
+/// scaled values are block-3 units (TOTALCONTROL-MIXER-STATE-SPEC):
+/// reverb time is seconds and width is 0..1, where the model stores
+/// 0.1 s units and 0..100. A dump without its version word uses
+/// version 1000, the host constructor word (see
+/// `reverb_fifteen_name_generation`).
+fn apply_packed_reverb(
+    effects: &HashMap<u16, f32>,
+    product: u32,
+    version: Option<u8>,
+    reverb: &mut Reverb,
+) {
+    if let Some(&wire) = effects.get(&0x2d) {
+        let version = version.map(u16::from).unwrap_or(1000);
+        let fifteen = crate::presets::reverb_fifteen_name_generation(product, version);
+        let wire = wire.round().clamp(0.0, 14.0) as u8;
+        reverb.kind = crate::presets::algorithm_wire_to_leaf_gen(wire, fifteen);
+    }
+    if let Some(&scaled) = effects.get(&0x2c) {
+        reverb.on = scaled != 0.0;
+    }
+    if let Some(&scaled) = effects.get(&0x2e) {
+        reverb.pre_delay_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x2f) {
+        reverb.low_cut_hz = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x30) {
+        reverb.high_cut_hz = scaled_u16(scaled);
+        reverb.high_cut_by_kind[reverb.kind as usize] = f32::from(reverb.high_cut_hz);
+    }
+    if let Some(&scaled) = effects.get(&0x31) {
+        reverb.attack_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x32) {
+        reverb.hold_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x33) {
+        reverb.release_ms = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x34) {
+        reverb.room_scale = scaled;
+        reverb.room_scale_by_kind[reverb.kind as usize] = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x35) {
+        reverb.reverb_time_ds = scaled_u16(scaled * 10.0);
+    }
+    if let Some(&scaled) = effects.get(&0x36) {
+        reverb.high_damp_hz = scaled_u16(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x37) {
+        reverb.smoothness = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x38) {
+        reverb.volume_db = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x39) {
+        reverb.width = scaled * 100.0;
+    }
+}
+
+/// Seed the Echo block from packed-class settings labels. Delay is
+/// seconds and width is 0..1 in block-3 units; the model stores
+/// milliseconds and 0..100.
+fn apply_packed_echo(effects: &HashMap<u16, f32>, echo: &mut Echo) {
+    if let Some(&scaled) = effects.get(&0x3a) {
+        echo.on = scaled != 0.0;
+    }
+    if let Some(&scaled) = effects.get(&0x3b) {
+        echo.kind = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3c) {
+        echo.delay_ms = scaled_u16(scaled * 1000.0);
+    }
+    if let Some(&scaled) = effects.get(&0x3d) {
+        echo.feedback = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3e) {
+        echo.high_cut = scaled_u8(scaled);
+    }
+    if let Some(&scaled) = effects.get(&0x3f) {
+        echo.volume_db = scaled;
+    }
+    if let Some(&scaled) = effects.get(&0x40) {
+        echo.width = scaled * 100.0;
+    }
+}
+
 fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb) {
     let get = |addr: u16| words.get(&addr).copied();
     if let Some(w) = get(0x3c00) {
@@ -985,7 +2501,7 @@ fn linear_db(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel};
+    use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel, PlaybackChannel};
     use std::collections::HashMap;
 
     fn scene() -> Scene {
@@ -1455,5 +2971,1466 @@ mod tests {
         let records = dump.stored_input_mix();
         assert!(records.contains(&(0, 0, -60, 50)));
         assert!(records.contains(&(0, 1, -120, -20)));
+    }
+
+    // --- Generalized decoder: synthetic fixtures only. ---
+
+    use crate::profile::{DumpDecoder, WordDumpSpec};
+
+    fn spec(decoder: DumpDecoder, sentinel: u16, minimum_words: usize) -> WordDumpSpec {
+        WordDumpSpec {
+            request: (0x3e04, 0x67cd),
+            completion_sentinel: sentinel,
+            minimum_words,
+            window_ticks: 179,
+            decoder,
+        }
+    }
+
+    /// A packed stream word with odd parity, as the packed classes
+    /// receive it: address bits 16..30, value low 16, parity bit 31.
+    fn packed(address: u16, value: u16) -> u32 {
+        let mut word = (u32::from(address) << 16) | u32::from(value);
+        if word.count_ones() % 2 == 0 {
+            word |= 1 << 31;
+        }
+        word
+    }
+
+    fn label_of(dump: &DecodedDump, address: u16) -> (Option<FieldLabel>, Option<f32>) {
+        let word = record(dump, address);
+        (word.field, word.scaled)
+    }
+
+    fn record<'a>(dump: &'a DecodedDump, address: u16) -> &'a DecodedWord {
+        dump.records
+            .iter()
+            .find(|r| r.address == address)
+            .unwrap_or_else(|| panic!("no record for {address:#x}"))
+    }
+
+    #[test]
+    fn usb_h19_packed_decode_classifies_and_checks_parity() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Channel 3, register 9; a settings word; the version word;
+        // a matrix word. A bad-parity word must be dropped.
+        let bad = packed(0x0100, 7) & !(1 << 31);
+        let bad = if bad.count_ones() % 2 == 0 { bad } else { bad ^ (1 << 31) };
+        let stream = vec![
+            packed((3 << 6) | 9, 120),
+            packed(0x3055, 1),
+            packed(0x3080, 0x1204),
+            packed(0x2100, 0x0030),
+            bad,
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x12));
+        assert_eq!(dump.raw_stream.len(), 5);
+        assert!(!dump.words.contains_key(&0x0100));
+        let channel = record(&dump, (3 << 6) | 9);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(3));
+        assert_eq!(channel.register, Some(9));
+        assert_eq!(channel.value, 120);
+        let settings = record(&dump, 0x3055);
+        assert_eq!(settings.group, DumpGroup::Settings);
+        assert_eq!(settings.register, Some(0x55));
+        assert_eq!(record(&dump, 0x3080).group, DumpGroup::Global);
+        assert_eq!(record(&dump, 0x2100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn ufxp_packed_decode_uses_the_0x30_divisor() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(2 * 0x30 + 9, 42),
+            packed(0x3054, 1),
+            packed(0x3200, 0x3600),
+            packed(0x3300, 0x00ff),
+            packed(0x3426 + 0x20 + 3, 9),
+            packed(0x4100, 1),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x36));
+        let channel = record(&dump, 2 * 0x30 + 9);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(2));
+        assert_eq!(channel.register, Some(9));
+        assert_eq!(record(&dump, 0x3054).register, Some(0x54));
+        assert_eq!(record(&dump, 0x3200).group, DumpGroup::Global);
+        assert_eq!(record(&dump, 0x3300).group, DumpGroup::BytePair);
+        let dsp = record(&dump, 0x3426 + 0x20 + 3);
+        assert_eq!(dsp.group, DumpGroup::OutputDsp);
+        assert_eq!(dsp.element, Some(1));
+        assert_eq!(dsp.register, Some(3));
+        assert_eq!(record(&dump, 0x4100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn hm_packed_decode_uses_the_0x26_divisor() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let stream = vec![
+            packed(5 * 0x26 + 4, 11),
+            packed(0x3b60, 2),
+            packed(0x3cb6, 0x0e00),
+            packed(410 * 0x26 + 1, 0x0102),
+            packed(0x4000 + 0x24 + 5, 8),
+            packed(0x7100, 3),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x0e));
+        let channel = record(&dump, 5 * 0x26 + 4);
+        assert_eq!(channel.group, DumpGroup::Channel);
+        assert_eq!(channel.element, Some(5));
+        assert_eq!(channel.register, Some(4));
+        let settings = record(&dump, 0x3b60);
+        assert_eq!(settings.group, DumpGroup::Settings);
+        assert_eq!(settings.element, Some(400));
+        let global = record(&dump, 0x3cb6);
+        assert_eq!(global.group, DumpGroup::Global);
+        assert_eq!(global.register, Some(0));
+        assert_eq!(record(&dump, 410 * 0x26 + 1).group, DumpGroup::BytePair);
+        let dsp = record(&dump, 0x4000 + 0x24 + 5);
+        assert_eq!(dsp.group, DumpGroup::OutputDsp);
+        assert_eq!(dsp.element, Some(1));
+        assert_eq!(dsp.register, Some(5));
+        assert_eq!(record(&dump, 0x7100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn usb_h19_matrix_words_decompose_level_and_pan_halves() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Destination 2, source 3. Level and pan share the
+        // address; the half rides value bit 15 and the sign
+        // rides value bit 14 above the low 15 bits.
+        let address = 0x2000 | (2 << 6) | 3;
+        let stream = vec![
+            packed(address, 0x7ff1),
+            packed(address, 0x8032),
+            packed(0x3080, 0x1204),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, pan) = dump.matrix_level_pan(2, 3);
+        assert!((level.unwrap() + 1.5).abs() < 1e-6);
+        assert!((pan.unwrap() - 0.5).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
+        // Destination 8 is at the output count: it stores
+        // nothing and marks the early end.
+        let stream = vec![
+            packed(0x2000 | (8 << 6), 1),
+            packed(0x3080, 0x1204),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert!(dump.matrix.is_empty());
+        assert!(dump.matrix_overflow);
+    }
+
+    #[test]
+    fn ufxp_matrix_words_decompose_source_destination_and_halves() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        // Source 5, destination pair 3. The odd destination
+        // rides value bit 14, the pan half value bit 13, and
+        // the value is the low 13 bits sign-extended from
+        // bit 12. Address bits 0..5 carry the destination
+        // pair above value bit 15.
+        let address = 0x4000 | (5 << 6) | 1;
+        let stream = vec![
+            packed(address, 0xdfe7),
+            packed(address, 0xa028),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, _) = dump.matrix_level_pan(7, 5);
+        assert!((level.unwrap() + 2.5).abs() < 1e-6);
+        let (_, pan) = dump.matrix_level_pan(6, 5);
+        assert!((pan.unwrap() - 0.4).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
+        // Destination pair 0x5e ends the window early.
+        let stream = vec![
+            packed(0x4000 | (5 << 6) | 0x2f, 1),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        assert!(dump.matrix.is_empty());
+        assert!(dump.matrix_overflow);
+    }
+
+    #[test]
+    fn hm_matrix_words_decompose_row_column_and_halves() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        // Source (row) 9, destination (column) 0x25. The
+        // destination low nibble rides value bits 12..15 and
+        // survives the 11-bit sign extension of a negative
+        // level. The half rides value bit 11.
+        let address = 0x7000 | (9 << 4) | 2;
+        let stream = vec![
+            packed(address, 0x57f6),
+            packed(address, 0x5819),
+            packed(0x3cb6, 0x0e00),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, pan) = dump.matrix_level_pan(0x25, 9);
+        assert!((level.unwrap() + 1.0).abs() < 1e-6);
+        assert!((pan.unwrap() - 0.25).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_volumes_and_pans_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Destination pair 0 (even destination 0), source 2:
+            // level -6.0 dB, pan -0.25.
+            packed(0x2000 | (0 << 6) | 2, 0x7fc4),
+            packed(0x2000 | (0 << 6) | 2, 0xffe7),
+            // Destination pair 1 (even destination 2), source 2:
+            // level -1.5 dB, pan +0.5.
+            packed(0x2000 | (2 << 6) | 2, 0x7ff1),
+            packed(0x2000 | (2 << 6) | 2, 0x8032),
+            // Playback source 8 (input count 8), destination 0:
+            // level -65.0 dB, which is off.
+            packed(0x2000 | (0 << 6) | 8, 0x7d76),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.inputs[2].volumes[0] = 0.9;
+        scene.inputs[2].pans[0] = 33;
+        scene.playbacks[0].volumes[0] = 0.7;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.inputs[2].volumes[0] - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[0], -25);
+        assert!((scene.inputs[2].volumes[1] - 10f32.powf(-1.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[1], 50);
+        assert_eq!(scene.playbacks[0].volumes[0], 0.0);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_odd_destinations_of_a_split_output_pair_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Pair 0 even destination 0, source 2: level -6.0 dB,
+            // pan -0.25.
+            packed(0x2000 | (0 << 6) | 2, 0x7fc4),
+            packed(0x2000 | (0 << 6) | 2, 0xffe7),
+            // Pair 0 odd destination 1, source 2: level -20.0 dB,
+            // pan +0.75.
+            packed(0x2000 | (1 << 6) | 2, 0x7f38),
+            packed(0x2000 | (1 << 6) | 2, 0x804b),
+            // Pair 1 even destination 2, source 2: level -1.5 dB.
+            // The pair is linked, so its odd records seed nothing.
+            packed(0x2000 | (2 << 6) | 2, 0x7ff1),
+            packed(0x2000 | (3 << 6) | 2, 0x7f38),
+            // Playback source 8, pair 0 odd destination 1:
+            // level -12.0 dB.
+            packed(0x2000 | (1 << 6) | 8, 0x7f88),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.settings.output_link = vec![false];
+        scene.inputs[2].set_odd_volume(1, Some(0.5));
+        scene.inputs[2].set_odd_pan(1, Some(10));
+        scene.playbacks[0].volumes[0] = 0.7;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.inputs[2].volumes[0] - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[0], -25);
+        assert_eq!(
+            scene.inputs[2].odd_volumes[0],
+            Some(10f32.powf(-20.0 / 20.0))
+        );
+        assert_eq!(scene.inputs[2].odd_pans[0], Some(75));
+        assert!((scene.inputs[2].send_volume(0, true).unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].send_pan(0, true), Some(75));
+        assert!((scene.inputs[2].volumes[1] - 10f32.powf(-1.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].odd_volumes[1], None);
+        assert_eq!(scene.inputs[2].odd_pans[1], None);
+        assert_eq!(
+            scene.inputs[2].send_volume(1, true),
+            scene.inputs[2].volumes.get(1).copied()
+        );
+        assert_eq!(scene.playbacks[0].volumes[0], 0.7);
+        assert!((scene.playbacks[0].send_volume(0, true).unwrap()
+            - 10f32.powf(-12.0 / 20.0))
+        .abs()
+            < 1e-6);
+    }
+
+    #[test]
+    fn packed_matrix_records_collapse_a_linked_source_pair_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        // Source 4, destination pair 3, even destination 6:
+        // level -2.5 dB. The destination pair rides address bits
+        // 0..5 above value bit 15; the odd destination is value
+        // bit 14.
+        let even_source = 0x4000 | (4 << 6) | 1;
+        let odd_source = 0x4000 | (5 << 6) | 1;
+        let stream = vec![
+            packed(even_source, 0x9fe7),
+            packed(even_source, 0xa028),
+            // The odd members carry a different level; neither
+            // fills a slot while both pairs are linked by
+            // default.
+            packed(odd_source, 0xdfe7),
+            packed(odd_source, 0xa028 | (1 << 14)),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        scene.inputs[5].volumes[3] = 0.33;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        // The linked source pair collapses to source 4's cell at
+        // the pair's even destination, so both members seed from
+        // it.
+        assert!((scene.inputs[4].volumes[3] - 10f32.powf(-2.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[4].pans[3], 40);
+        assert!((scene.inputs[5].volumes[3] - 10f32.powf(-2.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[5].pans[3], 40);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_a_playback_source_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let address = 0x7000 | (9 << 4);
+        let stream = vec![
+            packed(address, 0x07f6),
+            packed(address, 0x0819),
+            packed(0x3cb6, 0x0e00),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.playbacks.push(PlaybackChannel::new(1, "PB 2", 9));
+        scene.playbacks[1].volumes[0] = 0.11;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.playbacks[1].volumes[0] - 10f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.playbacks[1].pans[0], 25);
+        // Playback sources are not pair-collapsed, so playback 0
+        // keeps its unrouted slot.
+        assert_eq!(scene.playbacks[0].volumes[0], 0.0);
+    }
+
+    #[test]
+    fn ucx_word_decode_reads_the_version_word_and_applies_to_a_scene() {
+        let mut spec = spec(DumpDecoder::UcxUfx, 0x3d46, 2);
+        spec.request = (0x3f99, 0x0812);
+        let mut words = HashMap::new();
+        words.insert(0x3f00, 0x2a00);
+        words.insert(0x3d46, 1);
+        words.insert(0x1800, (-9i16) as u16);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 6, 18, 18);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x2a));
+        assert!(dump.raw_stream.is_empty());
+
+        let mut scene = scene();
+        scene.outputs[0].volume = 10f32.powf(-1.0 / 20.0);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(
+            diff.iter().any(|s| s.contains("output 0 volume")),
+            "{diff:?}"
+        );
+    }
+
+    fn ucx_words(pairs: &[(u16, u16)]) -> HashMap<u16, u16> {
+        pairs.iter().copied().collect()
+    }
+
+    #[test]
+    fn ucx_labels_fields_properties_and_settings() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let words = ucx_words(&[
+            (0x3f00, 0x2a00),
+            (0x0007, 300),
+            (0x0407, 300),
+            (0x0208, 1),
+            (0x0008, 1),
+            (0x0002, 1),
+            (0x0000, 1),
+            (0x1200, (-100i16) as u16),
+            (0x1201, 50),
+            (0x1202, 1),
+            (0x1203, (-50i16) as u16),
+            (0x1800, (-50i16) as u16),
+            (0x3c00, 1),
+            (0x3d03, 1),
+            (0x3d04, (-20i16) as u16),
+            (0x3c24, 10),
+            (0x3c26, 250),
+            (0x18a0, 0xfc40),
+        ]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 6, 18, 18);
+        assert_eq!(dump.version, Some(0x2a));
+        // Product 6 inputs 0-3 carry register 0x07 in field 5,
+        // at its factor 10; inputs 4 and above carry field 4.
+        assert_eq!(label_of(&dump, 0x0007), (Some(FieldLabel::Field(5)), Some(30.0)));
+        assert_eq!(
+            label_of(&dump, 0x0407),
+            (Some(FieldLabel::Field(4)), Some(300.0))
+        );
+        // Product 6 inputs 2-3 carry register 0x08 in field 4.
+        assert_eq!(
+            label_of(&dump, 0x0208),
+            (Some(FieldLabel::Field(4)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0008),
+            (Some(FieldLabel::Field(13)), Some(1.0))
+        );
+        // Field 0 stores its signed word verbatim.
+        assert_eq!(
+            label_of(&dump, 0x0002),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0000),
+            (Some(FieldLabel::Field(2)), Some(1.0))
+        );
+        // Output registers 0 and 1 have no head row.
+        assert_eq!(
+            label_of(&dump, 0x1200),
+            (Some(FieldLabel::OutputVolume), Some(-10.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1201),
+            (Some(FieldLabel::OutputBalance), Some(0.5))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1202),
+            (Some(FieldLabel::Field(2)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1203),
+            (Some(FieldLabel::Field(3)), Some(-5.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1800),
+            (Some(FieldLabel::OutputVolume), Some(-5.0))
+        );
+        // Settings rows match by full address. Version 0x2a
+        // carries the settings tail: field 62 at `0x3c24` wins
+        // over field 63, and field 64 sits at `0x3c26`.
+        assert_eq!(
+            label_of(&dump, 0x3c00),
+            (Some(FieldLabel::Field(44)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3d03),
+            (Some(FieldLabel::Field(26)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3d04),
+            (Some(FieldLabel::Field(31)), Some(-2.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c24),
+            (Some(FieldLabel::Field(62)), Some(10.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c26),
+            (Some(FieldLabel::Field(64)), Some(2.5))
+        );
+        let mix = record(&dump, 0x18a0);
+        assert_eq!(mix.group, DumpGroup::InputMix);
+        assert_eq!(mix.element, Some(0));
+        assert_eq!((mix.field, mix.scaled), (None, None));
+        let version = record(&dump, 0x3f00);
+        assert_eq!(version.group, DumpGroup::Global);
+    }
+
+    #[test]
+    fn ucx_product4_and_product0x0a_sets_label_by_version() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        // Product 4, version band `0x65..0x77`: the static head
+        // applies, field 5 carries factor 1.0, and the settings
+        // tail does not apply.
+        let words = ucx_words(&[
+            (0x3f00, 0x7000),
+            (0x0004, 1),
+            (0x0005, 30),
+            (0x0000, 1),
+            (0x3c24, 10),
+            (0x3c26, 250),
+        ]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 4, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x0004),
+            (Some(FieldLabel::Field(7)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0005),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0000),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c24),
+            (Some(FieldLabel::Field(63)), Some(1.0))
+        );
+        assert_eq!(label_of(&dump, 0x3c26), (None, None));
+
+        // Product 4 above version `0x8b` writes field 6 at
+        // register `0x0a`.
+        let words = ucx_words(&[(0x3f00, 0x9000), (0x000a, 1), (0x0002, 1)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 4, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x000a),
+            (Some(FieldLabel::Field(6)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0002),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+
+        // Product `0x0a` inputs 0-7 carry register `0x07` in
+        // field 5; fields 15 and 16 keep register `0xffff`, so
+        // registers `0x03` and `0x04` select no input field.
+        let words = ucx_words(&[(0x3f00, 0x2000), (0x0007, 300), (0x0003, 1), (0x0004, 1)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 0x0a, 18, 18);
+        assert_eq!(label_of(&dump, 0x0007), (Some(FieldLabel::Field(5)), Some(30.0)));
+        assert_eq!(label_of(&dump, 0x0003), (None, None));
+        assert_eq!(label_of(&dump, 0x0004), (None, None));
+    }
+
+    #[test]
+    fn usb_h19_labels_fields_properties_and_settings() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let out0 = 8 << 6;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            packed(9, 30),
+            packed((2 << 6) | 9, 30),
+            packed((1 << 6) | 1, (-25i16) as u16),
+            packed((1 << 6) | 2, (-7i16) as u16),
+            packed(out0, (-100i16) as u16),
+            packed(out0 | 1, 50),
+            packed(out0 | 2, 12),
+            packed(0x3055, 1),
+            packed(0x3054, (-20i16) as u16),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        // Product 0x25 inputs 0-1 carry register 9 in field 0x0d.
+        assert_eq!(label_of(&dump, 9), (Some(FieldLabel::Field(0x0d)), Some(30.0)));
+        assert_eq!(
+            label_of(&dump, (2 << 6) | 9),
+            (Some(FieldLabel::Field(0x04)), Some(30.0))
+        );
+        assert_eq!(
+            label_of(&dump, (1 << 6) | 1),
+            (Some(FieldLabel::Field(0x0b)), Some(-2.5))
+        );
+        // Field 0 stores its signed word verbatim.
+        assert_eq!(
+            label_of(&dump, (1 << 6) | 2),
+            (Some(FieldLabel::Field(0x00)), Some(-7.0))
+        );
+        assert_eq!(
+            label_of(&dump, out0),
+            (Some(FieldLabel::OutputVolume), Some(-10.0))
+        );
+        assert_eq!(
+            label_of(&dump, out0 | 1),
+            (Some(FieldLabel::OutputBalance), Some(0.5))
+        );
+        assert_eq!(
+            label_of(&dump, out0 | 2),
+            (Some(FieldLabel::Field(0x02)), Some(12.0))
+        );
+        // Settings field 0x1a is received as a float.
+        assert_eq!(
+            label_of(&dump, 0x3055),
+            (Some(FieldLabel::Field(0x1a)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3054),
+            (Some(FieldLabel::Field(0x1b)), Some(-2.0))
+        );
+    }
+
+    #[test]
+    fn settings_float_wire_values_follow_the_receive_law() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Field 0x1a at address 0x3055: -1 and 0 store 0.0, 1 and
+        // 2 store 1.0, and every other wire value stores nothing.
+        for (wire, expected) in [
+            (0xffffu16, Some(0.0)),
+            (0, Some(0.0)),
+            (1, Some(1.0)),
+            (2, Some(1.0)),
+            (3, None),
+            ((-2i16) as u16, None),
+        ] {
+            let stream = vec![packed(0x3080, 0x1200), packed(0x3055, wire)];
+            let dump =
+                DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+            let expected_label = expected.map(|_| FieldLabel::Field(0x1a));
+            assert_eq!(
+                label_of(&dump, 0x3055),
+                (expected_label, expected),
+                "wire value {wire:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn usb_h19_bpfx_and_shared_tail_sets_label_by_product() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            packed(7, 40),
+            packed((3 << 6) | 7, 40),
+        ];
+        let bpfx = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x2b, 8, 8);
+        assert_eq!(label_of(&bpfx, 7), (Some(FieldLabel::Field(0x14)), Some(40.0)));
+        assert_eq!(
+            label_of(&bpfx, (3 << 6) | 7),
+            (Some(FieldLabel::Field(0x04)), Some(40.0))
+        );
+
+        let tail_stream = vec![
+            packed(0x3080, 0x1200),
+            packed(5, 11),
+            packed(0x20, 13),
+            packed(0x3001, 17),
+        ];
+        let tail = DecodedDump::decode_packed(DumpDecoder::UsbH19, &tail_stream, &spec, 0x22, 8, 8);
+        assert_eq!(label_of(&tail, 5), (Some(FieldLabel::Field(0x04)), Some(11.0)));
+        assert_eq!(label_of(&tail, 0x20), (Some(FieldLabel::Field(0x16)), Some(13.0)));
+        assert_eq!(
+            label_of(&tail, 0x3001),
+            (Some(FieldLabel::Field(0x22)), Some(17.0))
+        );
+        let aes = DecodedDump::decode_packed(DumpDecoder::UsbH19, &tail_stream, &spec, 0x26, 8, 8);
+        assert_eq!(label_of(&aes, 5), (Some(FieldLabel::Field(0x14)), Some(11.0)));
+    }
+
+    #[test]
+    fn ufxp_labels_reg9_volume_settings_and_gated_dsp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let out0 = 12 * 0x30;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            packed(9, 10),
+            packed(8 * 0x30 + 9, 10),
+            packed(out0, (-50i16) as u16),
+            packed(out0 + 9, 7),
+            packed(0x3054, 0),
+            packed(0x3426, 250),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 12, 8);
+        assert_eq!(label_of(&dump, 9), (Some(FieldLabel::Field(0x04)), Some(10.0)));
+        assert_eq!(
+            label_of(&dump, 8 * 0x30 + 9),
+            (Some(FieldLabel::Field(0x0d)), Some(10.0))
+        );
+        assert_eq!(
+            label_of(&dump, out0),
+            (Some(FieldLabel::OutputVolume), Some(-5.0))
+        );
+        // Version 0x36 > 0x0e installs the tails on product 0x1f.
+        assert_eq!(
+            label_of(&dump, out0 + 9),
+            (Some(FieldLabel::Field(0x34)), Some(7.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3054),
+            (Some(FieldLabel::Field(0x1a)), Some(0.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3426),
+            (Some(FieldLabel::Field(0x36)), Some(2.5))
+        );
+    }
+
+    #[test]
+    fn ufxp_product_0x28_register_increments_apply() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let out0 = 8 * 0x30;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            packed(5, 100),
+            packed(13, 8),
+            packed(out0 + 9, 21),
+            packed(out0 + 10, 7),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x28, 8, 8);
+        // Input entry 4 (field 0x10) moves from register 4 to 5.
+        assert_eq!(label_of(&dump, 5), (Some(FieldLabel::Field(0x10)), Some(100.0)));
+        // Every loop entry moves by one: field 0x15 sits at register 13.
+        assert_eq!(label_of(&dump, 13), (Some(FieldLabel::Field(0x15)), Some(8.0)));
+        // Output entry 6 (field 0x04) moves from register 8 to 9.
+        assert_eq!(
+            label_of(&dump, out0 + 9),
+            (Some(FieldLabel::Field(0x04)), Some(21.0))
+        );
+        // The gated tails carry field 0x34 at register 0x0a.
+        assert_eq!(
+            label_of(&dump, out0 + 10),
+            (Some(FieldLabel::Field(0x34)), Some(7.0))
+        );
+    }
+
+    #[test]
+    fn hm_gated_settings_and_version_gated_dsp_apply() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let early = vec![
+            packed(0x3cb6, 0x0e00),
+            packed(0x3b60 + 152, 10),
+            packed(0x4000, 250),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &early, &spec, 8, 8, 8);
+        // Version < 0x35 installs field 0x11 at register 152, factor 0.5.
+        assert_eq!(
+            label_of(&dump, 0x3b60 + 152),
+            (Some(FieldLabel::Field(0x11)), Some(20.0))
+        );
+        assert_eq!(label_of(&dump, 0x4000), (None, None));
+
+        let out0 = 8 * 0x26;
+        let late = vec![
+            packed(0x3cb6, 0x3500),
+            packed(0x4000, 250),
+            packed(out0 + 6, 9),
+            packed(out0 + 7, 50),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &late, &spec, 8, 8, 8);
+        assert_eq!(
+            label_of(&dump, 0x4000),
+            (Some(FieldLabel::Field(0x36)), Some(2.5))
+        );
+        assert_eq!(
+            label_of(&dump, out0 + 6),
+            (Some(FieldLabel::Field(0x34)), Some(9.0))
+        );
+        assert_eq!(
+            label_of(&dump, out0 + 7),
+            (Some(FieldLabel::Field(0x05)), Some(0.5))
+        );
+    }
+
+    #[test]
+    fn flag_bit0_fields_carry_no_word_at_or_above_the_threshold() {
+        // UsbH19: element 8 and above (field 5 at register 8).
+        let bspec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            packed((7 << 6) | 8, 50),
+            packed((8 << 6) | 8, 50),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &bspec, 0x25, 16, 8);
+        assert_eq!(
+            label_of(&dump, (7 << 6) | 8),
+            (Some(FieldLabel::Field(5)), Some(5.0))
+        );
+        assert_eq!(label_of(&dump, (8 << 6) | 8), (None, None));
+
+        // UfxP: element 12 and above.
+        let uspec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            packed(11 * 0x30 + 8, 50),
+            packed(12 * 0x30 + 8, 50),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &uspec, 0x1f, 16, 8);
+        assert_eq!(
+            label_of(&dump, 11 * 0x30 + 8),
+            (Some(FieldLabel::Field(5)), Some(5.0))
+        );
+        assert_eq!(label_of(&dump, 12 * 0x30 + 8), (None, None));
+
+        // Hm product 8: elements 0-1 only (field 5 at register 5);
+        // product 7: no element carries the field.
+        let hspec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let stream = vec![
+            packed(0x3cb6, 0x3500),
+            packed(1 * 0x26 + 5, 50),
+            packed(2 * 0x26 + 5, 50),
+            packed(5, 50),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &hspec, 8, 8, 8);
+        assert_eq!(
+            label_of(&dump, 1 * 0x26 + 5),
+            (Some(FieldLabel::Field(5)), Some(5.0))
+        );
+        assert_eq!(label_of(&dump, 2 * 0x26 + 5), (None, None));
+        assert_eq!(
+            label_of(&dump, 5),
+            (Some(FieldLabel::Field(5)), Some(5.0))
+        );
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &hspec, 7, 8, 8);
+        assert_eq!(label_of(&dump, 5), (None, None));
+
+        // UcxUfx product 6: element 8 and above (field 4 at register 7).
+        let xspec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let words = ucx_words(&[(0x3f00, 0x2a00), (0x0707, 300), (0x0807, 300)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &xspec, 6, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x0707),
+            (Some(FieldLabel::Field(4)), Some(300.0))
+        );
+        assert_eq!(label_of(&dump, 0x0807), (None, None));
+
+        // UcxUfx product 4: element 12 and above.
+        let words = ucx_words(&[(0x3f00, 0x9000), (0x0b07, 30), (0x0c07, 30)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &xspec, 4, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x0b07),
+            (Some(FieldLabel::Field(5)), Some(30.0))
+        );
+        assert_eq!(label_of(&dump, 0x0c07), (None, None));
+    }
+
+    #[test]
+    fn usb_h19_output_dsp_bytepair_and_global_ranges_classify() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1c00),
+            packed(0x35d0, 250),
+            packed(0x3180, 1),
+            packed(0x3380, 2),
+            packed(0x3086, 3),
+            packed(0x3580, 4),
+            packed(0x3282, 5),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let dsp = record(&dump, 0x35d0);
+        assert_eq!(dsp.group, DumpGroup::OutputDsp);
+        assert_eq!((dsp.element, dsp.register), (Some(0), Some(0)));
+        assert_eq!(
+            (dsp.field, dsp.scaled),
+            (Some(FieldLabel::Field(0x36)), Some(2.5))
+        );
+        assert_eq!(record(&dump, 0x3180).group, DumpGroup::BytePair);
+        assert_eq!(record(&dump, 0x3380).group, DumpGroup::BytePair);
+        let global = record(&dump, 0x3086);
+        assert_eq!(global.group, DumpGroup::Global);
+        assert_eq!(global.register, Some(6));
+        let recording = record(&dump, 0x3580);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
+        assert_eq!(record(&dump, 0x3282).group, DumpGroup::Other);
+    }
+
+    #[test]
+    fn ufxp_recording_range_classifies_and_product28_reg10_remaps() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            packed(0x332b, 1),
+            packed(0x332c, 1),
+            packed(0x33f3, 1),
+            packed(0x33f4, 2),
+            packed(8 * 0x30 + 10, 10),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x28, 16, 8);
+        // The two byte-pair arrays restart their register
+        // numbering at their own bases.
+        assert_eq!(record(&dump, 0x332b).register, Some(0xc7));
+        assert_eq!(record(&dump, 0x332c).register, Some(0));
+        assert_eq!(record(&dump, 0x33f3).group, DumpGroup::BytePair);
+        let recording = record(&dump, 0x33f4);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
+        // Product 0x28 carries field 4 at register 10; inputs 8 and
+        // above remap it to field 0x0d.
+        assert_eq!(
+            label_of(&dump, 8 * 0x30 + 10),
+            (Some(FieldLabel::Field(0x0d)), Some(10.0))
+        );
+    }
+
+    #[test]
+    fn receive_remap_scopes_by_product() {
+        // UsbH19: the field-4 word at inputs 0-1 retargets on
+        // products 0x24/0x25 (field 0x0d) and 0x2b (field 0x14).
+        let uspec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let words_at = |product: u32, element: u16, register: u16| {
+            let stream = vec![
+                packed(0x3080, 0x1200),
+                packed((element << 6) | register, 7),
+            ];
+            let dump =
+                DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &uspec, product, 16, 8);
+            label_of(&dump, (element << 6) | register).0
+        };
+        assert_eq!(words_at(0x24, 1, 5), Some(FieldLabel::Field(0x0d)));
+        assert_eq!(words_at(0x24, 2, 5), Some(FieldLabel::Field(4)));
+        assert_eq!(words_at(0x25, 1, 9), Some(FieldLabel::Field(0x0d)));
+        assert_eq!(words_at(0x25, 2, 9), Some(FieldLabel::Field(4)));
+        assert_eq!(words_at(0x2b, 0, 7), Some(FieldLabel::Field(0x14)));
+        assert_eq!(words_at(0x2b, 2, 7), Some(FieldLabel::Field(4)));
+
+        // UcxUfx product 4: register 0x07 at inputs 8-11 is
+        // field 5; the other inputs carry field 4.
+        let xspec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let label_at = |product: u32, version: u16, element: u16, register: u16| {
+            let words = ucx_words(&[
+                (0x3f00, version),
+                ((element << 8) | register, 30),
+            ]);
+            let dump = DecodedDump::decode_words(
+                DumpDecoder::UcxUfx,
+                words,
+                &xspec,
+                product,
+                18,
+                18,
+            );
+            label_of(&dump, (element << 8) | register)
+        };
+        assert_eq!(
+            label_at(4, 0x9000, 8, 0x07),
+            (Some(FieldLabel::Field(5)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(4, 0x9000, 7, 0x07),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        // UcxUfx register 0x08: field 13 retargets to field 4 at
+        // product 6 inputs 2-3 and product 0x0a inputs 0-7.
+        assert_eq!(
+            label_at(6, 0x2000, 2, 0x08),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(6, 0x2000, 4, 0x08),
+            (Some(FieldLabel::Field(13)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(0x0a, 0x2000, 7, 0x08),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_at(0x0a, 0x2000, 8, 0x08),
+            (Some(FieldLabel::Field(13)), Some(30.0))
+        );
+    }
+
+    #[test]
+    fn packed_seeding_populates_usb_h19_scene_from_labeled_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Input 0: mute (reg 0), FX send (reg 1), link (reg 2),
+            // MS (reg 6), preamp gain (reg 8): 21.5 dB rounds to 22.
+            packed(0 << 6 | 0, 1),
+            packed(0 << 6 | 1, neg(-100)),
+            packed(0 << 6 | 2, 1),
+            packed(0 << 6 | 6, 1),
+            packed(0 << 6 | 8, 215),
+            // Input 1 phase (reg 7).
+            packed(1 << 6 | 7, 1),
+            // Input 2: record (reg 3), Inst (reg 0x0b), link off.
+            packed(2 << 6 | 3, 1),
+            packed(2 << 6 | 0x0b, 1),
+            packed(2 << 6 | 2, 0),
+            // Input 0 AutoSet (reg 0x0a).
+            packed(0 << 6 | 0x0a, 1),
+            // Output 0 (element 8): volume (reg 0) -10 dB, mute
+            // (reg 2), FX return (reg 3) -20 dB, link (reg 4),
+            // MS (reg 5). Output 1 phase (reg 8).
+            packed(8 << 6 | 0, neg(-100)),
+            packed(8 << 6 | 2, 1),
+            packed(8 << 6 | 3, neg(-200)),
+            packed(8 << 6 | 4, 0),
+            packed(8 << 6 | 5, 1),
+            packed(9 << 6 | 8, 1),
+            // Settings: output-mute-enable off, Dim active at -20 dB.
+            packed(0x3053, 0),
+            packed(0x3055, 1),
+            packed(0x3054, neg(-200)),
+            // Reverb on, wire algorithm 4, room scale 1.5, time
+            // 2.0 s, width 0.52. Echo on, delay 0.6 s, width 0.25.
+            packed(0x3000, 1),
+            packed(0x3001, 4),
+            packed(0x3004, 150),
+            packed(0x3009, 20),
+            packed(0x300d, 52),
+            packed(0x3014, 1),
+            packed(0x3016, 600),
+            packed(0x301a, 25),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.settings.reverb = Some(Reverb::default());
+        scene.settings.echo = Some(Echo::default());
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        assert_eq!(scene.inputs[0].fx_send_db, -10.0);
+        assert_eq!(scene.inputs[0].gain, Some(22));
+        assert!(scene.inputs[0].autoset);
+        assert!(scene.inputs[0].ms_proc);
+        assert!(scene.inputs[1].phase);
+        assert!(scene.inputs[2].record);
+        assert!(scene.inputs[2].instrument);
+        assert_eq!(scene.settings.input_pair_link, vec![true, false]);
+        assert!(scene.outputs[0].mute);
+        assert!((scene.outputs[0].volume - 10f32.powf(-10.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.outputs[0].fx_return_db, -20.0);
+        assert!(scene.outputs[0].ms_proc);
+        assert!(scene.outputs[1].phase_r);
+        assert_eq!(scene.settings.output_link, vec![false]);
+        assert!(!scene.settings.output_mute_enable);
+        assert!(scene.settings.dim);
+        assert_eq!(scene.settings.dim_amount_db, -20.0);
+        let reverb = scene.settings.reverb.unwrap();
+        assert!(reverb.on);
+        // Wire 4 in the current generation is leaf 7.
+        assert_eq!(reverb.kind, 7);
+        assert_eq!(reverb.room_scale, 1.5);
+        assert_eq!(reverb.room_scale_by_kind[7], 1.5);
+        assert_eq!(reverb.reverb_time_ds, 20);
+        assert_eq!(reverb.width, 52.0);
+        let echo = scene.settings.echo.unwrap();
+        assert!(echo.on);
+        assert_eq!(echo.delay_ms, 600);
+        assert_eq!(echo.width, 25.0);
+    }
+
+    #[test]
+    fn packed_seeding_populates_loop_dsp_from_labeled_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        // Input 0 loop registers (UCX II loop table): LC enable
+        // 0x0c, LC frequency 0x0d, LC slope 0x0e, EQ enable 0x0f,
+        // band 1 type 0x10, band 1 gain 0x11, band 1 frequency
+        // 0x12, band 1 Q 0x13, band 2 gain 0x14, band 2 frequency
+        // 0x15, band 2 Q 0x16, band 3 type 0x17, band 3 gain
+        // 0x18, band 3 frequency 0x19, band 3 Q 0x1a, dynamics
+        // enable 0x1b, dynamics gain 0x1c, attack 0x1d, release
+        // 0x1e, compressor threshold 0x1f, compressor ratio 0x20,
+        // expander threshold 0x21, expander ratio 0x22, AutoLevel
+        // enable 0x23, AutoLevel max gain 0x24, AutoLevel
+        // headroom 0x25, AutoLevel rise 0x26.
+        let mut stream = vec![packed(0x3080, 0x1200)];
+        for (register, value) in [
+            (0x0cu16, 1u16),
+            (0x0d, 120),
+            (0x0e, 2),
+            (0x0f, 1),
+            (0x10, 1),
+            (0x11, 30),
+            (0x12, 100),
+            (0x13, 10),
+            (0x14, neg(-15)),
+            (0x15, 1000),
+            (0x16, 7),
+            (0x17, 2),
+            (0x18, 0),
+            (0x19, 5000),
+            (0x1a, 7),
+            (0x1b, 1),
+            (0x1c, 90),
+            (0x1d, 5),
+            (0x1e, 250),
+            (0x1f, neg(-300)),
+            (0x20, 40),
+            (0x21, neg(-600)),
+            (0x22, 20),
+            (0x23, 1),
+            (0x24, 120),
+            (0x25, 60),
+            (0x26, 99),
+        ] {
+            stream.push(packed(0 << 6 | register, value));
+        }
+        // Output 0 (element 8): EQ enable (register 0x0f) and
+        // dynamics gain (register 0x1c) 9 dB.
+        stream.push(packed(8 << 6 | 0x0f, 1));
+        stream.push(packed(8 << 6 | 0x1c, 90));
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.inputs[0].eq = Some(InputEq::factory());
+        scene.inputs[0].dynamics = Some(Dynamics::default());
+        scene.outputs[0].eq = Some(InputEq::factory());
+        scene.outputs[0].dynamics = Some(Dynamics::default());
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        let eq = scene.inputs[0].eq.unwrap();
+        assert!(eq.low_cut_enabled);
+        assert_eq!(eq.low_cut_freq_hz, 120);
+        assert_eq!(eq.low_cut_slope_db_oct, 18);
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[0].band_type, EqBandType::LowShelf);
+        assert!((eq.bands[0].gain_db - 3.0).abs() < 0.01);
+        assert_eq!(eq.bands[0].freq_hz, 100);
+        assert!((eq.bands[0].q - 1.0).abs() < 0.01);
+        assert!((eq.bands[1].gain_db + 1.5).abs() < 0.01);
+        assert_eq!(eq.bands[1].freq_hz, 1000);
+        assert!((eq.bands[1].q - 0.7).abs() < 0.01);
+        assert_eq!(eq.bands[2].band_type, EqBandType::LowPass);
+        assert!((eq.bands[2].gain_db).abs() < 0.01);
+        assert_eq!(eq.bands[2].freq_hz, 5000);
+        assert!((eq.bands[2].q - 0.7).abs() < 0.01);
+        let dyn_ = scene.inputs[0].dynamics.unwrap();
+        assert!(dyn_.on);
+        assert!((dyn_.gain_db - 9.0).abs() < 0.01);
+        assert_eq!(dyn_.attack_ms, 5);
+        assert_eq!(dyn_.release_ms, 250);
+        assert!((dyn_.comp_threshold_db + 30.0).abs() < 0.01);
+        assert!((dyn_.comp_ratio - 4.0).abs() < 0.01);
+        assert!((dyn_.exp_threshold_db + 60.0).abs() < 0.01);
+        assert!((dyn_.exp_ratio - 2.0).abs() < 0.01);
+        assert!(dyn_.auto_level);
+        assert!((dyn_.auto_max_gain_db - 12.0).abs() < 0.01);
+        assert!((dyn_.auto_headroom_db - 6.0).abs() < 0.01);
+        assert!((dyn_.auto_rise_s - 9.9).abs() < 0.01);
+        assert!(scene.outputs[0].eq.unwrap().enabled);
+        assert!(
+            (scene.outputs[0].dynamics.unwrap().gain_db - 9.0).abs() < 0.01
+        );
+    }
+
+    #[test]
+    fn packed_seeding_populates_roomeq_from_output_dsp_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Output element 0 registers (block base 0x35d0, stride
+        // 0x20): register 0 is field 0x36, register 1 the RoomEQ
+        // enable (field 0x35), register 2 the band 1 type (field
+        // 0x52), registers 3..5 band 1 gain/frequency/Q (fields
+        // 0x39/0x37/0x38), register 24 the band 8 type (field
+        // 0x53), registers 28..31 the band 9 type/frequency/Q
+        // (fields 0x54/0x4f/0x50). The version word 0x1c passes
+        // the output-DSP block gate for product 0x25.
+        let base = 0x35d0u16;
+        let stream = vec![
+            packed(0x3080, 0x1c00),
+            packed(base + 1, 1),
+            packed(base + 2, 1),
+            packed(base + 3, 30),
+            packed(base + 4, 100),
+            packed(base + 5, 7),
+            packed(base + 24, 2),
+            packed(base + 28, 1),
+            packed(base + 30, 8000),
+            packed(base + 31, 14),
+            // Element 1 carries only a disabled enable.
+            packed(base + (1 << 5) + 1, 0),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        let room = scene.outputs[0].roomeq.expect("roomeq seeded");
+        assert!(room.enabled);
+        assert!((room.bands[0].gain_db - 3.0).abs() < 0.01);
+        assert_eq!(room.bands[0].freq_hz, 100);
+        assert!((room.bands[0].q - 0.7).abs() < 0.01);
+        assert_eq!(room.bands[0].type_code, Some(1));
+        assert_eq!(room.bands[7].type_code, Some(2));
+        assert_eq!(room.bands[8].freq_hz, 8000);
+        assert!((room.bands[8].q - 1.4).abs() < 0.01);
+        assert_eq!(room.bands[8].type_code, Some(1));
+        assert_eq!(room.bands[1].type_code, None);
+        let room1 = scene.outputs[1].roomeq.expect("roomeq seeded");
+        assert!(!room1.enabled);
+        assert!(scene.outputs[2].roomeq.is_none());
+    }
+
+    #[test]
+    fn packed_seeding_populates_ufxp_scene_from_labeled_records() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Input 0: mute (reg 0), link (reg 2).
+            packed(0 * 0x30 + 0, 1),
+            packed(0 * 0x30 + 2, 1),
+            // Input 1: preamp gain (reg 8) 21.5 dB rounds to 22.
+            packed(1 * 0x30 + 8, 215),
+            // Output 0 (element 8): volume (reg 0) -10 dB.
+            // Output 1 phase (reg 7).
+            packed(8 * 0x30 + 0, neg(-100)),
+            packed(9 * 0x30 + 7, 1),
+            // Settings: output-mute-enable (reg 0x52) off, Dim
+            // active (reg 0x54), dim amount (reg 0x53) -20 dB.
+            packed(0x3052, 0),
+            packed(0x3054, 1),
+            packed(0x3053, neg(-200)),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        assert_eq!(scene.settings.input_pair_link, vec![true]);
+        assert_eq!(scene.inputs[1].gain, Some(22));
+        assert!((scene.outputs[0].volume - 10f32.powf(-10.0 / 20.0)).abs() < 1e-6);
+        assert!(scene.outputs[1].phase_r);
+        assert!(!scene.settings.output_mute_enable);
+        assert!(scene.settings.dim);
+        assert_eq!(scene.settings.dim_amount_db, -20.0);
+    }
+
+    #[test]
+    fn packed_seeding_applies_the_hm_fx_send_suppression() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3cb6, 0x0e00),
+            // Input 0: mute (reg 0); FX send (reg 1) at 0 dB.
+            packed(0 * 0x26 + 0, 1),
+            packed(0 * 0x26 + 1, 0),
+            // Input 1: FX send at -65 dB.
+            packed(1 * 0x26 + 1, neg(-650)),
+            // Input 2: FX send at -10 dB.
+            packed(2 * 0x26 + 1, neg(-100)),
+            // Input 3: phase (reg 4). Input 1: preamp gain
+            // (reg 5) 30 dB; on product 8 a flag-bit-0 field
+            // carries a word only at elements 0 and 1.
+            packed(3 * 0x26 + 4, 1),
+            packed(1 * 0x26 + 5, 300),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.inputs[0].fx_send_db = -0.02;
+        scene.inputs[1].fx_send_db = -70.0;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].mute);
+        // Both values above -0.05, and both at or below -65.0:
+        // the Hm receiver stores neither word.
+        assert_eq!(scene.inputs[0].fx_send_db, -0.02);
+        assert_eq!(scene.inputs[1].fx_send_db, -70.0);
+        assert_eq!(scene.inputs[2].fx_send_db, -10.0);
+        assert!(scene.inputs[3].phase);
+        assert_eq!(scene.inputs[1].gain, Some(30));
+    }
+
+    #[test]
+    fn packed_seeding_populates_reflevel_phantom_and_balance_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Inputs 0-1 carry register 9 in field `0x0d` (48 V)
+            // on product `0x25`.
+            packed(0 << 6 | 9, 1),
+            packed(1 << 6 | 9, 0),
+            // Inputs 2 and above carry register 9 in field `0x04`
+            // (the reference-level code).
+            packed(2 << 6 | 9, 2),
+            packed(3 << 6 | 9, 1),
+            // Output 0 (element 8): balance (register 1) -30,
+            // reference level (register 9, field `0x04`) code 3.
+            // Output 1 (element 9): balance value 150 clamps to
+            // +100.
+            packed(8 << 6 | 1, neg(-30)),
+            packed(8 << 6 | 9, 3),
+            packed(9 << 6 | 1, 150),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.inputs[1].phantom = true;
+        scene.inputs[3].level = Some(InputLevel::Minus10dBV);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].phantom);
+        assert!(!scene.inputs[1].phantom);
+        assert_eq!(scene.inputs[2].ref_level, 2);
+        assert_eq!(scene.inputs[2].level, Some(InputLevel::LoGain));
+        assert_eq!(scene.inputs[3].ref_level, 1);
+        assert_eq!(scene.inputs[3].level, Some(InputLevel::Plus4dBu));
+        assert_eq!(scene.outputs[0].balance, -30);
+        assert_eq!(scene.outputs[0].ref_level, 3);
+        assert_eq!(scene.outputs[1].balance, 100);
+
+        // Product `0x2b` carries register 7 on inputs 0-1 in
+        // field `0x14` (pad).
+        let pad_stream = vec![packed(0x3080, 0x1200), packed(0 << 6 | 7, 1)];
+        let pad_dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &pad_stream, &spec, 0x2b, 8, 8);
+        let mut pad_scene = scene.clone();
+        pad_scene.inputs[0].phantom = false;
+        let diff = pad_dump.apply_to_scene(&mut pad_scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(pad_scene.inputs[0].pad);
+        assert!(!pad_scene.inputs[0].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_reflevel_and_phantom_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Inputs 0-7 carry register 9 in field `0x04` (the
+            // reference-level code).
+            packed(0 * 0x30 + 9, 1),
+            // Inputs 8 and above carry register 9 in field `0x0d`
+            // (48 V).
+            packed(8 * 0x30 + 9, 1),
+            packed(11 * 0x30 + 9, 0),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 12, 8);
+        let mut scene = scene();
+        scene.inputs[11].phantom = true;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.inputs[0].ref_level, 1);
+        assert_eq!(scene.inputs[0].level, Some(InputLevel::Plus4dBu));
+        assert!(scene.inputs[8].phantom);
+        assert!(!scene.inputs[11].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_phantom_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        let stream = vec![
+            packed(0x3cb6, 0x0e00),
+            // Field `0x0d` (48 V) sits at register 6. On product
+            // 8 a flag-bit-0 field carries a word only at
+            // elements 0 and 1, so input 2 keeps its slot.
+            packed(0 * 0x26 + 6, 1),
+            packed(1 * 0x26 + 6, 1),
+            packed(2 * 0x26 + 6, 1),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(scene.inputs[0].phantom);
+        assert!(scene.inputs[1].phantom);
+        assert!(!scene.inputs[2].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_width_playchan_tails_delay_and_settings_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Input 0: width (register 5, factor 100.0) -0.5,
+            // play-channel (register 4) 3.
+            packed(0 * 0x30 + 5, neg(-50)),
+            packed(0 * 0x30 + 4, 3),
+            // Output 0 (element 8): play-channel (register 6) 2,
+            // crossfeed tail (register 9) code 4, gain tail
+            // (register 0x0a, factor 100.0) 1.5.
+            packed(8 * 0x30 + 6, 2),
+            packed(8 * 0x30 + 9, 4),
+            packed(8 * 0x30 + 0x0a, 150),
+            // Output-DSP delay for output 0 (register 0,
+            // factor 100.0): 2.5 ms.
+            packed(0x3426, 250),
+            // Settings: Main Mono (register 0x51) on, recall
+            // volume (register 0x55, factor 10.0) -12 dB.
+            packed(0x3051, 1),
+            packed(0x3055, neg(-120)),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.inputs[0].width, -0.5);
+        assert_eq!(scene.inputs[0].play_channel, 3);
+        assert_eq!(scene.outputs[0].play_channel, 2);
+        assert_eq!(scene.outputs[0].crossfeed, 4);
+        assert_eq!(scene.outputs[0].gain_value, 1.5);
+        assert_eq!(scene.outputs[0].delay_ms, 2.5);
+        assert!(scene.settings.mono);
+        assert_eq!(scene.settings.recall_db, -12.0);
+    }
+
+    #[test]
+    fn packed_seeding_populates_main_out_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        // Gated settings register `0x98` (field `0x11`, factor
+        // 0.5) at address `0x3b60 + 0x98`. Wire 1 is output
+        // channel 2, pair 1.
+        let stream = vec![packed(0x3cb6, 0x0e00), packed(0x3bf8, 1)];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.settings.main_out = Some(0);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.settings.main_out, Some(1));
+
+        // A negative wire value carries no assignment.
+        let none_stream = vec![packed(0x3cb6, 0x0e00), packed(0x3bf8, 0xffff)];
+        let none_dump =
+            DecodedDump::decode_packed(DumpDecoder::Hm, &none_stream, &spec, 8, 8, 8);
+        let mut none_scene = scene.clone();
+        none_scene.settings.main_out = Some(2);
+        let diff = none_dump.apply_to_scene(&mut none_scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(none_scene.settings.main_out, None);
+    }
+
+    #[test]
+    fn ucx_product0x0a_reg7_above_input7_is_dropped_and_bytepairs_classify() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let words = ucx_words(&[
+            (0x3f00, 0x2000),
+            (0x0007, 300),
+            (0x0807, 300),
+            (0x3f10, 0x7070),
+            (0x3f50, 0),
+            (0x3f32, 1),
+        ]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 0x0a, 18, 18);
+        assert_eq!(label_of(&dump, 0x0007), (Some(FieldLabel::Field(5)), Some(30.0)));
+        assert_eq!(label_of(&dump, 0x0807), (None, None));
+        assert_eq!(record(&dump, 0x3f10).group, DumpGroup::BytePair);
+        assert_eq!(record(&dump, 0x3f50).group, DumpGroup::BytePair);
+        let recording = record(&dump, 0x3f32);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
+    }
+
+    #[test]
+    fn packed_words_label_under_the_set_active_at_their_last_occurrence() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let out_tail = (8 << 6) | 10;
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            packed(out_tail, 7),
+            packed(0x35d0, 250),
+            packed(0x3080, 0x1c00),
+            packed(0x35d0, 250),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert_eq!(dump.version, Some(0x1c));
+        // Only before the change to version 0x1c: the old set has
+        // no output tail at register 10, so it stays unlabeled.
+        assert_eq!(label_of(&dump, out_tail), (None, None));
+        // Repeated after the change: labeled under the new set.
+        assert_eq!(
+            (record(&dump, 0x35d0).field, record(&dump, 0x35d0).scaled),
+            (Some(FieldLabel::Field(0x36)), Some(2.5))
+        );
+    }
+
+    #[test]
+    fn an_incomplete_dump_is_not_complete() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let dump = DecodedDump::decode_packed(
+            DumpDecoder::UsbH19,
+            &[packed(0x0040, 1)],
+            &spec,
+            0x25,
+            8,
+            8,
+        );
+        assert!(!dump.complete);
     }
 }

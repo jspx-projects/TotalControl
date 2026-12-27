@@ -2,20 +2,19 @@
 
 Support status: experimental.
 
-This document defines the Fireface UC II (TotalMix FX product `0x24`)
+This document defines the Fireface UC II (product `0x24`)
 control protocol.
-The UC II uses the USBH19 model class.
+The UC II uses the UsbH19 model class.
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
 defines the class laws (cell setter, flush word forms).
 This document states the UC II differences.
 The UC II takes the shared-tail descriptor set, not the UCX II set.
-The name Fireface UC II is the device identity in the RME USB driver INF
-and in TotalMix FX.
-RME lists no retail product under that name.
+Fireface UC II is the protocol name for product `0x24`.
+No retail product carries that name.
 Product `0x24` is not the UC2 board revision.
 The firmware 138 Hw Rev 6 unit speaks the UC options-word protocol
 ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
-This product speaks the USBH19 descriptor protocol.
+This product speaks the UsbH19 descriptor protocol.
 
 ## Contents
 
@@ -33,10 +32,10 @@ This product speaks the USBH19 descriptor protocol.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x24` | The UC II model identity in TotalMix FX. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Product | Product code `0x24` | The UC II model identity. |
+| Version word | word | The DSP version reported by the unit. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -44,7 +43,7 @@ This product speaks the USBH19 descriptor protocol.
 |---|---|
 | USB product ID | `0x3f81` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
 
@@ -127,7 +126,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -144,6 +143,9 @@ Channels 7 and above show no reference-level combo.
 Field `0x04` flushes to register `0x05` in both heads.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -153,8 +155,7 @@ The overwrite assigns `[" +13dBu", " +19dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (shared tail extended to 9 entries):
 `0x02→0x00 ×1.0`, `0x00→0x01 ×1.0`, `0x08→0x02 ×1.0`,
@@ -164,8 +165,9 @@ Input head (shared tail extended to 9 entries):
 Output head (shared tail, 4 entries):
 `0x02→0x02 ×1.0`, `0x00→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x04→0x05 ×1.0`.
 
-DSP loop (shared tail, 15 entries, both families), registers `0x10..0x14`
-and `0x20..0x2b`:
+DSP loop (shared tail, 15 entries, both families).
+Fields `0x15, 0x18, 0x17` carry registers `0x10, 0x11, 0x12`.
+The remaining fields carry registers `0x20..0x2b` in order:
 Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
 0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20`.
 Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20`, else 1.0.
@@ -211,11 +213,17 @@ Wire 1 selects Word.
 Wire 2 selects SPDIF coax.
 Wire 3 selects Optical In.
 Any other wire selects no entry.
+The Settings applet carries a Termination checkbox for this
+product.
+The checkbox refresh reads bit 0 of the termination state.
+The checkbox commit writes bit 0 of the termination state.
+Software termination control exists at applet level for this
+product.
 
 ## 8. Metering
 
 This product shares the UCX meter handler (driver model `0x21`, USB product ID `0x3f81`).
-Driver model codes are a separate namespace from TMFX products.
+Driver model codes are a separate namespace from product ids.
 The meter endpoint is bulk IN `0x85`.
 One read performs one transfer.
 The driver requests `0x200` bytes.
@@ -237,13 +245,9 @@ The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
-1. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
-2. Word clock termination on product `0x24`.
+1. Word clock termination wire position on product `0x24`.
+   The applet software control is stated in §7.
    The profile carries no termination global.
-   Software control of termination on this product is unverified.
-   The original UC board (Hw Rev 3) terminates word clock by a manual
-   push switch.
-   The UC2 revision (Hw Rev 6, UCX board) carries termination in software
-   at options-word bit 0
-   ([`FIREFFACE-UC-PROTOCOL-SPEC.md`](FIREFFACE-UC-PROTOCOL-SPEC.md) §9).
+   The wire bit position is unverified for this product.
+   Deciding evidence is a capture of the configuration write
+   that carries the termination bit on a unit of this product.

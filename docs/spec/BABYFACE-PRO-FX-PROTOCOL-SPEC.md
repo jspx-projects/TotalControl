@@ -2,10 +2,10 @@
 
 Support status: experimental.
 
-This document defines the Babyface Pro FX (TotalMix FX product `0x2b`,
+This document defines the Babyface Pro FX (product `0x2b`,
 USB product `0x3f87`) control protocol.
-The Babyface Pro FX uses the USBH19 model class.
-The Babyface Pro FX does not use the CUCBF class of the Babyface Pro.
+The Babyface Pro FX uses the UsbH19 model class.
+The Babyface Pro FX does not use the UcBf class of the Babyface Pro.
 No Babyface-classic section applies by reference.
 
 ## Contents
@@ -24,11 +24,11 @@ No Babyface-classic section applies by reference.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x2b` | The Babyface Pro FX model identity in TotalMix FX. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
-| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | stride 42. |
+| Product | Product code `0x2b` | The Babyface Pro FX model identity. |
+| Version word | word | The DSP version reported by the unit. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
+| Capability word | word | The class capability word. |
+| Cell setter | Stride 42. | The per-cell level write law. |
 
 ## 2. Device model
 
@@ -36,20 +36,19 @@ No Babyface-classic section applies by reference.
 |---|---|
 | USB product ID | `0x3f87` |
 | Host connection | USB |
-| Model class | USBH19, products `0x22..0x26` and `0x2b` |
-| Serving connection class | `CCardIOUCX` |
+| Model class | UsbH19, products `0x22..0x26` and `0x2b` |
+| Serving connection class | `Ucx` |
 | Capability word | `0x900018bc` |
-| Cell setter | at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |
-| Strip flush | at `+0xa8` |
-| Sync | at `+0xb0` |
-| Patcher | at `+0x100` |
+| Cell setter | UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2 |
+| Strip flush | Law in §2 table of [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) |
+| Sync | Law in §2 table of [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) |
 | Record arm | no |
 
 The enumerator matches PID `0x3f87` and stores product `0x2b`.
 The recognising wrapper covers products {6, `0x24`, `0x25`, `0x2b`}.
-The wrapper class is `CCardIOUCX`.
-The patcher sets the capability word to `0x900008bc` for this product.
-The patcher then ORs `0x1000` unconditionally.
+The wrapper class is `Ucx`.
+The capability word is `0x900008bc` for this product.
+Bit `0x1000` is then set unconditionally.
 The final capability word is `0x900018bc`.
 
 Record arm is no by the three gates.
@@ -100,7 +99,7 @@ The combo is visible when mask bits 16, 17 or 20 are set.
 The gate term is `(mask & 0x130000) != 0`.
 Bit 18 gates other slots.
 Bit 18 does not gate the combo.
-Bit 19 gates slot `+0x68`.
+Bit 19 gates a slot.
 Bit 17 set assigns the items `[" +4dBu", " +13dBu", " +19dBu", " +24dBu"]`.
 That assignment applies only on products `0x28` and 8.
 Bit 20 set assigns the items `["Low", "High"]`.
@@ -119,6 +118,9 @@ The input head carries field `0x04` at register `0x07`.
 The output head carries field `0x04` at register `0x08`.
 The factor is 1.0 in both heads.
 The reference-level cell holds the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
@@ -127,8 +129,7 @@ The input items for this product are `[" +4dBu", " +13dBu"]`.
 ## 5. Descriptor tables
 
 Entries are `(field, register, factor)`.
-Input descriptors at model `+0xb8f0`, output at `+0xf608`,
-settings at `+0x11494`.
+Input, output and settings descriptor tables are defined below.
 
 Input head (11 entries):
 
@@ -151,14 +152,14 @@ Output head (7 entries):
 `0x07→0x05 ×1.0`, `0x34→0x06 ×1.0`, `0x05→0x07 ×100.0`, `0x04→0x08 ×1.0`.
 
 DSP loop (27 entries, both families) and settings (26 entries) are the
-shared USBH19 tables.
+shared UsbH19 tables.
 The settings registers carry the `0x3000` base.
 Both tables are listed in
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §5.
 
-Output-DSP block (31 entries, same list as the UCX II block).
+Output-DSP block (32 entries, same list as the UCX II block).
 For the Babyface Pro FX the block applies unconditionally.
-The patcher ORs capability bit `0x1000` unconditionally.
+Capability bit `0x1000` is set unconditionally.
 
 ## 6. Flush law
 
@@ -179,8 +180,8 @@ No input/output-cell replay runs for this product.
 ## 7. Clock sources
 
 No per-product clock table is assigned to USB product `0x3f87`.
-TMFX carries no clock-source list for the CUSBH19 class.
-TMFX mirrors the device-uploaded clock word only.
+No clock-source list exists for this class.
+The clock word mirrors the device upload only.
 The Windows Settings applet assigns this PID to device type `0x2b`.
 The applet log name for the type is Babyface Pro II.
 The driver 1.277 INF names the same PID Babyface Pro II.
@@ -195,7 +196,7 @@ Hardware lock confirmation remains open.
 ## 8. Metering
 
 Driver models `0x20` and `0x2b` share one meter handler.
-Driver model codes are a separate namespace from TMFX products.
+Driver model codes are a separate namespace from product ids.
 The meter endpoint is bulk IN `0x85`.
 One read performs one transfer.
 The driver requests `0x200` bytes.
@@ -214,10 +215,9 @@ Bytes `0x184..0x187` hold the transfer status.
 The profile carries meter layout `UcxIiRing`.
 The profile carries hardware meters and playback meters.
 The macOS driver carries no meter geometry for this product.
-The TMFX unified USB3 reader does not enumerate this product.
+The unified meter reader does not enumerate this product.
 
-The TMFX meter reader for this product is a separate path.
-The reader sits in slot `+0x58` of the `CCardIOUCX` vtable.
+The meter reader for this product is a separate path.
 The reader runs 5 packets per read.
 Each packet is IOCTL `0x226008`.
 The IOCTL input is 12 bytes `{1, 1, 1}`.
@@ -234,7 +234,7 @@ The marker dword at output `+0x180` selects the block.
 
 Any other marker value skips the packet.
 The destination block stride is `0x3870` bytes.
-The reader is one class method for every product of `CCardIOUCX`.
+The reader is one method for every `Ucx` product.
 The product field is read at exactly two places in the reader.
 One read selects the meter-kind field shift for product `0x06`.
 One read selects the product-`0x2b` record extraction branch.
@@ -266,13 +266,11 @@ That float is the u32 source value times `7.450581e-09`.
 Each record stores a hold u32 at record+12.
 The hold value is `max(old, u32 source & 0xf)`.
 The hold value is stored only when the block index is not 0 or 2.
-TMFX states an IOCTL output of 400 bytes.
-TMFX states useful bytes to `0x184`..`0x188`.
-TMFX states no URB packet size for this product.
+The IOCTL output is 400 bytes.
+Useful bytes run to `0x184`..`0x188`.
+No URB packet size is stated for this product.
 The profile carries `meter_len: None`.
 
 ## 9. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.

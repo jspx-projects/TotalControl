@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the MADIface XT (TotalMix FX product `0x08`,
+This document defines the MADIface XT (product `0x08`,
 USB product `0x3fca` and `0x3fcb`) control protocol.
-The MADIface XT uses the CHM model class.
+The MADIface XT uses the Hm model class.
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md)
 applies to the MADIface XT unless this document states a difference.
 This document is the complete list of differences.
@@ -28,9 +28,9 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x08` | The MADIface XT model identity in TotalMix FX. |
+| Product | Product code `0x08` | The MADIface XT model identity. |
 | Version word | reported firmware version | The word the version gates test. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -38,7 +38,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | `0x3fca` and `0x3fcb` |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
+| Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
 | Record arm | no |
 
 Gate B fails: product `0x08` receives no synthetic bit 35.
@@ -122,7 +122,7 @@ No input mask carries the pad, instrument or level-switch bits.
 
 ## 6. Descriptor tables
 
-The shared CHM tables of
+The shared Hm tables of
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §5 apply:
 input head (8 entries), output head (4 entries), DSP loop (27 entries),
 settings (20 entries).
@@ -134,8 +134,8 @@ Product `0x08` adds two version-gated blocks.
 | below `0x35` | settings extra, 5 entries |
 | `0x35` or above | output-DSP block (32 entries) plus a 3-entry tail, capability bit `0x1000` ORed |
 
-Version above `0x23` writes the fixed words `0x2a` at model `+0x12adc`,
-1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+Version above `0x23` defines the fixed words `0x2a`,
+1.0, `0x2b` and `0x2c`.
 
 ## 7. Cell setter and queue drain
 
@@ -157,10 +157,7 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 1. Clock wire codes for the four clock sources.
 2. Meter geometry and reader law for this product.
-3. Queue-drain caller and cadence for slot `+0xa0`.
-4. HM strip-flush law and sync law.
-5. Device-write encoding behind device vtable `+0x90`.
-6. USB descriptors, streaming format and sample-rate encoding.
-7. Front-panel gain step granularity against the range-law step.
-8. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
-9. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
+3. USB descriptors, streaming format and sample-rate encoding.
+4. Front-panel gain step granularity against the range-law step.
+5. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
+6. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).

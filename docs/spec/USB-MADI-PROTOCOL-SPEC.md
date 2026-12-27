@@ -2,10 +2,10 @@
 
 Support status: experimental.
 
-This document defines the USB.MADI (TotalMix FX product `0x2c`)
+This document defines the USB.MADI (product `0x2c`)
 control protocol.
 The USB.MADI is a USB interface board for a host device.
-It uses the CHM model class.
+It uses the Hm model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
 
@@ -25,8 +25,8 @@ The profile is reachable through the mock simulation only.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x2c` | The USB.MADI model identity in TotalMix FX. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Product | Product code `0x2c` | The USB.MADI model identity. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -34,7 +34,7 @@ The profile is reachable through the mock simulation only.
 |---|---|
 | USB product ID | not recorded in the decoded corpus |
 | Host connection | USB |
-| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
+| Model class | Hm, products `0x07`/`0x08`/`0x09`/`0x20`/`0x2c` |
 | Record arm | no |
 
 Gate B fails: product `0x2c` receives no synthetic bit 35.
@@ -47,7 +47,7 @@ Room EQ does not exist on this product.
 The user guide marks the Room EQ snapshot entry not available for the USB.MADI.
 The user guide marks the Room EQ reset entries not valid for the USB.MADI.
 
-The settings-class factory assigns product `0x2c` to the CHM class.
+The settings-class factory assigns product `0x2c` to the Hm class.
 The factory switch table has 44 entries, for products 1 to `0x2c`.
 
 ## 3. Channel model
@@ -80,14 +80,14 @@ Mask 0 does not suppress a field.
 
 ## 5. Descriptor tables
 
-The CHM patcher enumeration in the decoded corpus covers products
+The The descriptor enumeration for this class covers products
 `0x07`, `0x08`, `0x09` and `0x20`.
-The application of the shared CHM tables to product `0x2c` is not decoded (open item 1).
+The application of the shared Hm tables to product `0x2c` is not decoded (open item 1).
 The profile carries the Digiface USB sibling operation set, provisional.
 
 ## 6. Cell setter and queue drain
 
-The queued cell setter law of the CHM class is not decoded for this product (open item 1).
+The queued cell setter law of the Hm class is not decoded for this product (open item 1).
 
 ## 7. Clock sources
 
@@ -103,7 +103,7 @@ The macOS driver geometry for this product is not in the decoded corpus (open it
 
 ## 9. Open items
 
-1. CHM patcher, cell setter and queue-drain application to product `0x2c`.
+1. Descriptor definition, cell setter and queue-drain application to product `0x2c`.
 2. Meter geometry and reader law for this product.
 3. USB product ID of the board.
 4. Capability word of this product.

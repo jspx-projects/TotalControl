@@ -2,9 +2,9 @@
 
 Support status: experimental.
 
-This document defines the Fireface 802 (TotalMix FX product `0x0a`,
+This document defines the Fireface 802 (product `0x0a`,
 USB product `0x3fcd`) control protocol.
-The Fireface 802 shares the CUCXUFX model class with the Fireface UFX and
+The Fireface 802 shares the UcxUfx model class with the Fireface UFX and
 the Fireface UCX.
 Every section of [`FIREFFACE-UFX-PROTOCOL-SPEC.md`](FIREFFACE-UFX-PROTOCOL-SPEC.md)
 applies to the Fireface 802 unless this document states a difference.
@@ -30,11 +30,11 @@ specification for product 4.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Product | TotalMix FX product code `0x0a` | The Fireface 802 model identity in TotalMix FX. |
-| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Product | Product code `0x0a` | The Fireface 802 model identity. |
+| Version word | word | The DSP version reported by the unit. |
 | Descriptor | 0x5c-byte strip-field record | One field of one channel family. |
 | Register | u16 at descriptor `+0x50` | The device register a field writes. |
-| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Capability word | word | The class capability word. |
 
 ## 2. Device model
 
@@ -42,14 +42,14 @@ specification for product 4.
 |---|---|
 | USB product ID | `0x3fcd`; a second ID `0x3fdd` appears in the Windows driver configuration |
 | Host connection | USB |
-| Model class | CUCXUFX, shared with the UFX and UCX |
+| Model class | UcxUfx, shared with the UFX and UCX |
 | Capability word | `0x8000bd`, OR `0x1000` when firmware version >= `0x1c` |
 | Record arm | no |
 
 Record arm is no.
 Gate A passes: the capability word clears gate A.
 Gate B fails: product `0x0a` receives no synthetic bit 35.
-Gate C fails: the product-`0x0a` patcher branch never writes the field-15
+Gate C fails: the product-`0x0a` descriptor branch never defines the field-15
 registers.
 The shared input head carries field 15 at register `0xffff`.
 The flush skips a negative register.
@@ -124,7 +124,7 @@ No channel-8 or channel-10 phones special exists on this product.
 
 ## 6. Descriptor patching
 
-The shared CUCXUFX patcher writes the same input head, output head, DSP
+The shared UcxUfx descriptor tables define the same input head, output head, DSP
 loop and settings tables as for the UFX.
 The product-4 version bands of the UFX specification do not apply.
 
@@ -135,11 +135,9 @@ The product-`0x0a` branch writes these registers inside the branch:
 | Input | fields 0,2,14,13,11,12,5 at 2,5,1,6,7,7,7; field 5 register 7 with factor 10.0; fields 15,16 keep the shared values |
 | Output | fields 0,2,3,4,7 at 2,3,4,7,8 |
 
-The branch writes the f32 value 2.0 to model words `+0xc578`, `+0xe404`
-and `+0x10290` unconditionally.
-Patcher parameter above 7 writes the settings tail words
-`0x3c24`, 1.0, `0x3c25`, `0x3c26` at model `+0x12adc`, `+0x12ae0`,
-`+0x12b38`, `+0x12b94`.
+The branch writes the f32 value 2.0 to three model words unconditionally.
+Product parameter above 7 writes the settings tail words
+`0x3c24`, 1.0, `0x3c25` and `0x3c26`.
 Firmware version >= `0x1c` applies the output-DSP block, ORs capability
 bit `0x1000`, writes the fixed float words, and returns.
 The return skips the UCX tail writes of field 15 and field 16.
@@ -206,7 +204,7 @@ Keys arrive in word `0x3f06` as a 16-bit mask.
 Bit `n` diffs into PC-bank index `12 + n` (ARC USB keys 1-15, then footswitch).
 Execution is the shared ProgramKeys executor with the PC-bank defaults.
 Below generation `0x14` the UCX `0x3f03` law applies.
-The forwarding word for direct-connected ARC USB on the USBH19 products is an
+The forwarding word for direct-connected ARC USB on the UsbH19 products is an
 open item in their own specifications; no such word is decoded there yet.
 
 ## 11. Open items

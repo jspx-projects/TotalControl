@@ -41,6 +41,7 @@ persistence and orchestration are defined in the higher-level specifications.
 | Control request | EP0 | A vendor request. |
 | Host application | — | The vendor mixer application that drives the device. |
 | Profile | — | The `uc_pc` or `uc_ap` entry in the profile table. |
+| Settings class | — | `UcBf`, product `0x03`. |
 | Playback endpoint 0 | OUT `0x01` | Carries software playback sample frames at every rate class. |
 | Playback endpoint 1 | OUT `0x03`, interface 0 alt 3 | Carries the second half of the playback words at 4x in PC mode. |
 | Capture endpoint 0 | IN `0x82` | Carries input sample frames at every rate class. |
@@ -274,7 +275,7 @@ group carries a ~120 ms gap between its fifth and sixth writes.  The
 initial stream opens directly after the probe sequence; the engine start
 commits the rate (§9).
 
-The Windows reference host's rate change closes the stream with
+A rate change closes the stream with
 `0x13 0x000f/0xc000`, writes a DDS divisor word, the new `0x10` rate family
 and the `0x10 / 1487` options commit (§9), waits 200 ms, then opens with:
 
@@ -557,7 +558,7 @@ Input gain uses `0x1a` with 1 dB steps for inputs 1/2 and 0.5 dB steps
 1..4. Whether one gain change rewrites all four preamp words is open.
 The implemented path writes the one changed preamp word.
 
-The TotalMix FX range law for this product sets the maximum to 65 dB
+The range law for this product sets the maximum to 65 dB
 on inputs 1 and 2.
 The range law sets the maximum to 18 dB on inputs 3 and 4.
 The range-law step is 1.0 dB by default.
@@ -607,8 +608,7 @@ Reference codes:
 | Line input | 8–9 | `0` Lo Gain, `1` +4 dBu, `3` −10 dBV |
 | Phones | 10–11 | `1` Hi Gain, `2` −10 dBV, `3` +4 dBu |
 
-The base value the reference host preserves outside the two masks is
-open.  `SPDIF In TMS` is a host-side
+The base value preserved outside the two masks is open.  `SPDIF In TMS` is a host-side
 option on the UC and does not change this register.
 
 ## 7. Firmware programming channel
@@ -728,9 +728,9 @@ record-dry bit at bit 8 (the inverse of the app's BypassDSP field).  On
 the UC2 firmware at or above 0x85 the alias puts termination at bit 0.
 Bits 9 and 14 have no known meaning.
 
-The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
+The Windows form (firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
-after every rate-family write.  It never reads `0x10`.
+after every rate-family write.  `0x10` is never read in this form.
 Firmware 138 is at or above `0x85`.
 The measured writes below are on UC2 firmware.
 Measured writes, one setting changed at a time:
@@ -749,9 +749,9 @@ writes `0x0010 / 0x0030`, then `0x0480 / 1487`, and `0x11` then reports the
 44.1 kHz family (`0x01f0ff00`).  Bit 0 is not needed for the commit to
 apply.
 
-The Windows reference host's options commit writes back the options word
-the device holds.  The host reads `0x10` as four bytes, little-endian.  It
-keeps the bits under `0x05cf` and writes them with `wIndex 1487`.  The
+The options commit writes back the options word
+the device holds.  `0x10` is read as four bytes, little-endian.
+The bits under `0x05cf` are kept and written with `wIndex 1487`.  The
 commit applies the rate family and leaves clock source and output formats
 as the mixer set them.  The AP mode `ISO` form does not read or write the options
 word; the PC mode `INT` form reads and rewrites it.
@@ -793,8 +793,7 @@ rate family across a USB reconnect.  A USB reset restores the 1× multiplier.
 | state word | request `0x11` IN, 4 bytes | the device's clock-source and rate state |
 | rate index | state word bits 24–31 on internal clock | index into the rate table below |
 
-The state word layout (the reference host's rate decode, cross-checked on
-the unit):
+The state word layout (rate decode, cross-checked on the unit):
 
 | Bits | Field | Encoding |
 |---|---|---|
@@ -854,8 +853,8 @@ Open items:
    bit 0 on UC2 firmware at or above `0x85`.
    The measured boundary is firmware 138 (Hw Rev 6); firmware 128 to 137
    is unmeasured on hardware.
-   TotalMix FX product `0x24` is a separate device identity on the
-   USBH19 descriptor protocol
+   product `0x24` is a separate device identity on the
+   UsbH19 descriptor protocol
    ([`FIREFFACE-UC-II-PROTOCOL-SPEC.md`](FIREFFACE-UC-II-PROTOCOL-SPEC.md)).
    It is not the UC2 revision, whose unit speaks the options-word
    protocol of this section.
@@ -1182,7 +1181,7 @@ init sequence does not set it.
    bulk there and `INT` at 4x; the bulk role is not decoded.
 9. The semantics of `0x17` bits 12–15: stored boolean device settings
    with no decoded host meaning. No RME host path reads `0x17` on the
-   UC (the Windows driver readback dispatcher serves other models).
+   UC (the readback path serves other models).
    Deciding evidence: a capture in which a settings toggle moves the
    bits, or the parameter name table for block fields 40/41.
 
@@ -1443,7 +1442,7 @@ meter.
 
 The digital input carries a linear peak in bits 8..30; the low byte
 is a full-scale-sample count.  Bit 31 is not part of the level.
-TotalMix FX masks the record with `0x7fffff00` before reading the level:
+The record is masked with `0x7fffff00` before reading the level:
 
 ```text
 level = record >> 8 & 0x7fffff
