@@ -17,8 +17,15 @@ to develop and test the GUI and the startup seeding without hardware?
 - The DSP images are SHARC containers. Their strings name the effects
   (reverb, echo, parametric EQ bands, crossfeed, headroom). They carry no
   mixer word protocol.
-- The one raw ARM image decoded so far is a front-panel application
-  (display, keys, setup). It carries no mixer word protocol.
+- The one raw ARM image decoded so far is a front-panel controller. It
+  carries a full local parameter model (descriptor table and scaled value
+  store in RAM) mirroring the unit's mixer parameters for panel editing:
+  setup recall 1–6, encoder assignment, main and phones EQ/LC and mute
+  flags derived from a polled FPGA status word. It polls that status word
+  each cycle and reports an SPI error after repeated failed polls, so a
+  local SPI link to the FPGA fabric exists in this firmware. The transfer
+  routine itself is not decoded yet. The ARM carries no USB or packed-word
+  transport and no audio or DSP function.
 - No USB descriptor text exists in plaintext in any FPGA image.
 
 Three consequences follow.
