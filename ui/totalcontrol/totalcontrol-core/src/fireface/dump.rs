@@ -55,6 +55,9 @@ pub enum DumpGroup {
     Matrix,
     /// A byte-pair array word; its effect is still open.
     BytePair,
+    /// A recording-handler word. The register is the handler
+    /// index; indices 0..0x10 store recording state.
+    Recording,
     /// No group law applies to this address in this class.
     Other,
 }
@@ -550,6 +553,13 @@ fn classify(
                     Some(address - 0x3f00),
                     None,
                 )
+            } else if (0x3f32..=0x3f42).contains(&address) {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x3f32),
+                    None,
+                )
             } else if address >= 0x3f00 {
                 (
                     DumpGroup::Global,
@@ -629,10 +639,16 @@ fn classify(
                     Some(address - 0x3380),
                     None,
                 )
-            } else if address < 0x35d0 {
-                // `0x3482..0x357f` has no receiver branch; `0x3580..0x35cf`
-                // is the recording-handler range, stored raw and unlabeled.
+            } else if address < 0x3580 {
+                // `0x3482..0x357f` has no receiver branch.
                 (DumpGroup::Other, None, None, None)
+            } else if address <= 0x35cf {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x3580),
+                    None,
+                )
             } else if address <= 0x384f {
                 let rel = address - 0x35d0;
                 (
@@ -662,8 +678,17 @@ fn classify(
                 )
             } else if (0x3200..=0x3207).contains(&address) {
                 (DumpGroup::Global, None, Some(address - 0x3200), None)
-            } else if (0x3264..=0x33f3).contains(&address) {
+            } else if (0x3264..=0x332b).contains(&address) {
                 (DumpGroup::BytePair, None, Some(address - 0x3264), None)
+            } else if (0x332c..=0x33f3).contains(&address) {
+                (DumpGroup::BytePair, None, Some(address - 0x332c), None)
+            } else if (0x33f4..=0x3425).contains(&address) {
+                (
+                    DumpGroup::Recording,
+                    None,
+                    Some(address - 0x33f4),
+                    None,
+                )
             } else if (0x3426..=0x3fe5).contains(&address) {
                 let rel = address - 0x3426;
                 (
@@ -3013,22 +3038,32 @@ mod tests {
         let global = record(&dump, 0x3086);
         assert_eq!(global.group, DumpGroup::Global);
         assert_eq!(global.register, Some(6));
-        assert_eq!(record(&dump, 0x3580).group, DumpGroup::Other);
+        let recording = record(&dump, 0x3580);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
         assert_eq!(record(&dump, 0x3282).group, DumpGroup::Other);
     }
 
     #[test]
-    fn ufxp_recording_range_is_other_and_product28_reg10_remaps() {
+    fn ufxp_recording_range_classifies_and_product28_reg10_remaps() {
         let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
         let stream = vec![
             packed(0x3200, 0x3600),
+            packed(0x332b, 1),
+            packed(0x332c, 1),
             packed(0x33f3, 1),
             packed(0x33f4, 2),
             packed(8 * 0x30 + 10, 10),
         ];
         let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x28, 16, 8);
+        // The two byte-pair arrays restart their register
+        // numbering at their own bases.
+        assert_eq!(record(&dump, 0x332b).register, Some(0xc7));
+        assert_eq!(record(&dump, 0x332c).register, Some(0));
         assert_eq!(record(&dump, 0x33f3).group, DumpGroup::BytePair);
-        assert_eq!(record(&dump, 0x33f4).group, DumpGroup::Other);
+        let recording = record(&dump, 0x33f4);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
         // Product 0x28 carries field 4 at register 10; inputs 8 and
         // above remap it to field 0x0d.
         assert_eq!(
@@ -3053,7 +3088,9 @@ mod tests {
         assert_eq!(label_of(&dump, 0x0807), (None, None));
         assert_eq!(record(&dump, 0x3f10).group, DumpGroup::BytePair);
         assert_eq!(record(&dump, 0x3f50).group, DumpGroup::BytePair);
-        assert_eq!(record(&dump, 0x3f32).group, DumpGroup::Global);
+        let recording = record(&dump, 0x3f32);
+        assert_eq!(recording.group, DumpGroup::Recording);
+        assert_eq!(recording.register, Some(0));
     }
 
     #[test]
