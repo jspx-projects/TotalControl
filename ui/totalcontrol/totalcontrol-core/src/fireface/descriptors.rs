@@ -43,6 +43,9 @@ pub fn flag_bit0_threshold(decoder: DumpDecoder, product: u32) -> usize {
     match decoder {
         DumpDecoder::UsbH19 => 8,
         DumpDecoder::UfxP => 12,
+        // The Df class states no descriptor registers and no
+        // startup dump, so no word is ever threshold-tested.
+        DumpDecoder::Df => 0,
         DumpDecoder::Hm => match product {
             8 => 2,
             _ => 0,
@@ -367,5 +370,13 @@ pub fn descriptor_set(decoder: DumpDecoder, product: u32, version: u8) -> Descri
                 base
             }
         }
+        // The Df class states no descriptor registers: every
+        // wire code is -1, so every table is empty.
+        Df => DescriptorSet {
+            input: Vec::new(),
+            output: Vec::new(),
+            settings: Vec::new(),
+            output_dsp: Vec::new(),
+        },
     }
 }

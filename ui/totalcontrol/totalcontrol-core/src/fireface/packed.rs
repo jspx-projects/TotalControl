@@ -91,7 +91,7 @@ pub fn element_stride(decoder: DumpDecoder) -> Option<u32> {
         DumpDecoder::UsbH19 => Some(0x40),
         DumpDecoder::UfxP => Some(0x30),
         DumpDecoder::Hm => Some(0x26),
-        DumpDecoder::UcxUfx => None,
+        DumpDecoder::UcxUfx | DumpDecoder::Df => None,
     }
 }
 
@@ -262,7 +262,7 @@ pub fn playback_strip_present(decoder: DumpDecoder, product: u32) -> bool {
     match decoder {
         DumpDecoder::UsbH19 => product == 0x25 || product == 0x2b,
         DumpDecoder::UfxP => true,
-        DumpDecoder::Hm | DumpDecoder::UcxUfx => false,
+        DumpDecoder::Hm | DumpDecoder::UcxUfx | DumpDecoder::Df => false,
     }
 }
 
@@ -274,7 +274,7 @@ pub fn main_flush_present(decoder: DumpDecoder, product: u32) -> bool {
     match decoder {
         DumpDecoder::UsbH19 | DumpDecoder::UfxP => true,
         DumpDecoder::Hm => product == 7 || product == 8,
-        DumpDecoder::UcxUfx => false,
+        DumpDecoder::UcxUfx | DumpDecoder::Df => false,
     }
 }
 
@@ -388,7 +388,7 @@ pub fn output_dsp_params(
             base_element: 0x4000,
             channel_stride: 0x24,
         },
-        DumpDecoder::UcxUfx => return None,
+        DumpDecoder::UcxUfx | DumpDecoder::Df => return None,
     };
     Some(OutputDspParams {
         layout,
@@ -682,6 +682,99 @@ pub fn queued_submit_word(
     (address << 16) | value
 }
 
+/// The Df queued-transport mode of one unit, read from bits
+/// 0..2 of its fourth register-block info word. Values 0..6
+/// map to modes 0, 1, 2, 4, 5, 7, 8; value 7 maps to mode 0.
+/// Laws: DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn queued_mode_from_info_low3(info_word: u32) -> u8 {
+    match info_word & 7 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 5,
+        5 => 7,
+        6 => 8,
+        _ => 0,
+    }
+}
+
+/// The queued-transport mode of one unit from its two register
+/// block info words: the Df class reads bits 0..2 of the fourth
+/// word; every other queued class reads bits 24..27 of the
+/// second word. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6,
+/// DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn queued_transport_mode(decoder: DumpDecoder, info_second: u32, info_fourth: u32) -> u8 {
+    match decoder {
+        DumpDecoder::Df => queued_mode_from_info_low3(info_fourth),
+        _ => queued_mode_from_info_nibble(info_second >> 24),
+    }
+}
+
+/// Whether the single-bit (loopback field `0x0c`) send of one
+/// output index is suppressed for one product: an index at or
+/// above `0x80` is suppressed on products `0x1e`, `0x21`, `0x27`
+/// and `0x29`; product `0x22` suppresses indexes above `0x18`
+/// and product `0x23` suppresses indexes above `0x28`. A
+/// suppressed send reports success and transmits nothing.
+/// Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6,
+/// DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn queued_pan_suppressed(product: u32, index: u32) -> bool {
+    if index >= 0x80 {
+        return matches!(product, 0x1e | 0x21 | 0x27 | 0x29);
+    }
+    (product == 0x22 && index > 0x18) || (product == 0x23 && index > 0x28)
+}
+
+/// The output index one single-bit send transmits, after the
+/// queued renumbering: while the renumbering gate is set and
+/// the transport mode is above 2, an index in `0x40..0x80`
+/// loses `0x20`, and at mode 6 and above loses a further
+/// `0x10`. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6,
+/// DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn queued_pan_index(index: u32, mode: u8, renumber: bool) -> u32 {
+    let mut result = index;
+    if renumber {
+        if mode > 2 && (0x40..0x80).contains(&index) {
+            result -= 0x20;
+        }
+        if mode > 5 && (0x40..0x80).contains(&index) {
+            result -= 0x10;
+        }
+    }
+    result
+}
+
+/// The EP0 request of the single-bit send: register `0x16`,
+/// no data. Laws: DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub const PAN_BOOL_REQUEST: u8 = 0x16;
+
+/// The `(wValue, wIndex)` pair of one single-bit send: wValue
+/// is the boolean as 0 or 1, wIndex is `0x100` plus the low
+/// byte of the (renumbered) output index.
+/// Laws: DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn queued_pan_ep0(index: u32, on: bool) -> (u16, u16) {
+    (u16::from(on), 0x100 + (index as u16 & 0xff))
+}
+
+/// Whether one product takes the Df one-shot send at connect:
+/// products `0x21` and `0x27` only. Laws:
+/// DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn df_one_shot_present(product: u32) -> bool {
+    matches!(product, 0x21 | 0x27)
+}
+
+/// The EP0 request of the Df one-shot send: register `0x10`,
+/// wValue and wIndex both `0x400`, no data. Laws:
+/// DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub const DF_ONE_SHOT_REQUEST: u8 = 0x10;
+
+/// The `(wValue, wIndex)` pair of the Df one-shot send.
+/// Laws: DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
+pub fn df_one_shot_ep0() -> (u16, u16) {
+    (0x400, 0x400)
+}
+
 /// The playback submit parameters of one packed class and
 /// product: the plane and the two destinations of the host-pan
 /// sends. Only UsbH19 products `0x25` and `0x2b` state them:
@@ -831,7 +924,7 @@ pub fn settings_params(
             special_fields: &[],
             fifteen_name,
         }),
-        DumpDecoder::UcxUfx => None,
+        DumpDecoder::UcxUfx | DumpDecoder::Df => None,
     }
 }
 
@@ -911,7 +1004,7 @@ pub fn selector_base(decoder: DumpDecoder, product: u32, firmware: u16) -> Optio
         }),
         DumpDecoder::UfxP => Some(0x3050_0000),
         DumpDecoder::Hm => (firmware > 0x34).then_some(0x3bf8_0000),
-        DumpDecoder::UcxUfx => None,
+        DumpDecoder::UcxUfx | DumpDecoder::Df => None,
     }
 }
 
@@ -969,7 +1062,7 @@ pub fn name_tail_words_for(
             }
             0x3200_0000 + channel as u32 * 0x8_0000 + if output { 0xa0_0000 } else { 0 }
         }
-        DumpDecoder::Hm | DumpDecoder::UcxUfx => return None,
+        DumpDecoder::Hm | DumpDecoder::UcxUfx | DumpDecoder::Df => return None,
     };
     Some(name_tail_words(base, name))
 }
@@ -1564,6 +1657,65 @@ mod tests {
         assert!(!queued_renumber_gate(0x27, true, true));
         assert!(!queued_renumber_gate(0x27, false, false));
         assert!(!queued_renumber_gate(0x1e, false, true));
+    }
+
+    #[test]
+    fn the_df_mode_low3_map_and_transport_mode_dispatch() {
+        // Df: bits 0..2 of the fourth info word map
+        // 0,1,2,3,4,5,6 to 0,1,2,4,5,7,8, and 7 to 0.
+        let modes: Vec<u8> = (0..8)
+            .map(|value| queued_mode_from_info_low3(value))
+            .collect();
+        assert_eq!(modes, vec![0, 1, 2, 4, 5, 7, 8, 0]);
+        // Unrelated bits in the word do not reach the map.
+        assert_eq!(queued_mode_from_info_low3(0xffff_fff9), 1);
+        // The Df arm reads the fourth word; every other queued
+        // class reads bits 24..27 of the second word.
+        assert_eq!(queued_transport_mode(DumpDecoder::Df, 0x0c00_0000, 3), 4);
+        assert_eq!(queued_transport_mode(DumpDecoder::Df, 0x0c00_0000, 7), 0);
+        assert_eq!(queued_transport_mode(DumpDecoder::Hm, 0x0600_0000, 3), 5);
+        assert_eq!(queued_transport_mode(DumpDecoder::Hm, 0x0000_0003, 0), 0);
+    }
+
+    #[test]
+    fn the_single_bit_send_suppression_renumbering_and_ep0_form() {
+        // Indexes at or above 0x80 suppress only on the Df-set
+        // products and on 0x29; product 0x22 suppresses above
+        // 0x18 and 0x23 above 0x28.
+        assert!(queued_pan_suppressed(0x1e, 0x80));
+        assert!(queued_pan_suppressed(0x21, 0xff));
+        assert!(queued_pan_suppressed(0x27, 0x80));
+        assert!(queued_pan_suppressed(0x29, 0x80));
+        assert!(!queued_pan_suppressed(0x20, 0x80));
+        assert!(!queued_pan_suppressed(0x1e, 0x7f));
+        assert!(queued_pan_suppressed(0x22, 0x19));
+        assert!(!queued_pan_suppressed(0x22, 0x18));
+        assert!(queued_pan_suppressed(0x23, 0x29));
+        assert!(!queued_pan_suppressed(0x23, 0x28));
+        // Renumbering loses 0x20 above mode 2 and a further
+        // 0x10 above mode 5, only inside 0x40..0x80.
+        assert_eq!(queued_pan_index(0x50, 3, true), 0x30);
+        assert_eq!(queued_pan_index(0x50, 6, true), 0x20);
+        assert_eq!(queued_pan_index(0x50, 6, false), 0x50);
+        assert_eq!(queued_pan_index(0x50, 2, true), 0x50);
+        assert_eq!(queued_pan_index(0x3f, 6, true), 0x3f);
+        assert_eq!(queued_pan_index(0x80, 6, true), 0x80);
+        // EP0 form: wValue the boolean, wIndex 0x100 plus the
+        // low byte of the index; register 0x16.
+        assert_eq!(queued_pan_ep0(7, true), (1, 0x107));
+        assert_eq!(queued_pan_ep0(7, false), (0, 0x107));
+        assert_eq!(queued_pan_ep0(0x1ff, true), (1, 0x1ff));
+        assert_eq!(PAN_BOOL_REQUEST, 0x16);
+    }
+
+    #[test]
+    fn the_df_one_shot_states_products_and_ep0_form() {
+        assert!(df_one_shot_present(0x21));
+        assert!(df_one_shot_present(0x27));
+        assert!(!df_one_shot_present(0x1e));
+        assert!(!df_one_shot_present(0x29));
+        assert_eq!(df_one_shot_ep0(), (0x400, 0x400));
+        assert_eq!(DF_ONE_SHOT_REQUEST, 0x10);
     }
 
     #[test]
