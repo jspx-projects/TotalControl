@@ -128,7 +128,9 @@ Block fields in order: `0x36, 0x35, 0x52, 0x39, 0x37, 0x38, 0x3c, 0x3a,
 0x47, 0x4b, 0x49, 0x4a, 0x53, 0x4e, 0x4c, 0x4d, 0x54, 0x51, 0x4f, 0x50`
 → registers `0x00..0x1f` in order.
 Field `0x35` is the RoomEQ enable.
-Field `0x36` is open (item 10).
+Field `0x36` is the output delay.
+Field `0x36` factor is 100.0.
+Wire units for field `0x36` are 0.01 ms.
 The remaining fields are the nine band parameters and three
 band type fields:
 
@@ -317,8 +319,8 @@ No unit dump has been measured for this class yet.
 8. The byte-pair arrays at addresses `0x3264..0x33f3`.
 9. The effect of the recording-handler words at addresses
    `0x33f4..0x3425`.
-10. The meaning of RoomEQ field `0x36` (register `0x00`, factor
-    100.0).
-    The parameter-name table carries no RoomEQ name for it.
+10. Capture verification of field `0x36` as the output delay.
+    The deciding evidence is a unit dump taken with a known
+    output delay set.
 11. The band type code meanings of RoomEQ fields `0x52`, `0x53`
     and `0x54`.

@@ -135,6 +135,11 @@ pub struct InputChannel {
     /// send matrix is rewritten with the M/S encoder.
     #[serde(default)]
     pub ms_proc: bool,
+    /// Play-channel index (descriptor field `0x10`), stored raw as
+    /// seeded from a packed-class dump. The code meanings, including
+    /// any "no channel" code, are open.
+    #[serde(default)]
+    pub play_channel: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
@@ -733,6 +738,20 @@ pub struct OutputChannel {
     /// same as solo); the monitor state is part of the saved scene.
     #[serde(default)]
     pub cue: bool,
+    /// Play-channel index (descriptor field `0x10`), stored raw as
+    /// seeded from a packed-class dump. The code meanings, including
+    /// any "no channel" code, are open.
+    #[serde(default)]
+    pub play_channel: i32,
+    /// Crossfeed code (descriptor field `0x34`, output tails),
+    /// stored raw as seeded. Crossfeed offers five strengths; the
+    /// code meanings are open.
+    #[serde(default)]
+    pub crossfeed: i32,
+    /// Output delay in milliseconds (output-DSP field `0x36`),
+    /// seeded from a packed-class dump. Wire units are 0.01 ms.
+    #[serde(default)]
+    pub delay_ms: f32,
 }
 
 impl InputChannel {
@@ -775,6 +794,7 @@ impl InputChannel {
             trim: 0.0,
             width: 1.0,
             ms_proc: false,
+            play_channel: 0,
         }
     }
 }
@@ -833,6 +853,9 @@ impl OutputChannel {
             mute: false,
             solo: false,
             cue: false,
+            play_channel: 0,
+            crossfeed: 0,
+            delay_ms: 0.0,
         }
     }
 }

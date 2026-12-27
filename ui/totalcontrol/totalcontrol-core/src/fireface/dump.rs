@@ -458,6 +458,17 @@ impl DecodedDump {
                             }
                             Some(FieldLabel::Field(0x0e)) => input.instrument = on,
                             Some(FieldLabel::Field(0x0f)) => input.record = on,
+                            // Field `0x09` is the stereo width
+                            // (factor 100.0): 1.0 full stereo,
+                            // 0.0 mono, -1.0 swapped.
+                            Some(FieldLabel::Field(0x09)) => {
+                                input.width = scaled.clamp(-1.0, 1.0);
+                            }
+                            // Field `0x10` is the play-channel
+                            // index, stored raw.
+                            Some(FieldLabel::Field(0x10)) => {
+                                input.play_channel = scaled.round() as i32;
+                            }
                             _ => {}
                         }
                     } else if element < self.input_count + self.output_count {
@@ -487,6 +498,22 @@ impl DecodedDump {
                                 }
                             }
                             Some(FieldLabel::Field(0x0f)) => output.ms_proc = on,
+                            // Field `0x10` is the play-channel
+                            // index, stored raw.
+                            Some(FieldLabel::Field(0x10)) => {
+                                output.play_channel = scaled.round() as i32;
+                            }
+                            // The output-tail fields: `0x34` is
+                            // the crossfeed code, stored raw;
+                            // `0x05` is the slot-A gain field
+                            // (factor 100.0) and seeds the
+                            // channel-gain slot.
+                            Some(FieldLabel::Field(0x34)) => {
+                                output.crossfeed = scaled.round() as i32;
+                            }
+                            Some(FieldLabel::Field(0x05)) => {
+                                output.gain_value = scaled;
+                            }
                             Some(FieldLabel::OutputVolume) => {
                                 output.volume = UcxDump::db_to_linear(scaled);
                             }
@@ -504,6 +531,21 @@ impl DecodedDump {
                     }
                     Some(FieldLabel::Field(0x1a)) => scene.settings.dim = on,
                     Some(FieldLabel::Field(0x1b)) => scene.settings.dim_amount_db = scaled,
+                    Some(FieldLabel::Field(0x22)) => scene.settings.mono = on,
+                    Some(FieldLabel::Field(0x1f)) => scene.settings.recall_db = scaled,
+                    // Hm gated field `0x11` is the Main Out
+                    // assignment (factor 0.5): the scaled value
+                    // is the zero-based output channel, and
+                    // the model stores the pair. A negative
+                    // scaled value carries no assignment.
+                    Some(FieldLabel::Field(0x11)) => {
+                        let pair = (scaled.round() / 2.0) as i32;
+                        if pair < 0 {
+                            scene.settings.main_out = None;
+                        } else if (pair as usize) < self.output_count / 2 {
+                            scene.settings.main_out = Some(pair as usize);
+                        }
+                    }
                     Some(FieldLabel::Field(field @ 0x2c..=0x40)) => {
                         effects.insert(field, scaled);
                     }
@@ -552,6 +594,12 @@ impl DecodedDump {
         }
         for (element, fields) in &room_eq {
             if let Some(output) = scene.outputs.get_mut(*element) {
+                // Field `0x36` is the output delay; wire units
+                // are 0.01 ms (factor 100.0), so the scaled
+                // value is milliseconds.
+                if let Some(&scaled) = fields.get(&0x36) {
+                    output.delay_ms = scaled.max(0.0);
+                }
                 let room = output.roomeq.get_or_insert_with(RoomEq::default);
                 apply_packed_roomeq(fields, room);
             }
@@ -2025,8 +2073,9 @@ fn scaled_u8(scaled: f32) -> u8 {
 /// consecutive triples, and fields `0x52`, `0x53` and `0x54`
 /// are the type codes of bands 1, 8 and 9. Gains and Q factors
 /// arrive scaled by 10 and frequencies in Hz, so the scaled
-/// values are already model units. Field `0x36` carries no
-/// parameter name and seeds no slot.
+/// values are already model units. Field `0x36` is the output
+/// delay; `apply_packed_records` seeds it into the output's
+/// delay slot, not into this block.
 fn apply_packed_roomeq(fields: &HashMap<u16, f32>, room: &mut RoomEq) {
     if let Some(&scaled) = fields.get(&0x35) {
         room.enabled = scaled != 0.0;
@@ -4164,6 +4213,69 @@ mod tests {
         assert!(scene.inputs[0].phantom);
         assert!(scene.inputs[1].phantom);
         assert!(!scene.inputs[2].phantom);
+    }
+
+    #[test]
+    fn packed_seeding_populates_width_playchan_tails_delay_and_settings_ufxp() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        let neg = |v: i16| v as u16;
+        let stream = vec![
+            packed(0x3200, 0x3600),
+            // Input 0: width (register 5, factor 100.0) -0.5,
+            // play-channel (register 4) 3.
+            packed(0 * 0x30 + 5, neg(-50)),
+            packed(0 * 0x30 + 4, 3),
+            // Output 0 (element 8): play-channel (register 6) 2,
+            // crossfeed tail (register 9) code 4, gain tail
+            // (register 0x0a, factor 100.0) 1.5.
+            packed(8 * 0x30 + 6, 2),
+            packed(8 * 0x30 + 9, 4),
+            packed(8 * 0x30 + 0x0a, 150),
+            // Output-DSP delay for output 0 (register 0,
+            // factor 100.0): 2.5 ms.
+            packed(0x3426, 250),
+            // Settings: Main Mono (register 0x51) on, recall
+            // volume (register 0x55, factor 10.0) -12 dB.
+            packed(0x3051, 1),
+            packed(0x3055, neg(-120)),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.inputs[0].width, -0.5);
+        assert_eq!(scene.inputs[0].play_channel, 3);
+        assert_eq!(scene.outputs[0].play_channel, 2);
+        assert_eq!(scene.outputs[0].crossfeed, 4);
+        assert_eq!(scene.outputs[0].gain_value, 1.5);
+        assert_eq!(scene.outputs[0].delay_ms, 2.5);
+        assert!(scene.settings.mono);
+        assert_eq!(scene.settings.recall_db, -12.0);
+    }
+
+    #[test]
+    fn packed_seeding_populates_main_out_hm() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        // Gated settings register `0x98` (field `0x11`, factor
+        // 0.5) at address `0x3b60 + 0x98`. Wire 1 is output
+        // channel 2, pair 1.
+        let stream = vec![packed(0x3cb6, 0x0e00), packed(0x3bf8, 1)];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        let mut scene = scene();
+        scene.settings.main_out = Some(0);
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.settings.main_out, Some(1));
+
+        // A negative wire value carries no assignment.
+        let none_stream = vec![packed(0x3cb6, 0x0e00), packed(0x3bf8, 0xffff)];
+        let none_dump =
+            DecodedDump::decode_packed(DumpDecoder::Hm, &none_stream, &spec, 8, 8, 8);
+        let mut none_scene = scene.clone();
+        none_scene.settings.main_out = Some(2);
+        let diff = none_dump.apply_to_scene(&mut none_scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(none_scene.settings.main_out, None);
     }
 
     #[test]

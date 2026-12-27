@@ -371,6 +371,21 @@ The output balance property seeds the output balance slot,
 clamped to -100..100.
 Settings fields `0x01`, `0x1a` and `0x1b` seed the output-mute
 enable, Dim active and Main Dim amount slots.
+Settings field `0x22` seeds the Main Mono slot.
+Settings field `0x1f` seeds the recall listening level slot
+in dB.
+Settings field `0x11` seeds the Main Out assignment slot.
+Its scaled value is the zero-based output channel.
+The seeded slot holds the pair index, the scaled value
+divided by 2.
+A negative scaled value seeds no assignment.
+Input field `0x09` seeds the stereo width slot, clamped to
+-1..1.
+Input and output field `0x10` seed the play-channel slot.
+The play-channel slot holds the scaled value as an integer.
+Output field `0x34` seeds the crossfeed slot.
+The crossfeed slot holds the scaled value as an integer.
+Output field `0x05` seeds the channel-gain slot.
 Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in
 block-3 units.
 The Hm input FX-send word is suppressed at seeding when the new
@@ -408,10 +423,14 @@ Fields `0x37`..`0x51` seed the nine bands' frequencies, Q
 factors and gains.
 Fields `0x52`, `0x53` and `0x54` seed the type codes of bands
 1, 8 and 9.
-Field `0x36` seeds no slot.
+Field `0x36` seeds the output delay slot.
+The delay slot holds the scaled value in milliseconds.
 An output with no output-DSP record keeps no RoomEQ slot.
-Every other labeled record keeps its stored form with no scene
-slot yet.
+A playback strip carries no channel word in the packed-class
+receive stream.
+Playback volumes and pans seed from matrix records only.
+Byte-pair records keep their stored form with no scene slot.
+Recording records keep their stored form with no scene slot.
 The decoded dump stores every word in its word map verbatim in
 its records, including global and `Other` words.
 A global word carries no field label.
