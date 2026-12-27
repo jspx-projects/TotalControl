@@ -131,6 +131,7 @@ Field `0x35` is the RoomEQ enable.
 Field `0x36` is the output delay.
 Field `0x36` factor is 100.0.
 Wire units for field `0x36` are 0.01 ms.
+Field `0x36` spans 0..42.5 ms.
 The remaining fields are the nine band parameters and three
 band type fields:
 
@@ -146,7 +147,10 @@ band type fields:
 | 8 | `0x4e` | `0x4c` | `0x4d` | `0x53` |
 | 9 | `0x51` | `0x4f` | `0x50` | `0x54` |
 
-Band type code meanings are open (item 11).
+Band 1 type codes are: 0 Bell, 1 Shelf, 2 High Pass, 3 Low Pass.
+Band 8 and band 9 type codes are: 0 Bell, 1 Shelf, 2 Low Pass,
+3 High Pass.
+Bands 2–7 carry no type field.
 
 Settings (26 entries):
 fields `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30, 0x35, 0x36,
@@ -226,6 +230,12 @@ One tick is about 15.6 ms.
 The receive window is then about 2.8 s.
 During the window a heartbeat word (register
 `0x3e07`, sequence value incremented per send) is sent.
+After the first window the host sends the second-stage word
+`0x3e053481` (register `0x3e05`, value `0x3481`).
+Every unit of this class takes the second stage.
+The remaining stored-state words follow the second-stage word.
+The host sends the finish word `0x3e03234a`
+(register `0x3e03`, value `0x234a`) after the second window.
 
 The UfxP stream word carries the address in
 bits 16..30, the value in the low 16 bits and a parity bit in bit 31.
@@ -262,6 +272,10 @@ Word `0x3200` carries the version in bits 8..15 of the value.
 The low byte of the value is a float value.
 A changed version byte selects the descriptor set for the new version.
 Word `0x3201` carries its low 16 bits verbatim.
+The value is a partner-propagation mask.
+One bit per affected parameter kind and link state selects
+whether a parameter value applies to the partner channel.
+No send-side word carries this mask.
 Word `0x3202` is the rolling status word.
 Bits 8..15 of the value select a channel index.
 An index below the input count selects group 0 with the index unchanged.
@@ -269,23 +283,45 @@ An index at or above the input count selects group 2 with the input
 count subtracted.
 The flags word is the inverted value with bits 0 and 6 swapped, masked
 by `0xbe` outside those bits.
+Words `0x3202` and `0x3207` together maintain one status
+halfword per (group, channel).
+Word `0x3202` supplies the low byte.
+Word `0x3207` supplies the high byte.
+A set bit transforms the read-back value of its parameter kind.
+Descriptor types `0x10`, `0x34` and `0x36` negate the value.
+Descriptor types `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+`0x35` add 2.0 to the value.
 Word `0x3203` carries value >> 14, with value bit 13 set ORing `0xc000`
 and clear masking the value to `0x3fff`.
+A nonzero byte re-applies the currently selected parameter.
+The byte magnitude carries no value.
 Word `0x3204` bit changes against the previous `0x3204` value map
 to keys 12–27.
+A changed bit applies the parameter change mapped to its key.
 Word `0x3205` carries value & `0xfff`.
 Word `0x3206` carries (value & `0xf`) × 2; its bit changes map to
 keys 0–4.
+A changed bit applies the parameter change mapped to its key.
 Word `0x3207` carries the same index/group partition as word `0x3202`,
 with flags `~value & 0xff`.
 
 Addresses `0x3264..0x332b` are the first byte-pair array.
-A stored byte above `0x1e` is clamped to `0x80`.
-Addresses `0x332c..0x33f3` are the second byte-pair array, with no
-clamp.
+Addresses `0x332c..0x33f3` are the second byte-pair array.
+Each array holds one byte per channel, indexed flat from channel 0.
+The even channel of a word takes the high byte.
+The odd channel takes the low byte.
+Each byte is one channel's scalar value in this class.
+A first-array byte is compared as a signed char.
+A first-array byte above `0x1e` stores as `0x80`.
+A first-array byte at or above `0x80` passes the comparison unchanged.
+Second-array bytes store verbatim.
+TotalControl stores byte-pair words raw.
+
 Addresses `0x33f4..0x3425` are recording-handler words.
-The index is address − `0x33f4`; indices 0..`0x10` store
-recording state, and indices `0x11` and above have no effect.
+The index is address − `0x33f4`.
+The index law is the recording-handler index law of
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §9.
+Indices `0x11` and above store nothing.
 TotalControl stores these words raw.
 Addresses `0x3426..0x3fe5` are output-DSP words.
 The element is (address − `0x3426`) / `0x20`.
@@ -313,14 +349,8 @@ No unit dump has been measured for this class yet.
 2. Input-mix tail law.
 3. FX-inclusive direction of the alternative meter groups.
 4. Windows driver model code and handler bodies for this product.
-5. The meaning of word `0x3201`.
-6. The status partition behind words `0x3202`, `0x3203` and `0x3207`.
-7. Which units take the `0x3e05` stage, and what that stage transfers.
-8. The byte-pair arrays at addresses `0x3264..0x33f3`.
-9. The effect of the recording-handler words at addresses
-   `0x33f4..0x3425`.
-10. Capture verification of field `0x36` as the output delay.
-    The deciding evidence is a unit dump taken with a known
-    output delay set.
-11. The band type code meanings of RoomEQ fields `0x52`, `0x53`
-    and `0x54`.
+5. The physical quantity of the byte-pair bytes at addresses
+   `0x3264..0x33f3` is unidentified.
+   Every consumer of the stored bytes treats each byte as one
+   channel's scalar value.
+   No consumer names the quantity.

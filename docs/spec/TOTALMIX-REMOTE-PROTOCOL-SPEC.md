@@ -540,7 +540,10 @@ Field presence is per device class.
 The UFX III and UCX II classes carry the range.
 The UCX and UFX classes do not.
 
-Open item: the meaning of the type codes 1, 2 and 3.
+Band 1 type codes are: 0 Bell, 1 Shelf, 2 High Pass, 3 Low Pass.
+Band 8 and band 9 type codes are: 0 Bell, 1 Shelf, 2 Low Pass,
+3 High Pass.
+Crossfeed selector values are: 0 Off, 1..5 the five strengths.
 
 #### 4.5.5 Channel Layout hide state and layout mask
 

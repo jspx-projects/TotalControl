@@ -312,6 +312,10 @@ Receive specials:
   The low byte is a float value.
   A changed version byte selects the descriptor set for the new version.
 - Word `0x3081` carries its low 16 bits verbatim.
+  The value is a partner-propagation mask.
+  One bit per affected parameter kind and link state selects
+  whether a parameter value applies to the partner channel.
+  No send-side word carries this mask.
 - Word `0x3082` is the rolling status word.
   Bits 8..15 select a channel index.
   An index below the input count selects group 0 with the index unchanged.
@@ -321,23 +325,63 @@ Receive specials:
   by `0xbe` outside those bits, on products `0x25` and `0x2b`.
   On other products the flags word is `0x0f` when value bit 0 is 0 and
   `0x00` when value bit 0 is 1.
+  Words `0x3082` and `0x3087` together maintain one status
+  halfword per (group, channel).
+  Word `0x3082` supplies the low byte.
+  Word `0x3087` supplies the high byte.
+  A set bit transforms the read-back value of its parameter kind.
+  Descriptor types `0x10`, `0x34` and `0x36` negate the value.
+  Descriptor types `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+  `0x35` add 2.0 to the value.
 - Word `0x3083` carries the value with `0xc000` ORed when value bit
   13 is set, and masked to `0x3fff` when value bit 13 is clear.
+  A nonzero byte re-applies the currently selected parameter.
+  The byte magnitude carries no value.
 - Word `0x3084` bit changes against the previous `0x3084` value map
   to keys 12–27.
+  A changed bit applies the parameter change mapped to its key.
 - Word `0x3085` has no case.
 - Word `0x3086` carries `(value & 0xf) × 2`; its bit changes map to
   keys 0–4. On product `0x2b`, value bit 4 ORs the value 1.
+  A changed bit applies the parameter change mapped to its key.
 - Word `0x3087` carries the same index/group partition as word
   `0x3082`, with flags `~value & 0xff`.
 
 Addresses `0x3180..0x3281` are the first byte-pair array.
-A stored byte above `0x1e` is clamped to `0x80`.
-Addresses `0x3380..0x3481` are the second byte-pair array, with no
-clamp.
+Addresses `0x3380..0x3481` are the second byte-pair array.
+Each array holds one byte per channel, indexed flat from channel 0.
+The even channel of a word takes the high byte.
+The odd channel takes the low byte.
+Each byte is one channel's scalar value in this class.
+A first-array byte is compared as a signed char.
+A first-array byte above `0x1e` stores as `0x80`.
+A first-array byte at or above `0x80` passes the comparison unchanged.
+Second-array bytes store verbatim.
+TotalControl stores byte-pair words raw.
+
 Addresses `0x3580..0x35cf` are recording-handler words.
-The index is address − `0x3580`; indices 0..`0x10` store
-recording state, and indices `0x11` and above have no effect.
+The index is address − `0x3580`.
+Indices `0x11` and above store nothing.
+Index `0x00` stores the recording mode in the low nibble of the value.
+Index `0x00` stores value bit `0x10` as a mode flag.
+A mode change sets the recording refresh flags.
+Index `0x01` stores the low 16 bits of a 32-bit recording value.
+Index `0x02` stores the high 16 bits of that value.
+Index `0x03` stores the low byte and the high byte as two bytes.
+Indices `0x04` and `0x05` store the value times 0.0625 as floats.
+Index `0x06` stores a segment count, capped at `0x419`.
+Index `0x07` stores a second count, capped at `0x419`.
+Index `0x08` stores value bits 0..11 in one field.
+Index `0x08` stores value bits 12 and above in a second field.
+A bits 0..11 value of `0xfff` stores as `0xffff`.
+Index `0x09` stores the value.
+Index `0x0a` stores the current segment index.
+Indices `0x0b` to `0x0e` stage eight name bytes.
+The low byte of each word takes the even staged position.
+Index `0x0f` stores the value.
+Index `0x10` commits one segment entry.
+The committed entry carries the staged name bytes.
+The committed entry carries the current segment index.
 TotalControl stores these words raw.
 Addresses `0x35d0..0x384f` are output-DSP words.
 The element is (address − `0x35d0`) / `0x20`.
@@ -360,10 +404,10 @@ A destination at or above the output count stores nothing.
 
 Open items for the dump:
 
-- The meaning of word `0x3081` is open.
-- The effect of the status partition behind word `0x3082` is open.
-- The effect of the byte-pair arrays is open.
-- The effect of the recording-handler words is open.
+- The physical quantity of the byte-pair bytes is unidentified.
+  Every consumer of the stored bytes treats each byte as one
+  channel's scalar value.
+  No consumer names the quantity.
 
 No unit dump has been measured for this class yet.
 

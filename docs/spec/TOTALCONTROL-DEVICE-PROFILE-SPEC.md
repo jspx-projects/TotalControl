@@ -385,6 +385,8 @@ Input and output field `0x10` seed the play-channel slot.
 The play-channel slot holds the scaled value as an integer.
 Output field `0x34` seeds the crossfeed slot.
 The crossfeed slot holds the scaled value as an integer.
+Crossfeed code 0 is Off.
+Crossfeed codes 1..5 are the five strengths.
 Output field `0x05` seeds the channel-gain slot.
 Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in
 block-3 units.
@@ -527,8 +529,10 @@ Echo, EQ band types, low-cut slopes, reference levels, sample rates and
 cue targets use fixed tables on every profile.
 Preset slot counts are protocol constants.
 Room EQ presence is a profile capability.
-Room EQ band-type code meanings remain open in
-[`TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](TOTALMIX-REMOTE-PROTOCOL-SPEC.md) §4.5.4.
+Room EQ band type codes are band-relative.
+Band 1 codes are Bell, Shelf, High Pass and Low Pass.
+Band 8 and band 9 codes are Bell, Shelf, Low Pass and High Pass.
+Room EQ type codes run 0..3.
 
 ## 5. Schema
 
@@ -788,3 +792,4 @@ differ between the two.
 | Item | Missing |
 |---|---|
 | Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Play-channel field `0x10` code base, range and none code | One observation: set a strip's Play Channel to Off, then to a low pair, then to a higher pair, and read field `0x10` each time. The code meanings are undecidable from the decoded dialog and strip code. |

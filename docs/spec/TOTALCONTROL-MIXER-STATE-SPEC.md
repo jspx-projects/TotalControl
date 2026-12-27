@@ -383,7 +383,9 @@ Echo type and echo high cut are fixed tables with no permutation.
 EQ band types, low-cut slopes, reference-level names, sample-rate indices and cue targets are fixed tables.
 Preset slot counts are protocol constants.
 Room EQ field presence is per device class.
-Room EQ band-type code meanings remain open.
+Room EQ band type codes are band-relative.
+Band 1 codes are Bell, Shelf, High Pass and Low Pass.
+Band 8 and band 9 codes are Bell, Shelf, Low Pass and High Pass.
 
 Selecting an algorithm restores the remembered room scale and high
 cut for that algorithm.

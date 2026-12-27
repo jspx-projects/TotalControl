@@ -214,8 +214,10 @@ The stored state is requested with the packed word `0x3e0467cd`
 The receive window after the request is 179 ticks.
 One tick is about 15.6 ms.
 The receive window is then about 2.8 s.
-A second-stage word `0x3e053481` (register `0x3e05`, value `0x3481`)
-may follow the first window.
+After the first window the host sends a second-stage word
+`0x3e053481` (register `0x3e05`, value `0x3481`).
+Every unit of this class takes the second stage.
+The remaining stored-state words follow the second-stage word.
 The finish word is `0x3e03234a` (register `0x3e03`, value `0x234a`).
 On product `0x08`, a heartbeat word (register `0x3e07`, sequence
 value incremented per send) and the word `0x3e080010` are sent
@@ -264,6 +266,10 @@ Word `0x3cb6` carries the version in bits 8..15 of the value.
 The low byte of the value is a float value.
 A changed version byte selects the descriptor set for the new version.
 Word `0x3cb7` carries its low 16 bits verbatim.
+The value is a partner-propagation mask.
+One bit per affected parameter kind and link state selects
+whether a parameter value applies to the partner channel.
+No send-side word carries this mask.
 Word `0x3cb8` is the rolling status word.
 Bits 7..15 of the value select a channel index.
 An index below the input count selects group 0 with the index unchanged.
@@ -271,19 +277,36 @@ An index at or above the input count selects group 2 with the input
 count subtracted.
 The flags word is `(~value & 0x5e)`, plus `0x100` when value bit 0
 is 0 and plus `0x80` when value bit 5 is 0.
+Word `0x3cb8` maintains one per-(group, channel) status halfword.
+A set bit transforms the read-back value of its parameter kind.
+Descriptor types `0x10`, `0x34` and `0x36` negate the value.
+Descriptor types `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+`0x35` add 2.0 to the value.
 Word `0x3cb9` carries value >> 14, with value bit 13 set ORing
 `0xc000` and clear masking the value to `0x3fff`.
+A nonzero byte re-applies the currently selected parameter.
+The byte magnitude carries no value.
 Word `0x3cba` carries its low byte verbatim; its high byte divided
 by 256 is a second value.
 Word `0x3cbc` bit changes against the previous `0x3cbc` value map
 to keys 12–27.
+A changed bit applies the parameter change mapped to its key.
 Word `0x3cbd` carries (value & `0xf`) × 2; its bit changes map to
 keys 0–4.
+A changed bit applies the parameter change mapped to its key.
 Word `0x3cbe` carries its high byte divided by 256 and its low
 byte ×0.1 as two values.
 
 Elements 410–421 carry two byte-pair arrays.
-The effect of these arrays is open (open item 6).
+Each array holds one byte per channel, indexed flat from channel 0.
+The even channel of a word takes the high byte.
+The odd channel takes the low byte.
+Each byte is one channel's scalar value in this class.
+A first-array byte is compared as a signed char.
+A first-array byte above `0x1e` stores as `0x80`.
+A first-array byte at or above `0x80` passes the comparison unchanged.
+Second-array bytes store verbatim.
+TotalControl stores byte-pair words raw.
 
 Addresses from `0x4000` to below `0x4000 + 0x1bd8` are output-DSP
 words.
@@ -349,7 +372,12 @@ The `LevelFX` setting selects the alternative groups.
 3. USB descriptors, streaming format and sample-rate encoding.
 4. HM strip-flush law and sync law.
 5. Device-write encoding.
-6. The effect of the byte-pair arrays at elements 410–421, and a
-   measured unit dump for products `0x07` and `0x08`.
+6. The physical quantity of the byte-pair bytes at elements
+   410–421 is unidentified.
+   Every consumer of the stored bytes treats each byte as one
+   channel's scalar value.
+   No consumer names the quantity.
+   A measured unit dump for products `0x07` and `0x08` is also
+   outstanding.
 7. FX-inclusive direction of the alternative meter groups.
 8. Optical SMUX behaviour at 2x/4x, main-display rule.

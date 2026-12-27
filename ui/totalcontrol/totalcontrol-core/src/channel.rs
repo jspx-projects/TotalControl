@@ -551,7 +551,9 @@ pub struct RoomEqBand {
     /// Band Q factor.
     pub q: f32,
     /// Band type code as stored by fields `0x52`..`0x54`.
-    /// The code meanings are open.
+    /// Codes run 0..3 and are band-relative: band 1 is
+    /// 0 Bell, 1 Shelf, 2 High Pass, 3 Low Pass; bands 8 and 9
+    /// are 0 Bell, 1 Shelf, 2 Low Pass, 3 High Pass.
     #[serde(default)]
     pub type_code: Option<i32>,
 }
@@ -744,8 +746,8 @@ pub struct OutputChannel {
     #[serde(default)]
     pub play_channel: i32,
     /// Crossfeed code (descriptor field `0x34`, output tails),
-    /// stored raw as seeded. Crossfeed offers five strengths; the
-    /// code meanings are open.
+    /// stored raw as seeded. Code 0 is Off. Codes 1..5 are the
+    /// five crossfeed strengths.
     #[serde(default)]
     pub crossfeed: i32,
     /// Output delay in milliseconds (output-DSP field `0x36`),
