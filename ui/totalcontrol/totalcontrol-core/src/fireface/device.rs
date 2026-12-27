@@ -7661,6 +7661,10 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn decoded_connect_dump(&self) -> Option<super::dump::DecodedDump> {
+        self.startup_dump_decoded.clone()
+    }
+
     fn dump_output_volumes(&self) -> Vec<(usize, f32)> {
         // A complete dump (sentinel word present) that omits an
         // output's fader word carries that output at the dump

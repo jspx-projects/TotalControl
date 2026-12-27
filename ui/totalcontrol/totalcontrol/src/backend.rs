@@ -438,12 +438,14 @@ pub trait Backend: Send {
     /// A backend without a requested state readback returns `None`.
     /// Capture the unit's pre-connect state.
     ///
-    /// The pair is `(words, complete)`.  `complete` is false when the dump
+    /// The pair is `(dump, complete)`.  `complete` is false when the dump
     /// ended on its timeout with a partial word set; a partial dump is never
-    /// a comparison source.
+    /// a comparison source.  The dump is the class-decoded capture: the
+    /// packed classes carry their raw stream and matrix records, which a
+    /// word map has already collapsed.
     fn capture_pre_connect(
         &mut self,
-    ) -> Result<Option<(std::collections::HashMap<u16, u16>, bool)>, String> {
+    ) -> Result<Option<(totalcontrol_core::fireface::DecodedDump, bool)>, String> {
         Ok(None)
     }
 
