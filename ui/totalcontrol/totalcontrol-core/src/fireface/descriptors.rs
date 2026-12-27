@@ -1,5 +1,5 @@
-//! Descriptor tables: register-to-field meaning for the packed
-//! dump classes.
+//! Descriptor tables: register-to-field meaning for every
+//! word-dump class.
 //!
 //! One entry is `(field, register, factor)`. A receiver scans
 //! fields in ascending order; the first entry whose register
@@ -104,6 +104,50 @@ pub const SHARED_TAIL_LOOP: &[DescriptorEntry] = &[e(0x15, 0x10, 1.0), e(0x18, 0
 /// SHARED_TAIL_SETTINGS entries.
 pub const SHARED_TAIL_SETTINGS: &[DescriptorEntry] = &[e(0x22, 0x3001, 1.0), e(0x1, 0x3003, 1.0), e(0x1b, 0x3004, 10.0), e(0x1a, 0x3005, 1.0), e(0x1f, 0x3006, 10.0)];
 
+/// UCXUFX_STATIC_INPUT_HEAD entries. Fields 15, 16 and 20 carry
+/// register 0xffff in the static bank and select no word.
+pub const UCXUFX_STATIC_INPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x0, 1.0), e(0x2, 0x1, 1.0), e(0x4, 0x5, 1.0), e(0x5, 0x5, 1.0), e(0x7, 0x4, 1.0), e(0x8, 0x3, 1.0), e(0xb, 0x2, 10.0), e(0xd, 0x6, 1.0), e(0xe, 0x7, 1.0)];
+
+/// UCXUFX_STATIC_OUTPUT_HEAD entries. Fields 15 and 16 carry
+/// register 0xffff in the static bank and select no word.
+pub const UCXUFX_STATIC_OUTPUT_HEAD: &[DescriptorEntry] = &[e(0x2, 0x2, 1.0), e(0x3, 0x3, 10.0), e(0x4, 0x6, 1.0), e(0x7, 0x4, 1.0)];
+
+/// UCXUFX_LOOP entries.
+pub const UCXUFX_LOOP: &[DescriptorEntry] = &[e(0x15, 0x20, 1.0), e(0x16, 0x40, 1.0), e(0x17, 0x22, 1.0), e(0x18, 0x21, 1.0), e(0x19, 0x43, 1.0), e(0x1a, 0x44, 10.0), e(0x1b, 0x42, 10.0), e(0x1c, 0x46, 1.0), e(0x1d, 0x47, 10.0), e(0x1e, 0x45, 10.0), e(0x1f, 0x4a, 1.0), e(0x20, 0x4b, 10.0), e(0x21, 0x49, 10.0), e(0x22, 0x41, 1.0), e(0x23, 0x48, 1.0), e(0x24, 0x80, 1.0), e(0x25, 0x60, 1.0), e(0x26, 0x81, 10.0), e(0x27, 0x82, 10.0), e(0x28, 0x83, 10.0), e(0x29, 0x61, 10.0), e(0x2a, 0x62, 1.0), e(0x2b, 0x63, 1.0), e(0x2c, 0x64, 10.0), e(0x2d, 0x65, 10.0), e(0x2e, 0x66, 10.0), e(0x2f, 0x67, 10.0)];
+
+/// UCXUFX_SETTINGS entries, the static table. Fields 63 and 64
+/// move to `0x3c25` and `0x3c26` when the settings tail applies;
+/// field 62 at `0x3c24` exists only with the tail.
+pub const UCXUFX_SETTINGS: &[DescriptorEntry] = &[e(0x1, 0x3d01, 1.0), e(0x1a, 0x3d03, 1.0), e(0x1b, 0x3d02, 10.0), e(0x1f, 0x3d04, 10.0), e(0x2c, 0x3c00, 1.0), e(0x2d, 0x3c01, 1.0), e(0x2e, 0x3c02, 1.0), e(0x2f, 0x3c03, 1.0), e(0x30, 0x3c08, 1.0), e(0x31, 0x3c05, 1.0), e(0x32, 0x3c06, 1.0), e(0x33, 0x3c07, 1.0), e(0x34, 0x3c04, 100.0), e(0x35, 0x3c09, 10.0), e(0x36, 0x3c0a, 1.0), e(0x37, 0x3c0b, 1.0), e(0x38, 0x3c0c, 10.0), e(0x39, 0x3c0d, 100.0), e(0x3a, 0x3c20, 1.0), e(0x3b, 0x3c21, 1.0), e(0x3c, 0x3c22, 100.0), e(0x3d, 0x3c23, 1.0), e(0x3f, 0x3c24, 10.0), e(0x40, 0x3c25, 100.0)];
+
+/// UCXUFX_P6_INPUT_HEAD entries: the static head with the
+/// product-6 overrides, including field 6 at register `0x0a`.
+pub const UCXUFX_P6_INPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x2, 1.0), e(0x2, 0x0, 1.0), e(0x4, 0x7, 1.0), e(0x5, 0x7, 10.0), e(0x6, 0xa, 1.0), e(0x7, 0x6, 1.0), e(0x8, 0x5, 1.0), e(0xb, 0x1, 10.0), e(0xd, 0x8, 1.0), e(0xe, 0x9, 1.0), e(0xf, 0x3, 1.0), e(0x10, 0x4, 1.0)];
+
+/// UCXUFX_P6_OUTPUT_HEAD entries: the static head with the
+/// product-6 overrides.
+pub const UCXUFX_P6_OUTPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x4, 1.0), e(0x2, 0x2, 1.0), e(0x3, 0x3, 10.0), e(0x4, 0x8, 1.0), e(0x7, 0x7, 1.0), e(0xf, 0x5, 1.0), e(0x10, 0x6, 1.0)];
+
+/// UCXUFX_P10_INPUT_HEAD entries: the product-`0x0a` head.
+/// Fields 15 and 16 keep the static register `0xffff`.
+pub const UCXUFX_P10_INPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x2, 1.0), e(0x2, 0x0, 1.0), e(0x4, 0x7, 1.0), e(0x5, 0x7, 10.0), e(0x7, 0x6, 1.0), e(0x8, 0x5, 1.0), e(0xb, 0x1, 10.0), e(0xd, 0x8, 1.0), e(0xe, 0x9, 1.0)];
+
+/// UCXUFX_P10_OUTPUT_HEAD entries: the product-`0x0a` head.
+/// Fields 15 and 16 keep the static register `0xffff`.
+pub const UCXUFX_P10_OUTPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x4, 1.0), e(0x2, 0x2, 1.0), e(0x3, 0x3, 10.0), e(0x4, 0x8, 1.0), e(0x7, 0x7, 1.0)];
+
+/// UCXUFX_P4_MID_INPUT_HEAD entries: product-4 version band
+/// `0x79..0x7f`. Field 5 carries factor 1.0 on product 4.
+pub const UCXUFX_P4_MID_INPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x0, 1.0), e(0x2, 0x1, 1.0), e(0x4, 0x7, 1.0), e(0x5, 0x7, 1.0), e(0x7, 0x6, 1.0), e(0x8, 0x5, 1.0), e(0xb, 0x2, 10.0), e(0xd, 0x8, 1.0), e(0xe, 0x9, 1.0)];
+
+/// UCXUFX_P4_MID_OUTPUT_HEAD entries: product-4 version band
+/// `0x79..0x7f`.
+pub const UCXUFX_P4_MID_OUTPUT_HEAD: &[DescriptorEntry] = &[e(0x2, 0x2, 1.0), e(0x3, 0x3, 10.0), e(0x4, 0x8, 1.0), e(0x7, 0x6, 1.0)];
+
+/// UCXUFX_P4_NEW_INPUT_HEAD entries: product-4 version `0x80`
+/// and above, before the field-6 register write above `0x8b`.
+pub const UCXUFX_P4_NEW_INPUT_HEAD: &[DescriptorEntry] = &[e(0x0, 0x2, 1.0), e(0x2, 0x0, 1.0), e(0x4, 0x7, 1.0), e(0x5, 0x7, 1.0), e(0x7, 0x6, 1.0), e(0x8, 0x5, 1.0), e(0xb, 0x1, 10.0), e(0xd, 0x8, 1.0), e(0xe, 0x9, 1.0), e(0xf, 0x3, 1.0), e(0x10, 0x4, 1.0)];
+
 /// The descriptor rows one dump decode labels with, split by
 /// the family the receiver scans. The loop rows go into both
 /// channel families. `output_dsp` rows label output-DSP words
@@ -122,16 +166,68 @@ fn merged(head: &[DescriptorEntry], tail: &[DescriptorEntry]) -> Vec<DescriptorE
     rows
 }
 
-/// The descriptor set for one packed class, product and version
-/// byte. Selection laws: UCX II section 5 and 9 (UsbH19),
-/// UFX II section 5 and 9 with UFX III section 6 and UFX+
-/// section 6 (UfxP), DIGIFACE-USB section 5 and 9 (Hm).
-/// The UCX class keeps its established compare path and
-/// selects no rows here.
+/// The UcxUfx settings rows for one product and version byte.
+/// The settings tail adds field 62 at `0x3c24` and moves fields
+/// 63 and 64 to `0x3c25` and `0x3c26`. It applies on product 6
+/// at version `0x19` and above, on product `0x0a` above version
+/// 7, and on product 4 at version `0xa0` and above.
+fn ucxufx_settings(product: u32, version: u8) -> Vec<DescriptorEntry> {
+    let tail = match product {
+        6 => version >= 0x19,
+        0x0a => version > 7,
+        4 => version >= 0xa0,
+        _ => false,
+    };
+    let mut rows = UCXUFX_SETTINGS.to_vec();
+    if tail {
+        for entry in &mut rows {
+            if entry.field == 0x3f {
+                entry.register = 0x3c25;
+            } else if entry.field == 0x40 {
+                entry.register = 0x3c26;
+            }
+        }
+        rows.push(e(0x3e, 0x3c24, 1.0));
+    }
+    rows
+}
+
+/// The descriptor set for one word-dump class, product and
+/// version byte. Selection laws: FIREFFACE-UCX-PROTOCOL-SPEC
+/// Receive descriptors with FIREFFACE-UFX-PROTOCOL-SPEC
+/// section 5 and FIREFFACE-802-PROTOCOL-SPEC section 6
+/// (UcxUfx), UCX II section 5 and 9 (UsbH19), UFX II section
+/// 5 and 9 with UFX III section 6 and UFX+ section 6 (UfxP),
+/// DIGIFACE-USB section 5 and 9 (Hm).
 pub fn descriptor_set(decoder: DumpDecoder, product: u32, version: u8) -> DescriptorSet {
     use DumpDecoder::*;
     match decoder {
-        UcxUfx => DescriptorSet::default(),
+        UcxUfx => {
+            let (input_head, output_head): (&[DescriptorEntry], &[DescriptorEntry]) =
+                match product {
+                    6 => (UCXUFX_P6_INPUT_HEAD, UCXUFX_P6_OUTPUT_HEAD),
+                    0x0a => (UCXUFX_P10_INPUT_HEAD, UCXUFX_P10_OUTPUT_HEAD),
+                    4 => match version {
+                        0x79..=0x7f => (UCXUFX_P4_MID_INPUT_HEAD, UCXUFX_P4_MID_OUTPUT_HEAD),
+                        0x80.. => (UCXUFX_P4_NEW_INPUT_HEAD, UCXUFX_P6_OUTPUT_HEAD),
+                        _ => (UCXUFX_STATIC_INPUT_HEAD, UCXUFX_STATIC_OUTPUT_HEAD),
+                    },
+                    _ => (UCXUFX_STATIC_INPUT_HEAD, UCXUFX_STATIC_OUTPUT_HEAD),
+                };
+            let mut input = merged(input_head, UCXUFX_LOOP);
+            // Product 4 writes the field-6 register 10 only
+            // above version `0x8b`; product 6 carries it in its
+            // head rows.
+            if product == 4 && version > 0x8b {
+                input.push(e(0x6, 0xa, 1.0));
+            }
+            DescriptorSet {
+                input,
+                output: merged(output_head, UCXUFX_LOOP),
+                settings: ucxufx_settings(product, version),
+                output_dsp: Vec::new(),
+            }
+        }
         UsbH19 => match product {
             0x25 => {
                 let gated = version > 0x1b;

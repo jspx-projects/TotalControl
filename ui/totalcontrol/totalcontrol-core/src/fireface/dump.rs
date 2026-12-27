@@ -45,6 +45,8 @@ pub enum DumpGroup {
     Channel,
     /// A settings-descriptor word.
     Settings,
+    /// A stand-alone input-mix record word (UCX class).
+    InputMix,
     /// A global word (version, verbatim, rolling status, ...).
     Global,
     /// An output-DSP (RoomEQ) block word.
@@ -180,7 +182,7 @@ impl DecodedDump {
         let records = addresses
             .iter()
             .map(|&address| {
-                let (group, element, register) = classify(decoder, address);
+                let (group, element, register, family) = classify(decoder, address);
                 let value = words[&address];
                 let (field, scaled) = label_word(
                     decoder,
@@ -193,6 +195,7 @@ impl DecodedDump {
                     group,
                     element,
                     register,
+                    family,
                 );
                 DecodedWord {
                     address,
@@ -239,24 +242,68 @@ impl DecodedDump {
     }
 }
 
+/// The channel family of one UCX-class word. The packed classes
+/// carry one unified channel index, so their family comes from
+/// the element ranges; the UCX class addresses inputs and
+/// outputs in separate block ranges that overlap as indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelFamily {
+    Input,
+    Output,
+}
+
 /// One word's group, element and register under its class's receive
-/// law. Laws: UCX II §9 (UsbH19), UFX II §9 (UfxP), DIGIFACE-USB §9
-/// (Hm). The UCX class keeps its established block addressing.
+/// law. Laws: FIREFFACE-UCX-PROTOCOL-SPEC appendix A (UcxUfx),
+/// UCX II §9 (UsbH19), UFX II §9 (UfxP), DIGIFACE-USB §9 (Hm).
 fn classify(
     decoder: crate::profile::DumpDecoder,
     address: u16,
-) -> (DumpGroup, Option<u32>, Option<u16>) {
+) -> (DumpGroup, Option<u32>, Option<u16>, Option<ChannelFamily>) {
     use crate::profile::DumpDecoder;
     match decoder {
         DumpDecoder::UcxUfx => {
-            if address < 0x3c00 {
+            let block = address >> 8;
+            let register = address & 0xff;
+            if address >= 0x3f00 {
+                (
+                    DumpGroup::Global,
+                    None,
+                    Some(address - 0x3f00),
+                    None,
+                )
+            } else if address >= 0x3c00 {
+                // The settings register is the full address.
+                (DumpGroup::Settings, None, Some(address), None)
+            } else if block <= 0x11 {
                 (
                     DumpGroup::Channel,
-                    Some(u32::from(address >> 8)),
-                    Some(address & 0xff),
+                    Some(u32::from(block)),
+                    Some(register),
+                    Some(ChannelFamily::Input),
                 )
+            } else if (0x12..=0x23).contains(&block) {
+                let pair = OUTPUT_BLOCKS
+                    .iter()
+                    .position(|&base| base == block & !1)
+                    .expect("output block pair");
+                let element = (pair * 2 + usize::from(block & 1)) as u32;
+                if matches!(register & 0xe0, 0xa0 | 0xc0 | 0xe0) {
+                    (
+                        DumpGroup::InputMix,
+                        Some(element),
+                        Some(register),
+                        None,
+                    )
+                } else {
+                    (
+                        DumpGroup::Channel,
+                        Some(element),
+                        Some(register),
+                        Some(ChannelFamily::Output),
+                    )
+                }
             } else {
-                (DumpGroup::Other, None, None)
+                (DumpGroup::Other, None, None, None)
             }
         }
         DumpDecoder::UsbH19 => {
@@ -267,17 +314,19 @@ fn classify(
                     DumpGroup::Channel,
                     Some(u32::from((address >> 6) & 0x7f)),
                     Some(address & 0x3f),
+                    None,
                 )
             } else if address < 0x3000 {
-                (DumpGroup::Matrix, None, None)
+                (DumpGroup::Matrix, None, None, None)
             } else if address < 0x3080 {
                 (
                     DumpGroup::Settings,
                     None,
                     Some(address - 0x3000),
+                    None,
                 )
             } else {
-                (DumpGroup::Global, None, Some(address - 0x3080))
+                (DumpGroup::Global, None, Some(address - 0x3080), None)
             }
         }
         DumpDecoder::UfxP => {
@@ -286,28 +335,31 @@ fn classify(
                     DumpGroup::Channel,
                     Some(u32::from(address / 0x30)),
                     Some(address % 0x30),
+                    None,
                 )
             } else if (0x3000..=0x309f).contains(&address) {
                 (
                     DumpGroup::Settings,
                     None,
                     Some(address - 0x3000),
+                    None,
                 )
             } else if (0x3200..=0x3207).contains(&address) {
-                (DumpGroup::Global, None, Some(address - 0x3200))
+                (DumpGroup::Global, None, Some(address - 0x3200), None)
             } else if (0x3264..=0x3425).contains(&address) {
-                (DumpGroup::BytePair, None, Some(address - 0x3264))
+                (DumpGroup::BytePair, None, Some(address - 0x3264), None)
             } else if (0x3426..=0x3fe5).contains(&address) {
                 let rel = address - 0x3426;
                 (
                     DumpGroup::OutputDsp,
                     Some(u32::from(rel / 0x20)),
                     Some(rel % 0x20),
+                    None,
                 )
             } else if address >= 0x4000 {
-                (DumpGroup::Matrix, None, None)
+                (DumpGroup::Matrix, None, None, None)
             } else {
-                (DumpGroup::Other, None, None)
+                (DumpGroup::Other, None, None, None)
             }
         }
         DumpDecoder::Hm => {
@@ -316,36 +368,41 @@ fn classify(
                     DumpGroup::Channel,
                     Some(u32::from(address / 0x26)),
                     Some(address % 0x26),
+                    None,
                 )
             } else if address <= 0x3cb5 {
                 (
                     DumpGroup::Settings,
                     Some(u32::from(address / 0x26)),
                     Some(address - 0x3b60),
+                    None,
                 )
             } else if address <= 0x3cdb {
                 (
                     DumpGroup::Global,
                     Some(u32::from(address / 0x26)),
                     Some(address - 0x3cb6),
+                    None,
                 )
             } else if (410 * 0x26..422 * 0x26).contains(&u32::from(address)) {
                 (
                     DumpGroup::BytePair,
                     Some(u32::from(address / 0x26)),
                     Some(address % 0x26),
+                    None,
                 )
             } else if address > 0x6fff {
-                (DumpGroup::Matrix, None, None)
+                (DumpGroup::Matrix, None, None, None)
             } else if (0x4000..0x4000 + 0x1bd8).contains(&address) {
                 let rel = address - 0x4000;
                 (
                     DumpGroup::OutputDsp,
                     Some(u32::from(rel / 0x24)),
                     Some(rel % 0x24),
+                    None,
                 )
             } else {
-                (DumpGroup::Other, None, None)
+                (DumpGroup::Other, None, None, None)
             }
         }
     }
@@ -353,16 +410,19 @@ fn classify(
 
 /// Layer 3: the field meaning and stored value of one word.
 ///
-/// A channel element below the input count is an input word; an
-/// element from the input count to the input plus output counts
-/// is an output word; beyond them no family applies. The scan
+/// The packed classes carry one unified channel index: an
+/// element below the input count is an input word, an element
+/// from the input count to the input plus output counts is an
+/// output word, and beyond them no family applies. The UCX
+/// class carries its family from its block ranges. The scan
 /// runs in ascending field order and the first matching field
 /// wins. The stored value is the signed word divided by the
 /// descriptor factor, except field 0, which stores its signed
-/// word verbatim. Laws: UCX II section 9 (UsbH19), UFX II
-/// section 9 (UfxP), DIGIFACE-USB section 9 (Hm). The runtime
-/// descriptor flag bit 0 is not in the transcribed tables, so
-/// its high-channel skip rules do not apply here.
+/// word verbatim. Laws: FIREFFACE-UCX-PROTOCOL-SPEC appendix A
+/// receive descriptors (UcxUfx), UCX II section 9 (UsbH19),
+/// UFX II section 9 (UfxP), DIGIFACE-USB section 9 (Hm). The
+/// runtime descriptor flag bit 0 is not in the transcribed
+/// tables, so its high-channel skip rules do not apply here.
 #[allow(clippy::too_many_arguments)]
 fn label_word(
     decoder: crate::profile::DumpDecoder,
@@ -375,6 +435,7 @@ fn label_word(
     group: DumpGroup,
     element: Option<u32>,
     register: Option<u16>,
+    family: Option<ChannelFamily>,
 ) -> (Option<FieldLabel>, Option<f32>) {
     use crate::profile::DumpDecoder;
     let signed = f32::from(value as i16);
@@ -400,7 +461,17 @@ fn label_word(
                 return (None, None);
             };
             let element = element as usize;
-            if element < input_count {
+            let is_input = match family {
+                Some(ChannelFamily::Input) => true,
+                Some(ChannelFamily::Output) => false,
+                None => element < input_count,
+            };
+            let is_output = match family {
+                Some(ChannelFamily::Output) => true,
+                Some(ChannelFamily::Input) => false,
+                None => !is_input && element < input_count + output_count,
+            };
+            if is_input {
                 let Some(entry) = first_match(&descriptors.input, register, 0x33) else {
                     return (None, None);
                 };
@@ -416,10 +487,37 @@ fn label_word(
                     DumpDecoder::UfxP if entry.field == 4 && register == 9 && element >= 8 => {
                         field = 0x0d;
                     }
+                    DumpDecoder::UcxUfx if entry.field == 4 => {
+                        field = match product {
+                            6 if element < 4 => 5,
+                            0x0a if element <= 7 => 5,
+                            4 if (8..=11).contains(&element) => 5,
+                            _ => 4,
+                        };
+                    }
+                    DumpDecoder::UcxUfx if entry.field == 13 => {
+                        field = match product {
+                            6 if (2..=3).contains(&element) => 4,
+                            0x0a if element <= 7 => 4,
+                            _ => 13,
+                        };
+                    }
                     _ => {}
                 }
-                (Some(FieldLabel::Field(field)), Some(scaled(&entry)))
-            } else if element < input_count + output_count {
+                // A retargeted field carries its own factor.
+                let factor = descriptors
+                    .input
+                    .iter()
+                    .find(|row| row.field == field)
+                    .map(|row| row.factor)
+                    .unwrap_or(entry.factor);
+                let value_scaled = if field == 0 {
+                    signed
+                } else {
+                    signed / factor
+                };
+                (Some(FieldLabel::Field(field)), Some(value_scaled))
+            } else if is_output {
                 if let Some(entry) = first_match(&descriptors.output, register, 0x35) {
                     return (Some(FieldLabel::Field(entry.field)), Some(scaled(&entry)));
                 }
@@ -436,10 +534,11 @@ fn label_word(
             let Some(register) = register else {
                 return (None, None);
             };
-            // UsbH19 settings rows carry the absolute address;
-            // the UfxP and Hm rows carry address minus their base.
+            // UsbH19 and UcxUfx settings rows carry the absolute
+            // address; the UfxP and Hm rows carry address minus
+            // their base.
             let key = match decoder {
-                DumpDecoder::UsbH19 => address,
+                DumpDecoder::UsbH19 | DumpDecoder::UcxUfx => address,
                 _ => register,
             };
             let Some(entry) = first_match(&descriptors.settings, key, 0x42) else {
@@ -2044,6 +2143,168 @@ mod tests {
             diff.iter().any(|s| s.contains("output 0 volume")),
             "{diff:?}"
         );
+    }
+
+    fn ucx_words(pairs: &[(u16, u16)]) -> HashMap<u16, u16> {
+        pairs.iter().copied().collect()
+    }
+
+    #[test]
+    fn ucx_labels_fields_properties_and_settings() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let words = ucx_words(&[
+            (0x3f00, 0x2a00),
+            (0x0007, 300),
+            (0x0407, 300),
+            (0x0208, 1),
+            (0x0008, 1),
+            (0x0002, 1),
+            (0x0000, 1),
+            (0x1200, (-100i16) as u16),
+            (0x1201, 50),
+            (0x1202, 1),
+            (0x1203, (-50i16) as u16),
+            (0x1800, (-50i16) as u16),
+            (0x3c00, 1),
+            (0x3d03, 1),
+            (0x3d04, (-20i16) as u16),
+            (0x3c24, 10),
+            (0x3c26, 250),
+            (0x18a0, 0xfc40),
+        ]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 6, 18, 18);
+        assert_eq!(dump.version, Some(0x2a));
+        // Product 6 inputs 0-3 carry register 0x07 in field 5,
+        // at its factor 10; inputs 4 and above carry field 4.
+        assert_eq!(label_of(&dump, 0x0007), (Some(FieldLabel::Field(5)), Some(30.0)));
+        assert_eq!(
+            label_of(&dump, 0x0407),
+            (Some(FieldLabel::Field(4)), Some(300.0))
+        );
+        // Product 6 inputs 2-3 carry register 0x08 in field 4.
+        assert_eq!(
+            label_of(&dump, 0x0208),
+            (Some(FieldLabel::Field(4)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0008),
+            (Some(FieldLabel::Field(13)), Some(1.0))
+        );
+        // Field 0 stores its signed word verbatim.
+        assert_eq!(
+            label_of(&dump, 0x0002),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0000),
+            (Some(FieldLabel::Field(2)), Some(1.0))
+        );
+        // Output registers 0 and 1 have no head row.
+        assert_eq!(
+            label_of(&dump, 0x1200),
+            (Some(FieldLabel::OutputVolume), Some(-10.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1201),
+            (Some(FieldLabel::OutputBalance), Some(0.5))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1202),
+            (Some(FieldLabel::Field(2)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1203),
+            (Some(FieldLabel::Field(3)), Some(-5.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x1800),
+            (Some(FieldLabel::OutputVolume), Some(-5.0))
+        );
+        // Settings rows match by full address. Version 0x2a
+        // carries the settings tail: field 62 at `0x3c24` wins
+        // over field 63, and field 64 sits at `0x3c26`.
+        assert_eq!(
+            label_of(&dump, 0x3c00),
+            (Some(FieldLabel::Field(44)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3d03),
+            (Some(FieldLabel::Field(26)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3d04),
+            (Some(FieldLabel::Field(31)), Some(-2.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c24),
+            (Some(FieldLabel::Field(62)), Some(10.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c26),
+            (Some(FieldLabel::Field(64)), Some(2.5))
+        );
+        let mix = record(&dump, 0x18a0);
+        assert_eq!(mix.group, DumpGroup::InputMix);
+        assert_eq!(mix.element, Some(0));
+        assert_eq!((mix.field, mix.scaled), (None, None));
+        let version = record(&dump, 0x3f00);
+        assert_eq!(version.group, DumpGroup::Global);
+    }
+
+    #[test]
+    fn ucx_product4_and_product0x0a_sets_label_by_version() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        // Product 4, version band `0x65..0x77`: the static head
+        // applies, field 5 carries factor 1.0, and the settings
+        // tail does not apply.
+        let words = ucx_words(&[
+            (0x3f00, 0x7000),
+            (0x0004, 1),
+            (0x0005, 30),
+            (0x0000, 1),
+            (0x3c24, 10),
+            (0x3c26, 250),
+        ]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 4, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x0004),
+            (Some(FieldLabel::Field(7)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0005),
+            (Some(FieldLabel::Field(4)), Some(30.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0000),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x3c24),
+            (Some(FieldLabel::Field(63)), Some(1.0))
+        );
+        assert_eq!(label_of(&dump, 0x3c26), (None, None));
+
+        // Product 4 above version `0x8b` writes field 6 at
+        // register `0x0a`.
+        let words = ucx_words(&[(0x3f00, 0x9000), (0x000a, 1), (0x0002, 1)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 4, 18, 18);
+        assert_eq!(
+            label_of(&dump, 0x000a),
+            (Some(FieldLabel::Field(6)), Some(1.0))
+        );
+        assert_eq!(
+            label_of(&dump, 0x0002),
+            (Some(FieldLabel::Field(0)), Some(1.0))
+        );
+
+        // Product `0x0a` inputs 0-7 carry register `0x07` in
+        // field 5; fields 15 and 16 keep register `0xffff`, so
+        // registers `0x03` and `0x04` select no input field.
+        let words = ucx_words(&[(0x3f00, 0x2000), (0x0007, 300), (0x0003, 1), (0x0004, 1)]);
+        let dump = DecodedDump::decode_words(DumpDecoder::UcxUfx, words, &spec, 0x0a, 18, 18);
+        assert_eq!(label_of(&dump, 0x0007), (Some(FieldLabel::Field(5)), Some(30.0)));
+        assert_eq!(label_of(&dump, 0x0003), (None, None));
+        assert_eq!(label_of(&dump, 0x0004), (None, None));
     }
 
     #[test]
