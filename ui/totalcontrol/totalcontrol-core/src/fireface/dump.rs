@@ -622,10 +622,14 @@ impl DecodedDump {
         // even destination's record, at the even source when the
         // source pair is linked: the vendor reconcile collapses
         // a linked pair's members to the even member's cell,
-        // each linkage on its own side. A level at or below
-        // -65 dB is off. Pan scales from -1..1 onto -100..100.
-        // A source at or above the input count is a playback
-        // channel, and playback sources carry no pair linkage.
+        // each linkage on its own side. A split output pair
+        // additionally seeds the source channel's odd-destination
+        // slots from the odd destination's record. A linked
+        // output pair leaves the odd slots following the per-pair
+        // slots. A level at or below -65 dB is off. Pan scales
+        // from -1..1 onto -100..100. A source at or above the
+        // input count is a playback channel, and playback
+        // sources carry no pair linkage.
         let mut level_of: HashMap<(usize, usize), f32> = HashMap::new();
         let mut pan_of: HashMap<(usize, usize), f32> = HashMap::new();
         for record in &self.matrix {
@@ -639,7 +643,12 @@ impl DecodedDump {
             }
         }
         let input_linked = scene.settings.input_pair_link.clone();
-        let mut seed_cells = |volumes: &mut Vec<f32>, pans: &mut Vec<i8>, source: usize| {
+        let output_linked = scene.settings.output_link.clone();
+        let seed_cells = |volumes: &mut Vec<f32>,
+                          pans: &mut Vec<i8>,
+                          odd_volumes: &mut Vec<Option<f32>>,
+                          odd_pans: &mut Vec<Option<i8>>,
+                          source: usize| {
             let source_linked = source < self.input_count
                 && input_linked.get(source / 2).copied().unwrap_or(true);
             for pair in 0..volumes.len() {
@@ -657,16 +666,51 @@ impl DecodedDump {
                         pans[pair] = (scaled * 100.0).round().clamp(-100.0, 100.0) as i8;
                     }
                 }
+                if output_linked.get(pair).copied().unwrap_or(true) {
+                    if pair < odd_volumes.len() {
+                        odd_volumes[pair] = None;
+                    }
+                    if pair < odd_pans.len() {
+                        odd_pans[pair] = None;
+                    }
+                } else {
+                    let odd_destination = destination + 1;
+                    if let Some(&scaled) = level_of.get(&(odd_destination, effective_source)) {
+                        if pair >= odd_volumes.len() {
+                            odd_volumes.resize(pair + 1, None);
+                        }
+                        odd_volumes[pair] = Some(if scaled <= -65.0 {
+                            0.0
+                        } else {
+                            UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
+                        });
+                    }
+                    if let Some(&scaled) = pan_of.get(&(odd_destination, effective_source)) {
+                        if pair >= odd_pans.len() {
+                            odd_pans.resize(pair + 1, None);
+                        }
+                        odd_pans[pair] =
+                            Some((scaled * 100.0).round().clamp(-100.0, 100.0) as i8);
+                    }
+                }
             }
         };
         for (index, input) in scene.inputs.iter_mut().enumerate() {
-            seed_cells(&mut input.volumes, &mut input.pans, index);
+            seed_cells(
+                &mut input.volumes,
+                &mut input.pans,
+                &mut input.odd_volumes,
+                &mut input.odd_pans,
+                index,
+            );
         }
         let input_count = self.input_count;
         for (index, playback) in scene.playbacks.iter_mut().enumerate() {
             seed_cells(
                 &mut playback.volumes,
                 &mut playback.pans,
+                &mut playback.odd_volumes,
+                &mut playback.odd_pans,
                 input_count + index,
             );
         }
@@ -3168,6 +3212,60 @@ mod tests {
         assert!((scene.inputs[2].volumes[1] - 10f32.powf(-1.5 / 20.0)).abs() < 1e-6);
         assert_eq!(scene.inputs[2].pans[1], 50);
         assert_eq!(scene.playbacks[0].volumes[0], 0.0);
+    }
+
+    #[test]
+    fn packed_matrix_records_seed_odd_destinations_of_a_split_output_pair_usb_h19() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let stream = vec![
+            packed(0x3080, 0x1200),
+            // Pair 0 even destination 0, source 2: level -6.0 dB,
+            // pan -0.25.
+            packed(0x2000 | (0 << 6) | 2, 0x7fc4),
+            packed(0x2000 | (0 << 6) | 2, 0xffe7),
+            // Pair 0 odd destination 1, source 2: level -20.0 dB,
+            // pan +0.75.
+            packed(0x2000 | (1 << 6) | 2, 0x7f38),
+            packed(0x2000 | (1 << 6) | 2, 0x804b),
+            // Pair 1 even destination 2, source 2: level -1.5 dB.
+            // The pair is linked, so its odd records seed nothing.
+            packed(0x2000 | (2 << 6) | 2, 0x7ff1),
+            packed(0x2000 | (3 << 6) | 2, 0x7f38),
+            // Playback source 8, pair 0 odd destination 1:
+            // level -12.0 dB.
+            packed(0x2000 | (1 << 6) | 8, 0x7f88),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.playbacks.push(PlaybackChannel::new(0, "PB 1", 9));
+        scene.settings.output_link = vec![false];
+        scene.inputs[2].set_odd_volume(1, Some(0.5));
+        scene.inputs[2].set_odd_pan(1, Some(10));
+        scene.playbacks[0].volumes[0] = 0.7;
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!((scene.inputs[2].volumes[0] - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].pans[0], -25);
+        assert_eq!(
+            scene.inputs[2].odd_volumes[0],
+            Some(10f32.powf(-20.0 / 20.0))
+        );
+        assert_eq!(scene.inputs[2].odd_pans[0], Some(75));
+        assert!((scene.inputs[2].send_volume(0, true).unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].send_pan(0, true), Some(75));
+        assert!((scene.inputs[2].volumes[1] - 10f32.powf(-1.5 / 20.0)).abs() < 1e-6);
+        assert_eq!(scene.inputs[2].odd_volumes[1], None);
+        assert_eq!(scene.inputs[2].odd_pans[1], None);
+        assert_eq!(
+            scene.inputs[2].send_volume(1, true),
+            scene.inputs[2].volumes.get(1).copied()
+        );
+        assert_eq!(scene.playbacks[0].volumes[0], 0.7);
+        assert!((scene.playbacks[0].send_volume(0, true).unwrap()
+            - 10f32.powf(-12.0 / 20.0))
+        .abs()
+            < 1e-6);
     }
 
     #[test]

@@ -273,7 +273,7 @@ The low byte of the value is a float value.
 A changed version byte selects the descriptor set for the new version.
 Word `0x3201` carries its low 16 bits verbatim.
 The value is a partner-propagation mask.
-One bit per affected parameter kind and link state selects
+One bit per affected field and link state selects
 whether a parameter value applies to the partner channel.
 No send-side word carries this mask.
 Word `0x3202` is the rolling status word.
@@ -287,9 +287,9 @@ Words `0x3202` and `0x3207` together maintain one status
 halfword per (group, channel).
 Word `0x3202` supplies the low byte.
 Word `0x3207` supplies the high byte.
-A set bit transforms the read-back value of its parameter kind.
-Descriptor types `0x10`, `0x34` and `0x36` negate the value.
-Descriptor types `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+A set bit transforms the read-back value of its field.
+Fields `0x10`, `0x34` and `0x36` negate the value.
+Fields `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
 `0x35` add 2.0 to the value.
 Word `0x3203` carries value >> 14, with value bit 13 set ORing `0xc000`
 and clear masking the value to `0x3fff`.

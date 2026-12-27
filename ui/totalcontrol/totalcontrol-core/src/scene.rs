@@ -284,6 +284,24 @@ impl Scene {
         for output in &mut self.outputs {
             output.fx_return_db = output.fx_return_db.clamp(-65.0, 0.0);
         }
+        // A linked output pair has one send per source. Its
+        // odd-destination slots follow the per-pair slots.
+        for pair in 0..self.outputs.len() / 2 {
+            if self
+                .settings
+                .output_link
+                .get(pair)
+                .copied()
+                .unwrap_or(true)
+            {
+                for input in &mut self.inputs {
+                    input.clear_odd_send(pair);
+                }
+                for playback in &mut self.playbacks {
+                    playback.clear_odd_send(pair);
+                }
+            }
+        }
         for pair in 0..self.outputs.len() / 2 {
             if !self
                 .settings

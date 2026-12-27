@@ -352,6 +352,16 @@ fallthrough scan.
 TotalControl does not label that fallthrough.
 The UCX class seeds the scene from its decoded words through
 its comparison path.
+The UCX class has no dump word for width, crossfeed, output
+delay, RoomEQ, recall level, Main Mono or the Main Out
+assignment.
+Width is host-computed into the send matrix.
+Main Mono and the Main Out assignment are host-owned monitor
+state.
+Live capture seeds them.
+Recall is an action on the Main fader values.
+Crossfeed, output delay and RoomEQ do not exist on the UCX
+class.
 A packed-class dump seeds the scene from its labeled records.
 Seeding writes no difference list.
 Input fields `0x00`, `0x02`, `0x05`, `0x06`, `0x07`, `0x08`, `0x0b`,
@@ -379,15 +389,25 @@ Its scaled value is the zero-based output channel.
 The seeded slot holds the pair index, the scaled value
 divided by 2.
 A negative scaled value seeds no assignment.
+The assignment selector offers the output pairs.
+A bus list carries a None item where its list includes one.
 Input field `0x09` seeds the stereo width slot, clamped to
 -1..1.
 Input and output field `0x10` seed the play-channel slot.
 The play-channel slot holds the scaled value as an integer.
+Code 0 is Off.
+In the single-channel family code n selects channel n.
+In the pair family code n selects the channel pair n/n+1.
+The selector limit is 60 by default.
+Device classes `0x1c` and `0x28` raise the limit to 80.
 Output field `0x34` seeds the crossfeed slot.
 The crossfeed slot holds the scaled value as an integer.
 Crossfeed code 0 is Off.
 Crossfeed codes 1..5 are the five strengths.
 Output field `0x05` seeds the channel-gain slot.
+On a RoomEQ output the same slot is the RoomEQ volume
+calibration in dB.
+The calibration range is -24 to +3 dB in 0.1 dB steps.
 Settings fields `0x2c`..`0x40` seed the Reverb and Echo slots in
 block-3 units.
 The Hm input FX-send word is suppressed at seeding when the new
@@ -411,7 +431,12 @@ channel for each destination pair.
 A source index below the input count names a hardware input.
 A source index at or above the input count names a playback
 channel.
-The even destination of the pair supplies both halves.
+The even destination of the pair supplies the per-pair slot.
+A split output pair additionally seeds the source channel's
+odd-destination slots from the odd destination's records.
+A linked output pair leaves the odd slots following the
+per-pair slots.
+Normalization clears the odd slots of a linked output pair.
 A linked input source pair supplies the even source's halves
 to both members.
 Playback sources are never pair-collapsed.
@@ -427,6 +452,7 @@ Fields `0x52`, `0x53` and `0x54` seed the type codes of bands
 1, 8 and 9.
 Field `0x36` seeds the output delay slot.
 The delay slot holds the scaled value in milliseconds.
+The delay range is 0 to 42.5 ms in 0.01 ms steps.
 An output with no output-DSP record keeps no RoomEQ slot.
 A playback strip carries no channel word in the packed-class
 receive stream.
@@ -792,4 +818,4 @@ differ between the two.
 | Item | Missing |
 |---|---|
 | Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |
-| Play-channel field `0x10` code base, range and none code | The field is the DURec play-channel assignment: the recorded-file track a strip plays in DURec Record View, on input and output strips. One observation: set a strip's Play Channel to Off, then to a low pair, then to a higher pair, and read field `0x10` each time. The code base and none code are undecidable from the decoded dialog and strip code. |
+

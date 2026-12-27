@@ -140,6 +140,9 @@ The reference-level cell holds the selection index.
 The flush writes the cell value multiplied by 1.0 and rounded.
 The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
+An input reference-level write applies to the channel and its
+stereo-linked partner only.
+No wider input group shares the code.
 The input items are overwritten in the caps branch for this product.
 The overwrite assigns `[" +13dBu", " +19dBu"]`.
 
@@ -313,7 +316,7 @@ Receive specials:
   A changed version byte selects the descriptor set for the new version.
 - Word `0x3081` carries its low 16 bits verbatim.
   The value is a partner-propagation mask.
-  One bit per affected parameter kind and link state selects
+  One bit per affected field and link state selects
   whether a parameter value applies to the partner channel.
   No send-side word carries this mask.
 - Word `0x3082` is the rolling status word.
@@ -329,9 +332,9 @@ Receive specials:
   halfword per (group, channel).
   Word `0x3082` supplies the low byte.
   Word `0x3087` supplies the high byte.
-  A set bit transforms the read-back value of its parameter kind.
-  Descriptor types `0x10`, `0x34` and `0x36` negate the value.
-  Descriptor types `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
+  A set bit transforms the read-back value of its field.
+  Fields `0x10`, `0x34` and `0x36` negate the value.
+  Fields `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
   `0x35` add 2.0 to the value.
 - Word `0x3083` carries the value with `0xc000` ORed when value bit
   13 is set, and masked to `0x3fff` when value bit 13 is clear.
@@ -414,8 +417,6 @@ No unit dump has been measured for this class yet.
 
 ## 10. Open items
 
-1. Reference-level input-side groups.
-   Input-side grouping beyond the linked-pair mirror is unconfirmed.
-2. Measured startup dump.
+1. Measured startup dump.
    A unit capture of the class dump verifying the end-of-dump point and
    the word count behind the `0x3080` sentinel of §9.

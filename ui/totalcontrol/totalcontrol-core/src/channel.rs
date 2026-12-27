@@ -35,6 +35,15 @@ pub struct InputChannel {
     pub volumes: Vec<f32>,
     /// Pan per output pair (-100 .. 100). Length = number of output pairs.
     pub pans: Vec<i8>,
+    /// Send volume to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `volumes`.
+    /// A split output pair carries its own odd-destination send.
+    #[serde(default)]
+    pub odd_volumes: Vec<Option<f32>>,
+    /// Send pan to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `pans`.
+    #[serde(default)]
+    pub odd_pans: Vec<Option<i8>>,
     /// Linked-pair balance per output block (-100 .. 100), length
     /// 2 × output pairs. The balance is its own value, like TotalMix's
     /// per-source per-output pan, so it survives a fader at 0.
@@ -137,8 +146,9 @@ pub struct InputChannel {
     pub ms_proc: bool,
     /// DURec play-channel assignment (descriptor field `0x10`):
     /// the recorded-file track this strip plays in DURec Record
-    /// View. Stored raw as seeded from a packed-class dump. The
-    /// code base, range and "no channel" code are open.
+    /// View. Stored raw as seeded from a packed-class dump.
+    /// Code 0 is Off. Code n selects channel n, or the pair
+    /// n/n+1 in the pair family.
     #[serde(default)]
     pub play_channel: i32,
 }
@@ -602,6 +612,15 @@ pub struct PlaybackChannel {
     pub volumes: Vec<f32>,
     /// Pan per output pair (-100 .. 100).
     pub pans: Vec<i8>,
+    /// Send volume to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `volumes`.
+    /// A split output pair carries its own odd-destination send.
+    #[serde(default)]
+    pub odd_volumes: Vec<Option<f32>>,
+    /// Send pan to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `pans`.
+    #[serde(default)]
+    pub odd_pans: Vec<Option<i8>>,
     /// Linked-pair balance per output block (-100 .. 100), length
     /// 2 × output pairs, kept when the pair volume is 0.
     #[serde(default)]
@@ -729,7 +748,9 @@ pub struct OutputChannel {
     #[serde(default = "default_talkback_select")]
     pub talkback_select: i8,
     /// Host-side "Chan Gain" field `0x0005` on the output strip.  The
-    /// output strip carries the leaf; default 0.
+    /// output strip carries the leaf; default 0. On a RoomEQ output
+    /// the same slot is the RoomEQ volume calibration in dB
+    /// (-24..+3 dB in 0.1 dB steps).
     #[serde(default)]
     pub gain_value: f32,
     pub mute: bool,
@@ -743,8 +764,9 @@ pub struct OutputChannel {
     pub cue: bool,
     /// DURec play-channel assignment (descriptor field `0x10`):
     /// the recorded-file track this strip plays in DURec Record
-    /// View. Stored raw as seeded from a packed-class dump. The
-    /// code base, range and "no channel" code are open.
+    /// View. Stored raw as seeded from a packed-class dump.
+    /// Code 0 is Off. Code n selects channel n, or the pair
+    /// n/n+1 in the pair family.
     #[serde(default)]
     pub play_channel: i32,
     /// Crossfeed code (descriptor field `0x34`, output tails),
@@ -754,6 +776,7 @@ pub struct OutputChannel {
     pub crossfeed: i32,
     /// Output delay in milliseconds (output-DSP field `0x36`),
     /// seeded from a packed-class dump. Wire units are 0.01 ms.
+    /// The selector range is 0..42.5 ms in 0.01 ms steps.
     #[serde(default)]
     pub delay_ms: f32,
 }
@@ -769,6 +792,8 @@ impl InputChannel {
             // would be a real 0 dB route into every bus (GUI spec 8.1.1).
             volumes: vec![0.0; outputs],
             pans: vec![0; outputs],
+            odd_volumes: Vec::new(),
+            odd_pans: Vec::new(),
             balance: vec![0; outputs * 2],
             fx_send_db: default_fx_send_channel_db(),
             phantom: false,
@@ -801,6 +826,59 @@ impl InputChannel {
             play_channel: 0,
         }
     }
+
+    /// The send volume to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `volumes`.
+    pub fn send_volume(&self, pair: usize, odd_destination: bool) -> Option<f32> {
+        if odd_destination {
+            if let Some(Some(volume)) = self.odd_volumes.get(pair) {
+                return Some(*volume);
+            }
+        }
+        self.volumes.get(pair).copied()
+    }
+
+    /// The send pan to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `pans`.
+    pub fn send_pan(&self, pair: usize, odd_destination: bool) -> Option<i8> {
+        if odd_destination {
+            if let Some(Some(pan)) = self.odd_pans.get(pair) {
+                return Some(*pan);
+            }
+        }
+        self.pans.get(pair).copied()
+    }
+
+    /// Store the send volume to the odd destination of a pair.
+    /// `None` returns the pair to following `volumes`.
+    pub fn set_odd_volume(&mut self, pair: usize, volume: Option<f32>) {
+        if pair >= self.odd_volumes.len() {
+            self.odd_volumes.resize(pair + 1, None);
+        }
+        self.odd_volumes[pair] = volume;
+    }
+
+    /// Store the send pan to the odd destination of a pair.
+    /// `None` returns the pair to following `pans`.
+    pub fn set_odd_pan(&mut self, pair: usize, pan: Option<i8>) {
+        if pair >= self.odd_pans.len() {
+            self.odd_pans.resize(pair + 1, None);
+        }
+        self.odd_pans[pair] = pan;
+    }
+
+    /// Return both odd-destination slots of a pair to following
+    /// the per-pair slots. A pair with no stored slot stays so.
+    pub fn clear_odd_send(&mut self, pair: usize) {
+        if pair < self.odd_volumes.len() {
+            self.odd_volumes[pair] = None;
+        }
+        if pair < self.odd_pans.len() {
+            self.odd_pans[pair] = None;
+        }
+    }
 }
 
 impl PlaybackChannel {
@@ -812,6 +890,8 @@ impl PlaybackChannel {
             // other bus starts unrouted.
             volumes: vec![0.0; outputs],
             pans: vec![0; outputs],
+            odd_volumes: Vec::new(),
+            odd_pans: Vec::new(),
             balance: vec![0; outputs * 2],
             fx_send_db: default_fx_send_channel_db(),
             split: false,
@@ -826,6 +906,59 @@ impl PlaybackChannel {
             talkback_select: default_talkback_select(),
             mute: false,
             solo: false,
+        }
+    }
+
+    /// The send volume to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `volumes`.
+    pub fn send_volume(&self, pair: usize, odd_destination: bool) -> Option<f32> {
+        if odd_destination {
+            if let Some(Some(volume)) = self.odd_volumes.get(pair) {
+                return Some(*volume);
+            }
+        }
+        self.volumes.get(pair).copied()
+    }
+
+    /// The send pan to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `pans`.
+    pub fn send_pan(&self, pair: usize, odd_destination: bool) -> Option<i8> {
+        if odd_destination {
+            if let Some(Some(pan)) = self.odd_pans.get(pair) {
+                return Some(*pan);
+            }
+        }
+        self.pans.get(pair).copied()
+    }
+
+    /// Store the send volume to the odd destination of a pair.
+    /// `None` returns the pair to following `volumes`.
+    pub fn set_odd_volume(&mut self, pair: usize, volume: Option<f32>) {
+        if pair >= self.odd_volumes.len() {
+            self.odd_volumes.resize(pair + 1, None);
+        }
+        self.odd_volumes[pair] = volume;
+    }
+
+    /// Store the send pan to the odd destination of a pair.
+    /// `None` returns the pair to following `pans`.
+    pub fn set_odd_pan(&mut self, pair: usize, pan: Option<i8>) {
+        if pair >= self.odd_pans.len() {
+            self.odd_pans.resize(pair + 1, None);
+        }
+        self.odd_pans[pair] = pan;
+    }
+
+    /// Return both odd-destination slots of a pair to following
+    /// the per-pair slots. A pair with no stored slot stays so.
+    pub fn clear_odd_send(&mut self, pair: usize) {
+        if pair < self.odd_volumes.len() {
+            self.odd_volumes[pair] = None;
+        }
+        if pair < self.odd_pans.len() {
+            self.odd_pans[pair] = None;
         }
     }
 }
