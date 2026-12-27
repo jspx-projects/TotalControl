@@ -339,6 +339,20 @@ The element is (address − `0x35d0`) / `0x20`.
 The register is (address − `0x35d0`) mod `0x20`.
 The register selects the output field among fields `0x35..0x54`.
 
+Addresses `0x2000..0x2fff` are matrix words.
+Address bits 6..11 select the destination index.
+Address bits 0..5 select the source index.
+Value bit 15 selects the matrix half.
+Half 0 is the cell level.
+The level is the signed value times 0.1.
+Half 1 is the cell pan.
+The pan is the signed value times 0.01.
+The signed value is bits 0..14 of the value.
+Bit 15 of the signed value is set when value bit 14 is set.
+A destination at or above the output count ends the receive
+window early.
+A destination at or above the output count stores nothing.
+
 Open items for the dump:
 
 - The meaning of word `0x3081` is open.

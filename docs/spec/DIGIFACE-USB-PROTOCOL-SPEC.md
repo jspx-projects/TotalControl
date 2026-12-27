@@ -288,9 +288,13 @@ The element is (address − `0x4000`) / `0x24`.
 The register is (address − `0x4000`) mod `0x24`.
 The register selects the output field among fields `0x35..0x54`.
 Addresses above `0x6fff` are matrix words.
-Matrix bits 20..27 select the matrix row index.
-Matrix bits 12..19 select the matrix column index.
+Matrix bits 20..27 select the source index.
+Matrix bits 12..19 select the destination index.
 Matrix bit 11 selects the matrix half.
+Half 0 is the cell level.
+The level is the signed value times 0.1.
+Half 1 is the cell pan.
+The pan is the signed value times 0.01.
 The matrix value is bits 0..10 with bit 10 sign-extended into
 bits 11..15.
 

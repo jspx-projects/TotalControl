@@ -302,7 +302,8 @@ The decoded dump keeps the raw stream, every unpacked word, its
 classified record, and the version byte.
 Every word-dump class labels its classified records through the
 same mechanism.
-Each record carries its field label and scaled value.
+A channel, settings or output-DSP record carries its field
+label and scaled value where a descriptor row selects the word.
 The label and factor come from the class descriptor table that
 the dump's product and version byte select.
 The first field in ascending order whose register equals the
@@ -313,6 +314,11 @@ Field 0 stores its signed word verbatim.
 Output registers 0 and 1 with no matching field carry the
 volume and balance properties.
 Input-mix records carry no field label.
+Matrix words carry typed matrix records instead.
+A matrix record carries destination, source, half, signed
+value and scaled value.
+A packed stream replays its matrix words in stream order.
+The last matrix word for one destination, source and half wins.
 A first-matched input field with descriptor flag bit 0 set
 (fields 4, 5, 6, 13, 14 and 20) carries no label at or above
 its class element threshold.

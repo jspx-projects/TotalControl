@@ -72,6 +72,30 @@ pub enum FieldLabel {
     OutputBalance,
 }
 
+/// Which half of a matrix cell one matrix word carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MatrixHalf {
+    /// The cell level, scaled by 0.1.
+    Level,
+    /// The cell pan, scaled by 0.01.
+    Pan,
+}
+
+/// One decoded matrix word: one half of one matrix cell. `value`
+/// is the sign-extended word value under the class's matrix law;
+/// `scaled` is `value` × 0.1 for a level half and × 0.01 for a
+/// pan half. Laws: FIREFFACE-UCX-II-PROTOCOL-SPEC §9 (UsbH19),
+/// FIREFFACE-UFX-II-PROTOCOL-SPEC §9 (UfxP),
+/// DIGIFACE-USB-PROTOCOL-SPEC §9 (Hm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatrixRecord {
+    pub destination: usize,
+    pub source: usize,
+    pub half: MatrixHalf,
+    pub value: i16,
+    pub scaled: f32,
+}
+
 /// One decoded dump word: the intermediate record between the raw
 /// stream and the data model. `element` and `register` carry the
 /// class's address decomposition where its law defines one.
@@ -107,6 +131,17 @@ pub struct DecodedDump {
     pub records: Vec<DecodedWord>,
     pub version: Option<u8>,
     pub complete: bool,
+    /// The decoded matrix words, one record per
+    /// (destination, source, half), sorted in that order. A
+    /// later stream word for the same cell replaces the earlier
+    /// one. The UCX class carries no matrix records here; its
+    /// stored input-mix records are read from `words`.
+    pub matrix: Vec<MatrixRecord>,
+    /// A matrix word addressed a destination outside the
+    /// profile's output range (UsbH19) or a destination pair at
+    /// or above 0x5e (UfxP). Such a word ends the receive
+    /// window early in the packed classes and stores nothing.
+    pub matrix_overflow: bool,
 }
 
 impl DecodedDump {
@@ -267,6 +302,11 @@ impl DecodedDump {
                 }
             })
             .collect();
+        let (matrix, matrix_overflow) = if raw_stream.is_empty() {
+            decode_matrix_words(decoder, &words, output_count)
+        } else {
+            decode_matrix_stream(decoder, &raw_stream, output_count)
+        };
         Self {
             decoder,
             words,
@@ -274,7 +314,25 @@ impl DecodedDump {
             records,
             version,
             complete,
+            matrix,
+            matrix_overflow,
         }
+    }
+
+    /// The scaled level and pan of one matrix cell. A half with
+    /// no record is `None`; no default is applied here.
+    pub fn matrix_level_pan(&self, destination: usize, source: usize) -> (Option<f32>, Option<f32>) {
+        let mut level = None;
+        let mut pan = None;
+        for record in &self.matrix {
+            if record.destination == destination && record.source == source {
+                match record.half {
+                    MatrixHalf::Level => level = Some(record.scaled),
+                    MatrixHalf::Pan => pan = Some(record.scaled),
+                }
+            }
+        }
+        (level, pan)
     }
 
     /// The UCX-class view of this dump, for the existing scene
@@ -299,6 +357,168 @@ impl DecodedDump {
             _ => Vec::new(),
         }
     }
+}
+
+/// One matrix word's decomposition, or the early-end mark for a
+/// matrix word outside the destination range.
+enum MatrixWord {
+    Record(MatrixRecord),
+    Overflow,
+}
+
+/// Decompose one packed matrix word from its address and value.
+/// The half and group bits ride the value half of the stream
+/// word, so the decomposition needs both halves. Laws:
+/// FIREFFACE-UCX-II-PROTOCOL-SPEC §9 (UsbH19 addresses
+/// `0x2000..0x3000`: destination address bits 6..11, source
+/// address bits 0..5, value bit 15 selects the half, value bit
+/// 14 sets the sign bit above the low 15 bits; a destination at
+/// or above the output count stores nothing),
+/// FIREFFACE-UFX-II-PROTOCOL-SPEC §9 (UfxP addresses `0x4000`
+/// and above: source address bits 6..13, destination pair from
+/// address bits 0..5 and value bit 15, value bit 14 selects the
+/// odd destination of the pair, value bit 13 selects the pan
+/// half, the value is the low 13 bits sign-extended from bit
+/// 12; a destination pair at or above `0x5e` stores nothing),
+/// DIGIFACE-USB-PROTOCOL-SPEC §9 (Hm addresses above `0x6fff`:
+/// source is address bits 4..11, destination is address bits
+/// 0..3 above value bits 12..15, value bit 11 selects the half,
+/// the value is the low 11 bits sign-extended from bit 10).
+fn decode_matrix_word(
+    decoder: crate::profile::DumpDecoder,
+    address: u16,
+    value: u16,
+    output_count: usize,
+) -> Option<MatrixWord> {
+    use crate::profile::DumpDecoder;
+    let scaled = |raw: i16, half: MatrixHalf| f32::from(raw)
+        * match half {
+            MatrixHalf::Level => 0.1,
+            MatrixHalf::Pan => 0.01,
+        };
+    match decoder {
+        DumpDecoder::UsbH19 if (0x2000..0x3000).contains(&address) => {
+            let destination = ((address >> 6) & 0x3f) as usize;
+            if destination >= output_count {
+                return Some(MatrixWord::Overflow);
+            }
+            let half = if value & (1 << 15) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let raw = (value & 0x7fff) | if value & (1 << 14) != 0 { 0x8000 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: (address & 0x3f) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        DumpDecoder::UfxP if address >= 0x4000 => {
+            let dest_pair = (((address & 0x3f) as usize) << 1) | ((value >> 15) & 1) as usize;
+            if dest_pair >= 0x5e {
+                return Some(MatrixWord::Overflow);
+            }
+            let half = if value & (1 << 13) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let destination = dest_pair * 2 + ((value >> 14) & 1) as usize;
+            let raw = (value & 0x1fff) | if value & (1 << 12) != 0 { 0xf000 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: ((address >> 6) & 0xff) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        DumpDecoder::Hm if address > 0x6fff => {
+            let half = if value & (1 << 11) != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let destination =
+                (((address & 0xf) as usize) << 4) | ((value >> 12) & 0xf) as usize;
+            let raw = (value & 0x7ff) | if value & (1 << 10) != 0 { 0xf800 } else { 0 };
+            let value = raw as i16;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source: ((address >> 4) & 0xff) as usize,
+                half,
+                value,
+                scaled: scaled(value, half),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Collect matrix records from a packed stream in stream order.
+/// The last word for one (destination, source, half) wins. This
+/// replay is load-bearing: level and pan words for one cell
+/// share an address and differ only in value bits, so the
+/// address→value map has already collapsed them.
+fn decode_matrix_stream(
+    decoder: crate::profile::DumpDecoder,
+    stream: &[u32],
+    output_count: usize,
+) -> (Vec<MatrixRecord>, bool) {
+    let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
+        std::collections::BTreeMap::new();
+    let mut overflow = false;
+    for &word in stream {
+        if word.count_ones() % 2 == 0 {
+            continue;
+        }
+        let address = ((word >> 16) & 0x7fff) as u16;
+        let value = (word & 0xffff) as u16;
+        match decode_matrix_word(decoder, address, value, output_count) {
+            Some(MatrixWord::Record(record)) => {
+                cells.insert(
+                    (record.destination, record.source, record.half),
+                    record,
+                );
+            }
+            Some(MatrixWord::Overflow) => overflow = true,
+            None => {}
+        }
+    }
+    (cells.into_values().collect(), overflow)
+}
+
+/// Collect matrix records from an address→value map capture.
+/// Each map entry yields at most one record; cells that shared
+/// an address in the stream have already collapsed upstream.
+fn decode_matrix_words(
+    decoder: crate::profile::DumpDecoder,
+    words: &HashMap<u16, u16>,
+    output_count: usize,
+) -> (Vec<MatrixRecord>, bool) {
+    let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
+        std::collections::BTreeMap::new();
+    let mut overflow = false;
+    let mut addresses: Vec<u16> = words.keys().copied().collect();
+    addresses.sort_unstable();
+    for address in addresses {
+        match decode_matrix_word(decoder, address, words[&address], output_count) {
+            Some(MatrixWord::Record(record)) => {
+                cells.insert(
+                    (record.destination, record.source, record.half),
+                    record,
+                );
+            }
+            Some(MatrixWord::Overflow) => overflow = true,
+            None => {}
+        }
+    }
+    (cells.into_values().collect(), overflow)
 }
 
 /// The channel family of one UCX-class word. The packed classes
@@ -2238,6 +2458,87 @@ mod tests {
         assert_eq!(dsp.element, Some(1));
         assert_eq!(dsp.register, Some(5));
         assert_eq!(record(&dump, 0x7100).group, DumpGroup::Matrix);
+    }
+
+    #[test]
+    fn usb_h19_matrix_words_decompose_level_and_pan_halves() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Destination 2, source 3. Level and pan share the
+        // address; the half rides value bit 15 and the sign
+        // rides value bit 14 above the low 15 bits.
+        let address = 0x2000 | (2 << 6) | 3;
+        let stream = vec![
+            packed(address, 0x7ff1),
+            packed(address, 0x8032),
+            packed(0x3080, 0x1204),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, pan) = dump.matrix_level_pan(2, 3);
+        assert!((level.unwrap() + 1.5).abs() < 1e-6);
+        assert!((pan.unwrap() - 0.5).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
+        // Destination 8 is at the output count: it stores
+        // nothing and marks the early end.
+        let stream = vec![
+            packed(0x2000 | (8 << 6), 1),
+            packed(0x3080, 0x1204),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        assert!(dump.matrix.is_empty());
+        assert!(dump.matrix_overflow);
+    }
+
+    #[test]
+    fn ufxp_matrix_words_decompose_source_destination_and_halves() {
+        let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
+        // Source 5, destination pair 3. The odd destination
+        // rides value bit 14, the pan half value bit 13, and
+        // the value is the low 13 bits sign-extended from
+        // bit 12. Address bits 0..5 carry the destination
+        // pair above value bit 15.
+        let address = 0x4000 | (5 << 6) | 1;
+        let stream = vec![
+            packed(address, 0xdfe7),
+            packed(address, 0xa028),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, _) = dump.matrix_level_pan(7, 5);
+        assert!((level.unwrap() + 2.5).abs() < 1e-6);
+        let (_, pan) = dump.matrix_level_pan(6, 5);
+        assert!((pan.unwrap() - 0.4).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
+        // Destination pair 0x5e ends the window early.
+        let stream = vec![
+            packed(0x4000 | (5 << 6) | 0x2f, 1),
+            packed(0x3200, 0x3600),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
+        assert!(dump.matrix.is_empty());
+        assert!(dump.matrix_overflow);
+    }
+
+    #[test]
+    fn hm_matrix_words_decompose_row_column_and_halves() {
+        let spec = spec(DumpDecoder::Hm, 0x3cb6, 0);
+        // Source (row) 9, destination (column) 0x25. The
+        // destination low nibble rides value bits 12..15 and
+        // survives the 11-bit sign extension of a negative
+        // level. The half rides value bit 11.
+        let address = 0x7000 | (9 << 4) | 2;
+        let stream = vec![
+            packed(address, 0x57f6),
+            packed(address, 0x5819),
+            packed(0x3cb6, 0x0e00),
+        ];
+        let dump = DecodedDump::decode_packed(DumpDecoder::Hm, &stream, &spec, 8, 8, 8);
+        assert_eq!(dump.matrix.len(), 2);
+        let (level, pan) = dump.matrix_level_pan(0x25, 9);
+        assert!((level.unwrap() + 1.0).abs() < 1e-6);
+        assert!((pan.unwrap() - 0.25).abs() < 1e-6);
+        assert!(!dump.matrix_overflow);
     }
 
     #[test]

@@ -269,7 +269,18 @@ The element is (address − `0x3426`) / `0x20`.
 The register is (address − `0x3426`) mod `0x20`.
 The register selects the output field among fields `0x35..0x54`.
 Addresses `0x4000` and above are matrix words.
+Stream bits 22..29 select the source index.
+Stream bits 15..21 select the destination pair index.
+Stream bit 14 selects the odd destination of the pair.
+Stream bit 13 selects the matrix half.
+Half 0 is the cell level.
+The level is the signed value times 0.1.
+Half 1 is the cell pan.
+The pan is the signed value times 0.01.
+The signed value is bits 0..12 of the stream word.
+Bits 13..15 of the signed value are set when bit 12 is set.
 A word whose bits 15–21 are `0x5e` or above ends the receive window early.
+A word whose bits 15–21 are `0x5e` or above stores nothing.
 
 No unit dump has been measured for this class yet.
 
