@@ -2243,6 +2243,29 @@ Mute state of either member does not skip the pair.
 The group compares the hardware-input sends only. It does not compare playback
 sends, the output fader, the output strip leaves or the Main row.
 
+#### Packed-class startup mixer law
+
+The packed classes carry their whole send matrix in the startup dump.
+The matrix records are the comparison source for the UfxP, UsbH19 and
+Hm (`0x08`) classes. The decoded dump seeds one device scene from the
+records. The mixer group compares that scene's sends with the saved
+sends, per source and per destination pair, including the odd
+destination of a split pair where the device scene carries it.
+
+The comparison and the adoption store matrix cells directly. A level
+differs when the decibel delta exceeds 0.1 dB and the two levels are
+not both at or above 6.0 dB and not both at or below -65 dB. A pan
+differs when the delta exceeds 0.01 and the device pan lies in
+[-1, 1]. A level at or below -65 dB is off. An adopted off send stores
+the cell off encoding. Adoption writes the device level and pan into
+the cell store for the compared source.
+
+The UfxP class adopts at every source. The UsbH19 and Hm classes adopt
+at an unlinked input source and at a playback source. A linked input
+pair on those classes keeps its saved sends. The group reports no
+difference for that pair. The pair solve for a linked UsbH19 or Hm
+input pair is open in §14.1.
+
 ### 12.8 Coverage and tests
 
 The matrix is accepted only when these gates pass:
@@ -2493,6 +2516,7 @@ These items need evidence. None changes the model shape.
 | Pre-trim or post-trim host matrix | UCX input-mix record | TotalControl stores pre-trim fader levels and converts per record. Trim matrix variants pass on the UCX. |
 | Solo interaction | Input-mix record | Adoption of a silent record writes −300 dB to the live cell. A muted source compares and adopts on its stored send level. |
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
+| Packed linked-pair solve | UsbH19 or Hm linked input pair | The reference-host reconcile is decoded: an unlinked source pair stores its cells directly; a linked source pair solves per destination with equal-power factors, a width average over destinations, and a mid/side branch, at 0.1 dB and 0.01 adoption tolerances (0.07 dB and 0.007 flagging tolerances). A unit capture of the solve is missing. Until it verifies, a linked UsbH19 or Hm input pair keeps its saved sends at startup and reports no difference (§12.7). |
 | Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The UCX rewrite is decode-settled. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |

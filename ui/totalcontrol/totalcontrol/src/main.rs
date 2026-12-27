@@ -1158,11 +1158,11 @@ fn dump_remaining(
     if !complete {
         return Err(format!(
             "the confirmation state dump was incomplete ({} words); the unit state after the chosen write could not be verified",
-            fresh.len()
+            fresh.words.len()
         ));
     }
     let document = backend.persist_live_state();
-    let mut comparison = DumpComparison::new_with_dump(profile, &document, fresh).map_err(|error| {
+    let mut comparison = DumpComparison::new_with_decoded(profile, &document, fresh).map_err(|error| {
         format!(
             "the confirmation comparison could not be built after the chosen write: {error}"
         )
@@ -1235,7 +1235,7 @@ fn open_core_unit(
     // An attempted-but-incomplete dump differs from an unsupported
     // capture (mock backend): only the former may abort a default write.
     let (pre_connect, dump_incomplete) = match pre_connect {
-        Some((words, true)) => (Some(words), false),
+        Some((decoded, true)) => (Some(decoded), false),
         Some((_, false)) => {
             log::warn!(
                 "the startup state dump was incomplete; the startup comparison is skipped"
@@ -1260,13 +1260,21 @@ fn open_core_unit(
     } else {
         None
     };
-    if let Some(words) = &pre_connect {
-        let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
-        info!(
-            "stored input mix: {} record(s) {:?}",
-            dump.stored_input_mix().len(),
-            dump.stored_input_mix()
-        );
+    if let Some(decoded) = &pre_connect {
+        if decoded.decoder == totalcontrol_core::profile::DumpDecoder::UcxUfx {
+            let dump = decoded.ucx_dump();
+            info!(
+                "stored input mix: {} record(s) {:?}",
+                dump.stored_input_mix().len(),
+                dump.stored_input_mix()
+            );
+        } else {
+            info!(
+                "decoded startup dump: {} word(s), {} matrix record(s)",
+                decoded.words.len(),
+                decoded.matrix.len()
+            );
+        }
     }
     let extra = extra_path
         .and_then(|path| std::fs::read(path).ok())
@@ -1363,8 +1371,8 @@ fn open_core_unit(
     let changed = if dump_path_taken {
         loop {
             let comparison = match pre_connect.clone() {
-                Some(words) => {
-                    DumpComparison::new_with_dump(unit_profile, &blob, words)
+                Some(decoded) => {
+                    DumpComparison::new_with_decoded(unit_profile, &blob, decoded)
                 }
                 None => DumpComparison::new(unit_profile, &blob),
             };

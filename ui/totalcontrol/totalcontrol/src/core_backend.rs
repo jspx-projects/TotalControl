@@ -1043,19 +1043,61 @@ impl Device {
     /// captured separately by `capture_device_settings`.
     pub fn capture_pre_connect(
         &mut self,
-    ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
+    ) -> Result<Option<(totalcontrol_core::fireface::DecodedDump, bool)>, String> {
+        let profile = self.profile_id();
+        let startup_capture = profile.map(|id| id.startup_capture());
         match self {
             Device::Mock(_) => Ok(None),
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => {
+                let input_count = device.inputs().len();
+                let output_count = device.outputs().len();
                 let Some(words) = device
                     .capture_connect_state()
                     .map_err(|error| error.to_string())?
                 else {
                     return Ok(None);
                 };
-                let complete = self.word_dump_complete(&words);
-                Ok(Some((words, complete)))
+                let complete = match startup_capture {
+                    Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                        totalcontrol_core::fireface::device::dump_is_complete(&words, &spec)
+                    }
+                    _ => false,
+                };
+                // The device decoded its capture through the class
+                // decoder, raw stream included.  Carry that decoded
+                // dump onward: the packed classes' matrix halves share
+                // addresses in the word map and collapse there.
+                let decoded = match device.decoded_startup_dump() {
+                    Some(dump) => dump.clone(),
+                    None => match startup_capture {
+                        Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
+                            totalcontrol_core::fireface::DecodedDump::decode_words(
+                                spec.decoder,
+                                words,
+                                &spec,
+                                profile.map(|id| id.tmfx_product()).unwrap_or_default(),
+                                input_count,
+                                output_count,
+                            )
+                        }
+                        _ => totalcontrol_core::fireface::DecodedDump::decode_words(
+                            totalcontrol_core::profile::DumpDecoder::UcxUfx,
+                            words,
+                            &totalcontrol_core::profile::WordDumpSpec {
+                                request: (0, 0),
+                                completion_sentinel: 0,
+                                minimum_words: 0,
+                                window_ticks: 0,
+                                decoder: totalcontrol_core::profile::DumpDecoder::UcxUfx,
+                            },
+                            0,
+                            input_count,
+                            output_count,
+                        ),
+                    },
+                };
+                Ok(Some((decoded, complete)))
             }
             #[cfg(feature = "alsa")]
             // The Babyface-classic has no state readback: no dump exists
@@ -7807,6 +7849,56 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.sync_main_cells();
     }
 
+    /// Copy the adopted device sends into the authoritative cell store.
+    ///
+    /// The packed mismatch adoption merges the unit values into the
+    /// base scene, and `document()` applies that scene here, so the
+    /// device model carries them.  The persisted document's host cell
+    /// store would otherwise restore the pre-adoption sends over the
+    /// typed mixer on the next load.  Only the adopted sources move:
+    /// `adopt_input` marks each hardware input, `adopt_playback`
+    /// covers every playback.  Level and pan come from the device
+    /// projection; the host cell flags stay.
+    pub(crate) fn adopt_device_cells(&mut self, adopt_input: &[bool], adopt_playback: bool) {
+        let records = decode_records(&serialize::serialize(self.device.as_device()));
+        let mut touched: Vec<(u8, usize, usize)> = Vec::new();
+        for (key, value) in records {
+            let Some(block) = crate::state_map::cell_source_block(&key) else {
+                continue;
+            };
+            let source = key[2] as usize;
+            let dest = key[1] as usize;
+            let adopt = match block {
+                serialize::BLOCK_SOURCE_INPUT => {
+                    adopt_input.get(source).copied().unwrap_or(false)
+                }
+                serialize::BLOCK_SOURCE_PLAYBACK => adopt_playback,
+                _ => false,
+            };
+            if !adopt || key[0] > 1 {
+                continue;
+            }
+            let entry = self.cells.entry((block, key[2], key[1])).or_default();
+            match key[0] {
+                0 => entry.level = value_f32(&value),
+                1 => entry.pan = value_f32(&value),
+                _ => {}
+            }
+            entry.materialised = true;
+            touched.push((block, source, dest));
+        }
+        for (block, source, dest) in touched {
+            let family = if block == serialize::BLOCK_SOURCE_INPUT {
+                Family::Input
+            } else {
+                Family::Playback
+            };
+            self.sync_cell(family, source, dest);
+        }
+        self.recompute_main_display();
+        self.sync_main_cells();
+    }
+
     /// Mark one written cell `Pending` before its device plan executes.
     fn mark_cell_pending(
         &mut self,
@@ -9616,7 +9708,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn capture_pre_connect(
         &mut self,
-    ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
+    ) -> Result<Option<(totalcontrol_core::fireface::DecodedDump, bool)>, String> {
         let Some(words) = self
             .device
             .capture_connect_state()
@@ -9625,13 +9717,48 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             return Ok(None);
         };
         let profile = self.device.profile_id();
-        let complete = match profile.map(|id| id.startup_capture()) {
+        let (decoder, spec) = match profile.map(|id| id.startup_capture()) {
             Some(totalcontrol_core::profile::StartupCapture::WordDump(spec)) => {
-                totalcontrol_core::fireface::device::dump_is_complete(&words, &spec)
+                (spec.decoder, Some(spec))
             }
-            _ => false,
+            _ => (totalcontrol_core::profile::DumpDecoder::UcxUfx, None),
         };
-        Ok(Some((words, complete)))
+        let complete = match spec {
+            Some(spec) => totalcontrol_core::fireface::device::dump_is_complete(&words, &spec),
+            None => false,
+        };
+        // The device decoded its capture through the class decoder,
+        // raw stream included.  Carry that decoded dump onward: the
+        // packed classes' matrix halves share addresses in the word
+        // map and collapse there.
+        let decoded = match self.device.decoded_connect_dump() {
+            Some(dump) => dump,
+            None => match spec {
+                Some(spec) => totalcontrol_core::fireface::DecodedDump::decode_words(
+                    decoder,
+                    words,
+                    &spec,
+                    profile.map(|id| id.tmfx_product()).unwrap_or_default(),
+                    self.device.inputs().len(),
+                    self.device.outputs().len(),
+                ),
+                None => totalcontrol_core::fireface::DecodedDump::decode_words(
+                    decoder,
+                    words,
+                    &totalcontrol_core::profile::WordDumpSpec {
+                        request: (0, 0),
+                        completion_sentinel: 0,
+                        minimum_words: 0,
+                        window_ticks: 0,
+                        decoder,
+                    },
+                    0,
+                    self.device.inputs().len(),
+                    self.device.outputs().len(),
+                ),
+            },
+        };
+        Ok(Some((decoded, complete)))
     }
 
     fn capture_device_settings(

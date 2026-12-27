@@ -2637,6 +2637,14 @@ pub trait RmeDevice {
         Ok(Some(self.connect_capture_words()))
     }
 
+    /// The class-decoded dump of the last pre-connect capture, raw
+    /// stream included.  `None` when the backend keeps no decoded
+    /// capture; callers fall back to decoding the word map, which
+    /// collapses the packed classes' shared-address matrix halves.
+    fn decoded_connect_dump(&self) -> Option<crate::fireface::dump::DecodedDump> {
+        None
+    }
+
     // ── Meters ───────────────────────────────────────────────────
 
     /// Current input meter levels (0.0-1.0 of full scale, one entry per
