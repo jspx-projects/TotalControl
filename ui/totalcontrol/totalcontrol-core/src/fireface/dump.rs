@@ -390,6 +390,10 @@ impl DecodedDump {
         let mut input_links: Vec<(usize, bool)> = Vec::new();
         let mut output_links: Vec<(usize, bool)> = Vec::new();
         let mut effects: HashMap<u16, f32> = HashMap::new();
+        // Loop-DSP fields (`0x15`..`0x2f`) are collected per
+        // element and applied after the loop, so an EQ band's
+        // gain lands before its type (see `apply_packed_dsp`).
+        let mut dsp: HashMap<(usize, u16), f32> = HashMap::new();
         for record in &self.records {
             let Some(scaled) = record.scaled else {
                 continue;
@@ -401,6 +405,11 @@ impl DecodedDump {
                         continue;
                     };
                     let element = element as usize;
+                    if element < self.input_count + self.output_count {
+                        if let Some(FieldLabel::Field(field @ 0x15..=0x2f)) = record.field {
+                            dsp.insert((element, field), scaled);
+                        }
+                    }
                     if element < self.input_count {
                         let Some(input) = scene.inputs.get_mut(element) else {
                             continue;
@@ -476,6 +485,34 @@ impl DecodedDump {
                     _ => {}
                 },
                 _ => {}
+            }
+        }
+        let mut dsp_elements: Vec<usize> = dsp.keys().map(|(element, _)| *element).collect();
+        dsp_elements.sort_unstable();
+        dsp_elements.dedup();
+        for element in dsp_elements {
+            let fields: HashMap<u16, f32> = dsp
+                .iter()
+                .filter(|((el, _), _)| *el == element)
+                .map(|((_, field), value)| (*field, *value))
+                .collect();
+            if element < self.input_count {
+                if let Some(input) = scene.inputs.get_mut(element) {
+                    apply_packed_dsp(
+                        &fields,
+                        input.eq.as_mut(),
+                        input.dynamics.as_mut(),
+                    );
+                }
+            } else if element < self.input_count + self.output_count {
+                let out_idx = element - self.input_count;
+                if let Some(output) = scene.outputs.get_mut(out_idx) {
+                    apply_packed_dsp(
+                        &fields,
+                        output.eq.as_mut(),
+                        output.dynamics.as_mut(),
+                    );
+                }
             }
         }
         for (pair, linked) in input_links {
@@ -1884,6 +1921,119 @@ fn scaled_u16(scaled: f32) -> u16 {
 
 fn scaled_u8(scaled: f32) -> u8 {
     scaled.round().clamp(0.0, 255.0) as u8
+}
+
+/// Seed one strip's EQ and dynamics slots from its labeled
+/// loop-DSP fields (`0x15`..`0x2f`, the shared descriptor
+/// template in FIREFFACE-UCX-PROTOCOL-SPEC appendix A). The
+/// scaled values are already model units: the packed factors
+/// are 1.0 for frequencies, enables, slope and band types and
+/// 10.0 for gains, thresholds, Q and ratios, and
+/// attack/release are raw milliseconds. Application order
+/// mirrors the UCX compare path (`apply_eq`/`apply_dynamics`):
+/// a band's gain lands before its type, and a Bell type at
+/// 0 dB keeps an Off band Off.
+fn apply_packed_dsp(
+    fields: &HashMap<u16, f32>,
+    eq: Option<&mut InputEq>,
+    dynamics: Option<&mut Dynamics>,
+) {
+    let get = |field: u16| fields.get(&field).copied();
+    if let Some(mut eq) = eq {
+        if let Some(scaled) = get(0x15) {
+            eq.low_cut_enabled = scaled != 0.0;
+        }
+        if let Some(scaled) = get(0x18) {
+            eq.low_cut_freq_hz = scaled_u16(scaled);
+        }
+        if let Some(scaled) = get(0x17) {
+            eq.low_cut_slope_db_oct = match scaled.round() as i32 {
+                0 => 6,
+                1 => 12,
+                2 => 18,
+                3 => 24,
+                _ => 6,
+            };
+        }
+        if let Some(scaled) = get(0x16) {
+            eq.enabled = scaled != 0.0;
+        }
+        let band_fields: [(u16, u16, u16); 3] = [
+            (0x19, 0x1a, 0x1b),
+            (0x1c, 0x1d, 0x1e),
+            (0x1f, 0x20, 0x21),
+        ];
+        for (band, (freq_field, q_field, gain_field)) in band_fields.into_iter().enumerate() {
+            if let Some(db) = get(gain_field) {
+                eq.bands[band].gain_db = db;
+            }
+            let type_field = match band {
+                0 => Some(0x22),
+                2 => Some(0x23),
+                _ => None,
+            };
+            if let Some(type_field) = type_field {
+                if let Some(scaled) = get(type_field) {
+                    let kind = match (band, scaled.round() as i32) {
+                        (0, 1) => EqBandType::LowShelf,
+                        (2, 1) => EqBandType::HighShelf,
+                        (2, 2) => EqBandType::LowPass,
+                        _ => EqBandType::Bell,
+                    };
+                    let off_is_bell = eq.bands[band].band_type == EqBandType::Off
+                        && kind == EqBandType::Bell
+                        && eq.bands[band].gain_db.abs() < 0.05;
+                    if !off_is_bell {
+                        eq.bands[band].band_type = kind;
+                    }
+                }
+            }
+            if let Some(scaled) = get(freq_field) {
+                eq.bands[band].freq_hz = scaled_u16(scaled);
+            }
+            if let Some(q) = get(q_field) {
+                eq.bands[band].q = q;
+            }
+        }
+    }
+    if let Some(dyn_) = dynamics {
+        if let Some(scaled) = get(0x25) {
+            dyn_.on = scaled != 0.0;
+        }
+        if let Some(db) = get(0x29) {
+            dyn_.gain_db = db;
+        }
+        if let Some(scaled) = get(0x2a) {
+            dyn_.attack_ms = scaled_u16(scaled);
+        }
+        if let Some(scaled) = get(0x2b) {
+            dyn_.release_ms = scaled_u16(scaled);
+        }
+        if let Some(db) = get(0x2c) {
+            dyn_.comp_threshold_db = db;
+        }
+        if let Some(ratio) = get(0x2d) {
+            dyn_.comp_ratio = ratio;
+        }
+        if let Some(db) = get(0x2e) {
+            dyn_.exp_threshold_db = db;
+        }
+        if let Some(ratio) = get(0x2f) {
+            dyn_.exp_ratio = ratio;
+        }
+        if let Some(scaled) = get(0x24) {
+            dyn_.auto_level = scaled != 0.0;
+        }
+        if let Some(db) = get(0x26) {
+            dyn_.auto_max_gain_db = db;
+        }
+        if let Some(db) = get(0x27) {
+            dyn_.auto_headroom_db = db;
+        }
+        if let Some(rise) = get(0x28) {
+            dyn_.auto_rise_s = rise;
+        }
+    }
 }
 
 /// Seed the Reverb block from packed-class settings labels. The
@@ -3480,6 +3630,100 @@ mod tests {
         assert!(echo.on);
         assert_eq!(echo.delay_ms, 600);
         assert_eq!(echo.width, 25.0);
+    }
+
+    #[test]
+    fn packed_seeding_populates_loop_dsp_from_labeled_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        let neg = |v: i16| v as u16;
+        // Input 0 loop registers (UCX II loop table): LC enable
+        // 0x0c, LC frequency 0x0d, LC slope 0x0e, EQ enable 0x0f,
+        // band 1 type 0x10, band 1 gain 0x11, band 1 frequency
+        // 0x12, band 1 Q 0x13, band 2 gain 0x14, band 2 frequency
+        // 0x15, band 2 Q 0x16, band 3 type 0x17, band 3 gain
+        // 0x18, band 3 frequency 0x19, band 3 Q 0x1a, dynamics
+        // enable 0x1b, dynamics gain 0x1c, attack 0x1d, release
+        // 0x1e, compressor threshold 0x1f, compressor ratio 0x20,
+        // expander threshold 0x21, expander ratio 0x22, AutoLevel
+        // enable 0x23, AutoLevel max gain 0x24, AutoLevel
+        // headroom 0x25, AutoLevel rise 0x26.
+        let mut stream = vec![packed(0x3080, 0x1200)];
+        for (register, value) in [
+            (0x0cu16, 1u16),
+            (0x0d, 120),
+            (0x0e, 2),
+            (0x0f, 1),
+            (0x10, 1),
+            (0x11, 30),
+            (0x12, 100),
+            (0x13, 10),
+            (0x14, neg(-15)),
+            (0x15, 1000),
+            (0x16, 7),
+            (0x17, 2),
+            (0x18, 0),
+            (0x19, 5000),
+            (0x1a, 7),
+            (0x1b, 1),
+            (0x1c, 90),
+            (0x1d, 5),
+            (0x1e, 250),
+            (0x1f, neg(-300)),
+            (0x20, 40),
+            (0x21, neg(-600)),
+            (0x22, 20),
+            (0x23, 1),
+            (0x24, 120),
+            (0x25, 60),
+            (0x26, 99),
+        ] {
+            stream.push(packed(0 << 6 | register, value));
+        }
+        // Output 0 (element 8): EQ enable (register 0x0f) and
+        // dynamics gain (register 0x1c) 9 dB.
+        stream.push(packed(8 << 6 | 0x0f, 1));
+        stream.push(packed(8 << 6 | 0x1c, 90));
+        let dump = DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        scene.inputs[0].eq = Some(InputEq::factory());
+        scene.inputs[0].dynamics = Some(Dynamics::default());
+        scene.outputs[0].eq = Some(InputEq::factory());
+        scene.outputs[0].dynamics = Some(Dynamics::default());
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        let eq = scene.inputs[0].eq.unwrap();
+        assert!(eq.low_cut_enabled);
+        assert_eq!(eq.low_cut_freq_hz, 120);
+        assert_eq!(eq.low_cut_slope_db_oct, 18);
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[0].band_type, EqBandType::LowShelf);
+        assert!((eq.bands[0].gain_db - 3.0).abs() < 0.01);
+        assert_eq!(eq.bands[0].freq_hz, 100);
+        assert!((eq.bands[0].q - 1.0).abs() < 0.01);
+        assert!((eq.bands[1].gain_db + 1.5).abs() < 0.01);
+        assert_eq!(eq.bands[1].freq_hz, 1000);
+        assert!((eq.bands[1].q - 0.7).abs() < 0.01);
+        assert_eq!(eq.bands[2].band_type, EqBandType::LowPass);
+        assert!((eq.bands[2].gain_db).abs() < 0.01);
+        assert_eq!(eq.bands[2].freq_hz, 5000);
+        assert!((eq.bands[2].q - 0.7).abs() < 0.01);
+        let dyn_ = scene.inputs[0].dynamics.unwrap();
+        assert!(dyn_.on);
+        assert!((dyn_.gain_db - 9.0).abs() < 0.01);
+        assert_eq!(dyn_.attack_ms, 5);
+        assert_eq!(dyn_.release_ms, 250);
+        assert!((dyn_.comp_threshold_db + 30.0).abs() < 0.01);
+        assert!((dyn_.comp_ratio - 4.0).abs() < 0.01);
+        assert!((dyn_.exp_threshold_db + 60.0).abs() < 0.01);
+        assert!((dyn_.exp_ratio - 2.0).abs() < 0.01);
+        assert!(dyn_.auto_level);
+        assert!((dyn_.auto_max_gain_db - 12.0).abs() < 0.01);
+        assert!((dyn_.auto_headroom_db - 6.0).abs() < 0.01);
+        assert!((dyn_.auto_rise_s - 9.9).abs() < 0.01);
+        assert!(scene.outputs[0].eq.unwrap().enabled);
+        assert!(
+            (scene.outputs[0].dynamics.unwrap().gain_db - 9.0).abs() < 0.01
+        );
     }
 
     #[test]

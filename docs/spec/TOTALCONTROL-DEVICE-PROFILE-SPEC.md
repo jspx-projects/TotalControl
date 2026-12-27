@@ -357,6 +357,19 @@ block-3 units.
 The Hm input FX-send word is suppressed at seeding when the new
 and current values are both above -0.05 or both at or below
 -65.0.
+Input and output loop fields `0x15`..`0x2f` seed the EQ and
+dynamics slots where the strip carries them.
+Frequencies are in Hz.
+Gains and thresholds are in dB.
+Q factors and ratios are unitless.
+Attack and release are in milliseconds.
+AutoLevel rise time is in seconds.
+The low-cut slope code selects 6, 12, 18 or 24 dB/octave.
+Band type field `0x22` code 1 selects Low Shelf.
+Band type field `0x23` code 1 selects High Shelf.
+Band type field `0x23` code 2 selects Low Pass.
+Every other band type code selects Bell.
+A Bell type at 0 dB gain does not replace an Off band.
 Every other labeled record keeps its stored form with no scene
 slot yet.
 The decoded dump stores every word in its word map verbatim in
