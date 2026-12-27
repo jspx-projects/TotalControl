@@ -252,8 +252,9 @@ below `0x42` are ordered by field.
 Settings field `0x1a` is received as a float.
 Wire value 0 becomes 0.0.
 Wire value 1 becomes 1.0.
-The mapping of the other wire values of field `0x1a` is open
-(open item 6).
+Wire value 2 becomes 1.0.
+Wire value -1 becomes 0.0.
+Every other wire value stores no scalar value.
 
 Element 409 addresses `0x3cb6..0x3cdb` are the global words.
 Register `0x05` of element 409 carries no word.
@@ -346,8 +347,7 @@ The `LevelFX` setting selects the alternative groups.
 3. USB descriptors, streaming format and sample-rate encoding.
 4. HM strip-flush law and sync law.
 5. Device-write encoding.
-6. The effect of the byte-pair arrays at elements 410–421, the
-   mapping of the other wire values of settings field `0x1a`, and a
+6. The effect of the byte-pair arrays at elements 410–421, and a
    measured unit dump for products `0x07` and `0x08`.
 7. FX-inclusive direction of the alternative meter groups.
 8. Optical SMUX behaviour at 2x/4x, main-display rule.

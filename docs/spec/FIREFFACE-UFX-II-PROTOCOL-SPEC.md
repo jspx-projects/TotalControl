@@ -234,6 +234,9 @@ below `0x42` are ordered by field.
 Settings field `0x1a` (address `0x3054`) is received as a float.
 Wire value 0 becomes 0.0.
 Wire value 1 becomes 1.0.
+Wire value 2 becomes 1.0.
+Wire value -1 becomes 0.0.
+Every other wire value stores no scalar value.
 
 Word `0x3200` carries the version in bits 8..15 of the value.
 The low byte of the value is a float value.

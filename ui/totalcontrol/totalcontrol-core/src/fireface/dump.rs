@@ -126,9 +126,11 @@ pub struct DecodedWord {
 /// byte (bits 8..15) of the class's version word. `product`,
 /// `input_count` and `output_count` are the decode-time profile
 /// facts the labels were computed with; seeding recomputes each
-/// word's family from them. `complete` applies the class's named
-/// evidence: the stated minimum word count and the completion
-/// sentinel; elapsed time never decides it.
+/// word's family from them. `complete` is the static check only:
+/// the stated minimum word count met and the completion sentinel
+/// present. Capture completeness additionally requires two
+/// consecutive drained batches with no new distinct address (the
+/// capture path in `device.rs`); elapsed time never decides it.
 #[derive(Clone, Debug)]
 pub struct DecodedDump {
     pub decoder: crate::profile::DumpDecoder,
@@ -1039,16 +1041,20 @@ fn label_word(
             let Some(entry) = first_match(&descriptors.settings, key, 0x42) else {
                 return (None, None);
             };
-            let value_scaled = if entry.field == 0x1a {
-                match value {
-                    0 => 0.0,
-                    1 => 1.0,
-                    _ => scaled(&entry),
-                }
-            } else {
-                scaled(&entry)
-            };
-            (Some(FieldLabel::Field(entry.field)), Some(value_scaled))
+            // Settings field 0x1a is received as a float: wire
+            // values -1 and 0 store 0.0, values 1 and 2 store
+            // 1.0, and every other wire value stores nothing.
+            // Laws: UCX II section 9, UFX II section 9,
+            // DIGIFACE-USB section 9, UCX appendix A receive
+            // specials.
+            if entry.field == 0x1a {
+                return match value {
+                    0 | 0xffff => (Some(FieldLabel::Field(0x1a)), Some(0.0)),
+                    1 | 2 => (Some(FieldLabel::Field(0x1a)), Some(1.0)),
+                    _ => (None, None),
+                };
+            }
+            (Some(FieldLabel::Field(entry.field)), Some(scaled(&entry)))
         }
         DumpGroup::OutputDsp => {
             let Some(register) = register else {
@@ -3032,6 +3038,31 @@ mod tests {
             label_of(&dump, 0x3054),
             (Some(FieldLabel::Field(0x1b)), Some(-2.0))
         );
+    }
+
+    #[test]
+    fn settings_float_wire_values_follow_the_receive_law() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Field 0x1a at address 0x3055: -1 and 0 store 0.0, 1 and
+        // 2 store 1.0, and every other wire value stores nothing.
+        for (wire, expected) in [
+            (0xffffu16, Some(0.0)),
+            (0, Some(0.0)),
+            (1, Some(1.0)),
+            (2, Some(1.0)),
+            (3, None),
+            ((-2i16) as u16, None),
+        ] {
+            let stream = vec![packed(0x3080, 0x1200), packed(0x3055, wire)];
+            let dump =
+                DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+            let expected_label = expected.map(|_| FieldLabel::Field(0x1a));
+            assert_eq!(
+                label_of(&dump, 0x3055),
+                (expected_label, expected),
+                "wire value {wire:#x}"
+            );
+        }
     }
 
     #[test]

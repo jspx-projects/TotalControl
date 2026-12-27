@@ -359,6 +359,17 @@ and current values are both above -0.05 or both at or below
 -65.0.
 Every other labeled record keeps its stored form with no scene
 slot yet.
+The decoded dump stores every word in its word map verbatim in
+its records, including global and `Other` words.
+A global word carries no field label.
+The UsbH19 global-word transformations in
+`FIREFFACE-UCX-II-PROTOCOL-SPEC.md` §9 apply when a model slot
+consumes the word.
+An `Other` word carries no label and no scene slot.
+The static completeness check on a decoded dump is the stated
+minimum word count met and the completion sentinel present.
+Capture completeness additionally requires the two stable
+drained batches stated below.
 
 | Capture | Products | Transfer |
 |---|---|---|

@@ -2022,6 +2022,9 @@ Receive specials:
 - Settings field 26 (`0x3d03`, Dim active) is received as a float.
   Wire value 0 becomes 0.0.
   Wire value 1 becomes 1.0.
+  Wire value 2 becomes 1.0.
+  Wire value -1 becomes 0.0.
+  Every other wire value stores no scalar value.
 - Word `0x3d43` is a boolean (wire value nonzero) on products 6
   and 10.
   Product 4 has no such word.
