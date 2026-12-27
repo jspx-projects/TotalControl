@@ -1,16 +1,22 @@
 //! Packed-class runtime send laws: the word production behind normal
 //! mixer operation on the UsbH19, UfxP and Hm classes.
 //!
-//! One generic law serves every packed class. The class supplies only
-//! its own inputs: the element stride, the descriptor tables, the
-//! settings word base and the matrix ring word form. Laws:
-//! FIREFFACE-UCX-II-PROTOCOL-SPEC section 9 (UsbH19),
-//! FIREFFACE-UFX-II-PROTOCOL-SPEC section 9 (UfxP),
+//! One generic law serves every packed class. The generic laws take
+//! parameter values only: a strip layout, a word form, descriptor
+//! tables, field bounds and channel limits. The class-input
+//! functions (`input_strip_params`, `output_strip_params`,
+//! `playback_strip_params`, `output_dsp_params`, `settings_params`,
+//! `selector_base`, `matrix_ring_form`, `name_tail_words_for`,
+//! `hm_queue_params`) are the only place a product, firmware
+//! version or capability bit selects those values. Laws:
+//! FIREFFACE-UCX-II-PROTOCOL-SPEC sections 6 and 9 (UsbH19),
+//! FIREFFACE-UFX-II-PROTOCOL-SPEC sections 6 and 9 (UfxP),
 //! DIGIFACE-USB-PROTOCOL-SPEC sections 6 and 9 (Hm).
 //!
 //! Preconditions the caller owns: no word is produced for a flush
-//! while the class startup countdown is nonzero, and a cell's dirty
-//! flag clears only when its word sends successfully.
+//! while the class startup countdown is nonzero ([`CountdownGate`]),
+//! and a cell's dirty flag clears only when its word sends
+//! successfully.
 
 use crate::profile::DumpDecoder;
 
@@ -33,36 +39,243 @@ pub fn scaled_payload(cell: f32, factor: f32) -> u16 {
     (round_half_away(cell * factor) as u32 & 0xffff) as u16
 }
 
-/// Per-class strip parameters: the element stride every channel
-/// address is built from, and the first channel at which a
-/// flag-bit-0 field sends no word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PackedStripParams {
-    pub element_stride: u32,
-    pub flag_bit0_threshold: usize,
+/// The startup-countdown write gate. While the countdown word is
+/// nonzero the flush produces no words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CountdownGate(pub u32);
+
+impl CountdownGate {
+    /// A gate holding the given countdown value.
+    pub fn new(countdown: u32) -> Self {
+        Self(countdown)
+    }
+
+    /// True while the countdown is zero and writes may proceed.
+    pub fn writes_allowed(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// Replace the countdown value.
+    pub fn set(&mut self, countdown: u32) {
+        self.0 = countdown;
+    }
 }
 
-/// The strip parameters of one packed class and product. `None`
-/// for the word-pair class, which has no packed strip law.
-pub fn strip_params(decoder: DumpDecoder, product: u32) -> Option<PackedStripParams> {
-    let element_stride = match decoder {
-        DumpDecoder::UsbH19 => 0x40,
-        DumpDecoder::UfxP => 0x30,
-        DumpDecoder::Hm => 0x26,
-        DumpDecoder::UcxUfx => return None,
-    };
-    Some(PackedStripParams {
-        element_stride,
-        flag_bit0_threshold: flag_bit0_threshold(decoder, product),
+/// The width at which one packed word packs its element address
+/// and payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedWordForm {
+    /// Element in bits 16..31, payload in the low 16 bits.
+    Full16,
+    /// Element shifted by 15 bits, payload keeps its low 15 bits.
+    Low15,
+}
+
+/// The class-input word form of one product and firmware value.
+/// Hm product 8 at a firmware value above `0x34`, other than the
+/// no-dump value 1000, packs at 15 bits; every other packed class
+/// and product packs at 16 bits.
+fn word_form(decoder: DumpDecoder, product: u32, firmware: u16) -> PackedWordForm {
+    if decoder == DumpDecoder::Hm && product == 8 && firmware > 0x34 && firmware != 1000 {
+        PackedWordForm::Low15
+    } else {
+        PackedWordForm::Full16
+    }
+}
+
+/// The element stride of one packed class: UsbH19 `0x40`, UfxP
+/// `0x30`, Hm `0x26`. `None` for the word-pair class, which has no
+/// packed word law.
+pub fn element_stride(decoder: DumpDecoder) -> Option<u32> {
+    match decoder {
+        DumpDecoder::UsbH19 => Some(0x40),
+        DumpDecoder::UfxP => Some(0x30),
+        DumpDecoder::Hm => Some(0x26),
+        DumpDecoder::UcxUfx => None,
+    }
+}
+
+/// Where a strip family's channel elements sit: a base element
+/// plus the channel index times a channel stride. An element
+/// address is `base + channel * stride + register`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StripLayout {
+    pub base_element: u32,
+    pub channel_stride: u32,
+}
+
+/// The input layout of one packed class: base element 0, channel
+/// stride equal to the class element stride.
+pub fn input_layout(decoder: DumpDecoder) -> Option<StripLayout> {
+    Some(StripLayout {
+        base_element: 0,
+        channel_stride: element_stride(decoder)?,
     })
 }
 
-/// One strip word: the element address in bits 16..31 and the
-/// payload in the low 16 bits. The element address is the channel
-/// times the class stride plus the descriptor register.
-pub fn strip_word(params: PackedStripParams, channel: usize, register: u16, payload: u16) -> u32 {
-    let element = channel as u32 * params.element_stride + u32::from(register);
-    (element << 16) | u32::from(payload)
+/// The output layout of one packed class: base element input
+/// count times the class stride, channel stride equal to the
+/// class stride.
+pub fn output_layout(decoder: DumpDecoder, input_count: usize) -> Option<StripLayout> {
+    Some(StripLayout {
+        base_element: input_count as u32 * element_stride(decoder)?,
+        channel_stride: element_stride(decoder)?,
+    })
+}
+
+/// The playback layout of one packed class. UfxP playback sits at
+/// base element (input count + playback count) times `0x30` with
+/// channel stride `0x0a`. The other packed classes state no
+/// playback strip word form: UsbH19 playback sends through the
+/// host pan law without a stated strip layout, and Hm playback
+/// sends through the queued cell law.
+pub fn playback_layout(
+    decoder: DumpDecoder,
+    input_count: usize,
+    playback_count: usize,
+) -> Option<StripLayout> {
+    match decoder {
+        DumpDecoder::UfxP => Some(StripLayout {
+            base_element: (input_count + playback_count) as u32 * 0x30,
+            channel_stride: 0x0a,
+        }),
+        _ => None,
+    }
+}
+
+/// Pack one element address and payload at the given word form.
+fn pack_word(form: PackedWordForm, element: u32, payload: u16) -> u32 {
+    match form {
+        PackedWordForm::Full16 => (element << 16) | u32::from(payload),
+        PackedWordForm::Low15 => (element << 15) | (u32::from(payload) & 0x7fff),
+    }
+}
+
+/// One strip word: the element address packed over the payload at
+/// the given word form.
+pub fn strip_word(
+    layout: StripLayout,
+    form: PackedWordForm,
+    channel: usize,
+    register: u16,
+    payload: u16,
+) -> u32 {
+    let element = layout.base_element
+        + channel as u32 * layout.channel_stride
+        + u32::from(register);
+    pack_word(form, element, payload)
+}
+
+/// The strip parameters of one family scan: the word form, the
+/// first channel at which a flag-bit-0 field sends no word, the
+/// exclusive field bound, the fields that send no packed word on
+/// this family, and the per-field exclusive channel bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedStripParams {
+    pub form: PackedWordForm,
+    pub flag_bit0_threshold: usize,
+    pub field_bound: u16,
+    /// `(field, exclusive channel bound)` pairs: the field sends
+    /// only below the bound.
+    pub channel_limited: &'static [(u16, usize)],
+    /// Fields that send no packed word on this family.
+    pub skip_fields: &'static [u16],
+}
+
+fn base_strip_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+    field_bound: u16,
+    channel_limited: &'static [(u16, usize)],
+    skip_fields: &'static [u16],
+) -> Option<PackedStripParams> {
+    element_stride(decoder)?;
+    Some(PackedStripParams {
+        form: word_form(decoder, product, firmware),
+        flag_bit0_threshold: flag_bit0_threshold(decoder, product),
+        field_bound,
+        channel_limited,
+        skip_fields,
+    })
+}
+
+/// The input strip parameters of one packed class, product and
+/// firmware value. The field bound is `0x33` on every class.
+/// UsbH19 products `0x24` and `0x25` limit fields `0x06` and
+/// `0x0e` to channels below 4. UfxP limits fields `0x06`, `0x0d`
+/// and `0x0e` to channels below 8.
+pub fn input_strip_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+) -> Option<PackedStripParams> {
+    let channel_limited: &'static [(u16, usize)] = match decoder {
+        DumpDecoder::UsbH19 if product == 0x24 || product == 0x25 => &[(0x06, 4), (0x0e, 4)],
+        DumpDecoder::UfxP => &[(0x06, 8), (0x0d, 8), (0x0e, 8)],
+        _ => &[],
+    };
+    base_strip_params(decoder, product, firmware, 0x33, channel_limited, &[])
+}
+
+/// The output strip parameters of one packed class, product,
+/// firmware value and capability-bit-`0x1000` state. The field
+/// bound is `0x35` while capability bit `0x1000` is set and
+/// `0x33` otherwise. Field `0x0c` sends no packed strip word on
+/// UsbH19 and UfxP; it sends through the pan writer instead.
+pub fn output_strip_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+    capability_0x1000: bool,
+) -> Option<PackedStripParams> {
+    let field_bound = if capability_0x1000 { 0x35 } else { 0x33 };
+    let skip_fields: &'static [u16] = match decoder {
+        DumpDecoder::UsbH19 | DumpDecoder::UfxP => &[0x0c],
+        _ => &[],
+    };
+    base_strip_params(decoder, product, firmware, field_bound, &[], skip_fields)
+}
+
+/// The playback strip parameters of one packed class, product and
+/// firmware value. Only UfxP states a playback strip word form:
+/// fields below `0x0c`. `None` on the other packed classes.
+pub fn playback_strip_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+) -> Option<PackedStripParams> {
+    match decoder {
+        DumpDecoder::UfxP => {
+            base_strip_params(decoder, product, firmware, 0x0c, &[], &[])
+        }
+        _ => None,
+    }
+}
+
+/// Whether one packed class and product states playback strip
+/// cells. UsbH19 states them on products `0x25` and `0x2b`, under
+/// the host pan law, which states no strip layout. UfxP states a
+/// playback strip on every product. Hm playback sends through the
+/// queued cell law and states no playback strip.
+pub fn playback_strip_present(decoder: DumpDecoder, product: u32) -> bool {
+    match decoder {
+        DumpDecoder::UsbH19 => product == 0x25 || product == 0x2b,
+        DumpDecoder::UfxP => true,
+        DumpDecoder::Hm | DumpDecoder::UcxUfx => false,
+    }
+}
+
+/// Whether the main packed-word flush scan runs on one packed
+/// class and product. UsbH19 and UfxP run it on every product.
+/// Hm runs it only on products 7 and 8; the other Hm products
+/// send through the queued cell law and the flush tail.
+pub fn main_flush_present(decoder: DumpDecoder, product: u32) -> bool {
+    match decoder {
+        DumpDecoder::UsbH19 | DumpDecoder::UfxP => true,
+        DumpDecoder::Hm => product == 7 || product == 8,
+        DumpDecoder::UcxUfx => false,
+    }
 }
 
 /// The words of one strip flush scan. `values[channel]` holds the
@@ -70,8 +283,11 @@ pub fn strip_word(params: PackedStripParams, channel: usize, register: u16, payl
 /// clean cell and sends no word. Laws, all classes:
 ///
 /// - a descriptor register of `0xffff` sends no word;
+/// - a field at or above the parameter field bound sends no word;
+/// - a field in the parameter skip list sends no word;
 /// - a flag-bit-0 field at or above the class channel threshold
 ///   sends no word;
+/// - a channel-limited field at or above its bound sends no word;
 /// - field `0x0b` clamps its cell to -65..0 before the factor;
 /// - on an output scan, field `0x03` clamps the same way, and
 ///   sends -65.0 while the channel's mute-force flag is set;
@@ -79,6 +295,7 @@ pub fn strip_word(params: PackedStripParams, channel: usize, register: u16, payl
 ///   the next channel.
 pub fn strip_words(
     params: PackedStripParams,
+    layout: StripLayout,
     descriptors: &[DescriptorEntry],
     values: &[Vec<Option<f32>>],
     output: bool,
@@ -90,11 +307,21 @@ pub fn strip_words(
             let Some(cell) = cells.get(index).copied().flatten() else {
                 continue;
             };
-            if descriptor.register == 0xffff {
+            if descriptor.register == 0xffff
+                || descriptor.field >= params.field_bound
+                || params.skip_fields.contains(&descriptor.field)
+            {
                 continue;
             }
             if FLAG_BIT0_FIELDS.contains(&descriptor.field)
                 && channel >= params.flag_bit0_threshold
+            {
+                continue;
+            }
+            if params
+                .channel_limited
+                .iter()
+                .any(|&(field, bound)| field == descriptor.field && channel >= bound)
             {
                 continue;
             }
@@ -110,10 +337,11 @@ pub fn strip_words(
                 }
             }
             let payload = scaled_payload(cell, descriptor.factor);
-            words.push(strip_word(params, channel, descriptor.register, payload));
+            words.push(strip_word(layout, params.form, channel, descriptor.register, payload));
             if descriptor.field == 0x00 && channel % 2 == 0 {
                 words.push(strip_word(
-                    params,
+                    layout,
+                    params.form,
                     channel + 1,
                     descriptor.register,
                     payload,
@@ -124,23 +352,96 @@ pub fn strip_words(
     words
 }
 
+/// The output-DSP layout of one packed class: UsbH19 base element
+/// `0x3400`, UfxP base element `0x34a0`, Hm base element `0x4000`,
+/// each with channel stride `0x20` except Hm at `0x24`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputDspParams {
+    pub layout: StripLayout,
+    pub form: PackedWordForm,
+}
+
+/// The output-DSP parameters of one packed class, product and
+/// firmware value, present only while `enabled` holds. The class
+/// input `enabled` is the block's own gate: the version and
+/// capability conditions that put the block in the descriptor
+/// set.
+pub fn output_dsp_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+    enabled: bool,
+) -> Option<OutputDspParams> {
+    if !enabled {
+        return None;
+    }
+    let layout = match decoder {
+        DumpDecoder::UsbH19 => StripLayout {
+            base_element: 0x3400,
+            channel_stride: 0x20,
+        },
+        DumpDecoder::UfxP => StripLayout {
+            base_element: 0x34a0,
+            channel_stride: 0x20,
+        },
+        DumpDecoder::Hm => StripLayout {
+            base_element: 0x4000,
+            channel_stride: 0x24,
+        },
+        DumpDecoder::UcxUfx => return None,
+    };
+    Some(OutputDspParams {
+        layout,
+        form: word_form(decoder, product, firmware),
+    })
+}
+
+/// The words of one output-DSP block scan. `values[channel]` holds
+/// the channel's cell values aligned with `descriptors`; `None`
+/// is a clean cell and sends no word. A descriptor register of
+/// `0xffff` sends no word.
+pub fn output_dsp_words(
+    params: OutputDspParams,
+    descriptors: &[DescriptorEntry],
+    values: &[Vec<Option<f32>>],
+) -> Vec<u32> {
+    let mut words = Vec::new();
+    for (channel, cells) in values.iter().enumerate() {
+        for (index, descriptor) in descriptors.iter().enumerate() {
+            let Some(cell) = cells.get(index).copied().flatten() else {
+                continue;
+            };
+            if descriptor.register == 0xffff {
+                continue;
+            }
+            let payload = scaled_payload(cell, descriptor.factor);
+            words.push(strip_word(
+                params.layout,
+                params.form,
+                channel,
+                descriptor.register,
+                payload,
+            ));
+        }
+    }
+    words
+}
+
 /// The output level, pan and mute triple of one output channel.
-/// The element base is the input count plus the channel, times
-/// the class stride. Level register 0 carries the level clamped
-/// to -65..6 dB times 10; pan register 1 carries the pan times
-/// 100; mute register 2 carries 2 while the output pair is
-/// linked, 1 when the mute cell is above 0.5 and the pair is not
-/// linked, and 0 otherwise.
+/// The layout is the output layout. Level register 0 carries the
+/// level clamped to -65..6 dB times 10; pan register 1 carries
+/// the pan times 100; mute register 2 carries 2 while the output
+/// pair is linked, 1 when the mute cell is above 0.5 and the pair
+/// is not linked, and 0 otherwise.
 pub fn output_triple_words(
-    params: PackedStripParams,
-    input_count: usize,
+    layout: StripLayout,
+    form: PackedWordForm,
     channel: usize,
     level_db: f32,
     pan: f32,
     muted: bool,
     linked: bool,
 ) -> [u32; 3] {
-    let base = (input_count + channel) as u32 * params.element_stride;
     let level = scaled_payload(level_db.clamp(-65.0, 6.0), 10.0);
     let pan = scaled_payload(pan, 100.0);
     let mute: u16 = if linked {
@@ -151,9 +452,9 @@ pub fn output_triple_words(
         0
     };
     [
-        (base << 16) | u32::from(level),
-        ((base + 1) << 16) | u32::from(pan),
-        ((base + 2) << 16) | u32::from(mute),
+        strip_word(layout, form, channel, 0, level),
+        strip_word(layout, form, channel, 1, pan),
+        strip_word(layout, form, channel, 2, mute),
     ]
 }
 
@@ -179,38 +480,105 @@ pub fn matrix_ring_entry(source: usize, destination: usize, level_db: f32, pan: 
     }
 }
 
-/// The flush-tail words of one matrix ring entry, per class word
-/// form. The level word always sends. The pan word follows at
-/// the same address with its half bit set, only while the pan
-/// payload is below 101. `None` where the class has no stated
-/// ring word form.
-pub fn matrix_ring_words(decoder: DumpDecoder, entry: &MatrixRingEntry) -> Option<Vec<u32>> {
-    let (address, level_mask, pan_half_bit): (u32, u32, u32) = match decoder {
-        DumpDecoder::UsbH19 => (
-            (((u32::from(entry.destination) | 0x80) << 6) | u32::from(entry.source)) << 16,
-            0x7fff,
-            0x8000,
-        ),
-        DumpDecoder::Hm => (
-            (((u32::from(entry.source) | 0x700) << 8) | u32::from(entry.destination)) << 12,
-            0x7ff,
-            0x800,
-        ),
-        DumpDecoder::UfxP | DumpDecoder::UcxUfx => return None,
-    };
-    let mut words = vec![address | (u32::from(entry.level as u16) & level_mask)];
-    if entry.pan < 0x65 {
-        words.push(address | pan_half_bit | (u32::from(entry.pan as u16) & level_mask));
-    }
-    Some(words)
+/// One class's matrix ring word form, as data. The word address
+/// is `(((destination | dest_or) << dest_shift) |
+/// (source | src_or) << src_shift) << addr_shift`; the level
+/// payload keeps `level_mask` bits and the pan word adds
+/// `pan_half_bit`. The pan word sends only while the pan payload
+/// is below `pan_guard`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatrixRingForm {
+    pub dest_or: u32,
+    pub dest_shift: u32,
+    pub src_or: u32,
+    pub src_shift: u32,
+    pub addr_shift: u32,
+    pub level_mask: u32,
+    pub pan_half_bit: u32,
+    pub pan_guard: i16,
 }
 
-/// The settings word base of one packed class. `None` for the
-/// word-pair class.
-pub fn settings_word_base(decoder: DumpDecoder) -> Option<u32> {
+/// The matrix ring word form of one packed class and product.
+/// UsbH19 keeps 15 payload bits, Hm keeps 11. Hm states a matrix
+/// block only on product 8. UfxP states no ring word form.
+pub fn matrix_ring_form(decoder: DumpDecoder, product: u32) -> Option<MatrixRingForm> {
     match decoder {
-        DumpDecoder::UsbH19 | DumpDecoder::UfxP => Some(0x3000_0000),
-        DumpDecoder::Hm => Some(0x3b60_0000),
+        DumpDecoder::UsbH19 => Some(MatrixRingForm {
+            dest_or: 0x80,
+            dest_shift: 6,
+            src_or: 0,
+            src_shift: 0,
+            addr_shift: 16,
+            level_mask: 0x7fff,
+            pan_half_bit: 0x8000,
+            pan_guard: 0x65,
+        }),
+        DumpDecoder::Hm if product == 8 => Some(MatrixRingForm {
+            dest_or: 0,
+            dest_shift: 0,
+            src_or: 0x700,
+            src_shift: 8,
+            addr_shift: 12,
+            level_mask: 0x7ff,
+            pan_half_bit: 0x800,
+            pan_guard: 0x65,
+        }),
+        _ => None,
+    }
+}
+
+/// The flush-tail words of one matrix ring entry at the given
+/// word form. The level word always sends. The pan word follows
+/// at the same address with its half bit set, only while the pan
+/// payload is below the form's guard.
+pub fn matrix_ring_words(form: &MatrixRingForm, entry: &MatrixRingEntry) -> Vec<u32> {
+    let address = (((u32::from(entry.destination) | form.dest_or) << form.dest_shift)
+        | ((u32::from(entry.source) | form.src_or) << form.src_shift))
+        << form.addr_shift;
+    let mut words = vec![address | (u32::from(entry.level as u16) & form.level_mask)];
+    if entry.pan < form.pan_guard {
+        words.push(
+            address
+                | form.pan_half_bit
+                | (u32::from(entry.pan as u16) & form.level_mask),
+        );
+    }
+    words
+}
+
+/// The settings bank parameters of one packed class: the word
+/// base and the fields that send at a special base instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsParams {
+    pub base: u32,
+    /// `(field, base)` pairs overriding `base` for that field.
+    pub special_fields: &'static [(u16, u32)],
+}
+
+/// The settings parameters of one packed class and product.
+/// UsbH19 sends at base `0x30000000`, UfxP at `0x30000000`, Hm at
+/// `0x3b600000`. Fields `0x11`, `0x12` and `0x17` send at special
+/// base `0x30500000`: on UfxP always, on UsbH19 on products `0x25`
+/// and `0x2b`.
+pub fn settings_params(decoder: DumpDecoder, product: u32) -> Option<SettingsParams> {
+    const SELECTOR_FIELDS: &[(u16, u32)] = &[(0x11, 0x3050_0000), (0x12, 0x3050_0000), (0x17, 0x3050_0000)];
+    match decoder {
+        DumpDecoder::UsbH19 => Some(SettingsParams {
+            base: 0x3000_0000,
+            special_fields: if product == 0x25 || product == 0x2b {
+                SELECTOR_FIELDS
+            } else {
+                &[]
+            },
+        }),
+        DumpDecoder::UfxP => Some(SettingsParams {
+            base: 0x3000_0000,
+            special_fields: SELECTOR_FIELDS,
+        }),
+        DumpDecoder::Hm => Some(SettingsParams {
+            base: 0x3b60_0000,
+            special_fields: &[],
+        }),
         DumpDecoder::UcxUfx => None,
     }
 }
@@ -219,7 +587,11 @@ pub fn settings_word_base(decoder: DumpDecoder) -> Option<u32> {
 /// `descriptors`; `None` is a clean cell. Field `0x2d` carries
 /// the clock-source remap: values 4..6 gain 8, values 7 and
 /// above lose 3.
-pub fn settings_words(base: u32, descriptors: &[DescriptorEntry], values: &[Option<f32>]) -> Vec<u32> {
+pub fn settings_words(
+    params: SettingsParams,
+    descriptors: &[DescriptorEntry],
+    values: &[Option<f32>],
+) -> Vec<u32> {
     let mut words = Vec::new();
     for (descriptor, cell) in descriptors.iter().zip(values.iter()) {
         let Some(cell) = cell else { continue };
@@ -234,6 +606,12 @@ pub fn settings_words(base: u32, descriptors: &[DescriptorEntry], values: &[Opti
                 _ => payload,
             };
         }
+        let base = params
+            .special_fields
+            .iter()
+            .find(|&&(field, _)| field == descriptor.field)
+            .map(|&(_, base)| base)
+            .unwrap_or(params.base);
         words.push(base + (u32::from(descriptor.register) << 16) | (payload as u32 & 0xffff));
     }
     words
@@ -251,7 +629,7 @@ pub fn selector_sent(main: f32, main_b: f32, speaker_b_gate: f32) -> f32 {
 }
 
 /// The selector word: the sent selector times 0.5, rounded half
-/// away from zero, at the class selector base.
+/// away from zero, at the given base.
 pub fn selector_word(base: u32, main: f32, main_b: f32, speaker_b_gate: f32) -> u32 {
     let payload = round_half_away(selector_sent(main, main_b, speaker_b_gate) * 0.5);
     base | (payload as u32 & 0xffff)
@@ -264,11 +642,13 @@ pub fn field18_word(selector: i32, sent_main: i32) -> u32 {
     0x3e00_0000 | (((selector as u32 & 0xff) << 8) | (sent_main as u32 & 0xff))
 }
 
-/// The selector word base of one packed class and product.
-/// UsbH19 sends at `0x30000000`, and at `0x30500000` on products
-/// `0x25` and `0x2b`; UfxP sends at `0x30500000`; Hm sends at
-/// `0x3bf80000`. `None` for the word-pair class.
-pub fn selector_base(decoder: DumpDecoder, product: u32) -> Option<u32> {
+/// The selector word base of one packed class, product and
+/// firmware value, present only while the class sends the
+/// selector word. UsbH19 sends at `0x30000000`, and at
+/// `0x30500000` on products `0x25` and `0x2b`; UfxP sends at
+/// `0x30500000`; Hm sends at `0x3bf80000` only at a firmware
+/// value above `0x34`.
+pub fn selector_base(decoder: DumpDecoder, product: u32, firmware: u16) -> Option<u32> {
     match decoder {
         DumpDecoder::UsbH19 => Some(if product == 0x25 || product == 0x2b {
             0x3050_0000
@@ -276,7 +656,7 @@ pub fn selector_base(decoder: DumpDecoder, product: u32) -> Option<u32> {
             0x3000_0000
         }),
         DumpDecoder::UfxP => Some(0x3050_0000),
-        DumpDecoder::Hm => Some(0x3bf8_0000),
+        DumpDecoder::Hm => (firmware > 0x34).then_some(0x3bf8_0000),
         DumpDecoder::UcxUfx => None,
     }
 }
@@ -386,6 +766,35 @@ impl PackedFlushTail {
     }
 }
 
+/// The Hm queue parameters of one product and rate code: the
+/// entry capacity and the drain timer constants. The rate band
+/// is `min(rate_code / 3, 2)` with capacities 4096, 2048 and
+/// 1024; products `0x09`, `0x20` and `0x2c` halve the capacity.
+/// The first drain delay is 30 ms, the period 20 ms, and a run
+/// skips when at most 10 ms elapsed since the previous run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HmQueueParams {
+    pub capacity: usize,
+    pub first_delay_ms: u32,
+    pub period_ms: u32,
+    pub skip_elapsed_ms: u32,
+}
+
+/// The Hm queue parameters of one product and rate code.
+pub fn hm_queue_params(product: u32, rate_code: u32) -> HmQueueParams {
+    let band = (rate_code / 3).min(2) as usize;
+    let mut capacity = [4096usize, 2048, 1024][band];
+    if matches!(product, 0x09 | 0x20 | 0x2c) {
+        capacity /= 2;
+    }
+    HmQueueParams {
+        capacity,
+        first_delay_ms: 30,
+        period_ms: 20,
+        skip_elapsed_ms: 10,
+    }
+}
+
 /// The queued cell law of the Hm class: input and playback sends
 /// queue into a slot table instead of writing at once. The slot
 /// index is destination times `0x200`, plus `0x100` for a
@@ -401,6 +810,7 @@ pub struct HmCellQueue {
     /// from zero); `None` is the empty sentinel state.
     slots: Vec<Option<i32>>,
     queued: usize,
+    capacity: usize,
 }
 
 impl Default for HmCellQueue {
@@ -410,14 +820,20 @@ impl Default for HmCellQueue {
 }
 
 impl HmCellQueue {
-    /// The slot table capacity: 4096 slots.
-    pub const CAPACITY: usize = 0x1000;
+    /// The slot table size: 4096 slots.
+    pub const SLOT_COUNT: usize = 0x1000;
 
-    /// An empty queue.
+    /// An empty queue at the full 4096-entry capacity.
     pub fn new() -> Self {
+        Self::with_capacity(Self::SLOT_COUNT)
+    }
+
+    /// An empty queue holding at most `capacity` entries.
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            slots: vec![None; Self::CAPACITY],
+            slots: vec![None; Self::SLOT_COUNT],
             queued: 0,
+            capacity: capacity.min(Self::SLOT_COUNT),
         }
     }
 
@@ -432,6 +848,11 @@ impl HmCellQueue {
         self.queued
     }
 
+    /// The entry capacity of the queue.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     /// The scaled level queued at one slot, if any.
     pub fn queued_value(&self, slot: usize) -> Option<i32> {
         self.slots.get(slot).copied().flatten()
@@ -441,7 +862,8 @@ impl HmCellQueue {
     /// which receives the slot index, the scaled level and
     /// whether the entry is new, and reports device success. A
     /// level of exactly 0 removes any queued entry and submits
-    /// nothing. Returns false when the submit failed.
+    /// nothing. A new entry at capacity submits nothing and
+    /// returns false. Returns false when the submit failed.
     pub fn enqueue(
         &mut self,
         playback: bool,
@@ -451,7 +873,7 @@ impl HmCellQueue {
         submit: &mut dyn FnMut(usize, i32, bool) -> bool,
     ) -> bool {
         let slot = Self::slot_index(playback, source, destination);
-        if slot >= Self::CAPACITY {
+        if slot >= Self::SLOT_COUNT {
             return false;
         }
         let scaled = round_half_away(level_linear * 32768.0);
@@ -462,6 +884,9 @@ impl HmCellQueue {
             return true;
         }
         let is_new = self.slots[slot].is_none();
+        if is_new && self.queued >= self.capacity {
+            return false;
+        }
         let previous = self.slots[slot];
         self.slots[slot] = Some(scaled);
         if is_new {
@@ -484,7 +909,7 @@ impl HmCellQueue {
     /// stops the drain and keeps its entry queued.
     pub fn drain(&mut self, submit: &mut dyn FnMut(usize) -> bool) -> usize {
         let mut drained = 0;
-        for slot in 0..Self::CAPACITY {
+        for slot in 0..self.capacity.min(Self::SLOT_COUNT) {
             if self.slots[slot].is_none() {
                 continue;
             }
@@ -511,6 +936,14 @@ mod tests {
             .collect()
     }
 
+    fn entry(field: u16, register: u16, factor: f32) -> DescriptorEntry {
+        DescriptorEntry {
+            field,
+            register,
+            factor,
+        }
+    }
+
     #[test]
     fn payload_rounds_half_away_from_zero() {
         assert_eq!(round_half_away(0.5), 1);
@@ -522,65 +955,182 @@ mod tests {
     }
 
     #[test]
-    fn a_usbh19_strip_word_places_channel_stride_and_register() {
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
-        assert_eq!(params.element_stride, 0x40);
-        // Channel 1, register 2, payload 7: element 0x42.
-        assert_eq!(strip_word(params, 1, 2, 7), 0x0042_0007);
-        let params = strip_params(DumpDecoder::UfxP, 0x1f).expect("params");
-        assert_eq!(params.element_stride, 0x30);
-        assert_eq!(strip_word(params, 1, 2, 7), 0x0032_0007);
-        let params = strip_params(DumpDecoder::Hm, 0x08).expect("params");
-        assert_eq!(params.element_stride, 0x26);
-        assert_eq!(strip_word(params, 1, 2, 7), 0x0028_0007);
-        assert!(strip_params(DumpDecoder::UcxUfx, 0x06).is_none());
+    fn a_strip_word_places_layout_register_and_payload() {
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
+        assert_eq!(layout.channel_stride, 0x40);
+        assert_eq!(
+            strip_word(layout, PackedWordForm::Full16, 1, 2, 7),
+            0x0042_0007
+        );
+        let layout = input_layout(DumpDecoder::UfxP).expect("layout");
+        assert_eq!(layout.channel_stride, 0x30);
+        assert_eq!(
+            strip_word(layout, PackedWordForm::Full16, 1, 2, 7),
+            0x0032_0007
+        );
+        let layout = input_layout(DumpDecoder::Hm).expect("layout");
+        assert_eq!(layout.channel_stride, 0x26);
+        assert_eq!(
+            strip_word(layout, PackedWordForm::Full16, 1, 2, 7),
+            0x0028_0007
+        );
+        assert!(input_layout(DumpDecoder::UcxUfx).is_none());
+        assert!(input_strip_params(DumpDecoder::UcxUfx, 0x06, 0).is_none());
+    }
+
+    #[test]
+    fn hm_product_8_packs_at_15_bits_only_above_firmware_0x34() {
+        let layout = input_layout(DumpDecoder::Hm).expect("layout");
+        let params = input_strip_params(DumpDecoder::Hm, 8, 0x40).expect("params");
+        assert_eq!(params.form, PackedWordForm::Low15);
+        // Element 0x28 shifted by 15, payload keeps 15 bits.
+        assert_eq!(
+            strip_word(layout, params.form, 1, 2, 0xffff),
+            (0x28 << 15) | 0x7fff
+        );
+        // The no-dump value 1000 packs at 16 bits.
+        let params = input_strip_params(DumpDecoder::Hm, 8, 1000).expect("params");
+        assert_eq!(params.form, PackedWordForm::Full16);
+        let params = input_strip_params(DumpDecoder::Hm, 8, 0x34).expect("params");
+        assert_eq!(params.form, PackedWordForm::Full16);
+        // Other Hm products pack at 16 bits at any firmware value.
+        let params = input_strip_params(DumpDecoder::Hm, 0x20, 0x40).expect("params");
+        assert_eq!(params.form, PackedWordForm::Full16);
     }
 
     #[test]
     fn a_strip_scan_sends_only_dirty_cells() {
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x25, 0).expect("params");
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
         let set = descriptor_set(DumpDecoder::UsbH19, 0x25, 0x20);
         let values = vec![
             cell(&set.input, 0x02, 1.0),
             vec![None; set.input.len()],
         ];
-        let words = strip_words(params, &set.input, &values, false, &[]);
-        // Field 0x02 is register 0 on channel 0, payload 1.
+        let words = strip_words(params, layout, &set.input, &values, false, &[]);
         assert_eq!(words, vec![0x0000_0001]);
     }
 
     #[test]
     fn a_flag_bit0_field_stops_at_the_class_threshold() {
         let set = descriptor_set(DumpDecoder::UsbH19, 0x25, 0x20);
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
-        // Field 0x04 (flag-bit-0) dirty on channels 7 and 8:
-        // only channel 7 sends.
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x25, 0).expect("params");
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
         let mut values: Vec<Vec<Option<f32>>> = (0..9)
             .map(|_| vec![None; set.input.len()])
             .collect();
         values[7] = cell(&set.input, 0x04, 1.0);
         values[8] = cell(&set.input, 0x04, 1.0);
-        let words = strip_words(params, &set.input, &values, false, &[]);
+        let words = strip_words(params, layout, &set.input, &values, false, &[]);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0] >> 16, 7 * 0x40 + 9);
     }
 
     #[test]
+    fn channel_limited_fields_stop_at_their_product_bound() {
+        let set = descriptor_set(DumpDecoder::UsbH19, 0x24, 0x20);
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
+        let mut values: Vec<Vec<Option<f32>>> = (0..5)
+            .map(|_| vec![None; set.input.len()])
+            .collect();
+        values[3] = cell(&set.input, 0x06, 1.0);
+        values[4] = cell(&set.input, 0x06, 1.0);
+        // Product 0x24 limits field 0x06 to channels below 4.
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x24, 0).expect("params");
+        assert_eq!(strip_words(params, layout, &set.input, &values, false, &[]).len(), 1);
+        // Product 0x22 carries no such limit.
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x22, 0).expect("params");
+        assert_eq!(strip_words(params, layout, &set.input, &values, false, &[]).len(), 2);
+        // UfxP limits fields 0x0d/0x0e/0x06 to channels below 8.
+        let params = input_strip_params(DumpDecoder::UfxP, 0x1f, 0).expect("params");
+        let layout = input_layout(DumpDecoder::UfxP).expect("layout");
+        let descriptors = [entry(0x0d, 0, 1.0)];
+        let values: Vec<Vec<Option<f32>>> = (0..9).map(|_| vec![Some(1.0)]).collect();
+        assert_eq!(strip_words(params, layout, &descriptors, &values, false, &[]).len(), 8);
+    }
+
+    #[test]
+    fn the_field_bound_follows_capability_bit_0x1000() {
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
+        let descriptors = [entry(0x34, 3, 1.0), entry(0x32, 4, 1.0)];
+        let values = vec![vec![Some(1.0), Some(1.0)]];
+        // Without the capability bit the bound is 0x33: field
+        // 0x34 sends no word.
+        let params = output_strip_params(DumpDecoder::UsbH19, 0x25, 0, false).expect("params");
+        let words = strip_words(params, layout, &descriptors, &values, true, &[]);
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0] >> 16 & 0xff, 4);
+        // With the bit the bound is 0x35: both fields send.
+        let params = output_strip_params(DumpDecoder::UsbH19, 0x25, 0, true).expect("params");
+        assert_eq!(strip_words(params, layout, &descriptors, &values, true, &[]).len(), 2);
+    }
+
+    #[test]
+    fn field_0x0c_sends_no_packed_output_word_on_usbh19_and_ufxp() {
+        let descriptors = [entry(0x0c, 5, 1.0)];
+        let values = vec![vec![Some(1.0)]];
+        for decoder in [DumpDecoder::UsbH19, DumpDecoder::UfxP] {
+            let params = output_strip_params(decoder, 0x25, 0, false).expect("params");
+            let layout = input_layout(decoder).expect("layout");
+            assert!(strip_words(params, layout, &descriptors, &values, true, &[]).is_empty());
+        }
+        // Hm states no such skip.
+        let params = output_strip_params(DumpDecoder::Hm, 8, 0, false).expect("params");
+        let layout = input_layout(DumpDecoder::Hm).expect("layout");
+        assert_eq!(strip_words(params, layout, &descriptors, &values, true, &[]).len(), 1);
+    }
+
+    #[test]
+    fn the_ufxp_playback_layout_places_the_playback_base() {
+        let params = playback_strip_params(DumpDecoder::UfxP, 0x1f, 0).expect("params");
+        assert_eq!(params.field_bound, 0x0c);
+        let layout = playback_layout(DumpDecoder::UfxP, 8, 4).expect("layout");
+        // Base (8+4)*0x30, channel stride 0x0a, register 2.
+        assert_eq!(
+            strip_word(layout, params.form, 1, 2, 7),
+            (((12 * 0x30 + 0x0a + 2) as u32) << 16) | 7
+        );
+        assert!(playback_layout(DumpDecoder::UsbH19, 8, 4).is_none());
+        assert!(playback_strip_params(DumpDecoder::UsbH19, 0x25, 0).is_none());
+        assert!(playback_strip_params(DumpDecoder::Hm, 8, 0).is_none());
+        // Presence is separate from layout: UsbH19 states playback
+        // cells on 0x25/0x2b without a stated strip layout.
+        assert!(playback_strip_present(DumpDecoder::UsbH19, 0x25));
+        assert!(playback_strip_present(DumpDecoder::UsbH19, 0x2b));
+        assert!(!playback_strip_present(DumpDecoder::UsbH19, 0x22));
+        assert!(playback_strip_present(DumpDecoder::UfxP, 0x28));
+        assert!(!playback_strip_present(DumpDecoder::Hm, 8));
+    }
+
+    #[test]
+    fn the_main_flush_scan_is_gated_on_hm_products_7_and_8() {
+        assert!(main_flush_present(DumpDecoder::Hm, 7));
+        assert!(main_flush_present(DumpDecoder::Hm, 8));
+        assert!(!main_flush_present(DumpDecoder::Hm, 9));
+        assert!(!main_flush_present(DumpDecoder::Hm, 0x20));
+        assert!(!main_flush_present(DumpDecoder::Hm, 0x2c));
+        assert!(main_flush_present(DumpDecoder::UsbH19, 0x22));
+        assert!(main_flush_present(DumpDecoder::UfxP, 0x1c));
+        assert!(!main_flush_present(DumpDecoder::UcxUfx, 0x06));
+    }
+
+    #[test]
     fn field_0x0b_clamps_before_the_factor() {
         let set = descriptor_set(DumpDecoder::UsbH19, 0x25, 0x20);
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x25, 0).expect("params");
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
         let values = vec![cell(&set.input, 0x0b, 3.0)];
-        let words = strip_words(params, &set.input, &values, false, &[]);
-        // Clamped to 0 before the x10 factor: payload 0.
+        let words = strip_words(params, layout, &set.input, &values, false, &[]);
         assert_eq!(words, vec![0x0001_0000]);
     }
 
     #[test]
     fn field_0_on_an_even_channel_also_sends_at_the_next_channel() {
         let set = descriptor_set(DumpDecoder::UsbH19, 0x25, 0x20);
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let params = input_strip_params(DumpDecoder::UsbH19, 0x25, 0).expect("params");
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
         let values = vec![cell(&set.input, 0x00, 2.0), vec![None; set.input.len()]];
-        let words = strip_words(params, &set.input, &values, false, &[]);
+        let words = strip_words(params, layout, &set.input, &values, false, &[]);
         assert_eq!(words.len(), 2);
         assert_eq!(words[0] >> 16, 2);
         assert_eq!(words[1] >> 16, 0x40 + 2);
@@ -590,74 +1140,106 @@ mod tests {
     #[test]
     fn an_output_field_0x03_sends_off_while_mute_forced() {
         let set = descriptor_set(DumpDecoder::UsbH19, 0x25, 0x20);
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let params = output_strip_params(DumpDecoder::UsbH19, 0x25, 0, false).expect("params");
+        let layout = input_layout(DumpDecoder::UsbH19).expect("layout");
         let values = vec![cell(&set.output, 0x03, -3.0)];
-        let words = strip_words(params, &set.output, &values, true, &[true]);
-        // -65 dB at factor 10: payload -650.
+        let words = strip_words(params, layout, &set.output, &values, true, &[true]);
         assert_eq!(words, vec![0x0003_0000 | ((-650i32 as u32) & 0xffff)]);
-        let words = strip_words(params, &set.output, &values, true, &[false]);
+        let words = strip_words(params, layout, &set.output, &values, true, &[false]);
         assert_eq!(words, vec![0x0003_0000 | ((-30i32 as u32) & 0xffff)]);
     }
 
     #[test]
     fn the_output_triple_carries_level_pan_and_mute_payloads() {
-        let params = strip_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let layout = output_layout(DumpDecoder::UsbH19, 4).expect("layout");
         // Input count 4, channel 1: base element (4+1)*0x40 = 0x140.
-        let words = output_triple_words(params, 4, 1, -6.0, 0.5, true, false);
+        let words = output_triple_words(layout, PackedWordForm::Full16, 1, -6.0, 0.5, true, false);
         assert_eq!(words[0], 0x0140_0000 | ((-60i32 as u32) & 0xffff));
         assert_eq!(words[1], 0x0141_0000 | 50);
         assert_eq!(words[2], 0x0142_0001);
-        // Linked wins over the mute cell.
-        let words = output_triple_words(params, 4, 1, 9.0, 0.0, true, true);
-        // Level clamps at +6 dB: payload 60.
+        let words = output_triple_words(layout, PackedWordForm::Full16, 1, 9.0, 0.0, true, true);
         assert_eq!(words[0] & 0xffff, 60);
         assert_eq!(words[2] & 0xffff, 2);
-        let words = output_triple_words(params, 4, 1, 0.0, 0.0, false, false);
+        let words = output_triple_words(layout, PackedWordForm::Full16, 1, 0.0, 0.0, false, false);
         assert_eq!(words[2] & 0xffff, 0);
     }
 
     #[test]
-    fn a_matrix_ring_entry_packs_level_and_pan_words() {
+    fn output_dsp_words_carry_the_class_base_and_stride() {
+        let descriptors = [entry(0x36, 0, 100.0)];
+        let values = vec![vec![None], vec![Some(1.0)]];
+        let params = output_dsp_params(DumpDecoder::UsbH19, 0x25, 0, true).expect("params");
+        assert_eq!(
+            output_dsp_words(params, &descriptors, &values),
+            vec![(((0x3400 + 0x20) as u32) << 16) | 100]
+        );
+        let params = output_dsp_params(DumpDecoder::UfxP, 0x1f, 0, true).expect("params");
+        assert_eq!(
+            output_dsp_words(params, &descriptors, &values),
+            vec![(((0x34a0 + 0x20) as u32) << 16) | 100]
+        );
+        let params = output_dsp_params(DumpDecoder::Hm, 8, 0, true).expect("params");
+        assert_eq!(
+            output_dsp_words(params, &descriptors, &values),
+            vec![(((0x4000 + 0x24) as u32) << 16) | 100]
+        );
+        assert!(output_dsp_params(DumpDecoder::UfxP, 0x1f, 0, false).is_none());
+        assert!(output_dsp_params(DumpDecoder::UcxUfx, 0x06, 0, true).is_none());
+    }
+
+    #[test]
+    fn a_matrix_ring_entry_packs_level_and_pan_words_from_the_form() {
         let entry = matrix_ring_entry(3, 5, -6.5, -0.25);
         assert_eq!(entry.level, -65);
         assert_eq!(entry.pan, -25);
-        let words = matrix_ring_words(DumpDecoder::UsbH19, &entry).expect("words");
-        // Address: 0x2000 | dest 5 << 6 | src 3, in bits 16..30.
+        let form = matrix_ring_form(DumpDecoder::UsbH19, 0x25).expect("form");
+        let words = matrix_ring_words(&form, &entry);
         let address = ((0x2000 | (5 << 6) | 3) << 16) as u32;
         assert_eq!(words[0], address | ((-65i32 as u32) & 0x7fff));
         assert_eq!(words[1], address | 0x8000 | ((-25i32 as u32) & 0x7fff));
 
-        let words = matrix_ring_words(DumpDecoder::Hm, &entry).expect("words");
+        let form = matrix_ring_form(DumpDecoder::Hm, 8).expect("form");
+        let words = matrix_ring_words(&form, &entry);
         let address = ((((3u32 | 0x700) << 8) | 5) << 12) as u32;
         assert_eq!(words[0], address | ((-65i32 as u32) & 0x7ff));
         assert_eq!(words[1], address | 0x800 | ((-25i32 as u32) & 0x7ff));
 
-        assert!(matrix_ring_words(DumpDecoder::UfxP, &entry).is_none());
+        // Hm states a matrix block only on product 8; UfxP states
+        // no ring word form.
+        assert!(matrix_ring_form(DumpDecoder::Hm, 0x20).is_none());
+        assert!(matrix_ring_form(DumpDecoder::UfxP, 0x1f).is_none());
     }
 
     #[test]
     fn a_matrix_ring_entry_at_the_pan_guard_sends_no_pan_word() {
+        let form = matrix_ring_form(DumpDecoder::UsbH19, 0x25).expect("form");
         let mut entry = matrix_ring_entry(0, 0, 0.0, 1.0);
         entry.pan = 101;
-        assert_eq!(matrix_ring_words(DumpDecoder::UsbH19, &entry).expect("w").len(), 1);
+        assert_eq!(matrix_ring_words(&form, &entry).len(), 1);
         entry.pan = 100;
-        assert_eq!(matrix_ring_words(DumpDecoder::UsbH19, &entry).expect("w").len(), 2);
+        assert_eq!(matrix_ring_words(&form, &entry).len(), 2);
     }
 
     #[test]
-    fn settings_words_apply_the_clock_source_remap() {
-        let base = settings_word_base(DumpDecoder::Hm).expect("base");
-        assert_eq!(base, 0x3b60_0000);
-        let descriptors = [DescriptorEntry {
-            field: 0x2d,
-            register: 0,
-            factor: 1.0,
-        }];
-        assert_eq!(settings_words(base, &descriptors, &[Some(5.0)]), vec![0x3b60_000d]);
-        assert_eq!(settings_words(base, &descriptors, &[Some(9.0)]), vec![0x3b60_0006]);
-        assert_eq!(settings_words(base, &descriptors, &[Some(2.0)]), vec![0x3b60_0002]);
-        assert_eq!(settings_words(base, &descriptors, &[None]), Vec::<u32>::new());
-        assert!(settings_word_base(DumpDecoder::UcxUfx).is_none());
+    fn settings_words_apply_the_clock_source_remap_and_special_bases() {
+        let params = settings_params(DumpDecoder::Hm, 0x20).expect("params");
+        assert_eq!(params.base, 0x3b60_0000);
+        let descriptors = [entry(0x2d, 0, 1.0)];
+        assert_eq!(settings_words(params, &descriptors, &[Some(5.0)]), vec![0x3b60_000d]);
+        assert_eq!(settings_words(params, &descriptors, &[Some(9.0)]), vec![0x3b60_0006]);
+        assert_eq!(settings_words(params, &descriptors, &[Some(2.0)]), vec![0x3b60_0002]);
+        assert_eq!(settings_words(params, &descriptors, &[None]), Vec::<u32>::new());
+        assert!(settings_params(DumpDecoder::UcxUfx, 0x06).is_none());
+        // Fields 0x11/0x12/0x17 send at the special base on
+        // UsbH19 product 0x25 and on UfxP, not on other UsbH19
+        // products.
+        let descriptors = [entry(0x11, 2, 1.0)];
+        let params = settings_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3052_0003]);
+        let params = settings_params(DumpDecoder::UsbH19, 0x22).expect("params");
+        assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3002_0003]);
+        let params = settings_params(DumpDecoder::UfxP, 0x1f).expect("params");
+        assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3052_0003]);
     }
 
     #[test]
@@ -666,15 +1248,12 @@ mod tests {
         assert_eq!(selector_sent(2.0, 3.0, 0.0), 2.0);
         assert_eq!(selector_sent(2.0, -1.0, 1.0), 2.0);
         assert_eq!(selector_word(0x3050_0000, 2.0, 3.0, 1.0), 0x3050_0000 | 2);
-        assert_eq!(
-            selector_base(DumpDecoder::UsbH19, 0x25),
-            Some(0x3050_0000)
-        );
-        assert_eq!(
-            selector_base(DumpDecoder::UsbH19, 0x22),
-            Some(0x3000_0000)
-        );
-        assert_eq!(selector_base(DumpDecoder::Hm, 0x08), Some(0x3bf8_0000));
+        assert_eq!(selector_base(DumpDecoder::UsbH19, 0x25, 0), Some(0x3050_0000));
+        assert_eq!(selector_base(DumpDecoder::UsbH19, 0x22, 0), Some(0x3000_0000));
+        assert_eq!(selector_base(DumpDecoder::UfxP, 0x1f, 0), Some(0x3050_0000));
+        assert_eq!(selector_base(DumpDecoder::Hm, 8, 0x35), Some(0x3bf8_0000));
+        // Hm sends the selector word only above firmware 0x34.
+        assert_eq!(selector_base(DumpDecoder::Hm, 8, 0x34), None);
         assert_eq!(field18_word(7, 2), 0x3e00_0000 | (7 << 8) | 2);
     }
 
@@ -683,7 +1262,6 @@ mod tests {
         let words = name_tail_words(0x2800_0000, "AB");
         assert_eq!(words[0], 0x2800_0000 | u32::from(b'A') | (u32::from(b'B') << 8));
         assert_eq!(words[1], 0x2801_0000);
-        // A nonzero control character sends as a dot.
         let words = name_tail_words(0, "A\u{1}B");
         assert_eq!(words[0] & 0xff, u32::from(b'A'));
         assert_eq!((words[0] >> 8) & 0xff, u32::from(b'.'));
@@ -707,6 +1285,15 @@ mod tests {
     }
 
     #[test]
+    fn the_countdown_gate_allows_writes_only_at_zero() {
+        let mut gate = CountdownGate::new(3);
+        assert!(!gate.writes_allowed());
+        gate.set(0);
+        assert!(gate.writes_allowed());
+        assert!(CountdownGate::default().writes_allowed());
+    }
+
+    #[test]
     fn the_heartbeat_word_sends_once_below_counter_six() {
         let mut tail = PackedFlushTail::new(3);
         assert_eq!(tail.take_heartbeat_word(), Some(0x3e06_0913));
@@ -726,6 +1313,19 @@ mod tests {
     }
 
     #[test]
+    fn hm_queue_params_follow_rate_band_and_halved_products() {
+        assert_eq!(hm_queue_params(8, 0).capacity, 4096);
+        assert_eq!(hm_queue_params(8, 3).capacity, 2048);
+        assert_eq!(hm_queue_params(8, 8).capacity, 1024);
+        assert_eq!(hm_queue_params(8, 99).capacity, 1024);
+        assert_eq!(hm_queue_params(0x20, 0).capacity, 2048);
+        assert_eq!(hm_queue_params(0x09, 3).capacity, 1024);
+        assert_eq!(hm_queue_params(0x2c, 8).capacity, 512);
+        let params = hm_queue_params(8, 0);
+        assert_eq!((params.first_delay_ms, params.period_ms, params.skip_elapsed_ms), (30, 20, 10));
+    }
+
+    #[test]
     fn hm_queue_slots_follow_the_stated_index_law() {
         assert_eq!(HmCellQueue::slot_index(false, 2, 3), 3 * 0x200 + 2);
         assert_eq!(HmCellQueue::slot_index(true, 2, 3), 3 * 0x200 + 0x100 + 2);
@@ -742,7 +1342,6 @@ mod tests {
         assert!(ok);
         assert_eq!(queue.queued(), 1);
         assert_eq!(seen, vec![(3 * 0x200 + 2, 16384, true)]);
-        // A second write to the slot is not new.
         let ok = queue.enqueue(false, 2, 3, 0.25, &mut |slot, value, is_new| {
             seen.push((slot, value, is_new));
             true
@@ -750,18 +1349,25 @@ mod tests {
         assert!(ok);
         assert_eq!(queue.queued(), 1);
         assert_eq!(seen[1].2, false);
-        // Failure on a new entry rolls it back.
         let ok = queue.enqueue(false, 5, 3, 0.5, &mut |_, _, _| false);
         assert!(!ok);
         assert_eq!(queue.queued(), 1);
         assert!(queue.queued_value(HmCellQueue::slot_index(false, 5, 3)).is_none());
-        // Failure on an existing entry keeps the previous value.
         let ok = queue.enqueue(false, 2, 3, 0.75, &mut |_, _, _| false);
         assert!(!ok);
-        assert_eq!(
-            queue.queued_value(HmCellQueue::slot_index(false, 2, 3)),
-            Some(8192)
-        );
+        assert_eq!(queue.queued_value(HmCellQueue::slot_index(false, 2, 3)), Some(8192));
+    }
+
+    #[test]
+    fn hm_queue_at_capacity_rejects_a_new_entry() {
+        let mut queue = HmCellQueue::with_capacity(1);
+        assert_eq!(queue.capacity(), 1);
+        assert!(queue.enqueue(false, 1, 0, 0.5, &mut |_, _, _| true));
+        assert!(!queue.enqueue(false, 2, 0, 0.5, &mut |_, _, _| {
+            panic!("at capacity submits nothing")
+        }));
+        // An existing slot still updates at capacity.
+        assert!(queue.enqueue(false, 1, 0, 0.25, &mut |_, _, _| true));
     }
 
     #[test]

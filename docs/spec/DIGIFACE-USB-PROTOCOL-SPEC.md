@@ -355,7 +355,9 @@ Elapsed time only bounds the wait at 150% of the receive window.
 
 Send law:
 
-- The flush runs only on products 7..10.
+- The main packed-word scan runs only on products 7 and 8.
+  The other Hm products send through the queued cell law (§6)
+  and the flush tail.
 - One flush sends in the order of
   [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
   §9.
@@ -379,8 +381,9 @@ Send law:
 - The mute payload is 1 when the mute cell is above 0.5 and the
   pair is not linked.
 - The mute payload is 0 otherwise.
-- On product 8 at version above `0x34`, the matrix word address
-  shifts by 15 bits and the payload keeps its low 15 bits.
+- On product 8 at a version above `0x34` other than the no-dump
+  value 1000, flush words shift the address by 15 bits and the
+  payload keeps its low 15 bits.
 - The settings selector cell holds an output channel index.
 - The pair index is the cell with its low bit cleared.
 - A negative cell holds no assignment.
