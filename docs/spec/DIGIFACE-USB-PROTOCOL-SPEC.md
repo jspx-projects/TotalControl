@@ -231,6 +231,7 @@ The first field below `0x33` whose descriptor register equals the
 word register selects the word.
 A field with descriptor flag bit 0 set carries no word on product
 `0x07`.
+The flag-bit-0 fields are fields 4, 5, 6, 13, 14 and 20.
 On product `0x08`, such a field carries a word only at elements 0
 and 1.
 Field `0x0b` carries no word when the new value and the current

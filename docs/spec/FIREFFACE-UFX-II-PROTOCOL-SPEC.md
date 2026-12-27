@@ -256,6 +256,14 @@ keys 0–4.
 Word `0x3207` carries the same index/group partition as word `0x3202`,
 with flags `~value & 0xff`.
 
+Addresses `0x3264..0x332b` are the first byte-pair array.
+A stored byte above `0x1e` is clamped to `0x80`.
+Addresses `0x332c..0x33f3` are the second byte-pair array, with no
+clamp.
+Addresses `0x33f4..0x3425` are recording-handler words.
+The index is address − `0x33f4`; indices 0..`0x10` store
+recording state, and indices `0x11` and above have no effect.
+TotalControl stores these words raw.
 Addresses `0x3426..0x3fe5` are output-DSP words.
 The element is (address − `0x3426`) / `0x20`.
 The register is (address − `0x3426`) mod `0x20`.
@@ -274,4 +282,6 @@ No unit dump has been measured for this class yet.
 5. The meaning of word `0x3201`.
 6. The status partition behind words `0x3202`, `0x3203` and `0x3207`.
 7. Which units take the `0x3e05` stage, and what that stage transfers.
-8. The byte-pair stores at addresses `0x3264..0x3425`.
+8. The byte-pair arrays at addresses `0x3264..0x33f3`.
+9. The effect of the recording-handler words at addresses
+   `0x33f4..0x3425`.

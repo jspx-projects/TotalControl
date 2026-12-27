@@ -267,8 +267,10 @@ One tick is about 15.6 ms.
 The receive window is then about 2.6 s.
 
 The UsbH19 stream word carries the address in
-bits 16..30, the value in the low 16 bits and parity in bit 31. The
-globals occupy `0x3000..0x317f`. The version word is `0x3080`; the
+bits 16..30, the value in the low 16 bits and parity in bit 31.
+Settings occupy `0x3000..0x307f`.
+The globals switch occupies `0x3080..0x317f`.
+The version word is `0x3080`; the
 version is `(value >> 8) & 0xff` (§4).
 TotalControl starts the stored version at 1000 before any dump.
 
@@ -286,6 +288,11 @@ Receive specials:
   row with that register. Rows are ordered by field; the first
   matching row wins.
   The word value is divided by the row factor.
+  At input element 8 and above, a field with descriptor flag bit 0
+  set carries no word. The flag-bit-0 fields are fields 4, 5, 6,
+  13, 14 and 20.
+- Output registers `0x00` and `0x01` are handled before the output
+  descriptor scan.
 - Input register `0x09` selects field `0x04` before field `0x0d`.
   On product `0x25`, inputs 0–1 carry that word in field `0x0d`.
   On product `0x25`, inputs 2 and above carry that word in field `0x04`.
@@ -309,11 +316,35 @@ Receive specials:
   by `0xbe` outside those bits, on products `0x25` and `0x2b`.
   On other products the flags word is `0x0f` when value bit 0 is 0 and
   `0x00` when value bit 0 is 1.
+- Word `0x3083` carries the value with `0xc000` ORed when value bit
+  13 is set, and masked to `0x3fff` when value bit 13 is clear.
+- Word `0x3084` bit changes against the previous `0x3084` value map
+  to keys 12–27.
+- Word `0x3085` has no case.
+- Word `0x3086` carries `(value & 0xf) × 2`; its bit changes map to
+  keys 0–4. On product `0x2b`, value bit 4 ORs the value 1.
+- Word `0x3087` carries the same index/group partition as word
+  `0x3082`, with flags `~value & 0xff`.
+
+Addresses `0x3180..0x3281` are the first byte-pair array.
+A stored byte above `0x1e` is clamped to `0x80`.
+Addresses `0x3380..0x3481` are the second byte-pair array, with no
+clamp.
+Addresses `0x3580..0x35cf` are recording-handler words.
+The index is address − `0x3580`; indices 0..`0x10` store
+recording state, and indices `0x11` and above have no effect.
+TotalControl stores these words raw.
+Addresses `0x35d0..0x384f` are output-DSP words.
+The element is (address − `0x35d0`) / `0x20`.
+The register is (address − `0x35d0`) mod `0x20`.
+The register selects the output field among fields `0x35..0x54`.
 
 Open items for the dump:
 
 - The meaning of word `0x3081` is open.
 - The effect of the status partition behind word `0x3082` is open.
+- The effect of the byte-pair arrays is open.
+- The effect of the recording-handler words is open.
 
 No unit dump has been measured for this class yet.
 

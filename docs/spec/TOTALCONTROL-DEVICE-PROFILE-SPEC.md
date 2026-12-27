@@ -313,6 +313,22 @@ Field 0 stores its signed word verbatim.
 Output registers 0 and 1 with no matching field carry the
 volume and balance properties.
 Input-mix records carry no field label.
+A first-matched input field with descriptor flag bit 0 set
+(fields 4, 5, 6, 13, 14 and 20) carries no label at or above
+its class element threshold.
+The thresholds are element 8 on UsbH19, element 12 on UfxP,
+element 0 on Hm product 7 and element 2 on Hm product 8, and
+element 8 on UcxUfx product 6 with element 12 on products 4
+and `0x0a`.
+A packed-class stream labels each address under the descriptor
+set active at its last stream occurrence.
+The UcxUfx capture arrives as an unordered word map and labels
+every word under the dump's final version byte.
+One known omission remains: on UcxUfx product `0x0a` at
+version `0x1c` and above, an input word that matches no input
+field can select an output-DSP field in the receiver's
+fallthrough scan.
+TotalControl does not label that fallthrough.
 The UCX class seeds the scene from its decoded words through
 its comparison path.
 The packed classes store their decoded records.

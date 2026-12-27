@@ -1681,6 +1681,13 @@ the profile store (`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`, startup capture).
 
 The `0xa0`/`0xc0`/`0xe0` element families are input-mix words.
 The globals page is `0x3f`; the version word is `0x3f00`.
+On the globals page, registers `0x10..0x2d` and `0x50..0x6d`
+(addresses `0x3f10..0x3f2d` and `0x3f50..0x3f6d`) are the two
+byte-pair arrays of §3.2.
+A stored byte in the first array above `0x1e` is clamped to `0x80`.
+Registers `0x32..0x42` are recording-handler words.
+Indices 0..`0x10` store recording state.
+TotalControl stores these words raw.
 
 The receive window after the request is 69 ticks.
 One tick is about 15.6 ms.
@@ -2025,5 +2032,7 @@ Open items:
 - The model meaning of input field 16 (register `0x04`) and output field 16
   (register `0x06`) is open.
   Each such word appears in the `0x0000` observed state.
-- Which descriptor rows carry row-flag bit 0 is open.
-  Such a row carries no word at channel 8 or 12.
+- Descriptor rows for fields 4, 5, 6, 13, 14 and 20 carry row-flag
+  bit 0.
+  Such a row carries no word at input channel 8 on product 6, or
+  at input channel 12 on products 4 and `0x0a`.
