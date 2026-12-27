@@ -546,22 +546,271 @@ pub fn matrix_ring_words(form: &MatrixRingForm, entry: &MatrixRingEntry) -> Vec<
     words
 }
 
+/// Whether one packed class and product sends matrix cells in
+/// the UfxP per-crosspoint form. Only the UfxP class does.
+pub fn ufxp_matrix_present(decoder: DumpDecoder) -> bool {
+    decoder == DumpDecoder::UfxP
+}
+
+/// The UfxP per-crosspoint matrix send. One call sends one
+/// source-to-destination cell: the level word first, then the
+/// pan word. The level payload is the level times 10, rounded
+/// half away from zero and clamped to -4096..4095, kept in 13
+/// bits. The pan payload is the pan times 100, rounded half
+/// away from zero, held at -100 below, kept in 13 bits. The
+/// level word address is `(((source | 0x100) << 7) |
+/// destination) << 15`; the pan word address is the same source
+/// and destination field with the constant `0x40004000` base, so
+/// the pan word carries value bit 14 set. `cached_level` and
+/// `cached_pan` are the last-sent payloads (the level is `None`
+/// when nothing was sent): a payload equal to its cache sends
+/// no word. A pan payload of 0 with a nonzero cached pan folds
+/// bit 13 (`0x2000`) into the level word, replaces the pan word,
+/// and only while the level word sends. A pan payload above
+/// 100 sends no pan word. Laws: FIREFFACE-UFX-II-PROTOCOL-SPEC
+/// section 6.
+pub fn ufxp_matrix_words(
+    source: usize,
+    destination: usize,
+    level_db: f32,
+    pan: f32,
+    cached_level: Option<i32>,
+    cached_pan: i32,
+) -> Vec<u32> {
+    let level = round_half_away(level_db * 10.0).clamp(-4096, 4095);
+    let mut pan_payload = round_half_away(pan * 100.0);
+    if pan_payload < -100 {
+        pan_payload = -100;
+    }
+    let mut words = Vec::new();
+    let mut pan_zero_fold = false;
+    if cached_level != Some(level) {
+        let mut address = (((source as u32 | 0x100) << 7) | destination as u32) << 15;
+        if pan_payload == 0 && cached_pan != 0 {
+            pan_zero_fold = true;
+            address |= 0x2000;
+        }
+        words.push(address | (level as u32 & 0x1fff));
+    }
+    if !pan_zero_fold && cached_pan != pan_payload && pan_payload <= 100 {
+        words.push(
+            0x4000_4000
+                | (((source as u32) << 7 | destination as u32) << 15)
+                | (pan_payload as u32 & 0x1fff),
+        );
+    }
+    words
+}
+
+/// The queued-transport mode of one unit, read from bits
+/// 24..27 of the transport info word. Nibble values 0..11 map
+/// to modes 0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8; every other
+/// nibble maps to mode 0. Laws: DIGIFACE-USB-PROTOCOL-SPEC
+/// section 6.
+pub fn queued_mode_from_info_nibble(nibble: u32) -> u8 {
+    match nibble & 0xf {
+        0 => 0,
+        1 => 1,
+        2 | 3 => 2,
+        4 => 3,
+        5 => 4,
+        6 | 7 => 5,
+        8 => 6,
+        9 => 7,
+        10 | 11 => 8,
+        _ => 0,
+    }
+}
+
+/// Whether the queued submit renumbers source and destination
+/// fields on one unit. The gate is set only on product `0x27`,
+/// only while its status word bit 20 is clear and its zero
+/// flag word reads zero. Laws: DIGIFACE-USB-PROTOCOL-SPEC
+/// section 6.
+pub fn queued_renumber_gate(
+    product: u32,
+    status_bit20_set: bool,
+    zero_flag_is_zero: bool,
+) -> bool {
+    product == 0x27 && !status_bit20_set && zero_flag_is_zero
+}
+
+/// The queued-cell submit word of the Hm and Df classes: one
+/// matrix cell submitted through the shared transport. The
+/// scaled value is the level in linear units times 32768,
+/// rounded half away from zero. The address is destination
+/// times `0x200`, plus `0x100` for a playback source, plus the
+/// source. While the renumbering gate is set and the transport
+/// mode is above 2, a source or destination field in
+/// `0x40..0x80` loses `0x20`, and at mode 6 and above loses a
+/// further `0x10`. The value keeps 15 bits while it lies in
+/// -16384..16383; outside that range it shifts right by 3
+/// (arithmetic) and carries bit 15 set. The word is the address
+/// in bits 16 and above over the packed value. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_submit_word(
+    playback: bool,
+    source: usize,
+    destination: usize,
+    level_linear: f32,
+    mode: u8,
+    renumber: bool,
+) -> u32 {
+    let scaled = round_half_away(level_linear * 32768.0);
+    let mut src = source as u32 & 0xff;
+    let mut dest = destination as u32 & 0xff;
+    if renumber && mode > 2 {
+        if (0x40..0x80).contains(&src) {
+            src -= 0x20;
+            if mode >= 6 {
+                src -= 0x10;
+            }
+        }
+        if (0x40..0x80).contains(&dest) {
+            dest -= 0x20;
+            if mode > 5 {
+                dest -= 0x10;
+            }
+        }
+    }
+    let address = (dest << 9) | if playback { 0x100 } else { 0 } | src;
+    let value = if (-16384..=16383).contains(&scaled) {
+        scaled as u32 & 0x7fff
+    } else {
+        ((scaled >> 3) as u32 & 0x7fff) | 0x8000
+    };
+    (address << 16) | value
+}
+
+/// The playback submit parameters of one packed class and
+/// product: the plane and the two destinations of the host-pan
+/// sends. Only UsbH19 products `0x25` and `0x2b` state them:
+/// plane 1, destinations `0x1e` then `0x1f`.
+pub fn playback_submit_params(
+    decoder: DumpDecoder,
+    product: u32,
+) -> Option<(u32, [u32; 2])> {
+    if decoder == DumpDecoder::UsbH19 && (product == 0x25 || product == 0x2b) {
+        Some((1, [0x1e, 0x1f]))
+    } else {
+        None
+    }
+}
+
+/// One UsbH19 playback submit word: one host-pan value sent to
+/// one destination through the cell setter and the transport.
+/// The setter scales the linear value by 32768 times 8, rounds
+/// half away from zero, and zeroes the result at an absolute
+/// value of `0x23fff7` or above; the transport argument is
+/// that value divided by 8 truncated toward zero. A transport
+/// argument outside -16384..16383 shifts right by 3
+/// (arithmetic) and carries bit 15 set; inside that range it
+/// keeps its low 15 bits. The address is
+/// `((plane + 2 × destination) × 0x20 + source) | 0x4000` in
+/// bits 16 and above. Plane 2 sends no word. Laws:
+/// FIREFFACE-UCX-II-PROTOCOL-SPEC section 6.
+pub fn playback_submit_word(
+    source: usize,
+    plane: u32,
+    destination: u32,
+    value: f32,
+) -> Option<u32> {
+    if plane == 2 {
+        return None;
+    }
+    let scaled8 = round_half_away(value * 32768.0 * 8.0);
+    let kept = if scaled8.unsigned_abs() < 0x23fff7 {
+        scaled8
+    } else {
+        0
+    };
+    let argument = (kept + ((kept >> 31) & 7)) >> 3;
+    let value16 = if (-16384..=16383).contains(&argument) {
+        argument as u32 & 0x7fff
+    } else {
+        ((argument >> 3) as u32 & 0x7fff) | 0x8000
+    };
+    let address = ((plane + destination * 2) * 0x20 + source as u32) | 0x4000;
+    Some((address << 16) | value16)
+}
+
+/// The two host-pan values of one UsbH19 playback strip
+/// (products `0x25` and `0x2b`): the strip FX send at the last
+/// two destinations. The gain is the FX send in dB as a linear
+/// gain, 2.0 at 6 dB and above, clamped to 1.0 above; a set
+/// mute bit makes it 0.0; a phase-invert flag negates it. With
+/// the stereo-link and M/S flags both set, the values are half
+/// the gain, the second negated on odd strips. With only the
+/// stereo-link flag set, the value is the gain on its own side
+/// and 0.0 on the other. In mono, both values are the gain
+/// times 0.71. Laws: FIREFFACE-UCX-II-PROTOCOL-SPEC section 6.
+pub fn playback_pan_values(
+    volume_db: f32,
+    muted: bool,
+    phase_invert: bool,
+    stereo: bool,
+    ms_proc: bool,
+    odd_index: bool,
+) -> [f32; 2] {
+    let mut gain = if volume_db >= 6.0 {
+        2.0
+    } else if volume_db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(volume_db / 20.0)
+    };
+    if gain > 1.0 {
+        gain = 1.0;
+    }
+    if muted {
+        gain = 0.0;
+    }
+    if phase_invert {
+        gain = -gain;
+    }
+    if stereo && ms_proc {
+        let first = gain * 0.5;
+        let second = if odd_index { -gain * 0.5 } else { gain * 0.5 };
+        [first, second]
+    } else if stereo {
+        if odd_index {
+            [0.0, gain]
+        } else {
+            [gain, 0.0]
+        }
+    } else {
+        [gain * 0.71, gain * 0.71]
+    }
+}
+
 /// The settings bank parameters of one packed class: the word
-/// base and the fields that send at a special base instead.
+/// base, the fields that send at a special base instead, and the
+/// fifteen-name reverb generation state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SettingsParams {
     pub base: u32,
     /// `(field, base)` pairs overriding `base` for that field.
     pub special_fields: &'static [(u16, u32)],
+    /// True while the unit's firmware is in the fifteen-name
+    /// reverb-name generation: field `0x2d` (the reverb algorithm
+    /// leaf) then sends through the leaf-to-wire permutation.
+    pub fifteen_name: bool,
 }
 
-/// The settings parameters of one packed class and product.
-/// UsbH19 sends at base `0x30000000`, UfxP at `0x30000000`, Hm at
-/// `0x3b600000`. Fields `0x11`, `0x12` and `0x17` send at special
-/// base `0x30500000`: on UfxP always, on UsbH19 on products `0x25`
-/// and `0x2b`.
-pub fn settings_params(decoder: DumpDecoder, product: u32) -> Option<SettingsParams> {
+/// The settings parameters of one packed class, product and
+/// firmware value. UsbH19 sends at base `0x30000000`, UfxP at
+/// `0x30000000`, Hm at `0x3b600000`. Fields `0x11`, `0x12` and
+/// `0x17` send at special base `0x30500000`: on UfxP always, on
+/// UsbH19 on products `0x25` and `0x2b`. The fifteen-name state
+/// follows the reverb-name generation law
+/// ([`crate::presets::reverb_fifteen_name_generation`]).
+pub fn settings_params(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+) -> Option<SettingsParams> {
     const SELECTOR_FIELDS: &[(u16, u32)] = &[(0x11, 0x3050_0000), (0x12, 0x3050_0000), (0x17, 0x3050_0000)];
+    let fifteen_name = crate::presets::reverb_fifteen_name_generation(product, firmware);
     match decoder {
         DumpDecoder::UsbH19 => Some(SettingsParams {
             base: 0x3000_0000,
@@ -570,14 +819,17 @@ pub fn settings_params(decoder: DumpDecoder, product: u32) -> Option<SettingsPar
             } else {
                 &[]
             },
+            fifteen_name,
         }),
         DumpDecoder::UfxP => Some(SettingsParams {
             base: 0x3000_0000,
             special_fields: SELECTOR_FIELDS,
+            fifteen_name,
         }),
         DumpDecoder::Hm => Some(SettingsParams {
             base: 0x3b60_0000,
             special_fields: &[],
+            fifteen_name,
         }),
         DumpDecoder::UcxUfx => None,
     }
@@ -585,8 +837,10 @@ pub fn settings_params(decoder: DumpDecoder, product: u32) -> Option<SettingsPar
 
 /// The words of the settings bank. `values` aligns with
 /// `descriptors`; `None` is a clean cell. Field `0x2d` carries
-/// the clock-source remap: values 4..6 gain 8, values 7 and
-/// above lose 3.
+/// the reverb algorithm leaf: in the fifteen-name generation
+/// the payload passes through the leaf-to-wire permutation
+/// (leaf 4..6 gains 8, leaf 7 and above loses 3); outside that
+/// generation it sends unchanged.
 pub fn settings_words(
     params: SettingsParams,
     descriptors: &[DescriptorEntry],
@@ -599,7 +853,7 @@ pub fn settings_words(
             continue;
         }
         let mut payload = round_half_away(cell * descriptor.factor);
-        if descriptor.field == 0x2d {
+        if descriptor.field == 0x2d && params.fifteen_name {
             payload = match payload {
                 4..=6 => payload + 8,
                 7.. => payload - 3,
@@ -1221,25 +1475,150 @@ mod tests {
     }
 
     #[test]
-    fn settings_words_apply_the_clock_source_remap_and_special_bases() {
-        let params = settings_params(DumpDecoder::Hm, 0x20).expect("params");
+    fn settings_words_apply_the_reverb_kind_leaf_permutation_and_special_bases() {
+        // Product 0x20 is outside the fifteen-name generation
+        // table, so it is always in the fifteen-name generation.
+        let params = settings_params(DumpDecoder::Hm, 0x20, 0).expect("params");
         assert_eq!(params.base, 0x3b60_0000);
+        assert!(params.fifteen_name);
         let descriptors = [entry(0x2d, 0, 1.0)];
         assert_eq!(settings_words(params, &descriptors, &[Some(5.0)]), vec![0x3b60_000d]);
         assert_eq!(settings_words(params, &descriptors, &[Some(9.0)]), vec![0x3b60_0006]);
         assert_eq!(settings_words(params, &descriptors, &[Some(2.0)]), vec![0x3b60_0002]);
         assert_eq!(settings_words(params, &descriptors, &[None]), Vec::<u32>::new());
-        assert!(settings_params(DumpDecoder::UcxUfx, 0x06).is_none());
+        assert!(settings_params(DumpDecoder::UcxUfx, 0x06, 0).is_none());
+        // Product 8 below firmware 0x24 is outside the
+        // generation: the leaf sends unchanged.
+        let params = settings_params(DumpDecoder::Hm, 8, 0x10).expect("params");
+        assert!(!params.fifteen_name);
+        assert_eq!(settings_words(params, &descriptors, &[Some(5.0)]), vec![0x3b60_0005]);
         // Fields 0x11/0x12/0x17 send at the special base on
         // UsbH19 product 0x25 and on UfxP, not on other UsbH19
         // products.
         let descriptors = [entry(0x11, 2, 1.0)];
-        let params = settings_params(DumpDecoder::UsbH19, 0x25).expect("params");
+        let params = settings_params(DumpDecoder::UsbH19, 0x25, 0).expect("params");
         assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3052_0003]);
-        let params = settings_params(DumpDecoder::UsbH19, 0x22).expect("params");
+        let params = settings_params(DumpDecoder::UsbH19, 0x22, 0).expect("params");
         assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3002_0003]);
-        let params = settings_params(DumpDecoder::UfxP, 0x1f).expect("params");
+        let params = settings_params(DumpDecoder::UfxP, 0x1f, 0).expect("params");
         assert_eq!(settings_words(params, &descriptors, &[Some(3.0)]), vec![0x3052_0003]);
+    }
+
+    #[test]
+    fn a_ufxp_matrix_send_packs_level_then_pan_words() {
+        assert!(ufxp_matrix_present(DumpDecoder::UfxP));
+        assert!(!ufxp_matrix_present(DumpDecoder::UsbH19));
+        // Source 4, destination 3, level -2.5 dB, pan 0.
+        let words = ufxp_matrix_words(4, 3, -2.5, 0.0, None, 0);
+        let level_word = (((4 | 0x100) << 7 | 3) << 15) | ((-25i32 as u32) & 0x1fff);
+        assert_eq!(words, vec![level_word]);
+        // Pan 0.4 sends the pan word with value bit 14 set.
+        let words = ufxp_matrix_words(4, 3, -2.5, 0.4, Some(-25), 0);
+        let pan_word = 0x4000_4000 | (((4 << 7) | 3) << 15) | 40;
+        assert_eq!(words, vec![pan_word]);
+        // Pan back to 0 with a changed level folds bit 13 into
+        // the level word and sends no pan word.
+        let words = ufxp_matrix_words(4, 3, -3.0, 0.0, Some(-25), 40);
+        let folded = (((4 | 0x100) << 7 | 3) << 15) | 0x2000 | ((-30i32 as u32) & 0x1fff);
+        assert_eq!(words, vec![folded]);
+        // Cached payloads send nothing; a pan above 100 sends
+        // no pan word; the level clamps to -4096..4095.
+        assert!(ufxp_matrix_words(4, 3, -2.5, 0.4, Some(-25), 40).is_empty());
+        let words = ufxp_matrix_words(4, 3, -2.5, 1.01, Some(-25), 0);
+        assert!(words.is_empty());
+        let words = ufxp_matrix_words(0, 0, 500.0, 0.0, None, 0);
+        assert_eq!(words[0] & 0x1fff, 4095);
+    }
+
+    #[test]
+    fn a_queued_submit_word_packs_address_value_and_mode_renumbering() {
+        // Source 3, destination 5, input send, linear 0.5:
+        // scaled 16384 is outside the 15-bit range, so it
+        // shifts by 3 and carries bit 15.
+        assert_eq!(
+            queued_submit_word(false, 3, 5, 0.5, 1, true),
+            (((5 << 9) | 3) << 16) | 0x8000 | 2048
+        );
+        // Playback sources carry the 0x100 address bit.
+        assert_eq!(
+            queued_submit_word(true, 3, 5, 0.0, 1, true) >> 16,
+            (5 << 9) | 0x100 | 3
+        );
+        // A value outside the 15-bit range shifts by 3 with
+        // bit 15 set: linear 1.0 scales to 32768.
+        assert_eq!(queued_submit_word(false, 0, 0, 1.0, 1, true) & 0xffff, 0x8000 | 4096);
+        // With the gate set, mode 3 renumbers source and
+        // destination fields in 0x40..0x80 by -0x20; mode 6
+        // loses a further 0x10. Without the gate, or at mode
+        // 1, the fields send unchanged.
+        assert_eq!(queued_submit_word(false, 0x50, 0x50, 0.0, 3, true) >> 16, (0x30 << 9) | 0x30);
+        assert_eq!(queued_submit_word(false, 0x50, 0x50, 0.0, 6, true) >> 16, (0x20 << 9) | 0x20);
+        assert_eq!(queued_submit_word(false, 0x50, 0x50, 0.0, 6, false) >> 16, (0x50 << 9) | 0x50);
+        assert_eq!(queued_submit_word(false, 0x50, 0x50, 0.0, 1, true) >> 16, (0x50 << 9) | 0x50);
+        // The mode maps from the info-word nibble; the gate
+        // holds only on product 0x27 with status bit 20 clear
+        // and the zero flag zero.
+        let modes: Vec<u8> = (0..16).map(queued_mode_from_info_nibble).collect();
+        assert_eq!(modes, vec![0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 0, 0, 0, 0]);
+        assert!(queued_renumber_gate(0x27, false, true));
+        assert!(!queued_renumber_gate(0x27, true, true));
+        assert!(!queued_renumber_gate(0x27, false, false));
+        assert!(!queued_renumber_gate(0x1e, false, true));
+    }
+
+    #[test]
+    fn a_playback_submit_word_packs_setter_scale_and_transport_value() {
+        assert_eq!(playback_submit_params(DumpDecoder::UsbH19, 0x25), Some((1, [0x1e, 0x1f])));
+        assert_eq!(playback_submit_params(DumpDecoder::UsbH19, 0x2b), Some((1, [0x1e, 0x1f])));
+        assert!(playback_submit_params(DumpDecoder::UsbH19, 0x24).is_none());
+        assert!(playback_submit_params(DumpDecoder::UfxP, 0x1f).is_none());
+        // Source 2, plane 1, destination 0x1e: address
+        // ((1 + 60) * 0x20 + 2) | 0x4000 = 0x47a2. Value 0.5:
+        // scaled8 = 131072, argument 16384, outside the
+        // 15-bit range, so it shifts by 3 with bit 15 set.
+        assert_eq!(
+            playback_submit_word(2, 1, 0x1e, 0.5),
+            Some((0x47a2 << 16) | 0x8000 | 2048)
+        );
+        // Destination 0x1f sits 0x40 above 0x1e.
+        assert_eq!(
+            playback_submit_word(2, 1, 0x1f, 0.5).map(|word| word >> 16),
+            Some(0x47e2)
+        );
+        // A small value keeps its 15 bits: 0.25 scales to
+        // argument 8192.
+        assert_eq!(playback_submit_word(0, 1, 0x1e, 0.25), Some((0x47a0 << 16) | 8192));
+        // A negative value truncates toward zero on the
+        // divide by 8: -0.25 scales to argument -8192.
+        assert_eq!(
+            playback_submit_word(0, 1, 0x1e, -0.25),
+            Some((0x47a0 << 16) | ((-8192i32 as u32) & 0x7fff))
+        );
+        // Plane 2 sends no word; an over-range value zeroes.
+        assert!(playback_submit_word(0, 2, 0x1e, 0.5).is_none());
+        assert_eq!(playback_submit_word(0, 1, 0x1e, 100.0), Some(0x47a0 << 16));
+    }
+
+    #[test]
+    fn playback_pan_values_follow_the_host_pan_law() {
+        // Mono: both values are the gain times 0.71.
+        let values = playback_pan_values(-6.0, false, false, false, false, false);
+        let gain = 10f32.powf(-0.3);
+        assert!((values[0] - gain * 0.71).abs() < 1e-6);
+        assert_eq!(values[0], values[1]);
+        // Mute zeroes the gain; phase invert negates it.
+        assert_eq!(playback_pan_values(0.0, true, false, false, false, false), [0.0, 0.0]);
+        let values = playback_pan_values(0.0, false, true, false, false, false);
+        assert!((values[0] + 0.71).abs() < 1e-6);
+        // Stereo without the right flag: gain on its own side.
+        assert_eq!(playback_pan_values(0.0, false, false, true, false, false), [1.0, 0.0]);
+        assert_eq!(playback_pan_values(0.0, false, false, true, false, true), [0.0, 1.0]);
+        // Stereo with the M/S flag: halves, second negated
+        // on odd strips.
+        assert_eq!(playback_pan_values(0.0, false, false, true, true, false), [0.5, 0.5]);
+        assert_eq!(playback_pan_values(0.0, false, false, true, true, true), [0.5, -0.5]);
+        // Volume at or above 6 dB clamps the gain to 1.0.
+        assert_eq!(playback_pan_values(6.0, false, false, true, false, false), [1.0, 0.0]);
     }
 
     #[test]
