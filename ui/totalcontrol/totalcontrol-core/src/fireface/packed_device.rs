@@ -1708,6 +1708,12 @@ impl PackedFireface<HwdepPackedTransport> {
                 info.firmware as u16,
             )?;
             device.set_card_serial(card, found_serial);
+            // Queued mode inputs come from the register-0x11 info
+            // block the kernel fills for packed units: second
+            // dword (mode nibble) and fourth dword (Df mode and
+            // renumber status bit). The zero-flag word source is
+            // unpinned, so the renumber gate stays off.
+            device.set_info_words(info.info_reg11[1], info.info_reg11[4], false);
             return Ok(device);
         }
         Err(Error::DeviceNotFound {
