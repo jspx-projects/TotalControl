@@ -328,6 +328,9 @@ element 8 on UcxUfx product 6 with element 12 on products 4
 and `0x0a`.
 A packed-class stream labels each address under the descriptor
 set active at its last stream occurrence.
+Words before the first version word label under the first
+version byte in the stream.
+A stream without a version word labels under version 0.
 The UcxUfx capture arrives as an unordered word map and labels
 every word under the dump's final version byte.
 One known omission remains: on UcxUfx product `0x0a` at
