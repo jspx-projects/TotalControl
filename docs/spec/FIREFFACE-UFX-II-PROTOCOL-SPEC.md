@@ -176,7 +176,7 @@ The packed flush writes to the device.
 | Playback | fields < `0x0c` only; `(in+pb)·0x300000 + ch·0xa0000 + register·0x10000 + value` |
 | Output | loop bound `0x33` (`0x35` with capability bit `0x1000`); field `0x0c` via the pan writer |
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
-| Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` adjust +8 if < 7 else −3 |
+| Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` values 4..6 gain 8, values 7 and above lose 3 |
 
 The input-mix tail runs for product `0x1c`/`0x1f` only with
 capability bit `0x1000`.
@@ -351,12 +351,13 @@ The register is (address − `0x3426`) mod `0x20`.
 The register selects the output field among fields `0x35..0x54`.
 Addresses `0x4000` and above are matrix words.
 Stream bits 22..29 select the source index.
-Stream bits 15..21 select the destination pair index.
-Stream bit 14 selects the odd destination of the pair.
-Stream bit 13 selects the matrix half.
-Half 0 is the cell level.
+Stream bits 15..21 select the destination base index.
+Stream bits 13..14 select the row within the base:
+row 0 is the level at the base destination,
+row 1 is the pan at the base destination,
+row 2 is the level at the next destination,
+row 3 is the pan at the next destination.
 The level is the signed value times 0.1.
-Half 1 is the cell pan.
 The pan is the signed value times 0.01.
 The signed value is bits 0..12 of the stream word.
 Bits 13..15 of the signed value are set when bit 12 is set.
@@ -376,8 +377,23 @@ Send law:
   word.
 - A flag-bit-0 field on channel 12 and above sends no word.
 - A cell's dirty flag clears only when its send succeeds.
-- The matrix level, pan and mute planes send from their own
-  dirty flags.
+- The matrix sends per source-to-destination cell, level word
+  first, then pan word.
+- The level payload is the level in dB times 10, rounded half
+  away from zero, clamped to -4096..4095, kept in 13 bits.
+- The level word is `(((source | 0x100) << 7) | destination) << 15`
+  or-ed with the level payload.
+- The pan payload is the pan times 100, rounded half away from
+  zero, held at -100 below, kept in 13 bits.
+- The pan word is `0x40004000 | ((source << 7) | destination) << 15`
+  or-ed with the pan payload.
+- A payload equal to its last-sent payload sends no word; a pan
+  payload above 100 sends no pan word.
+- A pan payload of 0 with a nonzero last-sent pan folds bit
+  `0x2000` into the level word in place of the pan word, while
+  the level word sends.
+- A muted cell sends level -65 dB.
+  No separate mute word sends.
 - The settings selector cell holds an output channel index.
 - The pair index is the cell with its low bit cleared.
 - A negative cell holds no assignment.
@@ -391,6 +407,8 @@ Send law:
 - The flush reads no `0x3201` mask cell.
 - The flush sends the stored cell times the factor.
 - The flush applies no status-halfword transform.
+- No write path applies the status-halfword transform; the
+  transform is read-side only (§9).
 - Every fiftieth flush forces the clock word to resend on the
   next flush.
 
@@ -407,8 +425,8 @@ No unit dump has been measured for this class yet.
    The receiver decodes addresses below `0x3000` as striped
    channel words.
    Deciding evidence is a unit capture of the tail words.
-3. Matrix send word packing.
-   The level, pan and mute planes send from their own dirty
-   flags.
-   Their word packing is not stated.
-   Deciding evidence is a capture of the sent matrix words.
+3. Matrix send form at the unit.
+   The send law (§6) and the receive law (§9) state different
+   row encodings for the pan half.
+   Unit measurement decides whether the unit accepts the send
+   form as stated.

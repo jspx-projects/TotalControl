@@ -206,10 +206,10 @@ It writes to the device.
 | Family | Word form |
 |---|---|
 | Input | channels < input count, fields < `0x33`; flag byte bit 0 skips ch >= 8; register < 0 skips; field `0x0b` clamped; fields 6 and `0x0e` flush only on ch < 4 for products `0x24`/`0x25`; `(value & 0xffff) + register·0x10000 + ch·0x400000`; field `0x00` on even channels writes a second word `+0x400000` |
-| Playback cells | products `0x25`/`0x2b` only; host pan law; cell setter called with destinations `0x1e` then `0x1f` |
+| Playback cells | products `0x25`/`0x2b` only; host pan law; cell setter called with plane 1 at destinations `0x1e` then `0x1f`. The gain is the strip FX send in dB as a linear gain, 2.0 at 6 dB and above, 0.0 at -65 dB and below, clamped to 1.0 above; a set mute bit makes it 0.0; a phase-invert flag negates it. With the stereo-link and M/S flags both set the values are half the gain, the second negated on odd strips; with only the stereo-link flag set the value is the gain on its own side and 0.0 on the other; in mono both values are the gain times 0.71. The setter scales the linear value by 32768 times 8, rounds half away from zero, and zeroes the result at an absolute value of `0x23fff7` or above; the transport argument is that value divided by 8 truncated toward zero. A transport argument outside -16384..16383 shifts right by 3 (arithmetic) and carries bit 15 set; inside that range it keeps its low 15 bits. The word address is `((plane + 2·destination)·0x20 + source) | 0x4000` in bits 16 and above; plane 2 sends no word |
 | Output | bound `0x33` (`0x35` with capability bit `0x1000`); `in_count·0x400000 + register·0x10000 + ch·0x400000 + (value & 0xffff)`; field `0x00` even channels second word `+0x400000`; field `0x03` clamped; field `0x0c` via the pan writer |
 | Output-DSP | base `0x34000000`, `+0x200000` per block index |
-| Settings | 0x42 entries; `register·0x10000 + (value & 0xffff)`; field `0x2d` adjust +8 if < 7 else −3; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` base `0x30500000` for `0x25`/`0x2b` |
+| Settings | 0x42 entries; `register·0x10000 + (value & 0xffff)`; field `0x2d` is the reverb algorithm leaf: in the fifteen-name reverb-name generation its values 4..6 gain 8 and values 7 and above lose 3, outside that generation the leaf sends unchanged; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` base `0x30500000` for `0x25`/`0x2b` |
 
 The `0x25` tail replays dirty input cells (destination 0) and
 dirty output cells (destination 2) through the cell replay.
@@ -461,6 +461,9 @@ Send law:
 - The flush reads no `0x3081` mask cell.
 - The flush sends the stored cell times the factor.
 - The flush applies no status-halfword transform.
+- The cell setter stores the cell value verbatim. No write path
+  applies the status-halfword transform; the transform is
+  read-side only (§9).
 - A counter below 6 sends the word `0x3e060910` plus the
   counter once.
 - Every fiftieth flush forces the clock word to resend on the
@@ -473,7 +476,3 @@ No unit dump has been measured for this class yet.
 1. Measured startup dump.
    A unit capture of the class dump verifying the end-of-dump point and
    the word count behind the `0x3080` sentinel of §9.
-2. Write-side status transform.
-   Whether the host apply-set inverts the getter transform when a
-   value for fields `0x15` or `0x16` is written is undecided.
-   The flush itself applies no transform.

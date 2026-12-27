@@ -149,7 +149,7 @@ pub struct DecodedDump {
     /// stored input-mix records are read from `words`.
     pub matrix: Vec<MatrixRecord>,
     /// A matrix word addressed a destination outside the
-    /// profile's output range (UsbH19) or a destination pair at
+    /// profile's output range (UsbH19) or a destination base at
     /// or above 0x5e (UfxP). Such a word ends the receive
     /// window early in the packed classes and stores nothing.
     pub matrix_overflow: bool,
@@ -739,11 +739,12 @@ enum MatrixWord {
 /// 14 sets the sign bit above the low 15 bits; a destination at
 /// or above the output count stores nothing),
 /// FIREFFACE-UFX-II-PROTOCOL-SPEC §9 (UfxP addresses `0x4000`
-/// and above: source address bits 6..13, destination pair from
-/// address bits 0..5 and value bit 15, value bit 14 selects the
-/// odd destination of the pair, value bit 13 selects the pan
-/// half, the value is the low 13 bits sign-extended from bit
-/// 12; a destination pair at or above `0x5e` stores nothing),
+/// and above: source address bits 6..13, destination base from
+/// address bits 0..5 and value bit 15, value bits 13..14 select
+/// the row within the base (level at the base, pan at the base,
+/// level at the next destination, pan at the next destination),
+/// the value is the low 13 bits sign-extended from bit 12; a
+/// destination base at or above `0x5e` stores nothing),
 /// DIGIFACE-USB-PROTOCOL-SPEC §9 (Hm addresses above `0x6fff`:
 /// source is address bits 4..11, destination is address bits
 /// 0..3 above value bits 12..15, value bit 11 selects the half,
@@ -782,16 +783,17 @@ fn decode_matrix_word(
             }))
         }
         DumpDecoder::UfxP if address >= 0x4000 => {
-            let dest_pair = (((address & 0x3f) as usize) << 1) | ((value >> 15) & 1) as usize;
-            if dest_pair >= 0x5e {
+            let dest_base = (((address & 0x3f) as usize) << 1) | ((value >> 15) & 1) as usize;
+            if dest_base >= 0x5e {
                 return Some(MatrixWord::Overflow);
             }
-            let half = if value & (1 << 13) != 0 {
+            let row = ((value >> 13) & 3) as usize;
+            let half = if row & 1 != 0 {
                 MatrixHalf::Pan
             } else {
                 MatrixHalf::Level
             };
-            let destination = dest_pair * 2 + ((value >> 14) & 1) as usize;
+            let destination = dest_base + (row >> 1);
             let raw = (value & 0x1fff) | if value & (1 << 12) != 0 { 0xf000 } else { 0 };
             let value = raw as i16;
             Some(MatrixWord::Record(MatrixRecord {
@@ -3132,15 +3134,17 @@ mod tests {
     #[test]
     fn ufxp_matrix_words_decompose_source_destination_and_halves() {
         let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
-        // Source 5, destination pair 3. The odd destination
-        // rides value bit 14, the pan half value bit 13, and
-        // the value is the low 13 bits sign-extended from
-        // bit 12. Address bits 0..5 carry the destination
-        // pair above value bit 15.
-        let address = 0x4000 | (5 << 6) | 1;
+        // Source 5. Address bits 0..5 carry the destination
+        // base above value bit 15; value bits 13..14 select
+        // the row (level at the base, pan at the base, level
+        // at the next destination, pan at the next), and the
+        // value is the low 13 bits sign-extended from bit 12.
+        let address = 0x4000 | (5 << 6) | 3;
         let stream = vec![
-            packed(address, 0xdfe7),
-            packed(address, 0xa028),
+            // Destination base 7, level row: -2.5 dB.
+            packed(address, 0x9fe7),
+            // Destination base 6, pan row: 40.
+            packed(address, 0x2028),
             packed(0x3200, 0x3600),
         ];
         let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);
@@ -3272,19 +3276,21 @@ mod tests {
     fn packed_matrix_records_collapse_a_linked_source_pair_ufxp() {
         let spec = spec(DumpDecoder::UfxP, 0x3200, 0);
         // Source 4, destination pair 3, even destination 6:
-        // level -2.5 dB. The destination pair rides address bits
-        // 0..5 above value bit 15; the odd destination is value
-        // bit 14.
-        let even_source = 0x4000 | (4 << 6) | 1;
-        let odd_source = 0x4000 | (5 << 6) | 1;
+        // level -2.5 dB. The destination base rides address bits
+        // 0..5 above value bit 15; value bits 13..14 select the
+        // row within the base.
+        let even_source = 0x4000 | (4 << 6) | 3;
+        let odd_source = 0x4000 | (5 << 6) | 3;
         let stream = vec![
-            packed(even_source, 0x9fe7),
-            packed(even_source, 0xa028),
+            // Even source, base 6 level row: -2.5 dB.
+            packed(even_source, 0x1fe7),
+            // Even source, base 6 pan row: 40.
+            packed(even_source, 0x2028),
             // The odd members carry a different level; neither
             // fills a slot while both pairs are linked by
-            // default.
-            packed(odd_source, 0xdfe7),
-            packed(odd_source, 0xa028 | (1 << 14)),
+            // default. Odd source, base 7 level and pan rows.
+            packed(odd_source, 0x9fe7),
+            packed(odd_source, 0xa028),
             packed(0x3200, 0x3600),
         ];
         let dump = DecodedDump::decode_packed(DumpDecoder::UfxP, &stream, &spec, 0x1f, 8, 8);

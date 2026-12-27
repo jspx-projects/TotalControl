@@ -33,6 +33,41 @@ pub fn is_babyface_classic(product: u32) -> bool {
     product == PRODUCT_BABYFACE_CLASSIC
 }
 
+/* Packed-class USB product ids (vendor `0x2a39`, or `0x0424` on the
+ * USB 3.0 alternate descriptors).  Each entry maps a USB product id
+ * to the reference-host product id of the unit. */
+pub const PRODUCT_MULTIFACE_III: u32 = 0x3f80;
+pub const PRODUCT_MULTIFACE_DANTE: u32 = 0x3f88;
+pub const PRODUCT_UC_II: u32 = 0x3f81;
+pub const PRODUCT_UCX_II: u32 = 0x3f82;
+pub const PRODUCT_DIGIFACE_AES: u32 = 0x3f89;
+pub const PRODUCT_BABYFACE_PRO_FX: u32 = 0x3f87;
+pub const PRODUCT_UFX_PLUS_USB3: u32 = 0x3fc1;
+pub const PRODUCT_UFX_PLUS_USB2: u32 = 0x3fc2;
+pub const PRODUCT_UFX_II: u32 = 0x3fc4;
+pub const PRODUCT_UFX_III_USB3: u32 = 0x3f83;
+pub const PRODUCT_UFX_III_USB2: u32 = 0x3f84;
+pub const PRODUCT_MADIFACE_XT_USB3: u32 = 0x3fca;
+pub const PRODUCT_MADIFACE_XT_USB2: u32 = 0x3fcb;
+
+/// The reference-host product id a packed-class USB product id
+/// selects, or `None` when the USB product id states no packed unit.
+pub fn packed_tmfx_product(usb_product: u32) -> Option<u32> {
+    Some(match usb_product {
+        PRODUCT_MULTIFACE_III => 0x22,
+        PRODUCT_MULTIFACE_DANTE => 0x23,
+        PRODUCT_UC_II => 0x24,
+        PRODUCT_UCX_II => 0x25,
+        PRODUCT_DIGIFACE_AES => 0x26,
+        PRODUCT_BABYFACE_PRO_FX => 0x2b,
+        PRODUCT_UFX_PLUS_USB3 | PRODUCT_UFX_PLUS_USB2 => 0x1c,
+        PRODUCT_UFX_II => 0x1f,
+        PRODUCT_UFX_III_USB3 | PRODUCT_UFX_III_USB2 => 0x28,
+        PRODUCT_MADIFACE_XT_USB3 | PRODUCT_MADIFACE_XT_USB2 => 0x08,
+        _ => return None,
+    })
+}
+
 pub const XPORT_INTERRUPT: u32 = 0;
 pub const XPORT_ISO: u32 = 1;
 

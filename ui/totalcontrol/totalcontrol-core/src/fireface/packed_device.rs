@@ -1,0 +1,1666 @@
+//! Packed-class hardware backend: UsbH19, UfxP and Hm product 8.
+//!
+//! One generic backend serves every bound packed profile. It owns no
+//! device-specific constant: product, firmware and capability gates
+//! are resolved by the class-input functions in [`super::packed`],
+//! register meanings come from the descriptor tables in
+//! [`super::descriptors`], and the semantic state is the generic
+//! profile-driven [`MockDevice`] model. The backend adds only the
+//! transport seam and the flush/adoption laws:
+//!
+//! - a setter stores the value in the inner model, then flushes the
+//!   cells that changed since the last successful flush through the
+//!   packed send laws, as `(address, value)` word pairs on the
+//!   hwdep transport (the kernel adds parity);
+//! - a cell's flushed snapshot advances only when its words sent
+//!   successfully, so a failed flush retries on the next flush;
+//! - incoming words are decoded by the generalized dump decoder and
+//!   applied to the inner model; the flushed snapshot is refreshed
+//!   from the adopted state so device-originated values are not
+//!   resent;
+//! - the startup capture requests the class word dump and collects
+//!   it by completion sentinel plus drained-batch stability, never
+//!   by elapsed time.
+//!
+//! Binding scope follows the stated send laws
+//! ([`super::packed::main_flush_present`]): every UsbH19 product,
+//! every UfxP product, and Hm product 8. Hm products `0x09`, `0x20`
+//! and `0x2c` and the Df class send matrix cells through the
+//! queued cell law and state no main flush scan and no startup
+//! word dump; they carry no packed dump spec to bind, so they are
+//! refused here. On UfxP profiles matrix cells send in the
+//! per-crosspoint form ([`super::packed::ufxp_matrix_words`]).
+//!
+//! Profile selection at open is by the USB product-id table
+//! ([`super::abi::packed_tmfx_product`]): a candidate card selects
+//! the bound profile whose reference-host product id its USB
+//! product id maps to; an unlisted USB product id is refused.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+use crate::channel::{ChannelId, Echo, EqBandType, InputChannel, OutputChannel, PlaybackChannel, Reverb};
+use crate::device::DeviceSettings;
+use crate::device::RmeDevice;
+use crate::error::Error;
+use crate::fireface::descriptors::{descriptor_set, DescriptorSet};
+use crate::fireface::dump::DecodedDump;
+use crate::fireface::hwdep::Hwdep;
+use crate::fireface::packed::*;
+use crate::mock::MockDevice;
+use crate::profile::{DumpDecoder, ProfileId, StartupCapture, WordDumpSpec};
+
+/// The transport seam of the packed backend: word-pair writes and
+/// packed-word reads. The hwdep implementation writes `(hi16, lo16)`
+/// pairs for every `u32` word and reassembles incoming EV_STATE
+/// payloads into words.
+pub trait PackedTransport {
+    /// Write `(address, value)` pairs. An error leaves every cell
+    /// dirty; the caller retries the flush.
+    fn write_words(&mut self, words: &[(u16, u16)]) -> Result<(), Error>;
+    /// The next incoming packed word, or `None` on timeout.
+    fn read_word(&mut self, timeout: Duration) -> Result<Option<u32>, Error>;
+    /// Whether the transport handle still answers.
+    fn is_connected(&self) -> bool;
+}
+
+/// The hwdep transport: kernel word writes, EV_STATE word reads.
+pub struct HwdepPackedTransport {
+    dev: Hwdep,
+    pending: VecDeque<u32>,
+}
+
+impl HwdepPackedTransport {
+    pub fn new(dev: Hwdep) -> Self {
+        Self {
+            dev,
+            pending: VecDeque::new(),
+        }
+    }
+}
+
+impl PackedTransport for HwdepPackedTransport {
+    fn write_words(&mut self, words: &[(u16, u16)]) -> Result<(), Error> {
+        self.dev.write_words(words)?;
+        Ok(())
+    }
+
+    fn read_word(&mut self, timeout: Duration) -> Result<Option<u32>, Error> {
+        if let Some(word) = self.pending.pop_front() {
+            return Ok(Some(word));
+        }
+        if !self.dev.wait(timeout)? {
+            return Ok(None);
+        }
+        let event = self.dev.read_event()?;
+        if event.kind != crate::fireface::abi::EV_STATE {
+            return Ok(None);
+        }
+        for chunk in event.data.chunks_exact(4) {
+            self.pending
+                .push_back(u32::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        Ok(self.pending.pop_front())
+    }
+
+    fn is_connected(&self) -> bool {
+        self.dev.is_connected()
+    }
+}
+
+/// One matrix cell in device units, extracted from the pair model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MatrixCell {
+    source: usize,
+    destination: usize,
+    level_db: f32,
+    pan: f32,
+}
+
+/// One output triple in device units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TripleCell {
+    level_db: f32,
+    pan: f32,
+    muted: bool,
+    linked: bool,
+}
+
+/// The extracted cell state of the inner model: every value the
+/// flush laws can send, aligned with the descriptor tables. The
+/// flushed snapshot is one of these; a flush sends the cells that
+/// differ from it.
+#[derive(Clone, Debug, PartialEq)]
+struct CellState {
+    inputs: Vec<Vec<Option<f32>>>,
+    outputs: Vec<Vec<Option<f32>>>,
+    settings: Vec<Option<f32>>,
+    output_dsp: Vec<Vec<Option<f32>>>,
+    matrix: Vec<MatrixCell>,
+    triples: Vec<TripleCell>,
+    /// The two host-pan linear values of each playback strip
+    /// (vendor cells: FX send, mute, phase, stereo link, M/S).
+    playback_fx: Vec<[f32; 2]>,
+    input_names: Vec<String>,
+    output_names: Vec<String>,
+    selector: Option<f32>,
+}
+
+fn bool_cell(on: bool) -> Option<f32> {
+    Some(if on { 1.0 } else { 0.0 })
+}
+
+fn linear_db(volume: f32) -> f32 {
+    if volume <= 0.0 {
+        -65.0
+    } else {
+        (20.0 * volume.log10()).clamp(-65.0, 6.0)
+    }
+}
+
+/// The loop-DSP cells of one strip (fields `0x15..=0x2f`), the
+/// inverse of the packed DSP seed law.
+fn dsp_cells(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    eq: Option<&crate::channel::InputEq>,
+    dynamics: Option<&crate::channel::Dynamics>,
+) -> Vec<Option<f32>> {
+    descriptors
+        .iter()
+        .map(|descriptor| {
+            let eq = eq?;
+            let _ = dynamics;
+            match descriptor.field {
+                0x15 => bool_cell(eq.low_cut_enabled),
+                0x16 => bool_cell(eq.enabled),
+                0x17 => Some(match eq.low_cut_slope_db_oct {
+                    12 => 1.0,
+                    18 => 2.0,
+                    24 => 3.0,
+                    _ => 0.0,
+                }),
+                0x18 => Some(f32::from(eq.low_cut_freq_hz)),
+                0x19 | 0x1c | 0x1f => {
+                    let band = (descriptor.field - 0x19) / 3;
+                    Some(f32::from(eq.bands[band as usize].freq_hz))
+                }
+                0x1a | 0x1d | 0x20 => {
+                    let band = (descriptor.field - 0x1a) / 3;
+                    Some(eq.bands[band as usize].q)
+                }
+                0x1b | 0x1e | 0x21 => {
+                    let band = (descriptor.field - 0x1b) / 3;
+                    Some(eq.bands[band as usize].gain_db)
+                }
+                0x22 => Some(if eq.bands[0].band_type == EqBandType::LowShelf {
+                    1.0
+                } else {
+                    0.0
+                }),
+                0x23 => Some(match eq.bands[2].band_type {
+                    EqBandType::HighShelf => 1.0,
+                    EqBandType::LowPass => 2.0,
+                    _ => 0.0,
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn dynamics_cells(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    dynamics: Option<&crate::channel::Dynamics>,
+) -> Vec<Option<f32>> {
+    descriptors
+        .iter()
+        .map(|descriptor| {
+            let dyn_ = dynamics?;
+            match descriptor.field {
+                0x24 => bool_cell(dyn_.auto_level),
+                0x25 => bool_cell(dyn_.on),
+                0x26 => Some(dyn_.auto_max_gain_db),
+                0x27 => Some(dyn_.auto_headroom_db),
+                0x28 => Some(dyn_.auto_rise_s),
+                0x29 => Some(dyn_.gain_db),
+                0x2a => Some(f32::from(dyn_.attack_ms)),
+                0x2b => Some(f32::from(dyn_.release_ms)),
+                0x2c => Some(dyn_.comp_threshold_db),
+                0x2d => Some(dyn_.comp_ratio),
+                0x2e => Some(dyn_.exp_threshold_db),
+                0x2f => Some(dyn_.exp_ratio),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Merge the DSP and dynamics cells of one strip row: a cell comes
+/// from the EQ table or the dynamics table, by descriptor field.
+fn strip_dsp_row(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    eq: Option<&crate::channel::InputEq>,
+    dynamics: Option<&crate::channel::Dynamics>,
+) -> Vec<Option<f32>> {
+    let from_eq = dsp_cells(descriptors, eq, dynamics);
+    let from_dyn = dynamics_cells(descriptors, dynamics);
+    from_eq
+        .into_iter()
+        .zip(from_dyn)
+        .map(|(a, b)| a.or(b))
+        .collect()
+}
+
+fn input_row(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    input: &InputChannel,
+    settings: &DeviceSettings,
+) -> Vec<Option<f32>> {
+    let mut row = Vec::with_capacity(descriptors.len());
+    for descriptor in descriptors {
+        let cell = match descriptor.field {
+            0x00 if input.id % 2 == 0 => bool_cell(
+                settings
+                    .input_pair_link
+                    .get(input.id / 2)
+                    .copied()
+                    .unwrap_or(true),
+            ),
+            0x02 => bool_cell(input.mute),
+            0x04 => Some(f32::from(input.ref_level)),
+            0x05 => input.gain.map(|gain| gain as f32),
+            0x06 => bool_cell(input.autoset),
+            0x07 => bool_cell(input.phase),
+            0x08 => bool_cell(input.ms_proc),
+            0x09 => Some(input.width.clamp(-1.0, 1.0)),
+            0x0b => Some(input.fx_send_db),
+            0x0d => bool_cell(input.phantom),
+            0x0e => bool_cell(input.instrument),
+            0x0f => bool_cell(input.record),
+            0x10 => Some(input.play_channel as f32),
+            0x14 => bool_cell(input.pad),
+            0x15..=0x2f => strip_dsp_row(
+                std::slice::from_ref(descriptor),
+                input.eq.as_ref(),
+                input.dynamics.as_ref(),
+            )
+            .into_iter()
+            .next()
+            .flatten(),
+            _ => None,
+        };
+        row.push(cell);
+    }
+    row
+}
+
+fn output_row(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    output: &OutputChannel,
+    settings: &DeviceSettings,
+) -> Vec<Option<f32>> {
+    let mut row = Vec::with_capacity(descriptors.len());
+    for descriptor in descriptors {
+        let cell = match descriptor.field {
+            0x00 if output.id % 2 == 0 => bool_cell(
+                settings.output_link.get(output.id / 2).copied().unwrap_or(true),
+            ),
+            0x02 => bool_cell(output.mute),
+            0x03 => Some(output.fx_return_db),
+            0x04 => Some(f32::from(output.ref_level)),
+            0x05 => Some(output.gain_value),
+            0x07 => bool_cell(if output.id % 2 == 0 {
+                output.phase_l
+            } else {
+                output.phase_r
+            }),
+            0x0f => bool_cell(output.ms_proc),
+            0x10 => Some(output.play_channel as f32),
+            0x34 => Some(output.crossfeed as f32),
+            0x15..=0x2f => strip_dsp_row(
+                std::slice::from_ref(descriptor),
+                output.eq.as_ref(),
+                output.dynamics.as_ref(),
+            )
+            .into_iter()
+            .next()
+            .flatten(),
+            _ => None,
+        };
+        row.push(cell);
+    }
+    row
+}
+
+fn settings_row(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    settings: &DeviceSettings,
+) -> Vec<Option<f32>> {
+    descriptors
+        .iter()
+        .map(|descriptor| match descriptor.field {
+            0x01 => bool_cell(settings.output_mute_enable),
+            0x11 => Some(match settings.main_out {
+                // The cell is the zero-based output channel times
+                // two (factor 0.5 on the wire): pair * 4.
+                Some(pair) => pair as f32 * 4.0,
+                None => -2.0,
+            }),
+            0x1a => bool_cell(settings.dim),
+            0x1b => Some(settings.dim_amount_db),
+            0x1f => Some(settings.recall_db),
+            0x22 => bool_cell(settings.mono),
+            // Field `0x2d` is the reverb algorithm leaf; the
+            // flush applies the leaf-to-wire permutation in the
+            // fifteen-name generation.
+            0x2d => settings
+                .reverb
+                .as_ref()
+                .map(|reverb| f32::from(reverb.kind)),
+            0x2c..=0x40 => effects_cell(descriptor.field, settings),
+            _ => None,
+        })
+        .collect()
+}
+
+fn effects_cell(field: u16, settings: &DeviceSettings) -> Option<f32> {
+    if let Some(reverb) = &settings.reverb {
+        let cell = match field {
+            0x2c => bool_cell(reverb.on),
+            0x2e => Some(f32::from(reverb.pre_delay_ms)),
+            0x2f => Some(f32::from(reverb.low_cut_hz)),
+            0x30 => Some(f32::from(reverb.high_cut_hz)),
+            0x31 => Some(f32::from(reverb.attack_ms)),
+            0x32 => Some(f32::from(reverb.hold_ms)),
+            0x33 => Some(f32::from(reverb.release_ms)),
+            0x34 => Some(reverb.room_scale),
+            0x35 => Some(f32::from(reverb.reverb_time_ds) / 10.0),
+            0x36 => Some(f32::from(reverb.high_damp_hz)),
+            0x37 => Some(f32::from(reverb.smoothness)),
+            0x38 => Some(reverb.volume_db),
+            0x39 => Some(reverb.width / 100.0),
+            _ => None,
+        };
+        if cell.is_some() {
+            return cell;
+        }
+    }
+    if let Some(echo) = &settings.echo {
+        return match field {
+            0x3a => bool_cell(echo.on),
+            0x3b => Some(f32::from(echo.kind)),
+            0x3c => Some(f32::from(echo.delay_ms) / 1000.0),
+            0x3d => Some(f32::from(echo.feedback)),
+            0x3e => Some(f32::from(echo.high_cut)),
+            0x3f => Some(echo.volume_db),
+            0x40 => Some(echo.width / 100.0),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn output_dsp_row(
+    descriptors: &[crate::fireface::descriptors::DescriptorEntry],
+    output: &OutputChannel,
+) -> Vec<Option<f32>> {
+    let Some(room) = &output.roomeq else {
+        return vec![None; descriptors.len()];
+    };
+    descriptors
+        .iter()
+        .map(|descriptor| match descriptor.field {
+            0x35 => bool_cell(room.enabled),
+            0x36 => Some(output.delay_ms.max(0.0)),
+            0x37..=0x51 => {
+                let offset = descriptor.field - 0x37;
+                let band = &room.bands[(offset / 3) as usize];
+                Some(match offset % 3 {
+                    0 => f32::from(band.freq_hz),
+                    1 => band.q,
+                    _ => band.gain_db,
+                })
+            }
+            0x52 => room.bands[0].type_code.map(|code| code as f32),
+            0x53 => room.bands[7].type_code.map(|code| code as f32),
+            0x54 => room.bands[8].type_code.map(|code| code as f32),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Extract every sendable cell from the inner model state.
+fn extract_cells(
+    inner: &MockDevice,
+    descriptors: &DescriptorSet,
+    input_count: usize,
+) -> CellState {
+    let settings = inner.settings();
+    let inputs: Vec<Vec<Option<f32>>> = inner
+        .inputs()
+        .iter()
+        .map(|input| input_row(&descriptors.input, input, settings))
+        .collect();
+    let outputs: Vec<Vec<Option<f32>>> = inner
+        .outputs()
+        .iter()
+        .map(|output| output_row(&descriptors.output, output, settings))
+        .collect();
+    let output_dsp: Vec<Vec<Option<f32>>> = inner
+        .outputs()
+        .iter()
+        .map(|output| output_dsp_row(&descriptors.output_dsp, output))
+        .collect();
+    let settings_cells = settings_row(&descriptors.settings, settings);
+
+    let pair_count = inner.output_pair_count();
+    let output_linked = |pair: usize| settings.output_link.get(pair).copied().unwrap_or(true);
+    let mut matrix = Vec::new();
+    let mut push_source = |source: usize,
+                           volumes: &[f32],
+                           pans: &[i8],
+                           odd_volumes: &[Option<f32>],
+                           odd_pans: &[Option<i8>]| {
+        for pair in 0..pair_count {
+            let Some(&volume) = volumes.get(pair) else {
+                continue;
+            };
+            let pan = pans.get(pair).copied().unwrap_or(0);
+            matrix.push(MatrixCell {
+                source,
+                destination: pair * 2,
+                level_db: linear_db(volume),
+                pan: f32::from(pan) / 100.0,
+            });
+            if !output_linked(pair) {
+                if let Some(odd_volume) = odd_volumes.get(pair).copied().flatten() {
+                    let odd_pan = odd_pans
+                        .get(pair)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(pan);
+                    matrix.push(MatrixCell {
+                        source,
+                        destination: pair * 2 + 1,
+                        level_db: linear_db(odd_volume),
+                        pan: f32::from(odd_pan) / 100.0,
+                    });
+                }
+            }
+        }
+    };
+    for (index, input) in inner.inputs().iter().enumerate() {
+        // A linked input pair collapses to its even member's cell
+        // on the device, as the seed law reads it.
+        if index % 2 == 1
+            && settings.input_pair_link.get(index / 2).copied().unwrap_or(true)
+        {
+            continue;
+        }
+        push_source(
+            index,
+            &input.volumes,
+            &input.pans,
+            &input.odd_volumes,
+            &input.odd_pans,
+        );
+    }
+    for (index, playback) in inner.playbacks().iter().enumerate() {
+        push_source(
+            input_count + index,
+            &playback.volumes,
+            &playback.pans,
+            &playback.odd_volumes,
+            &playback.odd_pans,
+        );
+    }
+
+    let triples: Vec<TripleCell> = inner
+        .outputs()
+        .iter()
+        .enumerate()
+        .map(|(index, output)| TripleCell {
+            level_db: linear_db(output.volume),
+            pan: f32::from(output.balance) / 100.0,
+            muted: output.mute,
+            linked: output_linked(index / 2),
+        })
+        .collect();
+
+    let playback_fx: Vec<[f32; 2]> = inner
+        .playbacks()
+        .iter()
+        .enumerate()
+        .map(|(index, playback)| {
+            playback_pan_values(
+                playback.fx_send_db,
+                playback.mute,
+                playback.phase,
+                !playback.split,
+                playback.ms_proc,
+                index % 2 == 1,
+            )
+        })
+        .collect();
+
+    let selector = {
+        let main = match settings.main_out {
+            Some(pair) => pair as f32 * 4.0,
+            None => -2.0,
+        };
+        let main_b = match settings.main_b_out {
+            Some(pair) => pair as f32 * 4.0,
+            None => -2.0,
+        };
+        let gate = if settings.speaker_b { 1.0 } else { 0.0 };
+        Some(selector_sent(main, main_b, gate))
+    };
+
+    CellState {
+        inputs,
+        outputs,
+        settings: settings_cells,
+        output_dsp,
+        matrix,
+        triples,
+        playback_fx,
+        input_names: inner.inputs().iter().map(|c| c.name.clone()).collect(),
+        output_names: inner.outputs().iter().map(|c| c.name.clone()).collect(),
+        selector,
+    }
+}
+
+fn changed_rows(
+    current: &[Vec<Option<f32>>],
+    flushed: Option<&[Vec<Option<f32>>]>,
+) -> Vec<Vec<Option<f32>>> {
+    current
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let previous = flushed.and_then(|rows| rows.get(index));
+            row.iter()
+                .enumerate()
+                .map(|(cell, value)| match previous.and_then(|row| row.get(cell)) {
+                    Some(old) if old == value => None,
+                    _ => *value,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn changed_flat(
+    current: &[Option<f32>],
+    flushed: Option<&[Option<f32>]>,
+) -> Vec<Option<f32>> {
+    current
+        .iter()
+        .enumerate()
+        .map(|(index, value)| match flushed.and_then(|cells| cells.get(index)) {
+            Some(old) if old == value => None,
+            _ => *value,
+        })
+        .collect()
+}
+
+/// The generic packed-class backend over a [`PackedTransport`].
+pub struct PackedFireface<T: PackedTransport> {
+    inner: MockDevice,
+    model_name: String,
+    transport: T,
+    profile: &'static crate::profile::DeviceProfile,
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+    version_byte: u8,
+    capability_0x1000: bool,
+    descriptors: DescriptorSet,
+    flushed: Option<CellState>,
+    tail: PackedFlushTail,
+    countdown: CountdownGate,
+    card: i32,
+    serial: String,
+    capture: Option<CaptureState>,
+    captured_dump: Option<DecodedDump>,
+}
+
+struct CaptureState {
+    stream: Vec<u32>,
+    words: HashMap<u16, u16>,
+    pending: bool,
+}
+
+impl<T: PackedTransport> PackedFireface<T> {
+    /// Open a packed backend for one bound profile over `transport`.
+    /// `product` is the reference-host product id and `firmware` the
+    /// unit firmware value the class gates read. Refuses a profile
+    /// whose class states no main flush.
+    pub fn with_transport(
+        transport: T,
+        profile_id: ProfileId,
+        product: u32,
+        firmware: u16,
+    ) -> Result<Self, Error> {
+        let profile = crate::profiles::profile(profile_id);
+        let decoder = match profile_id.startup_capture() {
+            StartupCapture::WordDump(spec) => spec.decoder,
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "profile {profile_id:?} has no packed word dump"
+                )))
+            }
+        };
+        if !main_flush_present(decoder, product) {
+            return Err(Error::InvalidChannel(format!(
+                "packed class {decoder:?} product {product:#x} states no main flush"
+            )));
+        }
+        let inner = MockDevice::open_for_profile(profile_id)?;
+        let version_byte = firmware as u8;
+        let descriptors = descriptor_set(decoder, product, version_byte);
+        Ok(Self {
+            inner,
+            model_name: profile.model_name.to_string(),
+            transport,
+            profile,
+            decoder,
+            product,
+            firmware,
+            version_byte,
+            capability_0x1000: false,
+            descriptors,
+            flushed: None,
+            tail: PackedFlushTail::new(0xffff_ffff),
+            countdown: CountdownGate::default(),
+            card: -1,
+            serial: String::new(),
+            capture: None,
+            captured_dump: None,
+        })
+    }
+
+    /// Attach the transport identity of an opened unit.
+    pub fn set_card_serial(&mut self, card: i32, serial: String) {
+        self.card = card;
+        self.serial = serial;
+    }
+
+    /// Kernel card index of the opened unit, `-1` off-transport.
+    pub fn card(&self) -> i32 {
+        self.card
+    }
+
+    /// The inner generic model.
+    pub fn inner(&self) -> &MockDevice {
+        &self.inner
+    }
+
+    /// The reference-host product id of this unit.
+    pub fn product(&self) -> u32 {
+        self.product
+    }
+
+    /// Set the class capability bit `0x1000` input. The derivation
+    /// of the bit from the capability word is not stated; callers
+    /// that measured the word supply it.
+    pub fn set_capability_0x1000(&mut self, on: bool) {
+        self.capability_0x1000 = on;
+    }
+
+    /// Set the startup countdown value. While nonzero the flush
+    /// produces no words.
+    pub fn set_countdown(&mut self, countdown: u32) {
+        self.countdown.set(countdown);
+    }
+
+    fn spec(&self) -> Option<WordDumpSpec> {
+        match self.profile.id.startup_capture() {
+            StartupCapture::WordDump(spec) => Some(spec),
+            _ => None,
+        }
+    }
+
+    fn extract(&self) -> CellState {
+        extract_cells(&self.inner, &self.descriptors, self.inner.inputs().len())
+    }
+
+    /// Seed the inner model from a decoded dump and mark the seeded
+    /// cells flushed, so device-originated values are not resent.
+    pub fn seed_from_dump(&mut self, dump: &DecodedDump) {
+        if let Some(version) = dump.version {
+            self.version_byte = version;
+            self.descriptors = descriptor_set(self.decoder, self.product, version);
+        }
+        let mut scene = self.inner.capture_scene();
+        dump.apply_to_scene(&mut scene);
+        let _ = self.inner.apply_scene(&scene);
+        self.flushed = Some(self.extract());
+    }
+
+    /// Apply one batch of live incoming words to the inner model
+    /// and mark the adopted cells flushed.
+    pub fn apply_live_words(&mut self, words: &[u32]) {
+        let Some(spec) = self.spec() else {
+            return;
+        };
+        if words.is_empty() {
+            return;
+        }
+        let dump = DecodedDump::decode_packed(
+            self.decoder,
+            words,
+            &spec,
+            self.product,
+            self.inner.inputs().len(),
+            self.inner.outputs().len(),
+        );
+        self.seed_from_dump(&dump);
+    }
+
+    /// Send every cell that changed since the last successful
+    /// flush, in the class flush order: input strip, matrix,
+    /// output strip and triples, output DSP, settings and
+    /// selector, name tails, heartbeat tail. The flushed snapshot
+    /// advances only when the writes succeed. This inherent
+    /// flush carries a different name from the trait flush:
+    /// every setter flushes synchronously, so the trait flush
+    /// (wait for queued writes) is a correct no-op here.
+    pub fn flush_cells(&mut self) -> Result<(), Error> {
+        if !self.countdown.writes_allowed() {
+            return Ok(());
+        }
+        let current = self.extract();
+        let previous = self.flushed.as_ref();
+        let mut words: Vec<u32> = Vec::new();
+
+        let input_count = self.inner.inputs().len();
+        if let (Some(params), Some(layout)) = (
+            input_strip_params(self.decoder, self.product, self.firmware),
+            input_layout(self.decoder),
+        ) {
+            let dirty = changed_rows(
+                &current.inputs,
+                previous.map(|state| state.inputs.as_slice()),
+            );
+            words.extend(strip_words(
+                params,
+                layout,
+                &self.descriptors.input,
+                &dirty,
+                false,
+                &[],
+            ));
+        }
+
+        if let Some((plane, destinations)) =
+            playback_submit_params(self.decoder, self.product)
+        {
+            for (index, values) in current.playback_fx.iter().enumerate() {
+                let unchanged = previous.is_some_and(|state| {
+                    state.playback_fx.get(index) == Some(values)
+                });
+                if !unchanged {
+                    for (destination, value) in destinations.iter().zip(values.iter()) {
+                        if let Some(word) =
+                            playback_submit_word(index, plane, *destination, *value)
+                        {
+                            words.push(word);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(form) = matrix_ring_form(self.decoder, self.product) {
+            let previous_matrix = previous.map(|state| state.matrix.as_slice());
+            for cell in &current.matrix {
+                let unchanged = previous_matrix.is_some_and(|cells| {
+                    cells.iter().any(|old| {
+                        old.source == cell.source
+                            && old.destination == cell.destination
+                            && old.level_db == cell.level_db
+                            && old.pan == cell.pan
+                    })
+                });
+                if !unchanged {
+                    let entry =
+                        matrix_ring_entry(cell.source, cell.destination, cell.level_db, cell.pan);
+                    words.extend(matrix_ring_words(&form, &entry));
+                }
+            }
+        } else if ufxp_matrix_present(self.decoder) {
+            let previous_matrix = previous.map(|state| state.matrix.as_slice());
+            for cell in &current.matrix {
+                let old = previous_matrix.and_then(|cells| {
+                    cells.iter().find(|old| {
+                        old.source == cell.source && old.destination == cell.destination
+                    })
+                });
+                let cached_level = old.map(|old| {
+                    round_half_away(old.level_db.clamp(-65.0, 6.0) * 10.0).clamp(-4096, 4095)
+                });
+                let cached_pan = old.map_or(0x7f, |old| round_half_away(old.pan * 100.0));
+                words.extend(ufxp_matrix_words(
+                    cell.source,
+                    cell.destination,
+                    cell.level_db,
+                    cell.pan,
+                    cached_level,
+                    cached_pan,
+                ));
+            }
+        }
+
+        if let (Some(params), Some(layout)) = (
+            output_strip_params(
+                self.decoder,
+                self.product,
+                self.firmware,
+                self.capability_0x1000,
+            ),
+            output_layout(self.decoder, input_count),
+        ) {
+            let dirty = changed_rows(
+                &current.outputs,
+                previous.map(|state| state.outputs.as_slice()),
+            );
+            let force_off: Vec<bool> = (0..self.inner.outputs().len())
+                .map(|index| {
+                    self.inner
+                        .settings()
+                        .output_link
+                        .get(index / 2)
+                        .copied()
+                        .unwrap_or(true)
+                })
+                .collect();
+            words.extend(strip_words(
+                params,
+                layout,
+                &self.descriptors.output,
+                &dirty,
+                true,
+                &force_off,
+            ));
+            let form = params.form;
+            for (index, triple) in current.triples.iter().enumerate() {
+                let unchanged = previous.is_some_and(|state| {
+                    state.triples.get(index) == Some(triple)
+                });
+                if !unchanged {
+                    words.extend(output_triple_words(
+                        layout,
+                        form,
+                        index,
+                        triple.level_db,
+                        triple.pan,
+                        triple.muted,
+                        triple.linked,
+                    ));
+                }
+            }
+        }
+
+        let dsp_enabled = !self.descriptors.output_dsp.is_empty();
+        if let Some(params) = output_dsp_params(
+            self.decoder,
+            self.product,
+            self.firmware,
+            dsp_enabled,
+        ) {
+            let dirty = changed_rows(
+                &current.output_dsp,
+                previous.map(|state| state.output_dsp.as_slice()),
+            );
+            words.extend(output_dsp_words(params, &self.descriptors.output_dsp, &dirty));
+        }
+
+        if let Some(params) = settings_params(self.decoder, self.product, self.firmware) {
+            let dirty = changed_flat(
+                &current.settings,
+                previous.map(|state| state.settings.as_slice()),
+            );
+            words.extend(settings_words(params, &self.descriptors.settings, &dirty));
+        }
+
+        if let Some(base) = selector_base(self.decoder, self.product, self.firmware) {
+            let sent = current.selector.unwrap_or(0.0);
+            let previous_sent = previous.and_then(|state| state.selector);
+            if previous_sent != Some(sent) {
+                // `selector_word` applies the Speaker-B gate law to
+                // the raw Main/Main B cells; the extracted selector
+                // is already the sent value, so gate with itself as
+                // both inputs at gate 1.0 when Main B was selected
+                // is wrong in general. Recompute from settings.
+                let settings = self.inner.settings();
+                let main = match settings.main_out {
+                    Some(pair) => pair as f32 * 4.0,
+                    None => -2.0,
+                };
+                let main_b = match settings.main_b_out {
+                    Some(pair) => pair as f32 * 4.0,
+                    None => -2.0,
+                };
+                let gate = if settings.speaker_b { 1.0 } else { 0.0 };
+                words.push(selector_word(base, main, main_b, gate));
+            }
+        }
+
+        for (index, name) in current.input_names.iter().enumerate() {
+            let unchanged = previous.is_some_and(|state| {
+                state.input_names.get(index) == Some(name)
+            });
+            if !unchanged {
+                if let Some(tail_words) = name_tail_words_for(
+                    self.decoder,
+                    self.product,
+                    self.capability_0x1000,
+                    index,
+                    input_count,
+                    false,
+                    name,
+                ) {
+                    words.extend(tail_words);
+                }
+            }
+        }
+        for (index, name) in current.output_names.iter().enumerate() {
+            let unchanged = previous.is_some_and(|state| {
+                state.output_names.get(index) == Some(name)
+            });
+            if !unchanged {
+                if let Some(tail_words) = name_tail_words_for(
+                    self.decoder,
+                    self.product,
+                    self.capability_0x1000,
+                    index,
+                    input_count,
+                    true,
+                    name,
+                ) {
+                    words.extend(tail_words);
+                }
+            }
+        }
+
+        if let Some(heartbeat) = self.tail.take_heartbeat_word() {
+            words.push(heartbeat);
+        }
+        self.tail.tick_watchdog();
+
+        if !words.is_empty() {
+            let mut pairs: Vec<(u16, u16)> = words
+                .iter()
+                .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                .collect();
+            for chunk in pairs.chunks_mut(crate::fireface::abi::HWDEP_MAX_WORDS) {
+                self.transport.write_words(chunk)?;
+            }
+        }
+        self.flushed = Some(current);
+        Ok(())
+    }
+
+}
+
+macro_rules! delegate_flush {
+    ($self:ident, $call:expr) => {{
+        $call?;
+        $self.flush_cells()?;
+        Ok(())
+    }};
+}
+
+impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
+    fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    fn canonical_model(&self) -> &str {
+        &self.model_name
+    }
+
+    fn serial_number(&self) -> Option<&str> {
+        if self.serial.is_empty() {
+            None
+        } else {
+            Some(&self.serial)
+        }
+    }
+
+    fn firmware_version(&self) -> Option<u32> {
+        Some(u32::from(self.firmware))
+    }
+
+    fn profile_id(&self) -> Option<ProfileId> {
+        Some(self.profile.id)
+    }
+
+    fn capabilities(&self) -> crate::capabilities::DeviceCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn is_connected(&self) -> bool {
+        self.transport.is_connected()
+    }
+
+    fn output_pair_count(&self) -> usize {
+        self.inner.output_pair_count()
+    }
+
+    fn open() -> Result<Self, Error>
+    where
+        Self: Sized,
+    {
+        Err(Error::DeviceNotFound {
+            model: "packed (open by profile)".into(),
+        })
+    }
+
+    fn inputs(&self) -> &[InputChannel] {
+        self.inner.inputs()
+    }
+
+    fn inputs_mut(&mut self) -> &mut [InputChannel] {
+        self.inner.inputs_mut()
+    }
+
+    fn playbacks(&self) -> &[PlaybackChannel] {
+        self.inner.playbacks()
+    }
+
+    fn playbacks_mut(&mut self) -> &mut [PlaybackChannel] {
+        self.inner.playbacks_mut()
+    }
+
+    fn outputs(&self) -> &[OutputChannel] {
+        self.inner.outputs()
+    }
+
+    fn outputs_mut(&mut self) -> &mut [OutputChannel] {
+        self.inner.outputs_mut()
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        self.inner.settings()
+    }
+
+    fn settings_mut(&mut self) -> &mut DeviceSettings {
+        self.inner.settings_mut()
+    }
+
+    fn set_volume(
+        &mut self,
+        channel: ChannelId,
+        output: usize,
+        volume: f32,
+    ) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_volume(channel, output, volume))
+    }
+
+    fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error> {
+        self.inner.volume(channel, output)
+    }
+
+    fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_pan(channel, output, pan))
+    }
+
+    fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> {
+        self.inner.pan(channel, output)
+    }
+
+    fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_mute(channel, mute))
+    }
+
+    fn mute(&self, channel: ChannelId) -> Result<bool, Error> {
+        self.inner.mute(channel)
+    }
+
+    fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_solo(channel, solo))
+    }
+
+    fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
+        self.inner.solo(channel)
+    }
+
+    fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_phantom(idx, on))
+    }
+
+    fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_pad(idx, on))
+    }
+
+    fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_gain(idx, gain))
+    }
+
+    fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_pitch(pitch_percent))
+    }
+
+    fn set_sensitivity(&mut self, idx: usize, sensitivity: crate::channel::Sensitivity) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_sensitivity(idx, sensitivity))
+    }
+
+    fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_clock_source(source))
+    }
+
+    fn set_matrix_cell(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.inner.set_matrix_cell(channel, block, gain)?;
+        // Carry the per-block gain into the pair model the flush
+        // laws send: the block's pair and side select the even or
+        // odd destination slot of the source strip.
+        let pair = self
+            .profile
+            .output_order()
+            .get(block / 2)
+            .copied()
+            .unwrap_or(block / 2);
+        let side = block % 2;
+        let gain = gain.clamp(0.0, 2.0);
+        match channel {
+            ChannelId::Input(index) => {
+                if let Some(input) = self.inner.inputs_mut().get_mut(index) {
+                    if side == 0 {
+                        if let Some(volume) = input.volumes.get_mut(pair) {
+                            *volume = gain;
+                        }
+                    } else {
+                        if input.odd_volumes.len() <= pair {
+                            input.odd_volumes.resize(pair + 1, None);
+                        }
+                        input.odd_volumes[pair] = Some(gain);
+                    }
+                }
+            }
+            ChannelId::Playback(index) => {
+                if let Some(playback) = self.inner.playbacks_mut().get_mut(index) {
+                    if side == 0 {
+                        if let Some(volume) = playback.volumes.get_mut(pair) {
+                            *volume = gain;
+                        }
+                    } else {
+                        if playback.odd_volumes.len() <= pair {
+                            playback.odd_volumes.resize(pair + 1, None);
+                        }
+                        playback.odd_volumes[pair] = Some(gain);
+                    }
+                }
+            }
+            ChannelId::Output(_) => {}
+        }
+        self.flush_cells()
+    }
+
+    fn set_reverb(&mut self, reverb: &Reverb) -> Result<(), Error> {
+        if self.inner.settings().reverb.is_none() {
+            return Err(Error::InvalidChannel(
+                "Reverb is not supported on this backend".into(),
+            ));
+        }
+        self.inner.settings_mut().reverb = Some(reverb.clone());
+        self.flush_cells()
+    }
+
+    fn set_echo(&mut self, echo: &Echo) -> Result<(), Error> {
+        if self.inner.settings().echo.is_none() {
+            return Err(Error::InvalidChannel(
+                "Echo is not supported on this backend".into(),
+            ));
+        }
+        self.inner.settings_mut().echo = Some(echo.clone());
+        self.flush_cells()
+    }
+
+    fn capture_scene(&self) -> crate::scene::Scene {
+        self.inner.capture_scene()
+    }
+
+    fn apply_scene(&mut self, scene: &crate::scene::Scene) -> Result<(), Error> {
+        self.inner.apply_scene(scene)?;
+        // A scene load writes the complete state: clear the
+        // flushed snapshot so the flush sends every cell.
+        self.flushed = None;
+        self.flush_cells()
+    }
+
+    fn poll_events(&mut self) -> Result<(), Error> {
+        self.inner.poll_events()?;
+        if self.capture.as_ref().is_some_and(|capture| capture.pending) {
+            self.drain_capture(Duration::ZERO)?;
+            if self
+                .capture
+                .as_ref()
+                .is_some_and(|capture| !capture.pending)
+            {
+                self.finish_capture();
+            }
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        while let Some(word) = self.transport.read_word(Duration::ZERO)? {
+            batch.push(word);
+            if batch.len() >= 512 {
+                break;
+            }
+        }
+        if !batch.is_empty() {
+            self.apply_live_words(&batch);
+        }
+        self.flush_cells()
+    }
+
+    fn begin_connect_capture(&mut self) -> Result<bool, Error> {
+        if self.capture.is_some() {
+            return Ok(false);
+        }
+        let Some(spec) = self.spec() else {
+            return Ok(false);
+        };
+        self.transport
+            .write_words(&[spec.request])?;
+        self.capture = Some(CaptureState {
+            stream: Vec::new(),
+            words: HashMap::new(),
+            pending: true,
+        });
+        Ok(true)
+    }
+
+    fn connect_capture_pending(&self) -> bool {
+        self.capture.as_ref().is_some_and(|capture| capture.pending)
+    }
+
+    fn connect_capture_words(&self) -> HashMap<u16, u16> {
+        self.capture
+            .as_ref()
+            .map(|capture| capture.words.clone())
+            .unwrap_or_default()
+    }
+
+    fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
+        self.drain_capture(Duration::from_millis(20))?;
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|capture| !capture.pending)
+        {
+            self.finish_capture();
+        }
+        Ok(())
+    }
+
+    fn capture_outer_bound(&self) -> Option<Duration> {
+        self.spec().map(|spec| spec.capture_outer_bound())
+    }
+
+    fn decoded_connect_dump(&self) -> Option<DecodedDump> {
+        self.captured_dump.clone()
+    }
+}
+
+impl<T: PackedTransport> PackedFireface<T> {
+    fn drain_capture(&mut self, timeout: Duration) -> Result<(), Error> {
+        let Some(spec) = self.spec() else {
+            return Ok(());
+        };
+        let mut new_addresses = 0usize;
+        loop {
+            let Some(word) = self.transport.read_word(timeout)? else {
+                break;
+            };
+            let Some(capture) = self.capture.as_mut() else {
+                break;
+            };
+            capture.stream.push(word);
+            if let Some((address, value)) = crate::fireface::dump::unpack_packed_word(word) {
+                if !capture.words.contains_key(&address) {
+                    new_addresses += 1;
+                }
+                capture.words.insert(address, value);
+            }
+        }
+        // Completion truth: the sentinel word is present and a
+        // drained batch brought no new distinct address.
+        if let Some(capture) = self.capture.as_mut() {
+            if new_addresses == 0
+                && capture.words.contains_key(&spec.completion_sentinel)
+            {
+                capture.pending = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_capture(&mut self) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        let Some(spec) = self.spec() else {
+            return;
+        };
+        let _ = spec;
+        let dump = DecodedDump::decode_packed(
+            self.decoder,
+            &capture.stream,
+            &spec,
+            self.product,
+            self.inner.inputs().len(),
+            self.inner.outputs().len(),
+        );
+        self.version_byte = dump.version.unwrap_or(self.version_byte);
+        self.descriptors = descriptor_set(self.decoder, self.product, self.version_byte);
+        self.captured_dump = Some(dump);
+    }
+}
+
+/// The bound profile a USB vendor/product id selects, or `None`
+/// when the ids state no bound packed unit.  The vendor is the
+/// RME vendor id or its USB 3.0 alternate; a zero vendor (a driver
+/// that does not report one) still selects by product id alone.
+pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileId> {
+    if vendor != 0 && vendor != 0x2a39 && vendor != 0x0424 {
+        return None;
+    }
+    let product = crate::fireface::abi::packed_tmfx_product(usb_product)?;
+    ProfileId::ALL.iter().copied().find(|id| {
+        id.tmfx_product() == product
+            && matches!(
+                id.startup_capture(),
+                StartupCapture::WordDump(spec)
+                    if spec.decoder != DumpDecoder::UcxUfx
+                        && main_flush_present(spec.decoder, product)
+            )
+    })
+}
+
+/// Open the first bound packed unit the kernel driver exposes.
+#[cfg(feature = "alsa")]
+pub type Packed = PackedFireface<HwdepPackedTransport>;
+
+#[cfg(feature = "alsa")]
+impl PackedFireface<HwdepPackedTransport> {
+    /// Open the first bound packed unit, optionally by serial.
+    pub fn open_first() -> Result<Self, Error> {
+        Self::open_identity(None)
+    }
+
+    /// Open the bound packed unit with `serial`, or the first one
+    /// when `serial` is `None` or empty.
+    pub fn open_identity(serial: Option<&str>) -> Result<Self, Error> {
+        let wanted = serial.filter(|serial| !serial.is_empty());
+        for (card, profile_id, found_serial) in Self::discover() {
+            if wanted.is_some_and(|wanted| wanted != found_serial) {
+                continue;
+            }
+            let hw = Hwdep::open(card)?;
+            let info = hw.info()?;
+            let mut device = Self::with_transport(
+                HwdepPackedTransport::new(hw),
+                profile_id,
+                profile_id.tmfx_product(),
+                info.firmware as u16,
+            )?;
+            device.set_card_serial(card, found_serial);
+            return Ok(device);
+        }
+        Err(Error::DeviceNotFound {
+            model: "packed".into(),
+        })
+    }
+
+    /// Every bound packed unit the kernel driver exposes, as
+    /// `(card, profile, serial)` triples, selected by USB product id.
+    pub fn discover() -> Vec<(i32, ProfileId, String)> {
+        let mut found = Vec::new();
+        for card in 0..32 {
+            let Ok(hw) = Hwdep::open(card) else {
+                continue;
+            };
+            let Ok(info) = hw.info() else {
+                continue;
+            };
+            let Some(profile_id) = profile_for_usb_product(info.vendor, info.product) else {
+                continue;
+            };
+            found.push((card, profile_id, info.serial_str()));
+        }
+        found
+    }
+}
+
+/// A recording fake transport for tests: written word pairs are
+/// kept verbatim, incoming words are queued by the test.
+pub struct FakePackedTransport {
+    /// Every `(address, value)` pair written, in order.
+    pub writes: Vec<(u16, u16)>,
+    incoming: VecDeque<u32>,
+    /// When true, every write fails.
+    pub fail_writes: bool,
+}
+
+impl FakePackedTransport {
+    pub fn new() -> Self {
+        Self {
+            writes: Vec::new(),
+            incoming: VecDeque::new(),
+            fail_writes: false,
+        }
+    }
+
+    /// Queue one incoming packed word.
+    pub fn feed_word(&mut self, word: u32) {
+        self.incoming.push_back(word);
+    }
+
+    /// Queue incoming packed words.
+    pub fn feed_words(&mut self, words: &[u32]) {
+        self.incoming.extend(words.iter().copied());
+    }
+
+    /// The written `u32` words, reassembled from their pairs.
+    pub fn written_words(&self) -> Vec<u32> {
+        self.writes
+            .iter()
+            .map(|&(address, value)| (u32::from(address) << 16) | u32::from(value))
+            .collect()
+    }
+
+    /// Forget the recorded writes.
+    pub fn clear_writes(&mut self) {
+        self.writes.clear();
+    }
+}
+
+impl Default for FakePackedTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PackedTransport for FakePackedTransport {
+    fn write_words(&mut self, words: &[(u16, u16)]) -> Result<(), Error> {
+        if self.fail_writes {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "fake transport write failure",
+            )));
+        }
+        self.writes.extend(words.iter().copied());
+        Ok(())
+    }
+
+    fn read_word(&mut self, _timeout: Duration) -> Result<Option<u32>, Error> {
+        Ok(self.incoming.pop_front())
+    }
+
+    fn is_connected(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::ChannelId;
+
+    fn ucx_ii() -> PackedFireface<FakePackedTransport> {
+        PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::UcxIi,
+            0x25,
+            0x20,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_setter_emits_the_packed_word_for_its_cell() {
+        let mut device = ucx_ii();
+        // Seed the flushed snapshot from the mock defaults, then
+        // change one input mute cell.
+        device.flushed = Some(device.extract());
+        device.set_mute(ChannelId::Input(1), true).unwrap();
+        let words = device.transport.written_words();
+        // Input 1, mute field: descriptor register for field 0x02
+        // in the UsbH19 input head is register 0, element
+        // 1*0x40+0, payload 1.
+        assert!(
+            words.contains(&0x0040_0001),
+            "expected input mute word, got {words:04x?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_keeps_the_cell_dirty() {
+        let mut device = ucx_ii();
+        device.flushed = Some(device.extract());
+        device.transport.fail_writes = true;
+        // The state change lands; the flush reports the failure.
+        assert!(device.set_mute(ChannelId::Input(1), true).is_err());
+        device.transport.fail_writes = false;
+        device.transport.clear_writes();
+        // Retry through poll: the same cell sends now.
+        device.poll_events().unwrap();
+        let words = device.transport.written_words();
+        assert!(words.contains(&0x0040_0001), "got {words:04x?}");
+    }
+
+    #[test]
+    fn device_originated_words_are_not_resent() {
+        let mut device = ucx_ii();
+        device.flushed = Some(device.extract());
+        // Feed the same mute word back as a live word, with the
+        // parity bit set (odd popcount): 0x8040_0001.
+        device.transport.feed_word(0x8040_0001);
+        device.poll_events().unwrap();
+        assert_eq!(device.mute(ChannelId::Input(1)).unwrap(), true);
+        device.transport.clear_writes();
+        device.poll_events().unwrap();
+        assert!(
+            device.transport.written_words().is_empty(),
+            "adopted value must not resend: {:04x?}",
+            device.transport.written_words()
+        );
+    }
+
+    #[test]
+    fn a_volume_change_sends_a_matrix_ring_word() {
+        let mut device = ucx_ii();
+        device.flushed = Some(device.extract());
+        device
+            .set_volume(ChannelId::Input(0), 0, 0.5)
+            .unwrap();
+        let words = device.transport.written_words();
+        // UsbH19 matrix word: address ((dest|0x80)<<6|src)<<16,
+        // level -6.02 dB -> -60 tenths.
+        let expected_level_room = words.iter().any(|word| {
+            (word >> 16) == (((0usize | 0x80) << 6) | 0) as u32
+                && (word & 0x7fff) == ((-60i32 as u32) & 0x7fff)
+        });
+        assert!(expected_level_room, "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_volume_change_on_ufxp_sends_a_matrix_word() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::UfxIi,
+            0x1f,
+            0x20,
+        )
+        .unwrap();
+        device.flushed = Some(device.extract());
+        device.set_volume(ChannelId::Input(0), 0, 0.5).unwrap();
+        let words = device.transport.written_words();
+        // UfxP level word: address (((0|0x100)<<7|0)<<15),
+        // level -6.02 dB -> -60 tenths in 13 bits.
+        let expected = ((((0u32 | 0x100) << 7) | 0) << 15) | ((-60i32 as u32) & 0x1fff);
+        assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    #[test]
+    fn a_playback_fx_send_change_sends_host_pan_words() {
+        let mut device = ucx_ii();
+        device.flushed = Some(device.extract());
+        // Playback 0: FX send -6 dB, stereo linked, no M/S,
+        // even strip: values [gain, 0].
+        device.inner.playbacks_mut()[0].fx_send_db = -6.0;
+        let values = playback_pan_values(-6.0, false, false, true, false, false);
+        device.flush_cells().unwrap();
+        let words = device.transport.written_words();
+        for (destination, value) in [0x1eu32, 0x1f].iter().zip(values.iter()) {
+            let expected = playback_submit_word(0, 1, *destination, *value).unwrap();
+            assert!(words.contains(&expected), "got {words:04x?}");
+        }
+        // The first word carries the 0x47a0 address of
+        // destination 0x1e, plane 1, source 0.
+        assert!(words.iter().any(|word| word >> 16 == 0x47a0), "got {words:04x?}");
+    }
+
+    #[test]
+    fn an_unbound_profile_is_refused() {
+        // Digiface USB (Hm product 0x20) states no main flush.
+        let result = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::DigifaceUsb,
+            0x20,
+            0x20,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn usb_product_selection_maps_each_bound_pid() {
+        use crate::fireface::abi::*;
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UCX_II),
+            Some(ProfileId::UcxIi)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x0424, PRODUCT_MADIFACE_XT_USB3),
+            Some(ProfileId::MadifaceXt)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_BABYFACE_PRO_FX),
+            Some(ProfileId::BabyfaceProFx)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UFX_PLUS_USB2),
+            Some(ProfileId::UfxPlus)
+        );
+        assert_eq!(profile_for_usb_product(0x2a39, 0x9999), None);
+        assert_eq!(profile_for_usb_product(0x1234, PRODUCT_UCX_II), None);
+    }
+}

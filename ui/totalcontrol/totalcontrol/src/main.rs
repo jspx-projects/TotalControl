@@ -43,9 +43,9 @@ use totalcontrol::udp;
 const USAGE: &str = "\
 totalcontrol-server — serve one device model to TotalMix Remote
 
-    --core <device>   serve a totalcontrol-core device (mock, fireface)
+    --core <device>   serve a totalcontrol-core device (mock, fireface, packed)
     --model <name>    model for --core mock and --core fireface: ucx, uc
-                      (fireface also accepts auto)
+                      (fireface also accepts auto, packed)
     --serial <id>     select one physical unit by serial with --model
     --state <path>    seed TCS-state from a captured blob; with --core,
                       TCS-state is saved per unit under <data>/state
@@ -690,6 +690,10 @@ struct Opened {
 enum ServedIdentity {
     Fireface(totalcontrol_core::fireface::device::DeviceIdentity),
     BabyfaceClassic { serial: String },
+    Packed {
+        serial: String,
+        profile: totalcontrol_core::profile::ProfileId,
+    },
 }
 
 impl ServedIdentity {
@@ -697,6 +701,7 @@ impl ServedIdentity {
         match self {
             ServedIdentity::Fireface(identity) => &identity.serial,
             ServedIdentity::BabyfaceClassic { serial } => serial,
+            ServedIdentity::Packed { serial, .. } => serial,
         }
     }
 
@@ -710,6 +715,9 @@ impl ServedIdentity {
             )
             .model_name
             .to_string(),
+            ServedIdentity::Packed { profile, .. } => {
+                totalcontrol_core::profiles::profile(*profile).model_name.to_string()
+            }
         }
     }
 
@@ -720,6 +728,7 @@ impl ServedIdentity {
             ServedIdentity::BabyfaceClassic { .. } => {
                 totalcontrol_core::profile::ProfileId::BabyfaceClassic.label()
             }
+            ServedIdentity::Packed { profile, .. } => profile.label(),
         }
     }
 
@@ -731,6 +740,7 @@ impl ServedIdentity {
                 totalcontrol_core::fireface::device::Model::Ucx => "ucx",
             },
             ServedIdentity::BabyfaceClassic { .. } => "babyface-classic",
+            ServedIdentity::Packed { .. } => "packed",
         }
     }
 }
@@ -782,6 +792,14 @@ fn identity_matches(identity: &ServedIdentity, serial: &str, product: u32) -> bo
         },
         ServedIdentity::BabyfaceClassic { .. } => {
             totalcontrol_core::fireface::abi::is_babyface_classic(product)
+        }
+        // The packed classes' USB product table is not yet known;
+        // the held unit's own card is the ground truth (its product
+        // is by construction none of the wire-protocol classes).
+        ServedIdentity::Packed { .. } => {
+            !totalcontrol_core::fireface::abi::is_uc(product)
+                && !totalcontrol_core::fireface::abi::is_ucx(product)
+                && !totalcontrol_core::fireface::abi::is_babyface_classic(product)
         }
     }
 }
@@ -1305,6 +1323,16 @@ fn open_core_unit(
             card: device.card(),
             identity: ServedIdentity::BabyfaceClassic {
                 serial: device.serial().unwrap_or_default().to_string(),
+            },
+        }),
+        #[cfg(feature = "alsa")]
+        CoreDevice::Packed(device) => Some(UnitPresence {
+            card: device.card(),
+            identity: ServedIdentity::Packed {
+                serial: device.serial_number().unwrap_or_default().to_string(),
+                profile: device.profile_id().unwrap_or(
+                    totalcontrol_core::profile::ProfileId::UcxIi,
+                ),
             },
         }),
     };
@@ -2702,9 +2730,13 @@ fn requested_identity(config: &Config) -> Result<Option<ServedIdentity>, String>
         Some("babyface_classic" | "babyface-classic") => {
             ServedIdentity::BabyfaceClassic { serial }
         }
+        Some("packed") => ServedIdentity::Packed {
+            serial,
+            profile: totalcontrol_core::profile::ProfileId::UcxIi,
+        },
         Some(other) => {
             return Err(format!(
-                "unknown --model {other:?}: expected ucx, uc, babyface_classic or auto"
+                "unknown --model {other:?}: expected ucx, uc, babyface_classic, packed or auto"
             ));
         }
     };
@@ -2739,6 +2771,14 @@ fn choose_candidate(
             .into_iter()
             .map(|(_card, serial)| Candidate {
                 identity: ServedIdentity::BabyfaceClassic { serial },
+            }),
+    );
+    #[cfg(feature = "alsa")]
+    found.extend(
+        totalcontrol_core::fireface::Packed::discover()
+            .into_iter()
+            .map(|(_card, profile, serial)| Candidate {
+                identity: ServedIdentity::Packed { serial, profile },
             }),
     );
     if let Some(last) = last_identity {
@@ -2898,6 +2938,20 @@ fn spawn_supervisor(
                             profile_id: Some(info.model.profile_id().label().to_string()),
                         })
                         .collect();
+                #[cfg(feature = "alsa")]
+                present_list.extend(totalcontrol_core::fireface::Packed::discover().into_iter().map(
+                    |(_card, profile, serial)| totalcontrol_link::payload::DeviceIdentity {
+                        model: ServedIdentity::Packed {
+                            serial: serial.clone(),
+                            profile,
+                        }
+                        .model_name(),
+                        serial,
+                        mock: false,
+                        incompatible: false,
+                        profile_id: Some(profile.label().to_string()),
+                    },
+                ));
                 #[cfg(feature = "alsa")]
                 present_list.extend(
                     totalcontrol_core::BabyfaceClassic::discover()

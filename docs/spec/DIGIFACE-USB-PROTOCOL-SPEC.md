@@ -152,6 +152,22 @@ The cell setter converts level as
 `int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
 A nonzero gate word suppresses all device writes.
 
+The transport submit word of one queued cell is the address in
+bits 16 and above over the packed value.
+The address is destination times `0x200`, plus `0x100` for a
+playback source, plus the source.
+The transport mode comes from bits 24..27 of the transport
+info word: nibble values 0..11 map to modes 0, 1, 2, 2, 3, 4, 5,
+5, 6, 7, 8, 8; every other nibble maps to mode 0.
+While the renumbering gate is set and the transport mode is
+above 2, a source or destination field in `0x40..0x80` loses
+`0x20`, and at mode 6 and above loses a further `0x10`.
+The gate is set only on product `0x27`, only while its status
+word bit 20 is clear and its zero flag word reads zero.
+The value keeps 15 bits while the scaled level lies in
+-16384..16383; outside that range it shifts right by 3
+(arithmetic) and carries bit 15 set.
+
 | Family | Behaviour |
 |---|---|
 | Output (mode > 1) | writes directly to the device; caches the value on success |
@@ -355,7 +371,9 @@ Elapsed time only bounds the wait at 150% of the receive window.
 
 Send law:
 
-- The flush runs only on products 7..10.
+- The main packed-word scan runs only on products 7 and 8.
+  The other Hm products send through the queued cell law (§6)
+  and the flush tail.
 - One flush sends in the order of
   [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
   §9.
@@ -379,8 +397,9 @@ Send law:
 - The mute payload is 1 when the mute cell is above 0.5 and the
   pair is not linked.
 - The mute payload is 0 otherwise.
-- On product 8 at version above `0x34`, the matrix word address
-  shifts by 15 bits and the payload keeps its low 15 bits.
+- On product 8 at a version above `0x34` other than the no-dump
+  value 1000, flush words shift the address by 15 bits and the
+  payload keeps its low 15 bits.
 - The settings selector cell holds an output channel index.
 - The pair index is the cell with its low bit cleared.
 - A negative cell holds no assignment.
@@ -394,6 +413,9 @@ Send law:
 - The flush sends no word `0x3cb7` or `0x3cb8`.
 - The flush sends the stored cell times the factor.
 - The flush applies no status-halfword transform.
+- The cell setter stores the queued value verbatim. No write
+  path applies the status-halfword transform; the transform is
+  read-side only (§9).
 - Every fiftieth flush forces the clock word to resend on the
   next flush.
 
@@ -445,3 +467,7 @@ Groups 3 and 2 carry the pre-effects signal.
 4. Optical SMUX behaviour at 2x/4x, main-display rule.
    Deciding evidence is a capture at 96 kHz and 192 kHz
    showing the optical channel mapping.
+5. The transport info word in the TotalControl driver.
+   The mode nibble and the renumbering gate inputs are stated
+   in §6.
+   The kernel info structure carries no mode-nibble field yet.
