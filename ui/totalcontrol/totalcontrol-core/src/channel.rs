@@ -531,6 +531,58 @@ impl InputEq {
     }
 }
 
+/// One RoomEQ band on a hardware output strip (the packed-class
+/// output-DSP block, fields `0x35`..`0x54`).
+///
+/// Only bands 1, 8 and 9 carry a type field; the other bands
+/// carry no type code. A band with no seeded value keeps the
+/// zero defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoomEqBand {
+    /// Band gain in dB.
+    pub gain_db: f32,
+    /// Band frequency in Hz.
+    pub freq_hz: u16,
+    /// Band Q factor.
+    pub q: f32,
+    /// Band type code as stored by fields `0x52`..`0x54`.
+    /// The code meanings are open.
+    #[serde(default)]
+    pub type_code: Option<i32>,
+}
+
+impl Default for RoomEqBand {
+    fn default() -> Self {
+        Self {
+            gain_db: 0.0,
+            freq_hz: 0,
+            q: 0.0,
+            type_code: None,
+        }
+    }
+}
+
+/// The output RoomEQ: a nine-band EQ with one enable.
+///
+/// Field meanings: FIREFFACE-UFX-II-PROTOCOL-SPEC section 5
+/// (the output-DSP block) and the vendor parameter-name table
+/// (parameter slots: enable and band 1..9 gain/frequency/Q,
+/// with type fields on bands 1, 8 and 9 only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoomEq {
+    pub enabled: bool,
+    pub bands: [RoomEqBand; 9],
+}
+
+impl Default for RoomEq {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bands: [RoomEqBand::default(); 9],
+        }
+    }
+}
+
 /// A single software playback channel (from the computer to the device).
 ///
 /// Same submix model: one volume + pan per hardware output pair.
@@ -634,6 +686,10 @@ pub struct OutputChannel {
     /// (UCX: every hardware output).  `None` means the output has no EQ.
     #[serde(default)]
     pub eq: Option<InputEq>,
+    /// Per-output RoomEQ (the packed-class output-DSP block).
+    /// `None` means the output carries no RoomEQ block.
+    #[serde(default)]
+    pub roomeq: Option<RoomEq>,
     /// Loopback flag (the input signal is fed back into the playback
     /// path) — bReq 0x15, one mono channel per side (AN1/2 = ch 0/1).
     #[serde(default)]
@@ -763,6 +819,7 @@ impl OutputChannel {
             pfl: false,
             record: false,
             eq: None,
+            roomeq: None,
             loopback: false,
             dynamics: None,
             balance: 0,

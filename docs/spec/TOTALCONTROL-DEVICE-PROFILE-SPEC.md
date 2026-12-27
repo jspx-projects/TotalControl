@@ -388,6 +388,14 @@ A level at or below -65 dB seeds a volume of 0.
 Any other level seeds the linear volume of its decibel value.
 A pan seeds the pan slot scaled onto -100..100.
 A half with no record leaves its slot unchanged.
+Output-DSP records seed the RoomEQ slot of their output.
+Field `0x35` seeds the enable.
+Fields `0x37`..`0x51` seed the nine bands' frequencies, Q
+factors and gains.
+Fields `0x52`, `0x53` and `0x54` seed the type codes of bands
+1, 8 and 9.
+Field `0x36` seeds no slot.
+An output with no output-DSP record keeps no RoomEQ slot.
 Every other labeled record keeps its stored form with no scene
 slot yet.
 The decoded dump stores every word in its word map verbatim in

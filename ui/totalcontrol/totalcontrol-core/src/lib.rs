@@ -42,7 +42,7 @@ pub use babyface_classic::BabyfaceClassic;
 pub use capabilities::DeviceCapabilities;
 pub use channel::{
     ChannelId, ChannelType, Dynamics, Echo, InputChannel, InputLevel, OutputChannel,
-    PlaybackChannel, Reverb, Sensitivity,
+    PlaybackChannel, Reverb, RoomEq, RoomEqBand, Sensitivity,
 };
 pub use device::{
     DeviceSettings, InputSyncState, MeterReading, RmeDevice, SyncInput, TalkbackConfig,

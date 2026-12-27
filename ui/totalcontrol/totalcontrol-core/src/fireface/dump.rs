@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use crate::channel::{
-    Dynamics, Echo, EqBandType, InputEq, InputLevel, Reverb,
+    Dynamics, Echo, EqBandType, InputEq, InputLevel, Reverb, RoomEq,
 };
 use crate::scene::Scene;
 
@@ -368,9 +368,8 @@ impl DecodedDump {
     /// blocks from their labeled records, silently: seeding is
     /// not a comparison, so it returns no differences. Fields
     /// whose model meaning splits by class or product (input
-    /// field `0x04`, the 48 V/Level field `0x0d`) and the
-    /// output-DSP block keep their labeled form until their
-    /// model slots land.
+    /// field `0x04`, the 48 V/Level field `0x0d`) keep their
+    /// labeled form until their model slots land.
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         match self.decoder {
             crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
@@ -394,6 +393,9 @@ impl DecodedDump {
         // element and applied after the loop, so an EQ band's
         // gain lands before its type (see `apply_packed_dsp`).
         let mut dsp: HashMap<(usize, u16), f32> = HashMap::new();
+        // Output-DSP (RoomEQ) fields are collected per output
+        // element and applied after the loop.
+        let mut room_eq: HashMap<usize, HashMap<u16, f32>> = HashMap::new();
         for record in &self.records {
             let Some(scaled) = record.scaled else {
                 continue;
@@ -484,6 +486,16 @@ impl DecodedDump {
                     }
                     _ => {}
                 },
+                DumpGroup::OutputDsp => {
+                    if let (Some(element), Some(FieldLabel::Field(field))) =
+                        (record.element, record.field)
+                    {
+                        room_eq
+                            .entry(element as usize)
+                            .or_default()
+                            .insert(field, scaled);
+                    }
+                }
                 _ => {}
             }
         }
@@ -513,6 +525,12 @@ impl DecodedDump {
                         output.dynamics.as_mut(),
                     );
                 }
+            }
+        }
+        for (element, fields) in &room_eq {
+            if let Some(output) = scene.outputs.get_mut(*element) {
+                let room = output.roomeq.get_or_insert_with(RoomEq::default);
+                apply_packed_roomeq(fields, room);
             }
         }
         for (pair, linked) in input_links {
@@ -1975,6 +1993,48 @@ fn scaled_u16(scaled: f32) -> u16 {
 
 fn scaled_u8(scaled: f32) -> u8 {
     scaled.round().clamp(0.0, 255.0) as u8
+}
+
+/// Seed one output's RoomEQ slot from its labeled output-DSP
+/// fields (`0x35`..`0x54`). Field meanings are the vendor
+/// parameter-name table: field `0x35` is the enable, fields
+/// `0x37`..`0x51` are the nine bands' frequency, Q and gain in
+/// consecutive triples, and fields `0x52`, `0x53` and `0x54`
+/// are the type codes of bands 1, 8 and 9. Gains and Q factors
+/// arrive scaled by 10 and frequencies in Hz, so the scaled
+/// values are already model units. Field `0x36` carries no
+/// parameter name and seeds no slot.
+fn apply_packed_roomeq(fields: &HashMap<u16, f32>, room: &mut RoomEq) {
+    if let Some(&scaled) = fields.get(&0x35) {
+        room.enabled = scaled != 0.0;
+    }
+    let band_fields: [(u16, u16, u16); 9] = [
+        (0x37, 0x38, 0x39),
+        (0x3a, 0x3b, 0x3c),
+        (0x3d, 0x3e, 0x3f),
+        (0x40, 0x41, 0x42),
+        (0x43, 0x44, 0x45),
+        (0x46, 0x47, 0x48),
+        (0x49, 0x4a, 0x4b),
+        (0x4c, 0x4d, 0x4e),
+        (0x4f, 0x50, 0x51),
+    ];
+    for (band, (freq_field, q_field, gain_field)) in band_fields.into_iter().enumerate() {
+        if let Some(&scaled) = fields.get(&freq_field) {
+            room.bands[band].freq_hz = scaled_u16(scaled);
+        }
+        if let Some(&scaled) = fields.get(&q_field) {
+            room.bands[band].q = scaled;
+        }
+        if let Some(&scaled) = fields.get(&gain_field) {
+            room.bands[band].gain_db = scaled;
+        }
+    }
+    for (band, type_field) in [(0usize, 0x52u16), (7, 0x53), (8, 0x54)] {
+        if let Some(&scaled) = fields.get(&type_field) {
+            room.bands[band].type_code = Some(scaled.round() as i32);
+        }
+    }
 }
 
 /// Seed one strip's EQ and dynamics slots from its labeled
@@ -3867,6 +3927,53 @@ mod tests {
         assert!(
             (scene.outputs[0].dynamics.unwrap().gain_db - 9.0).abs() < 0.01
         );
+    }
+
+    #[test]
+    fn packed_seeding_populates_roomeq_from_output_dsp_records() {
+        let spec = spec(DumpDecoder::UsbH19, 0x3080, 0);
+        // Output element 0 registers (block base 0x35d0, stride
+        // 0x20): register 0 is field 0x36, register 1 the RoomEQ
+        // enable (field 0x35), register 2 the band 1 type (field
+        // 0x52), registers 3..5 band 1 gain/frequency/Q (fields
+        // 0x39/0x37/0x38), register 24 the band 8 type (field
+        // 0x53), registers 28..31 the band 9 type/frequency/Q
+        // (fields 0x54/0x4f/0x50). The version word 0x1c passes
+        // the output-DSP block gate for product 0x25.
+        let base = 0x35d0u16;
+        let stream = vec![
+            packed(0x3080, 0x1c00),
+            packed(base + 1, 1),
+            packed(base + 2, 1),
+            packed(base + 3, 30),
+            packed(base + 4, 100),
+            packed(base + 5, 7),
+            packed(base + 24, 2),
+            packed(base + 28, 1),
+            packed(base + 30, 8000),
+            packed(base + 31, 14),
+            // Element 1 carries only a disabled enable.
+            packed(base + (1 << 5) + 1, 0),
+        ];
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UsbH19, &stream, &spec, 0x25, 8, 8);
+        let mut scene = scene();
+        let diff = dump.apply_to_scene(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        let room = scene.outputs[0].roomeq.expect("roomeq seeded");
+        assert!(room.enabled);
+        assert!((room.bands[0].gain_db - 3.0).abs() < 0.01);
+        assert_eq!(room.bands[0].freq_hz, 100);
+        assert!((room.bands[0].q - 0.7).abs() < 0.01);
+        assert_eq!(room.bands[0].type_code, Some(1));
+        assert_eq!(room.bands[7].type_code, Some(2));
+        assert_eq!(room.bands[8].freq_hz, 8000);
+        assert!((room.bands[8].q - 1.4).abs() < 0.01);
+        assert_eq!(room.bands[8].type_code, Some(1));
+        assert_eq!(room.bands[1].type_code, None);
+        let room1 = scene.outputs[1].roomeq.expect("roomeq seeded");
+        assert!(!room1.enabled);
+        assert!(scene.outputs[2].roomeq.is_none());
     }
 
     #[test]
