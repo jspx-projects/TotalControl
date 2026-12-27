@@ -8,6 +8,7 @@
 
 pub mod abi;
 pub(crate) mod control_worker;
+pub mod descriptors;
 pub mod device;
 pub mod dump;
 pub mod hwdep;
@@ -16,7 +17,7 @@ pub mod protocol;
 pub mod settings;
 
 pub use device::{ControlTransport, DeviceIdentity, DeviceInfo, Fireface, Model, ReadableState};
-pub use dump::{DecodedDump, DecodedWord, DumpGroup, UcxDump};
+pub use dump::{DecodedDump, DecodedWord, DumpGroup, FieldLabel, UcxDump};
 pub use hwdep::{class_compliant_cards, enumerate, ClassCompliantCard, Direction, Event, Hwdep};
 pub use models::{profile_for_personality, Personality};
 pub use settings::ChannelSettings;

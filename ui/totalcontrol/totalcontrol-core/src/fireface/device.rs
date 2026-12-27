@@ -4466,6 +4466,9 @@ impl Fireface {
                 spec.decoder,
                 self.pre_connect_words.clone(),
                 &spec,
+                self.profile.id.tmfx_product(),
+                self.inputs.len(),
+                self.outputs.len(),
             )
         });
         self.apply_ucx_dump_links();

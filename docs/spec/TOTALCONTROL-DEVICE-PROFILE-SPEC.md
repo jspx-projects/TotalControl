@@ -300,10 +300,20 @@ A word dump is decoded through one generalized decoder per class
 before the data model is populated.
 The decoded dump keeps the raw stream, every unpacked word, its
 classified record, and the version byte.
+For the packed classes, each classified record also carries its
+field label and scaled value.
+The label and factor come from the class descriptor table that
+the dump's product and version byte select.
+The first field in ascending order whose register equals the
+word register wins.
+The scaled value is the signed word divided by that field's
+factor.
+Field 0 stores its signed word verbatim.
+Output registers 0 and 1 with no matching field carry the
+volume and balance properties.
 The UCX class seeds the scene from its decoded words.
 The packed classes store their decoded records.
-Their scene fields are seeded when a backend and its descriptor
-tables land.
+Their scene fields are seeded when a backend lands.
 
 | Capture | Products | Transfer |
 |---|---|---|
