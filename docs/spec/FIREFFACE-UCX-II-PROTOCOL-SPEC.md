@@ -353,6 +353,14 @@ Each array holds one byte per channel, indexed flat from channel 0.
 The even channel of a word takes the high byte.
 The odd channel takes the low byte.
 Each byte is one channel's scalar value in this class.
+The bytes carry per-channel dynamic-meter compensation.
+The first-array byte is the compensation exponent term.
+The second-array byte is the compensation level term.
+The strip meter value takes both terms.
+The first-array term is the byte times 0.83194673, tapered
+against the strip limits.
+The second-array term is the byte times 0.5.
+Each term is preference-gated.
 A first-array byte is compared as a signed char.
 A first-array byte above `0x1e` stores as `0x80`.
 A first-array byte at or above `0x80` passes the comparison unchanged.
@@ -401,13 +409,6 @@ Bit 15 of the signed value is set when value bit 14 is set.
 A destination at or above the output count ends the receive
 window early.
 A destination at or above the output count stores nothing.
-
-Open items for the dump:
-
-- The physical quantity of the byte-pair bytes is unidentified.
-  Every consumer of the stored bytes treats each byte as one
-  channel's scalar value.
-  No consumer names the quantity.
 
 No unit dump has been measured for this class yet.
 

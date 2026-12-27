@@ -135,9 +135,10 @@ pub struct InputChannel {
     /// send matrix is rewritten with the M/S encoder.
     #[serde(default)]
     pub ms_proc: bool,
-    /// Play-channel index (descriptor field `0x10`), stored raw as
-    /// seeded from a packed-class dump. The code meanings, including
-    /// any "no channel" code, are open.
+    /// DURec play-channel assignment (descriptor field `0x10`):
+    /// the recorded-file track this strip plays in DURec Record
+    /// View. Stored raw as seeded from a packed-class dump. The
+    /// code base, range and "no channel" code are open.
     #[serde(default)]
     pub play_channel: i32,
 }
@@ -740,9 +741,10 @@ pub struct OutputChannel {
     /// same as solo); the monitor state is part of the saved scene.
     #[serde(default)]
     pub cue: bool,
-    /// Play-channel index (descriptor field `0x10`), stored raw as
-    /// seeded from a packed-class dump. The code meanings, including
-    /// any "no channel" code, are open.
+    /// DURec play-channel assignment (descriptor field `0x10`):
+    /// the recorded-file track this strip plays in DURec Record
+    /// View. Stored raw as seeded from a packed-class dump. The
+    /// code base, range and "no channel" code are open.
     #[serde(default)]
     pub play_channel: i32,
     /// Crossfeed code (descriptor field `0x34`, output tails),

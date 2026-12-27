@@ -792,4 +792,4 @@ differ between the two.
 | Item | Missing |
 |---|---|
 | Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |
-| Play-channel field `0x10` code base, range and none code | One observation: set a strip's Play Channel to Off, then to a low pair, then to a higher pair, and read field `0x10` each time. The code meanings are undecidable from the decoded dialog and strip code. |
+| Play-channel field `0x10` code base, range and none code | The field is the DURec play-channel assignment: the recorded-file track a strip plays in DURec Record View, on input and output strips. One observation: set a strip's Play Channel to Off, then to a low pair, then to a higher pair, and read field `0x10` each time. The code base and none code are undecidable from the decoded dialog and strip code. |

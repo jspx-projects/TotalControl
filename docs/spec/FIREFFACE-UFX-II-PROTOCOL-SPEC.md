@@ -311,6 +311,14 @@ Each array holds one byte per channel, indexed flat from channel 0.
 The even channel of a word takes the high byte.
 The odd channel takes the low byte.
 Each byte is one channel's scalar value in this class.
+The bytes carry per-channel dynamic-meter compensation.
+The first-array byte is the compensation exponent term.
+The second-array byte is the compensation level term.
+The strip meter value takes both terms.
+The first-array term is the byte times 0.83194673, tapered
+against the strip limits.
+The second-array term is the byte times 0.5.
+Each term is preference-gated.
 A first-array byte is compared as a signed char.
 A first-array byte above `0x1e` stores as `0x80`.
 A first-array byte at or above `0x80` passes the comparison unchanged.
@@ -349,8 +357,3 @@ No unit dump has been measured for this class yet.
 2. Input-mix tail law.
 3. FX-inclusive direction of the alternative meter groups.
 4. Windows driver model code and handler bodies for this product.
-5. The physical quantity of the byte-pair bytes at addresses
-   `0x3264..0x33f3` is unidentified.
-   Every consumer of the stored bytes treats each byte as one
-   channel's scalar value.
-   No consumer names the quantity.

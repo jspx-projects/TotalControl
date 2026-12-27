@@ -1684,6 +1684,7 @@ The globals page is `0x3f`; the version word is `0x3f00`.
 On the globals page, registers `0x10..0x2d` and `0x50..0x6d`
 (addresses `0x3f10..0x3f2d` and `0x3f50..0x3f6d`) are the two
 byte-pair arrays of §3.2.
+The bytes carry per-channel dynamic-meter compensation.
 A stored byte in the first array above `0x1e` is clamped to `0x80`.
 Registers `0x32..0x42` are recording-handler words.
 Indices 0..`0x10` store recording state.

@@ -302,6 +302,14 @@ Each array holds one byte per channel, indexed flat from channel 0.
 The even channel of a word takes the high byte.
 The odd channel takes the low byte.
 Each byte is one channel's scalar value in this class.
+The bytes carry per-channel dynamic-meter compensation.
+The first-array byte is the compensation exponent term.
+The second-array byte is the compensation level term.
+The strip meter value takes both terms.
+The first-array term is the byte times 0.83194673, tapered
+against the strip limits.
+The second-array term is the byte times 0.5.
+Each term is preference-gated.
 A first-array byte is compared as a signed char.
 A first-array byte above `0x1e` stores as `0x80`.
 A first-array byte at or above `0x80` passes the comparison unchanged.
@@ -372,12 +380,7 @@ The `LevelFX` setting selects the alternative groups.
 3. USB descriptors, streaming format and sample-rate encoding.
 4. HM strip-flush law and sync law.
 5. Device-write encoding.
-6. The physical quantity of the byte-pair bytes at elements
-   410–421 is unidentified.
-   Every consumer of the stored bytes treats each byte as one
-   channel's scalar value.
-   No consumer names the quantity.
-   A measured unit dump for products `0x07` and `0x08` is also
+6. A measured unit dump for products `0x07` and `0x08` is
    outstanding.
 7. FX-inclusive direction of the alternative meter groups.
 8. Optical SMUX behaviour at 2x/4x, main-display rule.
