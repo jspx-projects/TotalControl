@@ -52,8 +52,8 @@ pub const PRODUCT_MADIFACE_XT_USB2: u32 = 0x3fcb;
 pub const PRODUCT_MADIFACE_USB: u32 = 0x3fcc;
 pub const PRODUCT_DIGIFACE_USB: u32 = 0x3fa0;
 pub const PRODUCT_USB_MADI: u32 = 0x3f8f;
-pub const PRODUCT_DIGIFACE_AVB_USB2: u32 = 0x3ff1;
-pub const PRODUCT_DIGIFACE_AVB_USB3: u32 = 0x3ff2;
+pub const PRODUCT_DIGIFACE_AVB_USB2: u32 = 0x3ff2;
+pub const PRODUCT_DIGIFACE_AVB_USB3: u32 = 0x3ff1;
 pub const PRODUCT_DIGIFACE_DANTE_USB2: u32 = 0x3fa1;
 pub const PRODUCT_DIGIFACE_DANTE_USB3: u32 = 0x3fa2;
 pub const PRODUCT_DIGIFACE_RAVENNA_USB2: u32 = 0x3f8a;
@@ -384,6 +384,26 @@ mod tests {
         assert_eq!(size_of::<HwdepStream>(), 112);
         assert_eq!(size_of::<HwdepSnapshot>(), 352);
         assert_eq!(size_of::<HwdepSetRate>(), 32);
+    }
+
+    #[test]
+    fn dual_speed_product_ids_match_the_descriptor_roms() {
+        // SuperSpeed personality first, HighSpeed second, per ROM block 0
+        // and block 0x400 of each dual-speed packed product.
+        assert_eq!(PRODUCT_DIGIFACE_AVB_USB3, 0x3ff1);
+        assert_eq!(PRODUCT_DIGIFACE_AVB_USB2, 0x3ff2);
+        assert_eq!(PRODUCT_UFX_PLUS_USB3, 0x3fc1);
+        assert_eq!(PRODUCT_UFX_PLUS_USB2, 0x3fc2);
+        assert_eq!(PRODUCT_UFX_III_USB3, 0x3f83);
+        assert_eq!(PRODUCT_UFX_III_USB2, 0x3f84);
+        assert_eq!(PRODUCT_MADIFACE_XT_USB3, 0x3fca);
+        assert_eq!(PRODUCT_MADIFACE_XT_USB2, 0x3fcb);
+        assert_eq!(PRODUCT_DIGIFACE_DANTE_USB3, 0x3fa2);
+        assert_eq!(PRODUCT_DIGIFACE_DANTE_USB2, 0x3fa1);
+        assert_eq!(PRODUCT_DIGIFACE_RAVENNA_USB3, 0x3f8b);
+        assert_eq!(PRODUCT_DIGIFACE_RAVENNA_USB2, 0x3f8a);
+        assert_eq!(PRODUCT_RME_USB_IO_USB3, 0x3f8e);
+        assert_eq!(PRODUCT_RME_USB_IO_USB2, 0x3f8d);
     }
 
     #[test]
