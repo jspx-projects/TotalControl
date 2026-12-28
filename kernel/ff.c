@@ -1306,12 +1306,12 @@ static const struct ff_device_desc ff_devices[] = {
 		.ops = &ff_ucx_if5_ops,
 	}, {
 		/* Multiface III (MADI pitch transport): IF0 audio on
-		 * one alternate at every band, IF1 meter/state share,
-		 * IF2 MIDI pair, IF3 unclaimed.  Geometry from the
-		 * descriptor ROM.  The state word endpoints are not
-		 * yet pinned for this product, so no word channel is
-		 * advertised: ff_reg_send stays unavailable rather
-		 * than guessing an endpoint. */
+		 * one alternate at every band, IF1 state pair EP
+		 * 0x0b/0x8a plus meter EP 0x84, IF2 MIDI pair, IF3
+		 * identity pair unclaimed.  Geometry from the
+		 * descriptor ROM; the state pair is verified
+		 * (packed words OUT EP 0x0b, state responses IN
+		 * EP 0x8a). */
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_I,
 		.iface = 0,
@@ -1324,6 +1324,8 @@ static const struct ff_device_desc ff_devices[] = {
 		.in_ep = 0x81,
 		.status_iface = FF_IFACE_NONE,
 		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
 		.meter_in_ep = 0x84,
 		.midi_iface = 2,
 		.midi_out_ep = 0x07,

@@ -257,7 +257,7 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
-| Multiface III | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`): 128 packets per URB, law-seeded variable lengths, capture-header refill 12 URBs ahead; alternate 1 at every band (24/16/12 words per frame at 1x/2x/4x); no word channel advertised until the state endpoints are pinned |
+| Multiface III | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`): 128 packets per URB, law-seeded variable lengths, capture-header refill 12 URBs ahead; alternate 1 at every band (24/16/12 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32

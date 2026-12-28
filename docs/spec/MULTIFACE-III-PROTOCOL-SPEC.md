@@ -90,6 +90,9 @@ The kernel seeds the packet lengths from the pitch law at stream start.
 Capture completion refills the length slot 12 URBs ahead from the header frame counts.
 A set flag bit in a block-start header word counts an error and restarts the engine.
 The meter fetch uses EP `0x84` with a 512-byte transfer.
+Packed register words leave on EP `0x0b` of interface 1.
+State responses arrive on EP `0x8a` of interface 1.
+Both endpoints are verified.
 
 ## 3. Channel model
 
@@ -273,7 +276,6 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. State word endpoints. The kernel binding advertises no word channel. The bulk OUT and bulk IN endpoints that carry the packed register words for this product are not yet pinned by decode.
-2. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
-3. Windows driver model code and handler bodies for this product.
-4. Hardware stream-open verification of the transport facts in §2.
+1. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
+2. Windows driver model code and handler bodies for this product.
+3. Hardware stream-open verification of the transport facts in §2.
