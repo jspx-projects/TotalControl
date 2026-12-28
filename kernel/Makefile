@@ -32,6 +32,8 @@ test:
 	./test/pitch-envelope-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -o test/gate-split-test test/gate-split-test.c
 	./test/gate-split-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -o test/madi-pitch-test test/madi-pitch-test.c
+	./test/madi-pitch-test
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean

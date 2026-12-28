@@ -15,8 +15,9 @@
 //! The preamp rows carry no phantom.
 //! The input mask has no phantom bit and the resolver has no slot for this product.
 //! The remaining operations are provisional. Record arm is
-//! false. No kernel driver or hardware backend exists yet; this
-//! profile is reachable through the mock simulation only.
+//! false. The kernel driver binds this product on the MADI pitch
+//! transport (audio, meters and the EP `0x0b`/`0x8a` word pair);
+//! hardware stream-open confirmation is pending.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout,

@@ -7,9 +7,10 @@
 //! structure and names are taken over from the UFX port layout (the
 //! name function places both products in the same case).
 //! Operations are the UCX sibling set, provisional until
-//! the per-product capability-mask bits are differential-decoded. No
-//! kernel driver or hardware backend exists yet; this profile is
-//! reachable through the mock simulation only.
+//! the per-product capability-mask bits are differential-decoded.
+//! The kernel driver binds this product on the MADI pitch
+//! transport (audio, meters and the EP `0x0b`/`0x8a` word pair);
+//! hardware stream-open confirmation is pending.
 
 use crate::profile::{
     DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId, ReadPolicy,

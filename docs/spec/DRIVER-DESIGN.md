@@ -236,7 +236,7 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802, Babyface Pro FX) use no-op `ff_ops`:
+The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II) use no-op `ff_ops`:
 the kernel selects the audio alternate setting and writes no device
 words beyond `SET_INTERFACE`. Clock, settings and mute words belong
 to the userspace packed backend, which owns the device state.
@@ -256,7 +256,12 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | Babyface-classic IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; family IF5 connect sequence (60-slot channel init, DDS quad, settings group); word counts 12/8/6 capture and 14/10/8 playback at 1x/2x/4x |
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
+| Fireface UFX | interrupt IF5 | S32 | packed personality; shares the Fireface 802 word table (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
+| Multiface III | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`): 128 packets per URB, law-seeded variable lengths, capture-header refill 12 URBs ahead; alternate 1 at every band (24/16/12 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
+| Multiface Dante | ISO IF0 | float32 | packed personality on the MADI pitch transport; alternate 1 at every band (40/24/16 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
+| Digiface AES | ISO IF0 | float32 | packed personality on the MADI pitch transport; alternate 1 at every band (capture 14/10/8, playback 16/12/10 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84`, MIDI EP `0x0d`/`0x8c` on interface 4 |
+| Fireface UFX II | ISO IF0 | float32 | packed personality on the MADI pitch transport; alternate 1 at every band (30/22/18 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32
@@ -266,7 +271,47 @@ channel-init value matches. The driver resolves the format at probe
 always agree. The kernel converts between the wire format and the ALSA
 format.
 
-### 3.1 S/PDIF input channel status
+The MADI pitch transport (`FF_TCAP_MADI_PITCH`) carries 128 packets per
+URB, eight URBs in flight. Packet frame counts follow the seeded law in
+`kernel/ff-madi-pitch.h`: eleven accumulator URBs plus one even-spread
+URB per 1536-packet cycle. Playback consumes the length slots in submit
+sequence. Capture completion refills the slot 12 URBs ahead from the
+packet header counts, falling back to the previous slot average on a
+zero header count. A set header flag bit in a 256-word block-start word
+counts an error and queues the engine recovery. Pure law host test:
+`kernel/test/madi-pitch-test.c`.
+
+### 3.1 Driver families
+
+Two reference drivers serve the supported products.
+The Fireface driver serves the Fireface and Babyface products.
+The MADIface driver serves the Multiface, Digiface, MADIface and UFX II generation products.
+The families differ in the audio packet form and in the word channel.
+
+| Family | Audio transport | Packet form | Word channel |
+|---|---|---|---|
+| Fireface | ISO IF0 or interrupt IF5, by personality | Fixed packets per URB; fixed packet lengths per alternate setting | Bulk state pair on the state interface |
+| MADIface packed | ISO, function 10 | 128 packets per URB; variable packet lengths from the pitch law | Packed bulk words; endpoints pinned per product |
+| MADIface queued | ISO, function 10; group-A capture may use function 9 | 128 packets per URB; variable packet lengths from the pitch law | Queued cell setters over EP0 plus bulk submits |
+
+The Fireface packet form locks the sample clock to the USB microframe grid.
+Packet lengths are exact frame counts for the rate band.
+The interrupt personalities carry whole URBs of 8, 16 or 32 frame blocks.
+
+The MADIface packet form carries a variable frame count per packet.
+The count tracks the device clock fractionally between packets.
+At 44100 Hz the average is 5.5125 frames per packet.
+The MADIface descriptors carry no feedback endpoint.
+The capture packet header carries the frame count.
+The header count is the feedback signal.
+The host follows the device clock.
+Playback lengths follow the measured capture counts, delayed by twelve URBs.
+
+Hypothesis: the MADIface form descends from the HDSPe card design, where the card is the clock master.
+The Fireface form descends from a USB-first design, where the bus disciplines the clock.
+The deciding evidence is vendor design documentation, which is not available.
+
+### 3.2 S/PDIF input channel status
 
 The UCX IF5 and Babyface-classic IF5 interrupt capture streams carry the S/PDIF input's 192-bit
 channel status in the low byte of stream channel 8. Bit `0x04` is one C
