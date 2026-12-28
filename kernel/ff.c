@@ -141,6 +141,15 @@ static const struct ff_mode ff_802_modes[] = {
 	{ .alt = 3, .neps = 2, .words = 8, .words2 = 8, .pkt_frames = 32 },
 };
 
+/* Babyface Pro FX interrupt interface 5: one endpoint pair at every
+ * band (the driver submits no second pair for this model).  Word counts
+ * from the driver size leaf for the model (12/8/6 at 1x/2x/4x). */
+static const struct ff_mode ff_bfpfx_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 12, .pkt_frames = 8 },
+	{ .alt = 2, .neps = 1, .words = 8, .pkt_frames = 16 },
+	{ .alt = 3, .neps = 1, .words = 6, .pkt_frames = 32 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -895,6 +904,7 @@ enum {
 	FF_DEV_UC_WIN_RME,
 	FF_DEV_UCX2_IF5_RME,
 	FF_DEV_802_IF5_RME,
+	FF_DEV_BFPFX_IF5_RME,
 	FF_DEV_COUNT
 };
 
@@ -1203,6 +1213,35 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 392,
 		.ops = &ff_packed_ops,
+	}, {
+		/* Packed interrupt personality: IF5 audio, IF1 state/meter,
+		 * IF4 status.  Audio word counts from the driver size leaf;
+		 * the meter request length is the full meter page
+		 * (0x10c bytes).  One MIDI port (profile count). */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_H,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
+		.quirks = 0,
+		.modes = ff_bfpfx_modes,
+		.n_modes = ARRAY_SIZE(ff_bfpfx_modes),
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
+		.status_iface = 4,
+		.status_ep = 0x8b,
+		.state_iface = 1,
+		.state_out_ep = 0x0c,
+		.state_in_ep = 0x8d,
+		.meter_in_ep = 0x85,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 12,
+		.max_rate = 192000,
+		.meter_len = 268,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1237,6 +1276,8 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UCX2_IF5_RME] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_G, 5),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_802_IF5_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_H, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BFPFX_IF5_RME] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -4493,6 +4534,7 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 		break;
 	case FF_PRODUCT_ID_F:
 	case FF_PRODUCT_ID_G:
+	case FF_PRODUCT_ID_H:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO;
 		if (d->transport == FF_XPORT_INTERRUPT)
 			caps |= FF_TCAP_FIXED_URB;

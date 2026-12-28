@@ -11,9 +11,10 @@
 //! minus the fields the product masks exclude.
 //! Output masks carry no dynamics or FX-return bit.
 //! Playback mask is zero, so playback carries no FX send.
-//! The remaining operations are provisional. Record arm is false. No kernel driver or
-//! hardware backend exists yet; this profile is reachable through
-//! the mock simulation only.
+//! The remaining operations are provisional. Record arm is false. Not
+//! implemented: no retail product carries this identity, and USB product
+//! ID `0x3f81` must not be bound. This profile is reachable through the
+//! mock simulation only.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout,

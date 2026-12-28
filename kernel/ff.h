@@ -36,8 +36,8 @@
  *   the Windows interrupt endpoints 0x01/0x82.  The module parameter
  *   ucx_if5 chooses which personality binds (default IF5).
  *
- * Fireface UCX II (2a39:3f82) and Fireface 802 (2a39:3fcd), packed
- * personalities:
+ * Fireface UCX II (2a39:3f82), Fireface 802 (2a39:3fcd) and Babyface
+ * Pro FX (2a39:3f87), packed personalities:
  *   interface 5 interrupt endpoints 0x01 OUT / 0x82 IN (0x03/0x84 as the
  *   second pair), S32 words, no header.  The kernel selects the audio
  *   alternate setting only; clock, settings and mute words belong to
@@ -79,6 +79,7 @@
 #define FF_PRODUCT_ID_E		0x3fc7
 #define FF_PRODUCT_ID_F		0x3f82
 #define FF_PRODUCT_ID_G		0x3fcd
+#define FF_PRODUCT_ID_H		0x3f87
 
 #define FF_IFACE_NONE		0xff
 

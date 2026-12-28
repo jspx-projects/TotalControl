@@ -62,6 +62,13 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
 | 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel; the Windows driver drives it for this model with no model gate (§2.2); firmware answering is open |
 | 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
+| 5 | `0x01` OUT, `0x82` IN | interrupt | audio (Windows driver) |
+
+The Windows driver selects interface 5 for this product at every rate
+band, one endpoint pair per band, with 12 capture words and 14 playback
+words at 1x, 8 and 10 at 2x, and 6 and 8 at 4x.
+The kernel binds interface 0 only; an interface 5 binding is not
+implemented.
 
 The audio interface uses the UCX packet format and the UCX stream open/close
 words. The alternate settings are:
