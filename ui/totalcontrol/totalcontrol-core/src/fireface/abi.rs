@@ -60,6 +60,8 @@ pub const PRODUCT_DIGIFACE_RAVENNA_USB2: u32 = 0x3f8a;
 pub const PRODUCT_DIGIFACE_RAVENNA_USB3: u32 = 0x3f8b;
 pub const PRODUCT_RME_USB_IO_USB2: u32 = 0x3f8d;
 pub const PRODUCT_RME_USB_IO_USB3: u32 = 0x3f8e;
+pub const PRODUCT_UFX: u32 = 0x3fc8;
+pub const PRODUCT_FIREFACE_802: u32 = 0x3fcd;
 
 /// The reference-host product id a packed-class USB product id
 /// selects, or `None` when the USB product id states no packed unit.
@@ -82,6 +84,8 @@ pub fn packed_tmfx_product(usb_product: u32) -> Option<u32> {
         PRODUCT_DIGIFACE_DANTE_USB2 | PRODUCT_DIGIFACE_DANTE_USB3 => 0x21,
         PRODUCT_DIGIFACE_RAVENNA_USB2 | PRODUCT_DIGIFACE_RAVENNA_USB3 => 0x27,
         PRODUCT_RME_USB_IO_USB2 | PRODUCT_RME_USB_IO_USB3 => 0x29,
+        PRODUCT_UFX => 0x04,
+        PRODUCT_FIREFACE_802 => 0x0a,
         _ => return None,
     })
 }

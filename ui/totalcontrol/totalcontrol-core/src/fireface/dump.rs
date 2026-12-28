@@ -282,7 +282,8 @@ impl DecodedDump {
         let records = addresses
             .iter()
             .map(|&address| {
-                let (group, element, register, family) = classify(decoder, address);
+                let (group, element, register, family) =
+                    classify(decoder, product, input_count, output_count, address);
                 let value = words[&address];
                 let active_version = last_versions
                     .as_ref()
@@ -318,9 +319,9 @@ impl DecodedDump {
             })
             .collect();
         let (matrix, matrix_overflow) = if raw_stream.is_empty() {
-            decode_matrix_words(decoder, &words, output_count)
+            decode_matrix_words(decoder, product, &words, input_count, output_count)
         } else {
-            decode_matrix_stream(decoder, &raw_stream, output_count)
+            decode_matrix_stream(decoder, product, &raw_stream, input_count, output_count)
         };
         Self {
             decoder,
@@ -372,6 +373,14 @@ impl DecodedDump {
     /// returns no differences.
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         match self.decoder {
+            // Product 6 (UCX) delegates to its verified
+            // comparison path. Products 4 and `0x0a` carry
+            // sequential blocks and seed like the packed
+            // classes.
+            crate::profile::DumpDecoder::UcxUfx if matches!(self.product, 4 | 0x0a) => {
+                self.apply_packed_records(scene);
+                Vec::new()
+            }
             crate::profile::DumpDecoder::UcxUfx => self.ucx_dump().differences_into(scene),
             _ => {
                 self.apply_packed_records(scene);
@@ -751,8 +760,10 @@ enum MatrixWord {
 /// the value is the low 11 bits sign-extended from bit 10).
 fn decode_matrix_word(
     decoder: crate::profile::DumpDecoder,
+    product: u32,
     address: u16,
     value: u16,
+    input_count: usize,
     output_count: usize,
 ) -> Option<MatrixWord> {
     use crate::profile::DumpDecoder;
@@ -822,39 +833,139 @@ fn decode_matrix_word(
                 scaled: scaled(value, half),
             }))
         }
+        // UcxUfx products 4 and `0x0a`: matrix coefficient
+        // words at `0x4000` and above, and tenths/pan record
+        // words at output blocks. The coefficient element is
+        // `((family + 2 * destination) * 0x20 + source) |
+        // 0x4000`; family 1 is a playback source. The value is
+        // 15-bit signed with bit 15 selecting the coarse
+        // scale: at the coarse scale the argument is the
+        // signed value shifted left by 3, otherwise the signed
+        // value; the level in dB is 20 * log10(argument /
+        // 32768), or the off level at an argument of zero or
+        // below. Laws: FIREFFACE-802 §7, FIREFFACE-UFX §6
+        // (host setter and transport decode).
+        DumpDecoder::UcxUfx if matches!(product, 4 | 0x0a) && address >= 0x4000 => {
+            let total = (address & 0x3fff) as usize;
+            let k = total >> 5;
+            let destination = k >> 1;
+            if destination >= output_count {
+                return Some(MatrixWord::Overflow);
+            }
+            let source = if k & 1 == 1 {
+                input_count + (total & 31)
+            } else {
+                total & 31
+            };
+            let raw = (value & 0x7fff) | if value & (1 << 14) != 0 { 0x8000 } else { 0 };
+            let raw15 = i32::from(raw as i16);
+            let argument = if value & (1 << 15) != 0 { raw15 << 3 } else { raw15 };
+            let scaled = if argument <= 0 {
+                -65.0
+            } else {
+                20.0 * (argument as f32 / 32768.0).log10()
+            };
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source,
+                half: MatrixHalf::Level,
+                value: raw as i16,
+                scaled,
+            }))
+        }
+        // Tenths/pan record words: output block, register
+        // `0xe0 + source`. Value bit 3 selects the pan half;
+        // the value is the signed word shifted right by 4
+        // (tenths of a dB for the level half, pan units for
+        // the pan half).
+        DumpDecoder::UcxUfx if matches!(product, 4 | 0x0a) && address < 0x4000 => {
+            let block = (address >> 8) as usize;
+            let register = address & 0xff;
+            if register < 0xe0 || block < input_count {
+                return None;
+            }
+            let destination = block - input_count;
+            if destination >= output_count {
+                return Some(MatrixWord::Overflow);
+            }
+            let source = (register - 0xe0) as usize;
+            if source >= input_count {
+                return None;
+            }
+            let half = if value & 8 != 0 {
+                MatrixHalf::Pan
+            } else {
+                MatrixHalf::Level
+            };
+            let raw = (value as i16) >> 4;
+            Some(MatrixWord::Record(MatrixRecord {
+                destination,
+                source,
+                half,
+                value: raw,
+                scaled: scaled(raw, half),
+            }))
+        }
         _ => None,
     }
 }
 
-/// Collect matrix records from a packed stream in stream order.
-/// The last word for one (destination, source, half) wins. This
-/// replay is load-bearing: level and pan words for one cell
-/// share an address and differ only in value bits, so the
-/// address→value map has already collapsed them.
-fn decode_matrix_stream(
+/// Collect matrix records from ordered `(address, value)`
+/// entries. The last word for one (destination, source, half)
+/// wins within its kind. On the UcxUfx class a tenths/pan
+/// record (address below `0x4000`) is preferred over a
+/// coefficient record for the same cell: the tenths level is
+/// the host's own fader value, while the coefficient is its
+/// derived linear form, so a tenths record overwrites a
+/// coefficient record regardless of stream order. Overflow in
+/// either pass sets the overflow flag.
+fn collect_matrix_records(
     decoder: crate::profile::DumpDecoder,
-    stream: &[u32],
+    product: u32,
+    entries: &[(u16, u16)],
+    input_count: usize,
     output_count: usize,
 ) -> (Vec<MatrixRecord>, bool) {
     let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
         std::collections::BTreeMap::new();
     let mut overflow = false;
-    for &word in stream {
-        let Some((address, value)) = unpack_packed_word(word) else {
-            continue;
-        };
-        match decode_matrix_word(decoder, address, value, output_count) {
-            Some(MatrixWord::Record(record)) => {
-                cells.insert(
-                    (record.destination, record.source, record.half),
-                    record,
-                );
+    for preferred_pass in [false, true] {
+        for &(address, value) in entries {
+            let preferred = decoder == crate::profile::DumpDecoder::UcxUfx && address < 0x4000;
+            if preferred != preferred_pass {
+                continue;
             }
-            Some(MatrixWord::Overflow) => overflow = true,
-            None => {}
+            match decode_matrix_word(decoder, product, address, value, input_count, output_count) {
+                Some(MatrixWord::Record(record)) => {
+                    cells.insert(
+                        (record.destination, record.source, record.half),
+                        record,
+                    );
+                }
+                Some(MatrixWord::Overflow) => overflow = true,
+                None => {}
+            }
         }
     }
     (cells.into_values().collect(), overflow)
+}
+
+/// Collect matrix records from a packed stream in stream order.
+/// This replay is load-bearing: level and pan words for one
+/// cell share an address and differ only in value bits, so the
+/// address→value map has already collapsed them.
+fn decode_matrix_stream(
+    decoder: crate::profile::DumpDecoder,
+    product: u32,
+    stream: &[u32],
+    input_count: usize,
+    output_count: usize,
+) -> (Vec<MatrixRecord>, bool) {
+    let entries: Vec<(u16, u16)> = stream
+        .iter()
+        .filter_map(|&word| unpack_packed_word(word))
+        .collect();
+    collect_matrix_records(decoder, product, &entries, input_count, output_count)
 }
 
 /// Collect matrix records from an address→value map capture.
@@ -862,27 +973,18 @@ fn decode_matrix_stream(
 /// an address in the stream have already collapsed upstream.
 fn decode_matrix_words(
     decoder: crate::profile::DumpDecoder,
+    product: u32,
     words: &HashMap<u16, u16>,
+    input_count: usize,
     output_count: usize,
 ) -> (Vec<MatrixRecord>, bool) {
-    let mut cells: std::collections::BTreeMap<(usize, usize, MatrixHalf), MatrixRecord> =
-        std::collections::BTreeMap::new();
-    let mut overflow = false;
     let mut addresses: Vec<u16> = words.keys().copied().collect();
     addresses.sort_unstable();
-    for address in addresses {
-        match decode_matrix_word(decoder, address, words[&address], output_count) {
-            Some(MatrixWord::Record(record)) => {
-                cells.insert(
-                    (record.destination, record.source, record.half),
-                    record,
-                );
-            }
-            Some(MatrixWord::Overflow) => overflow = true,
-            None => {}
-        }
-    }
-    (cells.into_values().collect(), overflow)
+    let entries: Vec<(u16, u16)> = addresses
+        .iter()
+        .map(|&address| (address, words[&address]))
+        .collect();
+    collect_matrix_records(decoder, product, &entries, input_count, output_count)
 }
 
 /// The channel family of one UCX-class word. The packed classes
@@ -900,6 +1002,9 @@ enum ChannelFamily {
 /// UCX II §9 (UsbH19), UFX II §9 (UfxP), DIGIFACE-USB §9 (Hm).
 fn classify(
     decoder: crate::profile::DumpDecoder,
+    product: u32,
+    input_count: usize,
+    output_count: usize,
     address: u16,
 ) -> (DumpGroup, Option<u32>, Option<u16>, Option<ChannelFamily>) {
     use crate::profile::DumpDecoder;
@@ -907,7 +1012,14 @@ fn classify(
         DumpDecoder::UcxUfx => {
             let block = address >> 8;
             let register = address & 0xff;
-            if (0x3f10..=0x3f2d).contains(&address) || (0x3f50..=0x3f6d).contains(&address) {
+            // Products 4 and `0x0a` carry sequential blocks
+            // (inputs, then outputs) and matrix coefficient
+            // words at `0x4000` and above; product 6 carries
+            // the pair-table blocks below.
+            let sequential = matches!(product, 4 | 0x0a);
+            if sequential && address >= 0x4000 {
+                (DumpGroup::Matrix, None, None, None)
+            } else if (0x3f10..=0x3f2d).contains(&address) || (0x3f50..=0x3f6d).contains(&address) {
                 (
                     DumpGroup::BytePair,
                     None,
@@ -931,6 +1043,36 @@ fn classify(
             } else if address >= 0x3c00 {
                 // The settings register is the full address.
                 (DumpGroup::Settings, None, Some(address), None)
+            } else if sequential && (block as usize) < input_count + output_count {
+                // Sequential blocks: the block is the unified
+                // channel element. An output block word at a
+                // stand-alone record register (`0xa0`/`0xc0`/
+                // `0xe0` families) is an input-mix record.
+                let element = u32::from(block);
+                if (block as usize) >= input_count
+                    && matches!(register & 0xe0, 0xa0 | 0xc0 | 0xe0)
+                {
+                    (
+                        DumpGroup::InputMix,
+                        Some(element),
+                        Some(register),
+                        None,
+                    )
+                } else if (block as usize) < input_count {
+                    (
+                        DumpGroup::Channel,
+                        Some(element),
+                        Some(register),
+                        Some(ChannelFamily::Input),
+                    )
+                } else {
+                    (
+                        DumpGroup::Channel,
+                        Some(element),
+                        Some(register),
+                        Some(ChannelFamily::Output),
+                    )
+                }
             } else if block <= 0x11 {
                 (
                     DumpGroup::Channel,
@@ -3012,6 +3154,56 @@ mod tests {
             .iter()
             .find(|r| r.address == address)
             .unwrap_or_else(|| panic!("no record for {address:#x}"))
+    }
+
+    #[test]
+    fn a_ucxufx_matrix_send_round_trips_through_the_packed_decode() {
+        let spec = spec(DumpDecoder::UcxUfx, 0x3d46, 0);
+        let to_stream = |words: &[u32]| -> Vec<u32> {
+            words
+                .iter()
+                .map(|&word| packed((word >> 16) as u16, word as u16))
+                .collect()
+        };
+        // Input source 2 to destination 3 at -6 dB, pan 0.25:
+        // the tenths level and pan records decode exactly.
+        let send = super::super::packed::ucxufx_matrix_words(30, 2, 3, -6.0, 0.25, true);
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UcxUfx, &to_stream(&send), &spec, 0x0a, 30, 30);
+        let (level, pan) = dump.matrix_level_pan(3, 2);
+        assert_eq!(level, Some(-6.0));
+        assert_eq!(pan, Some(0.25));
+        assert!(!dump.matrix_overflow);
+        // A later coefficient word for the same cell (0 dB) does
+        // not overwrite the preferred tenths level record.
+        let mut stream = to_stream(&send);
+        stream.push(packed(0x40c2, 0x9000));
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UcxUfx, &stream, &spec, 0x0a, 30, 30);
+        assert_eq!(dump.matrix_level_pan(3, 2), (Some(-6.0), Some(0.25)));
+        // A playback source carries only the coefficient word;
+        // it decodes at the playback source index.
+        let send = super::super::packed::ucxufx_matrix_words(30, 30, 3, -6.0, 0.25, true);
+        let dump =
+            DecodedDump::decode_packed(DumpDecoder::UcxUfx, &to_stream(&send), &spec, 0x0a, 30, 30);
+        let (level, pan) = dump.matrix_level_pan(3, 30);
+        assert!((level.unwrap() + 6.0).abs() < 0.02, "{level:?}");
+        assert_eq!(pan, None);
+        // Sequential blocks: block 33 is output 3, block 2 is
+        // input 2, and an output-block record register at
+        // `0xe0` and above classifies as an input-mix record.
+        let stream = vec![packed(0x2102, 10), packed(0x0207, 20), packed(0x21e2, 0x0198)];
+        let dump = DecodedDump::decode_packed(DumpDecoder::UcxUfx, &stream, &spec, 0x0a, 30, 30);
+        let output = record(&dump, 0x2102);
+        assert_eq!(output.group, DumpGroup::Channel);
+        assert_eq!(output.element, Some(33));
+        assert_eq!(output.register, Some(2));
+        let input = record(&dump, 0x0207);
+        assert_eq!(input.group, DumpGroup::Channel);
+        assert_eq!(input.element, Some(2));
+        let mix = record(&dump, 0x21e2);
+        assert_eq!(mix.group, DumpGroup::InputMix);
+        assert_eq!(mix.element, Some(33));
     }
 
     #[test]
