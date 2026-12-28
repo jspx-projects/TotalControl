@@ -235,6 +235,34 @@ static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 3, .neps = 1, .words = 6, .out_words = 8, .in_mps = 604, .out_mps = 900, .max_frames = 25 },
 };
 
+/* Babyface Pro ISO interface 0.  Same packet format as the
+ * Babyface-classic; the counts follow from wMaxPacketSize:
+ * IN = 4 + frames * words * 4, OUT = frames * (1 + out_words) * 4.
+ * Words are 14/10/8 in both directions at 1x/2x/4x. */
+static const struct ff_mode ff_babyface_pro_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 14, .in_mps = 396, .out_mps = 420, .max_frames = 7 },
+	{ .alt = 2, .neps = 1, .words = 10, .in_mps = 524, .out_mps = 572, .max_frames = 13 },
+	{ .alt = 3, .neps = 1, .words = 8, .in_mps = 804, .out_mps = 900, .max_frames = 25 },
+};
+
+/* Babyface Pro interrupt interface 5: one endpoint pair at every
+ * band.  Word counts 14/10/8 at 1x/2x/4x in both directions
+ * (packet maxima 448/640/1024 = words * pkt_frames * 4). */
+static const struct ff_mode ff_babyface_pro_if5_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 14, .pkt_frames = 8 },
+	{ .alt = 2, .neps = 1, .words = 10, .pkt_frames = 16 },
+	{ .alt = 3, .neps = 1, .words = 8, .pkt_frames = 32 },
+};
+
+/* MADIface Pro (MADI pitch transport): capture words 70/38/20,
+ * playback words 70/38/22 at 1x/2x/4x (driver size leaf);
+ * packet maxima from the descriptor ROM (IN 0xc00, OUT 0x1300). */
+static const struct ff_mode ff_madiface_pro_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 70, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 38, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 20, .out_words = 22, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 24 },
+};
+
 static const unsigned int ff_rates[] = {
 	32000, 44100, 48000, 64000, 88200, 96000, 128000, 176400, 192000,
 	352800, 384000, 705600, 768000,
@@ -993,11 +1021,13 @@ enum {
 	FF_DEV_UCX_ISO_RME,
 	FF_DEV_UCX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC,
+	FF_DEV_BABYFACE_PRO,
 	FF_DEV_UC_WIN_RME,
 	FF_DEV_UCX2_IF5_RME,
 	FF_DEV_802_IF5_RME,
 	FF_DEV_BFPFX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC_IF5,
+	FF_DEV_BABYFACE_PRO_IF5,
 	FF_DEV_MULTIFACE_III,
 	FF_DEV_MULTIFACE_DANTE,
 	FF_DEV_DIGIFACE_AES,
@@ -1012,6 +1042,7 @@ enum {
 	FF_DEV_DIGIFACE_DANTE_USB2,
 	FF_DEV_DIGIFACE_RAVENNA_USB2,
 	FF_DEV_RME_USB_IO_USB2,
+	FF_DEV_MADIFACE_PRO,
 	FF_DEV_COUNT
 };
 
@@ -1237,6 +1268,37 @@ static const struct ff_device_desc ff_devices[] = {
 		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
 		.ops = &ff_ucx_ops,
 	}, {
+		/* Babyface Pro ISO interface 0.  Same descriptor
+		 * shape as the Babyface-classic; word counts differ
+		 * (14/10/8 in both directions).  Interface 4 (0x8b)
+		 * carries status packets and interface 3 (0x09/0x88)
+		 * is the firmware bulk channel; neither is claimed
+		 * here. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_W,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_babyface_pro_modes,
+		.n_modes = ARRAY_SIZE(ff_babyface_pro_modes),
+		.audio_iface = 0,
+		.out_ep = 0x03,
+		.in_ep = 0x84,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.meter_in_ep = 0x85,
+		.meter_len = 512,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 14,
+		.max_playback = 14,
+		.max_rate = 192000,
+		.chan_init = ff_uc_chan_init,
+		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
+		.ops = &ff_ucx_ops,
+	}, {
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_B,
 		.iface = 0,
@@ -1377,6 +1439,40 @@ static const struct ff_device_desc ff_devices[] = {
 		.midi_in_ep = 0x86,
 		.midi_ports = 1,
 		.max_channels = 12,
+		.max_playback = 14,
+		.max_rate = 192000,
+		.chan_init = ff_ucx_if5_chan_init,
+		.n_chan_init = ARRAY_SIZE(ff_ucx_if5_chan_init),
+		.ops = &ff_ucx_if5_ops,
+	}, {
+		/* Babyface Pro interrupt interface 5: the reference
+		 * driver streams this model on IF5.  Same descriptor
+		 * shape and connect sequence family as the
+		 * Babyface-classic IF5 descriptor, with the model's
+		 * own word counts (14/10/8 in both directions).
+		 * State/status geometry matches the ISO descriptor:
+		 * IF1 meter-only, interface 4 not claimed. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_W,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
+		.quirks = FF_QUIRK_ALT_RESELECT |
+			  FF_QUIRK_IF5_PRE_START |
+			  FF_QUIRK_IF5_PLAYBACK_MASK,
+		.modes = ff_babyface_pro_if5_modes,
+		.n_modes = ARRAY_SIZE(ff_babyface_pro_if5_modes),
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.meter_in_ep = 0x85,
+		.meter_len = 512,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 14,
 		.max_playback = 14,
 		.max_rate = 192000,
 		.chan_init = ff_ucx_if5_chan_init,
@@ -1787,6 +1883,39 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* MADIface Pro (MADI pitch transport, queued cell
+		 * law): IF0 audio, IF1 word channel EP 0x0b OUT,
+		 * meter EP 0x84, IF2 MIDI pair.  The state response
+		 * endpoint 0x8a is interrupt-attributed in the
+		 * descriptor ROM and stays unadvertised until its
+		 * read path is decoded.  Geometry from the
+		 * descriptor ROM; word counts from the driver
+		 * size leaf. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_X,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_madiface_pro_modes,
+		.n_modes = ARRAY_SIZE(ff_madiface_pro_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 70,
+		.max_playback = 70,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1855,6 +1984,12 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_RAVENNA_USB2] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_V, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_RME_USB_IO_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_W, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_PRO] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_W, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_PRO_IF5] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_X, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MADIFACE_PRO] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5461,6 +5596,7 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 		}
 		break;
 	case FF_PRODUCT_ID_E:
+	case FF_PRODUCT_ID_W:
 		caps |= FF_TCAP_FLASH_GUARD |
 			FF_TCAP_MUTE_ON_STOP |
 			FF_TCAP_MUTE_MASK_18BIT |
@@ -5498,6 +5634,7 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_T:
 	case FF_PRODUCT_ID_U:
 	case FF_PRODUCT_ID_V:
+	case FF_PRODUCT_ID_X:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH | FF_TCAP_QUEUED_WORDS;
 		break;

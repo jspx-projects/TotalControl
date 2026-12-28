@@ -62,6 +62,8 @@ pub const PRODUCT_RME_USB_IO_USB2: u32 = 0x3f8d;
 pub const PRODUCT_RME_USB_IO_USB3: u32 = 0x3f8e;
 pub const PRODUCT_UFX: u32 = 0x3fc8;
 pub const PRODUCT_FIREFACE_802: u32 = 0x3fcd;
+pub const PRODUCT_BABYFACE_PRO: u32 = 0x3fc0;
+pub const PRODUCT_MADIFACE_PRO: u32 = 0x3fc3;
 
 /// The reference-host product id a packed-class USB product id
 /// selects, or `None` when the USB product id states no packed unit.
@@ -86,6 +88,8 @@ pub fn packed_tmfx_product(usb_product: u32) -> Option<u32> {
         PRODUCT_RME_USB_IO_USB2 | PRODUCT_RME_USB_IO_USB3 => 0x29,
         PRODUCT_UFX => 0x04,
         PRODUCT_FIREFACE_802 => 0x0a,
+        PRODUCT_BABYFACE_PRO => 0x1b,
+        PRODUCT_MADIFACE_PRO => 0x1d,
         _ => return None,
     })
 }
@@ -404,6 +408,10 @@ mod tests {
         assert_eq!(PRODUCT_DIGIFACE_RAVENNA_USB2, 0x3f8a);
         assert_eq!(PRODUCT_RME_USB_IO_USB3, 0x3f8e);
         assert_eq!(PRODUCT_RME_USB_IO_USB2, 0x3f8d);
+        assert_eq!(PRODUCT_BABYFACE_PRO, 0x3fc0);
+        assert_eq!(PRODUCT_MADIFACE_PRO, 0x3fc3);
+        assert_eq!(packed_tmfx_product(PRODUCT_BABYFACE_PRO), Some(0x1b));
+        assert_eq!(packed_tmfx_product(PRODUCT_MADIFACE_PRO), Some(0x1d));
     }
 
     #[test]
