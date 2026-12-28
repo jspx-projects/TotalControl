@@ -1,6 +1,10 @@
 # Fireface UC II protocol specification
 
-Support status: experimental.
+Support status: not implemented.
+
+No retail product carries this identity.
+Do not bind USB product ID `0x3f81`.
+The profile serves the mock simulation only.
 
 This document defines the Fireface UC II (product `0x24`)
 control protocol.

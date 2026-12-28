@@ -236,7 +236,7 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802) use no-op `ff_ops`:
+The packed personalities (UCX II, Fireface 802, Babyface Pro FX) use no-op `ff_ops`:
 the kernel selects the audio alternate setting and writes no device
 words beyond `SET_INTERFACE`. Clock, settings and mute words belong
 to the userspace packed backend, which owns the device state.
@@ -255,6 +255,7 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | Babyface-classic | ISO IF0 | float32 | UCX-family packet format; 12 capture / 14 playback words at 1x |
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
+| Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32

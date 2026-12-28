@@ -270,6 +270,13 @@ The IOCTL output is 400 bytes.
 Useful bytes run to `0x184`..`0x188`.
 No URB packet size is stated for this product.
 The profile carries `meter_len: None`.
+The kernel requests one full meter page (`0x10c` bytes) per transfer
+and passes each completed page through unchanged.
+
+The Windows driver selects interface 5 for this product at every rate
+band, one endpoint pair per band.
+The packet holds 12, 8 and 6 words per frame at 1x, 2x and 4x.
+The kernel binds interface 5 with the packed-personality law.
 
 ## 9. Open items
 
