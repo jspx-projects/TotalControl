@@ -75,6 +75,9 @@ simulation. Hardware support for the Babyface Pro and
 MADIface Pro is not implemented. The kernel driver binds the Fireface 802,
 the Fireface UFX and the Fireface UCX II: all are served by TCS through its packed backend.
 The kernel driver also binds the Multiface III, Multiface Dante, Digiface AES and Fireface UFX II for audio, meters and mixer words.
+The MADIface XT, Fireface UFX III and Fireface UFX+ carry separate profiles for their USB 2.0 personalities (68 input channels on the MADIface XT, 30 on the two Fireface units, at the 1x rate).
+The kernel driver binds those USB 2.0 personalities for audio, meters and mixer words.
+The USB 3.0 personalities of the three units stay unbound.
 Output DSP (RoomEQ) on the Fireface 802 is not sent yet.
 The Fireface UFX states the same packed send laws in userspace and is
 discovered on real hardware through the kernel binding.

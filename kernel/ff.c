@@ -198,6 +198,17 @@ static const struct ff_mode ff_ufxii_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 18, .in_mps = 0xc00, .out_mps = 0xb84, .max_frames = 24 },
 };
 
+/* MADIface XT USB 2.0 personality (MADI pitch transport):
+ * capture words 68/36/20, playback words 70/38/22 at 1x/2x/4x;
+ * packet maxima from the descriptor ROM (IN 0xc00, OUT 0x1300).
+ * The USB 3.0 personality carries its own (larger) leaves and is
+ * not bound. */
+static const struct ff_mode ff_xt_usb2_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 68, .out_words = 70, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 36, .out_words = 38, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 20, .out_words = 22, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 24 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -965,6 +976,9 @@ enum {
 	FF_DEV_DIGIFACE_AES,
 	FF_DEV_UFX_II,
 	FF_DEV_UFX_IF5_RME,
+	FF_DEV_MADIFACE_XT_USB2,
+	FF_DEV_UFX_III_USB2,
+	FF_DEV_UFX_PLUS_USB2,
 	FF_DEV_COUNT
 };
 
@@ -1479,6 +1493,94 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 392,
 		.ops = &ff_packed_ops,
+	}, {
+		/* MADIface XT, USB 2.0 personality (MADI pitch
+		 * transport): IF1 state pair EP 0x0b/0x8a plus
+		 * meter EP 0x84, IF2 MIDI pair, IF3 identity pair
+		 * unclaimed.  Geometry from the descriptor ROM;
+		 * word counts and the 512-byte meter fetch from
+		 * the reference driver leaves. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_N,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_xt_usb2_modes,
+		.n_modes = ARRAY_SIZE(ff_xt_usb2_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 68,
+		.max_playback = 70,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX III, USB 2.0 personality (MADI pitch
+		 * transport): word counts 30/22/18 share the flag-1
+		 * leaf with the UFX II mode table; packet maxima
+		 * from the descriptor ROM (IN 0xc00, OUT 0xb84). */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_O,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ufxii_modes,
+		.n_modes = ARRAY_SIZE(ff_ufxii_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 30,
+		.max_playback = 30,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX+, USB 2.0 personality (MADI pitch
+		 * transport): same word leaf and geometry as the
+		 * UFX III USB 2.0 personality; one MIDI port. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_P,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ufxii_modes,
+		.n_modes = ARRAY_SIZE(ff_ufxii_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 30,
+		.max_playback = 30,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1529,6 +1631,12 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_II] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_M, 5),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_IF5_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_N, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MADIFACE_XT_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_O, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_III_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_P, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_PLUS_USB2] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5160,6 +5268,9 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_J:
 	case FF_PRODUCT_ID_K:
 	case FF_PRODUCT_ID_L:
+	case FF_PRODUCT_ID_N:
+	case FF_PRODUCT_ID_O:
+	case FF_PRODUCT_ID_P:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH;
 		break;

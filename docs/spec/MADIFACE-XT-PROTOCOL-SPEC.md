@@ -8,8 +8,11 @@ The MADIface XT uses the Hm model class.
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md)
 applies to the MADIface XT unless this document states a difference.
 This document is the complete list of differences.
-No kernel driver or hardware backend serves this model yet.
-The profile is reachable through the mock simulation only.
+The kernel driver binds the USB 2.0 personality (`0x3fcb`) for audio,
+meters and mixer words on the MADI pitch transport; hardware
+stream-open confirmation is pending.
+The USB 3.0 personality (`0x3fca`) carries a separate profile and stays
+unbound; its profile is reachable through the mock simulation only.
 
 ## Contents
 
@@ -43,6 +46,29 @@ The profile is reachable through the mock simulation only.
 
 Gate B fails: product `0x08` receives no synthetic bit 35.
 The profile sets `record_arm: false`.
+
+### 2.1 USB transport (USB 2.0 personality)
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3fcb` |
+| Audio interface | 0, alternate 1 at every band |
+| Capture endpoint | EP `0x81`, isochronous, max packet `0xc00` |
+| Playback endpoint | EP `0x02`, isochronous, max packet `0x1300` |
+| Packets per transfer | 128, variable lengths (MADI pitch transport) |
+| Capture words per frame | 68 (1x), 36 (2x), 20 (4x) |
+| Playback words per frame | 70 (1x), 38 (2x), 22 (4x) |
+| State word pair | EP `0x0b` OUT, EP `0x8a` IN, interface 1, bulk |
+| Meter endpoint | EP `0x84` IN, interface 1, bulk, 512 bytes per fetch |
+| MIDI pair | EP `0x07` OUT, EP `0x86` IN, interface 2, one port |
+
+The USB 2.0 personality profile (`madiface_xt_usb2`) carries the 1x
+counts (68 inputs, 35 output pairs, 35 playback pairs).
+Its factory names are the first 68 input names and the first 70 output
+names of the USB 3.0 tables.
+
+Open items for this personality: wire sample format and hardware
+stream-open verification.
 
 ## 3. Channel model
 

@@ -10,6 +10,10 @@ applies to the UFX+ unless this document states a difference.
 The UFX III specification in turn references the UfxP tables of the
 UFX II specification.
 This document is the complete list of differences.
+The kernel driver binds the USB 2.0 personality (`0x3fc2`) for audio,
+meters and mixer words on the MADI pitch transport; hardware
+stream-open confirmation is pending.
+The USB 3.0 personality (`0x3fc1`) stays unbound.
 
 ## Contents
 
@@ -48,6 +52,27 @@ Gate B grants synthetic bit 35 to product `0x1c`.
 Gate C: the UfxP flush writes field 15 (input register 3, output register 5).
 The two USB product IDs name the same model.
 The init words differ between the two IDs.
+
+### 2.1 USB transport (USB 2.0 personality)
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3fc2` |
+| Audio interface | 0, alternate 1 at every band |
+| Capture endpoint | EP `0x81`, isochronous, max packet `0xc00` |
+| Playback endpoint | EP `0x02`, isochronous, max packet `0xb84` |
+| Packets per transfer | 128, variable lengths (MADI pitch transport) |
+| Words per frame | 30 (1x), 22 (2x), 18 (4x), both directions |
+| State word pair | EP `0x0b` OUT, EP `0x8a` IN, interface 1, bulk |
+| Meter endpoint | EP `0x84` IN, interface 1, bulk, 512 bytes per fetch |
+| MIDI pair | EP `0x07` OUT, EP `0x86` IN, interface 2, one port |
+
+The USB 2.0 personality profile (`ufx_plus_usb2`) carries the 1x counts
+(30/30/30, 15 output pairs, 15 playback pairs).
+Its factory names are the fixed-table names of channels 0..29.
+
+Open items for this personality: wire sample format and hardware
+stream-open verification.
 
 ## 3. Channel model
 

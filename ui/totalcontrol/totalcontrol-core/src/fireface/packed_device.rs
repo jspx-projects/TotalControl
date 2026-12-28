@@ -1702,6 +1702,18 @@ pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileI
     if vendor != 0 && vendor != 0x2a39 && vendor != 0x0424 {
         return None;
     }
+    // The USB 2.0 personalities share the mixer product with
+    // their USB 3.0 siblings but carry reduced wire counts and
+    // their own profiles; select them by USB product id.
+    let personality = match usb_product {
+        crate::fireface::abi::PRODUCT_MADIFACE_XT_USB2 => Some(ProfileId::MadifaceXtUsb2),
+        crate::fireface::abi::PRODUCT_UFX_III_USB2 => Some(ProfileId::UfxIiiUsb2),
+        crate::fireface::abi::PRODUCT_UFX_PLUS_USB2 => Some(ProfileId::UfxPlusUsb2),
+        _ => None,
+    };
+    if let Some(id) = personality {
+        return Some(id);
+    }
     let product = crate::fireface::abi::packed_tmfx_product(usb_product)?;
     ProfileId::ALL.iter().copied().find(|id| {
         id.tmfx_product() == product
@@ -2121,12 +2133,28 @@ mod tests {
             Some(ProfileId::MadifaceXt)
         );
         assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_MADIFACE_XT_USB2),
+            Some(ProfileId::MadifaceXtUsb2)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UFX_III_USB3),
+            Some(ProfileId::UfxIii)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UFX_III_USB2),
+            Some(ProfileId::UfxIiiUsb2)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_UFX_PLUS_USB3),
+            Some(ProfileId::UfxPlus)
+        );
+        assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_BABYFACE_PRO_FX),
             Some(ProfileId::BabyfaceProFx)
         );
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_UFX_PLUS_USB2),
-            Some(ProfileId::UfxPlus)
+            Some(ProfileId::UfxPlusUsb2)
         );
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_MADIFACE_USB),
