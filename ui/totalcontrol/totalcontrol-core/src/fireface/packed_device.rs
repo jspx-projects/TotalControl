@@ -84,6 +84,12 @@ pub trait PackedTransport {
     fn send_output_level(&mut self, _index: u32, _packed_value: u16) -> bool {
         false
     }
+    /// Send one MADIface Pro gain through EP0: register `0x1a`,
+    /// wValue the packed gain value, wIndex the channel.
+    /// Reports device success.
+    fn send_gain(&mut self, _channel: u32, _value: u32) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -160,6 +166,19 @@ impl PackedTransport for HwdepPackedTransport {
         self.dev
             .vendor(
                 QUEUED_OUTPUT_LEVEL_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                windex,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_gain(&mut self, channel: u32, gain: u32) -> bool {
+        let (value, windex) = madiface_pro_gain_ep0(channel, gain);
+        self.dev
+            .vendor(
+                MADIFACE_PRO_GAIN_REQUEST,
                 crate::fireface::hwdep::Direction::Out,
                 value,
                 windex,
@@ -707,6 +726,9 @@ pub struct PackedFireface<T: PackedTransport> {
     /// The last sent queued output level per output index
     /// (linear volume, mute), for change detection.
     queued_output_levels: Vec<(f32, bool)>,
+    /// The last sent MADIface Pro gain per preamp channel, for
+    /// change detection on the EP0 gain send.
+    sent_gains: Vec<Option<u32>>,
 }
 
 struct CaptureState {
@@ -778,6 +800,7 @@ impl<T: PackedTransport> PackedFireface<T> {
             queued_bindings: QueuedSlotBindings::new(queued_init_slot_count(product)),
             queued_sweep_done: false,
             queued_output_levels: Vec::new(),
+            sent_gains: Vec::new(),
         };
         if queued {
             // No startup dump seeds the model, so the flushed
@@ -1553,14 +1576,44 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if self.product == 0x1d {
+            return Err(Error::InvalidChannel(
+                "MADIface Pro phantom send is not decoded".into(),
+            ));
+        }
         delegate_flush!(self, self.inner.set_phantom(idx, on))
     }
 
     fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if self.product == 0x1d {
+            return Err(Error::InvalidChannel(
+                "MADIface Pro pad send is not decoded".into(),
+            ));
+        }
         delegate_flush!(self, self.inner.set_pad(idx, on))
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        if self.product == 0x1d {
+            // The queued flush carries no strip sends; the
+            // MADIface Pro gain rides its EP0 send directly.
+            self.inner.set_gain(idx, gain)?;
+            if idx < 4 {
+                if self.sent_gains.len() <= idx {
+                    self.sent_gains.resize(idx + 1, None);
+                }
+                if self.sent_gains[idx] != Some(gain) {
+                    if !self.transport.send_gain(idx as u32, gain) {
+                        return Err(Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::BrokenPipe,
+                            "MADIface Pro gain send failed",
+                        )));
+                    }
+                    self.sent_gains[idx] = Some(gain);
+                }
+            }
+            return self.flush_cells();
+        }
         delegate_flush!(self, self.inner.set_gain(idx, gain))
     }
 
@@ -1573,6 +1626,11 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        if self.product == 0x1d {
+            return Err(Error::InvalidChannel(
+                "MADIface Pro clock send is not decoded".into(),
+            ));
+        }
         delegate_flush!(self, self.inner.set_clock_source(source))
     }
 
@@ -1900,6 +1958,10 @@ pub struct FakePackedTransport {
     pub fail_index_bools: bool,
     /// When true, every output-level send fails.
     pub fail_output_levels: bool,
+    /// Every MADIface Pro gain send `(channel, gain)`, in order.
+    pub gains: Vec<(u32, u32)>,
+    /// When true, every gain send fails.
+    pub fail_gains: bool,
 }
 
 impl FakePackedTransport {
@@ -1913,6 +1975,8 @@ impl FakePackedTransport {
             fail_writes: false,
             fail_index_bools: false,
             fail_output_levels: false,
+            gains: Vec::new(),
+            fail_gains: false,
         }
     }
 
@@ -1984,6 +2048,14 @@ impl PackedTransport for FakePackedTransport {
             return false;
         }
         self.output_levels.push((index, packed_value));
+        true
+    }
+
+    fn send_gain(&mut self, channel: u32, gain: u32) -> bool {
+        if self.fail_gains {
+            return false;
+        }
+        self.gains.push((channel, gain));
         true
     }
 }
@@ -2199,6 +2271,42 @@ mod tests {
         );
     }
 
+    fn madiface_pro() -> PackedFireface<FakePackedTransport> {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::MadifacePro,
+            0x1d,
+            0x20,
+        )
+        .unwrap();
+        device.flush_cells().unwrap();
+        device.transport.clear_writes();
+        device.transport.gains.clear();
+        device
+    }
+
+    #[test]
+    fn a_madiface_pro_gain_sends_the_ep0_write_once_per_change() {
+        let mut device = madiface_pro();
+        assert!(device.is_queued());
+        device.set_gain(0, 30).unwrap();
+        assert_eq!(device.transport.gains, vec![(0, 30)]);
+        device.set_gain(0, 30).unwrap();
+        assert_eq!(device.transport.gains, vec![(0, 30)]);
+        device.set_gain(2, 9).unwrap();
+        assert_eq!(device.transport.gains, vec![(0, 30), (2, 9)]);
+    }
+
+    #[test]
+    fn a_madiface_pro_undecoded_sends_fail_loudly() {
+        let mut device = madiface_pro();
+        assert!(device.set_phantom(0, true).is_err());
+        assert!(device.set_pad(0, true).is_err());
+        assert!(device.set_instrument(2, true).is_err());
+        assert!(device.set_clock_source("Optical").is_err());
+        assert!(device.transport.gains.is_empty());
+    }
+
     #[test]
     fn a_df_profile_fires_the_one_shot_once_under_countdown() {
         let mut device = PackedFireface::with_transport(
@@ -2289,6 +2397,10 @@ mod tests {
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_USB),
             Some(ProfileId::DigifaceUsb)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_MADIFACE_PRO),
+            Some(ProfileId::MadifacePro)
         );
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_USB_MADI),

@@ -232,7 +232,7 @@ static const struct ff_mode ff_ufx_usb3_modes[] = {
  * word counts 64/32/16 at 1x/2x/4x in both directions; packet
  * maxima from the descriptor ROMs (IN 0xc00, OUT 0xc00).  Shared
  * by the MADIface USB, Digiface AVB, Digiface Dante, Digiface
- * Ravenna and RME USB.IO USB 2.0 personalities. */
+ * Ravenna, RME USB.IO USB 2.0 personalities and the USB.MADI. */
 static const struct ff_mode ff_mfusb_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 64, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 6 },
 	{ .alt = 1, .neps = 1, .words = 32, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 12 },
@@ -1065,6 +1065,7 @@ enum {
 	FF_DEV_MADIFACE_XT_USB3,
 	FF_DEV_UFX_III_USB3,
 	FF_DEV_UFX_PLUS_USB3,
+	FF_DEV_USB_MADI,
 	FF_DEV_COUNT
 };
 
@@ -2024,6 +2025,37 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* USB.MADI (MADI pitch transport, queued cell
+		 * law): IF1 word channel EP 0x0b OUT, meter EP
+		 * 0x84, IF2 MIDI pair.  Geometry from the
+		 * descriptor ROM; words 64/32/16 at 1x/2x/4x
+		 * and the 512-byte meter fetch from the
+		 * reference driver leaves. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AB,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -2104,6 +2136,8 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_III_USB3] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AA, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_PLUS_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AB, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_USB_MADI] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5752,6 +5786,7 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_U:
 	case FF_PRODUCT_ID_V:
 	case FF_PRODUCT_ID_X:
+	case FF_PRODUCT_ID_AB:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH | FF_TCAP_QUEUED_WORDS;
 		break;

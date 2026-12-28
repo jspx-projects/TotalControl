@@ -58,7 +58,11 @@ The interrupt interface 5 packet maxima are 448/640/1024 bytes at
 1x/2x/4x.
 The state interface is 1, the meter endpoint is `0x85`
 (512 bytes), and the MIDI pair is `0x07`/`0x86` on interface 2.
-The userspace backend for this product is pending.
+The userspace backend is the shared UcBf backend of the classic
+specification, parameterised by product (stride 26, 12 inputs,
+gain inputs 0..3, 40 meter slots).
+Support status remains experimental: no unit capture confirms the
+wire laws on this product yet.
 
 ## 3. Channel model
 
@@ -189,6 +193,19 @@ so the composed wire law is:
 inputs `26·dest + source`, playback `26·dest + 12 + source`, output
 master `0x3e0 + dest`. Hardware confirmation is outstanding.
 
+The backend follows the Windows driver flush path, not the ioctl
+path of §9.
+Gain sends request `0x1a` with `wIndex` = channel directly.
+Inputs 0..1 pack the dB value `v` (0..65) as `(v % 3) << 5 | v / 3`
+for `v < 63` and `(v - 60) << 5 | 20` for `v >= 63`.
+Inputs 2..3 send the half-dB count `trunc(2 * dB)` (0..18) verbatim.
+Switches send one request `0x17` word under mask `0x3f`:
+bit 0/1 = phantom on inputs 0/1, bit 2/3 = instrument on inputs 2/3,
+bit 4/5 = pad on inputs 0/1.
+A request `0x21` follow-up with value 0 follows every switch word.
+The `0x1e` channel-0 word of the flush table has no model field and
+is not sent.
+
 ## 7. Clock sources
 
 The Babyface Pro is in the shared Settings-app status table `bb0`
@@ -215,14 +232,14 @@ Page fields are copied verbatim.
 No scaling or byte swapping occurs.
 The gaps between the groups are zero.
 
-| Page bytes | Output bytes |
-|---|---|
-| qwords `0x00..0x58` | `0x08..` |
-| qwords `0x60..0xc8` | `0x98..` |
-| qwords `0xd0..0x138` | `0x128..` |
-| dwords `0x140..0x16c` | `0x1b8..` |
-| dwords `0x170..0x1a4` | `0x200..` |
-| dwords `0x1a8..0x1dc` | `0x248..` |
+The §9 table ranges are inclusive last-element starts.
+Each group therefore holds 12, 14 and 14 slots.
+The 40 slots are contiguous: 40 `u64` power values, then 40 `u32`
+peak values, for a 480-byte page.
+Slot order is inputs 0..11, playback 0..13 (12 matrix channels plus
+the reverb pair), outputs 0..13 (12 matrix channels plus the FX bus).
+Peak full scale is `2^27` and power full scale is `2^55`, as on the
+classic; a raw value at or below 31 marks a below-range channel.
 
 The macOS driver geometry is 1 page of 480 bytes.
 The profile carries meter layout `BabyfaceProExpanded`.
@@ -297,3 +314,10 @@ Bits 0, 1, 25, 26, 28 and 29 are switch bits.
 5. Hardware stream-open confirmation on both kernel personalities.
 6. The 18-bit playback-mask form on this product. The kernel carries
    the Babyface-classic form; a unit capture decides it.
+7. Hardware confirmation of the backend switch-word semantics:
+   phantom to bits 0/1, pad to bits 4/5, instrument to bits 2/3,
+   with the `0x21` follow-up value 0. The driver flush also carries
+   a follow-up value 2 form for instrument inputs; no model field
+   produces it.
+8. The device-side meaning of the `0x1e` channel-0 word.
+   The backend does not send it.

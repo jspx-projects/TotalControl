@@ -9,8 +9,8 @@
 //! names (M1-1..M1-64 at 1x). Preamp rows are the Babyface Pro rows
 //! (same gain-law case). Operations are the Babyface Pro sibling
 //! set: no EQ and no Dynamics in this class. Record arm is false.
-//! No kernel driver or hardware backend exists yet; this profile is
-//! reachable through the mock simulation only.
+//! The kernel driver binds this product; the packed backend serves
+//! it on the queued cell law, send-only.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,

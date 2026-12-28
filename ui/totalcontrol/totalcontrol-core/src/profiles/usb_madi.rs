@@ -6,9 +6,9 @@
 //! the MADIface USB, the Digiface USB and the MADIface XT.
 //! Channel names are the plain factory numbers (the name
 //! function's default branch). No channel carries a preamp.
-//! Operations are the Digiface USB sibling set, provisional. No
-//! kernel driver or hardware backend exists yet; this profile is
-//! reachable through the mock simulation only.
+//! Operations are the Digiface USB sibling set, provisional. The
+//! kernel driver binds this product; the packed backend serves it
+//! on the queued cell law. The mock simulation remains available.
 
 
 use crate::profile::{ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId,

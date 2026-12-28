@@ -112,12 +112,14 @@ Multiface III, Multiface Dante, MADIface USB, Digiface USB, Digiface AVB,
 Digiface Dante, Digiface Ravenna and RME USB.IO models on hardware.
 The kernel driver binds the Babyface Pro (USB product `0x3fc0`, ISO
 interface 0 and interrupt interface 5) and the MADIface Pro (USB product
-`0x3fc3`, MADI pitch transport); their userspace backends are pending, so
-the mock simulation selects them.
+`0x3fc3`, MADI pitch transport). The Babyface Pro is served by the shared
+UcBf backend (experimental); the MADIface Pro is served by the packed
+backend on the queued cell law (experimental, send-only).
 The UC II identity is a non-existent model and must never be bound;
 its profile serves the mock simulation only.
-The USB.MADI model has no kernel binding yet; the mock simulation
-selects it.
+The kernel driver binds the USB.MADI (USB product `0x3f8f`, MADI pitch
+transport, queued words); the packed backend selects it on the queued
+cell law (experimental).
 
 The USB 2.0 personalities of the MADIface XT, Fireface UFX III and Fireface
 UFX+ carry separate profiles (`madiface_xt_usb2`, `ufx_iii_usb2`,

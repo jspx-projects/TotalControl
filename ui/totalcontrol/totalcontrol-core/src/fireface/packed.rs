@@ -930,6 +930,28 @@ pub fn queued_output_level_suppressed(index: usize) -> bool {
     index < 6
 }
 
+/// The EP0 request of the MADIface Pro gain send: register
+/// `0x1a`, no data. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub const MADIFACE_PRO_GAIN_REQUEST: u8 = 0x1a;
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro gain send:
+/// wIndex is the channel directly. Channels 0 and 1 pack the
+/// integer-dB value below 63 as `(value % 3) << 5 | value / 3`
+/// and at 63 and above as `(value - 60) << 5 | 20`, the
+/// Babyface-Pro flush packing. Channels 2 and above send the
+/// half-dB count verbatim. Laws: MADIFACE-PRO-PROTOCOL-SPEC
+/// section 6.
+pub fn madiface_pro_gain_ep0(channel: u32, value: u32) -> (u16, u16) {
+    let wvalue = if channel < 2 {
+        let v = value.min(65);
+        let (q, r) = if v < 63 { (v / 3, v % 3) } else { (20, v - 60) };
+        ((r << 5) | q) as u16
+    } else {
+        value as u16
+    };
+    (wvalue, channel as u16)
+}
+
 /// Per-address queue-slot bindings of the queued cell law: each
 /// queued address slot binds to one device queue slot. A bind
 /// returns the slot and whether the binding is new (the send
@@ -2095,6 +2117,7 @@ mod tests {
         assert_eq!(queued_init_slot_count(0x1e), 0x800);
         assert_eq!(queued_init_slot_count(0x21), 0x1000);
         assert_eq!(queued_init_slot_count(0x2c), 0x1000);
+        assert_eq!(queued_init_slot_count(0x1d), 0x800);
         let words = queued_init_words(0x20);
         assert_eq!(words.len(), 0x800);
         assert_eq!(words[0], 0xc000_ffff);
@@ -2129,6 +2152,21 @@ mod tests {
         assert!(queued_output_level_suppressed(5));
         assert!(!queued_output_level_suppressed(6));
         assert!(!queued_output_level_suppressed(100));
+    }
+
+    #[test]
+    fn madiface_pro_gain_ep0_form() {
+        assert_eq!(MADIFACE_PRO_GAIN_REQUEST, 0x1a);
+        // Channels 0/1: (v % 3) << 5 | v / 3 below 63.
+        assert_eq!(madiface_pro_gain_ep0(0, 0), (0, 0));
+        assert_eq!(madiface_pro_gain_ep0(1, 30), ((0 << 5) | 10, 1));
+        assert_eq!(madiface_pro_gain_ep0(0, 62), ((2 << 5) | 20, 0));
+        // At 63 and above: (v - 60) << 5 | 20.
+        assert_eq!(madiface_pro_gain_ep0(0, 63), ((3 << 5) | 20, 0));
+        assert_eq!(madiface_pro_gain_ep0(1, 65), ((5 << 5) | 20, 1));
+        // Channels 2 and above: verbatim half-dB count.
+        assert_eq!(madiface_pro_gain_ep0(2, 9), (9, 2));
+        assert_eq!(madiface_pro_gain_ep0(3, 18), (18, 3));
     }
 
     #[test]
@@ -2324,6 +2362,7 @@ mod tests {
         assert_eq!(hm_queue_params(0x20, 0).capacity, 2048);
         assert_eq!(hm_queue_params(0x09, 3).capacity, 1024);
         assert_eq!(hm_queue_params(0x2c, 8).capacity, 512);
+        assert_eq!(hm_queue_params(0x1d, 0).capacity, 4096);
         let params = hm_queue_params(8, 0);
         assert_eq!((params.first_delay_ms, params.period_ms, params.skip_elapsed_ms), (30, 20, 10));
     }

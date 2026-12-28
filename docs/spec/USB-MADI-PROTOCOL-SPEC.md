@@ -9,8 +9,8 @@ It uses the Hm model class.
 The userspace packed backend serves this model over the hwdep
 transport through the queued cell law of
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §6.
-No kernel driver binds this product yet, so hardware discovery
-awaits the kernel binding.
+The kernel driver binds USB product `0x3f8f` on isochronous
+interface 0 on the MADI pitch transport.
 
 ## Contents
 
@@ -52,6 +52,22 @@ The user guide marks the Room EQ reset entries not valid for the USB.MADI.
 
 The settings-class factory assigns product `0x2c` to the Hm class.
 The factory switch table has 44 entries, for products 1 to `0x2c`.
+
+The descriptor ROM carries one configuration.
+Interface 0 alternate 0 carries no endpoint.
+Interface 0 alternate 1 carries the isochronous pair
+`0x81`/`0x02` at 3072 bytes maximum packet each.
+Interface 1 carries the interrupt endpoint `0x83` (8 bytes),
+the meter endpoint `0x84`, the bulk endpoint `0x05` and the
+word channel endpoint `0x0b`.
+Interface 2 carries the MIDI pair `0x07`/`0x86`.
+Interface 3 carries the firmware pair `0x88`/`0x09`.
+
+The kernel driver selects alternate 1 at every rate band.
+Capture carries 64/32/16 words per frame at 1x/2x/4x.
+Playback carries 64/32/16 words per frame at 1x/2x/4x.
+The meter fetch is 512 bytes.
+The driver model code for this product is `0x2e`.
 
 ## 3. Channel model
 
@@ -102,12 +118,13 @@ The profile lists USB Interface and Device in that order.
 ## 8. Metering
 
 The profile carries meter layout `Unified`.
-The macOS driver geometry for this product is not in the decoded corpus (open item 2).
+The meter fetch is 512 bytes (§2).
+The full meter geometry for this product is open (open item 2).
 
 ## 9. Open items
 
 1. Descriptor definition, cell setter and queue-drain application to product `0x2c`.
-2. Meter geometry and reader law for this product.
+2. Meter geometry and reader law for this product beyond the 512-byte fetch.
 3. Capability word of this product.
-4. USB descriptors, streaming format and sample-rate encoding.
+4. Streaming format and sample-rate encoding on the kernel binding. Hardware stream-open confirmation is open.
 5. Clock wire codes for the USB Interface and Device options.

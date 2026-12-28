@@ -70,9 +70,12 @@ profiles (Fireface UCX II, Fireface UC II, Babyface Pro FX, Multiface III,
 Multiface Dante, Digiface AES, Fireface UFX II, Fireface UFX III, Fireface UFX+
 and MADIface XT) are served by TCS through its packed backend when the kernel
 driver binds the unit; the unit is selected by its USB product id.
-Profiles for the Babyface Pro and MADIface Pro exist for
-simulation. The kernel driver binds both units for audio; their
-userspace backends are pending, so TCS simulation selects them.
+The Babyface Pro is experimental: TCS serves it through the shared
+UcBf backend, loading its saved state at startup without a comparison
+(the unit has no state readback). The MADIface Pro is experimental:
+TCS serves it through the packed backend on the queued cell law,
+send-only. Its preamp gains send; its phantom, pad, instrument and
+clock switches do not send yet.
 The kernel driver binds the Fireface 802,
 the Fireface UFX and the Fireface UCX II: all are served by TCS through its packed backend.
 The kernel driver also binds the Multiface III, Multiface Dante, Digiface AES and Fireface UFX II for audio, meters and mixer words.
@@ -89,7 +92,7 @@ changes made after start send through the queue, and the Digiface Dante
 and Digiface Ravenna also take one startup register write. The kernel
 driver binds the USB 2.0 personalities of the MADIface USB, Digiface USB,
 Digiface AVB, Digiface Dante, Digiface Ravenna and RME USB.IO for audio,
-meters and mixer words. The USB.MADI kernel binding is still open.
+meters and mixer words. The kernel driver also binds the USB.MADI.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the

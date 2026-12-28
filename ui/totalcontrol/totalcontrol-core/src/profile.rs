@@ -627,10 +627,12 @@ impl ProfileId {
     /// The queued-send decoder of this profile, when the profile
     /// reports no startup dump and sends matrix cells through the
     /// queued cell law: the Hm products `0x09`, `0x20` and `0x2c`,
-    /// and every Df product. `None` for every other profile.
+    /// the MADIface Pro `0x1d` (UcBf class, queued cell law for
+    /// this product only), and every Df product. `None` for every
+    /// other profile.
     pub fn queued_dump_decoder(self) -> Option<DumpDecoder> {
         match self.tmfx_product() {
-            0x09 | 0x20 | 0x2c => Some(DumpDecoder::Hm),
+            0x09 | 0x1d | 0x20 | 0x2c => Some(DumpDecoder::Hm),
             0x1e | 0x21 | 0x27 | 0x29 => Some(DumpDecoder::Df),
             _ => None,
         }

@@ -1,21 +1,26 @@
-//! Babyface-classic through the kernel hwdep transport.
+//! The Babyface-classic and the Babyface Pro through the kernel hwdep
+//! transport (the shared UcBf backend).
 //!
-//! The unit has no state readback for its mixer, so the host owns the mix:
+//! Neither unit has state readback for its mixer, so the host owns the mix:
 //! the channel model (faders, pans, mutes, solos, output masters) is kept in
 //! memory and every change is realised as the set of `0x12` crosspoint and
 //! output-master writes that differ from what was last sent.  The register
-//! map is in `docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md`.
+//! maps are in `docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md` and
+//! `docs/spec/BABYFACE-PRO-PROTOCOL-SPEC.md`; the per-product parameters
+//! (stride, counts, gain laws, switch word, meter layout) live in
+//! [`Variant`].
 //!
-//! - crosspoint: `addr = 24 * out + src`; `src` 0..9 are the hardware
-//!   inputs, 10..21 the software playback channels;
+//! - crosspoint: `addr = stride * out + src`; `src` 0..inputs-1 are the
+//!   hardware inputs, then the software playback channels;
 //! - output master: `addr = 0x3e0 + out`;
 //! - value: an 18-bit linear level (`0x8000` = 0 dB), sent as
 //!   `wValue = level >> 2`, `wIndex = (level & 3) << 14 | addr`;
-//! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0 = 0 dB, 1..18 = 9..60 dB
-//!   in 3 dB steps;
-//! - Hi-Z instrument switch on input 2 only: `0x17` bit 5;
+//! - mic gain: `0x1a`, `wIndex` = input;
+//! - Hi-Z instrument switch: classic input 1 only, `0x17` bit 5; Pro
+//!   inputs 2/3 in the Pro switch word;
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
-//!   bit 1 = Mic 2;
+//!   bit 1 = Mic 2 (the Pro writes one combined switch word, see
+//!   [`Variant::Pro`]);
 //! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
 //!   `0x0006`), `wValue = field << 1`; field Internal 0, Optical In 2
 //!   (the Windows applet names for this device). The driver table
@@ -29,11 +34,13 @@
 //! default mix.  Controls the backend does not drive return an error.
 //!
 //! Meters come from the DSP read-back on IF1 bulk IN `0x85`, which the
-//! driver delivers as `EV_METER` events.  A packet is 456 bytes: 38
-//! little-endian `u64` mean-square values, then 38 `u32` peak values.
+//! driver delivers as `EV_METER` events.  A classic packet is 456 bytes:
+//! 38 little-endian `u64` mean-square values, then 38 `u32` peak values.
 //! Slot order is inputs 0..9, playback 0..13, outputs 0..13 (the last two
-//! outputs are the FX send bus).  Peak full scale is `2^27`, power full
-//! scale `2^55`, and 31 marks a channel below range.
+//! outputs are the FX send bus).  A Pro packet is 480 bytes with the same
+//! shape at 40 slots (12 inputs, 14 playback, 14 outputs).  Peak full
+//! scale is `2^27`, power full scale `2^55`, and 31 marks a channel below
+//! range.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -47,14 +54,107 @@ use crate::channel::{
 };
 use crate::device::{DeviceSettings, MeterReading, RmeDevice};
 use crate::error::Error;
-use crate::fireface::abi::{is_babyface_classic, EV_METER};
+use crate::fireface::abi::{is_babyface_classic, is_babyface_pro, EV_METER};
 use crate::fireface::control_worker::{AsyncWriter, ControlSink};
 use crate::fireface::hwdep::{Direction, Hwdep};
 use crate::mock::MockDevice;
-use crate::profiles::babyface_classic::PROFILE;
+use crate::profile::DeviceProfile;
+use crate::profiles::babyface_classic::PROFILE as CLASSIC_PROFILE;
+use crate::profiles::babyface_pro::PROFILE as PRO_PROFILE;
 use crate::scene::Scene;
 
-const MODEL: &str = "Babyface-classic";
+/// One UcBf product the shared backend serves.  Every per-product
+/// parameter of the backend is a function of this value; the write
+/// laws themselves are shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    /// Babyface-classic (USB product `0x3fc7`, TMFX product `0x05`).
+    Classic,
+    /// Babyface Pro (USB product `0x3fc0`, TMFX product `0x1b`).
+    Pro,
+}
+
+impl Variant {
+    /// The `HwdepInfo` product id selecting this variant.
+    fn matches_product(self, product: u32) -> bool {
+        match self {
+            Variant::Classic => is_babyface_classic(product),
+            Variant::Pro => is_babyface_pro(product),
+        }
+    }
+
+    /// The canonical model name of this variant.
+    fn model(self) -> &'static str {
+        match self {
+            Variant::Classic => "Babyface-classic",
+            Variant::Pro => "Babyface Pro",
+        }
+    }
+
+    /// The device profile of this variant.
+    fn profile(self) -> &'static DeviceProfile {
+        match self {
+            Variant::Classic => &CLASSIC_PROFILE,
+            Variant::Pro => &PRO_PROFILE,
+        }
+    }
+
+    /// The profile id of this variant.
+    fn profile_id(self) -> crate::profile::ProfileId {
+        match self {
+            Variant::Classic => crate::profile::ProfileId::BabyfaceClassic,
+            Variant::Pro => crate::profile::ProfileId::BabyfacePro,
+        }
+    }
+
+    /// Crosspoint stride: wire addresses step by this per output.
+    fn stride(self) -> u16 {
+        match self {
+            Variant::Classic => STRIDE,
+            Variant::Pro => 26,
+        }
+    }
+
+    /// Hardware-input count; also the matrix playback source base.
+    fn inputs(self) -> usize {
+        match self {
+            Variant::Classic => INPUTS,
+            Variant::Pro => 12,
+        }
+    }
+
+    /// Hardware gain inputs driven through `0x1a`.
+    fn gain_inputs(self) -> usize {
+        match self {
+            Variant::Classic => 2,
+            Variant::Pro => 4,
+        }
+    }
+
+    /// Meter slots in one `0x85` packet.
+    fn meter_slots(self) -> usize {
+        match self {
+            Variant::Classic => METER_SLOTS,
+            Variant::Pro => 40,
+        }
+    }
+
+    /// Meter slot of playback channel 0.
+    fn meter_playback_base(self) -> usize {
+        match self {
+            Variant::Classic => METER_PLAYBACK_BASE,
+            Variant::Pro => 12,
+        }
+    }
+
+    /// Meter slot of output channel 0.
+    fn meter_output_base(self) -> usize {
+        match self {
+            Variant::Classic => METER_OUTPUT_BASE,
+            Variant::Pro => 26,
+        }
+    }
+}
 const REQ_MIXER: u8 = 0x12;
 /// Options/rate-family word. The clock source is bits 1..2 here.
 const REQ_OPTIONS: u8 = 0x10;
@@ -67,7 +167,6 @@ const PHANTOM_BIT: [u16; 2] = [0x0001, 0x0002];
 const INSTRUMENT_BIT: u16 = 0x0020;
 const INSTRUMENT_INPUT: usize = 1;
 const STRIDE: u16 = 24;
-const PLAYBACK_BASE: u16 = 10;
 const MASTER_BASE: u16 = 0x3e0;
 const OUTPUTS: usize = 12;
 const INPUTS: usize = 10;
@@ -77,11 +176,34 @@ const UNITY: f32 = 32768.0;
 const MIC_GAIN_MIN_DB: u32 = 0;
 const MIC_GAIN_MAX_DB: u32 = 60;
 const MIC_GAIN_STEP_DB: u32 = 3;
+/// Pro mic gain (inputs 0/1): 0..65 dB in 1 dB steps.  The model gain
+/// unit is the dB value itself.
+const PRO_MIC_GAIN_MAX_DB: u32 = 65;
+/// Pro instrument gain (inputs 2/3): 0..9 dB in 0.5 dB steps.  The model
+/// gain unit is the half-dB count, which is also the wire code
+/// (`trunc(2 * dB)` in the reference flush).
+const PRO_INST_GAIN_MAX: u32 = 18;
+/// Pro switch-flush follow-up request (no data stage), sent after every
+/// `0x17` switch word for the Pro.
+const REQ_FOLLOWUP: u8 = 0x21;
+
+/// Pack a Pro mic-gain value (0..65 dB) into the `0x1a` `wValue` for
+/// inputs 0/1: the driver flush remaps `v < 63` to
+/// `(v % 3) << 5 | v / 3` and `v >= 63` to `(v - 60) << 5 | 20`.
+fn pro_mic_gain_packed(db: u32) -> u16 {
+    let v = db.min(PRO_MIC_GAIN_MAX_DB);
+    let (q, r) = if v < 63 {
+        (v / 3, v % 3)
+    } else {
+        (20, v - 60)
+    };
+    ((r << 5) | q) as u16
+}
 /// How often the stream rate is re-read from the driver.
 const RATE_POLL: Duration = Duration::from_millis(500);
 
-fn unsupported(what: &str) -> Error {
-    Error::InvalidChannel(format!("{what} is not supported on the Babyface-classic"))
+fn unsupported(model: &str, what: &str) -> Error {
+    Error::InvalidChannel(format!("{what} is not supported on the {model}"))
 }
 
 /// Linear pan law shared with the Fireface UC backend.
@@ -130,7 +252,7 @@ fn clock_field(source: &str) -> Result<u16, Error> {
         "SPDIF In" => Ok(1),
         "ADAT In" => Ok(2),
         _ => Err(Error::InvalidChannel(format!(
-            "clock source {source} is not supported on the Babyface-classic"
+            "clock source {source} is not supported"
         ))),
     }
 }
@@ -159,7 +281,7 @@ const OUT_NAMES: [&str; 12] = [
 ];
 
 /// Human-readable form of one `0x12` write, for debug logging.
-fn describe(addr: u16, level: u32) -> String {
+fn describe(variant: Variant, addr: u16, level: u32) -> String {
     let db = if level == 0 {
         "-inf".to_string()
     } else {
@@ -169,12 +291,14 @@ fn describe(addr: u16, level: u32) -> String {
         let out = (addr - MASTER_BASE) as usize;
         return format!("master {} = {db}", OUT_NAMES.get(out).unwrap_or(&"?"));
     }
-    let out = (addr / STRIDE) as usize;
-    let src = addr % STRIDE;
-    let src = if src < PLAYBACK_BASE {
+    let stride = variant.stride();
+    let out = (addr / stride) as usize;
+    let src = addr % stride;
+    let base = variant.inputs() as u16;
+    let src = if src < base {
         format!("in{}", src + 1)
     } else {
-        format!("pb{}", src - PLAYBACK_BASE + 1)
+        format!("pb{}", src - base + 1)
     };
     format!("{src} -> {} = {db}", OUT_NAMES.get(out).unwrap_or(&"?"))
 }
@@ -208,8 +332,11 @@ impl ControlSink for HwdepSink {
     }
 }
 
-/// The Babyface-classic (vendor mode) over `snd-fireface-uc`.
+/// The Babyface-classic or Babyface Pro (vendor mode) over
+/// `snd-fireface-uc`.
 pub struct BabyfaceClassic {
+    /// Which UcBf product this handle serves.
+    variant: Variant,
     state: MockDevice,
     hw: Arc<Mutex<Hwdep>>,
     /// Kernel card index this handle was opened on.
@@ -220,12 +347,16 @@ pub struct BabyfaceClassic {
     serial: Option<String>,
     /// Last level sent per `0x12` address.
     sent: RefCell<HashMap<u16, u32>>,
-    /// Last raw mic gain sent per input.
-    sent_gain: RefCell<[Option<u16>; 2]>,
-    /// Last +48 V state sent per input.
-    sent_phantom: RefCell<[Option<bool>; 2]>,
-    /// Last Hi-Z instrument state sent for input 2.
+    /// Last raw mic gain sent per gain input.
+    sent_gain: RefCell<Vec<Option<u16>>>,
+    /// Last +48 V state sent per input (Pro: folded into the switch word).
+    sent_phantom: RefCell<Vec<Option<bool>>>,
+    /// Last pad state sent per mic input (Pro only).
+    sent_pad: RefCell<Vec<Option<bool>>>,
+    /// Last Hi-Z instrument state sent for input 2 (classic only).
     sent_instrument: RefCell<Option<bool>>,
+    /// Last combined switch word sent (Pro only).
+    sent_switch: RefCell<Option<u16>>,
     /// Set by the first scene apply or `begin_metering`; nothing is
     /// written before that.
     armed: Cell<bool>,
@@ -251,27 +382,32 @@ const METER_BELOW_RANGE: u64 = 31;
 /// scale.  Peaks are held at the maximum since the last read; the RMS
 /// level is the latest packet's value.
 struct DspMeters {
-    held: [Option<f32>; METER_SLOTS],
-    power: [Option<f32>; METER_SLOTS],
+    held: Vec<Option<f32>>,
+    power: Vec<Option<f32>>,
     last_packet: Option<Instant>,
 }
 
 impl Default for DspMeters {
     fn default() -> Self {
-        Self {
-            held: [None; METER_SLOTS],
-            power: [None; METER_SLOTS],
-            last_packet: None,
-        }
+        Self::new(METER_SLOTS)
     }
 }
 
 impl DspMeters {
+    fn new(slots: usize) -> Self {
+        Self {
+            held: vec![None; slots],
+            power: vec![None; slots],
+            last_packet: None,
+        }
+    }
+
     fn apply(&mut self, data: &[u8]) {
-        if data.len() < METER_PACKET {
+        let slots = self.held.len();
+        if data.len() < slots * 12 {
             return;
         }
-        let powers = &data[..METER_SLOTS * 8];
+        let powers = &data[..slots * 8];
         for (slot, word) in self.power.iter_mut().zip(powers.chunks_exact(8)) {
             let raw = u64::from_le_bytes(word.try_into().unwrap());
             let level = if raw <= METER_BELOW_RANGE {
@@ -281,7 +417,7 @@ impl DspMeters {
             };
             *slot = Some(level);
         }
-        let peaks = &data[METER_SLOTS * 8..METER_PACKET];
+        let peaks = &data[slots * 8..slots * 12];
         for (slot, word) in self.held.iter_mut().zip(peaks.chunks_exact(4)) {
             let raw = u32::from_le_bytes(word.try_into().unwrap());
             let level = if raw as u64 <= METER_BELOW_RANGE {
@@ -296,10 +432,17 @@ impl DspMeters {
 
     /// Takes the held peaks of `count` slots starting at `base`.
     fn take(&mut self, base: usize, count: usize) -> Vec<f32> {
-        self.held[base..base + count]
+        let slots = self.held.len();
+        if base >= slots {
+            return vec![0.0; count];
+        }
+        let end = (base + count).min(slots);
+        let mut out: Vec<f32> = self.held[base..end]
             .iter_mut()
             .map(|slot| slot.take().unwrap_or(0.0))
-            .collect()
+            .collect();
+        out.resize(count, 0.0);
+        out
     }
 
     /// Takes (RMS, peak, over) readings of `count` slots starting at
@@ -308,23 +451,61 @@ impl DspMeters {
         (0..count)
             .map(|i| {
                 let idx = base + i;
-                (
-                    self.power[idx].take().unwrap_or(0.0),
-                    self.held[idx].take().unwrap_or(0.0),
-                    false,
-                )
+                if idx < self.held.len() {
+                    (
+                        self.power[idx].take().unwrap_or(0.0),
+                        self.held[idx].take().unwrap_or(0.0),
+                        false,
+                    )
+                } else {
+                    (0.0, 0.0, false)
+                }
             })
             .collect()
     }
 }
 
 impl BabyfaceClassic {
-    /// Whether the kernel driver exposes a Babyface-classic right now.
-    pub fn present() -> bool {
+    /// Whether the kernel driver exposes a consumer of `variant` now.
+    fn present_variant(variant: Variant) -> bool {
         (0..32).any(|card| {
             Hwdep::open(card)
                 .and_then(|hw| hw.info())
-                .is_ok_and(|i| is_babyface_classic(i.product))
+                .is_ok_and(|i| variant.matches_product(i.product))
+        })
+    }
+
+    /// Whether the kernel driver exposes a Babyface-classic right now.
+    pub fn present() -> bool {
+        Self::present_variant(Variant::Classic)
+    }
+
+    /// Whether the kernel driver exposes a Babyface Pro right now.
+    pub fn present_pro() -> bool {
+        Self::present_variant(Variant::Pro)
+    }
+
+    /// Open the first consumer of `variant` the kernel driver exposes,
+    /// optionally by serial.
+    fn open_variant(variant: Variant, serial: Option<&str>) -> Result<Self, Error> {
+        let wanted = serial.filter(|serial| !serial.is_empty());
+        for card in 0..32 {
+            let Ok(hw) = Hwdep::open(card) else {
+                continue;
+            };
+            let Ok(info) = hw.info() else {
+                continue;
+            };
+            if !variant.matches_product(info.product) {
+                continue;
+            }
+            if wanted.is_some_and(|wanted| info.serial_str() != wanted) {
+                continue;
+            }
+            return Self::with_hwdep(hw, variant);
+        }
+        Err(Error::DeviceNotFound {
+            model: variant.model().into(),
         })
     }
 
@@ -336,42 +517,52 @@ impl BabyfaceClassic {
     /// Open the Babyface-classic with `serial`, or the first one when
     /// `serial` is `None` or empty.
     pub fn open_identity(serial: Option<&str>) -> Result<Self, Error> {
-        let wanted = serial.filter(|serial| !serial.is_empty());
-        for card in 0..32 {
-            let Ok(hw) = Hwdep::open(card) else {
-                continue;
-            };
-            let Ok(info) = hw.info() else {
-                continue;
-            };
-            if !is_babyface_classic(info.product) {
-                continue;
-            }
-            if wanted.is_some_and(|wanted| info.serial_str() != wanted) {
-                continue;
-            }
-            return Self::with_hwdep(hw);
-        }
-        Err(Error::DeviceNotFound {
-            model: MODEL.into(),
-        })
+        Self::open_variant(Variant::Classic, serial)
     }
 
-    /// Every Babyface-classic the kernel driver exposes, as
+    /// Open the first Babyface Pro the kernel driver exposes.
+    pub fn open_first_pro() -> Result<Self, Error> {
+        Self::open_identity_pro(None)
+    }
+
+    /// Open the Babyface Pro with `serial`, or the first one when
+    /// `serial` is `None` or empty.
+    pub fn open_identity_pro(serial: Option<&str>) -> Result<Self, Error> {
+        Self::open_variant(Variant::Pro, serial)
+    }
+
+    /// Every consumer of `variant` the kernel driver exposes, as
     /// `(card, serial)` pairs.
-    pub fn discover() -> Vec<(i32, String)> {
+    fn discover_variant(variant: Variant) -> Vec<(i32, String)> {
         let mut found = Vec::new();
         for card in 0..32 {
             let Ok(hw) = Hwdep::open(card) else {
                 continue;
             };
             if let Ok(info) = hw.info() {
-                if is_babyface_classic(info.product) {
+                if variant.matches_product(info.product) {
                     found.push((card, info.serial_str()));
                 }
             }
         }
         found
+    }
+
+    /// Every Babyface-classic the kernel driver exposes, as
+    /// `(card, serial)` pairs.
+    pub fn discover() -> Vec<(i32, String)> {
+        Self::discover_variant(Variant::Classic)
+    }
+
+    /// Every Babyface Pro the kernel driver exposes, as
+    /// `(card, serial)` pairs.
+    pub fn discover_pro() -> Vec<(i32, String)> {
+        Self::discover_variant(Variant::Pro)
+    }
+
+    /// The UcBf product this handle serves.
+    pub fn variant(&self) -> Variant {
+        self.variant
     }
 
     /// Kernel card index of the opened handle.
@@ -389,7 +580,7 @@ impl BabyfaceClassic {
         self.serial.as_deref()
     }
 
-    fn with_hwdep(hw: Hwdep) -> Result<Self, Error> {
+    fn with_hwdep(hw: Hwdep, variant: Variant) -> Result<Self, Error> {
         let info = hw.info().ok();
         let card = info.as_ref().map_or(-1, |info| info.card as i32);
         let firmware = info
@@ -399,22 +590,43 @@ impl BabyfaceClassic {
             let serial = info.serial_str();
             (!serial.is_empty()).then_some(serial)
         });
-        let mut state = MockDevice::open_with(&PROFILE)?;
+        let mut state = MockDevice::open_with(variant.profile())?;
         for (idx, ch) in state.inputs_mut().iter_mut().enumerate() {
             ch.phantom = false;
             ch.pad = false;
-            ch.has_instrument = idx == INSTRUMENT_INPUT;
+            ch.has_instrument = match variant {
+                Variant::Classic => idx == INSTRUMENT_INPUT,
+                Variant::Pro => idx == 2 || idx == 3,
+            };
             ch.instrument = false;
             ch.eq = None;
             ch.sensitivity = None;
             ch.volumes.iter_mut().for_each(|v| *v = 0.0);
             ch.pans.iter_mut().for_each(|p| *p = 0);
-            if ch.channel_type == ChannelType::Mic {
-                ch.gain_max = Some(MIC_GAIN_MAX_DB);
-                ch.gain = Some(MIC_GAIN_MIN_DB);
-            } else {
-                ch.gain_max = None;
-                ch.gain = None;
+            // Gain law per product: the classic mic grid (0 dB, then a
+            // 3 dB grid to 60 dB); the Pro clamps to its preamp ranges
+            // (ch 0/1 in 1 dB steps to 65, ch 2/3 in half-dB units to
+            // 18, already set by the profile preamps in the mock).
+            match variant {
+                Variant::Classic => {
+                    if ch.channel_type == ChannelType::Mic {
+                        ch.gain_max = Some(MIC_GAIN_MAX_DB);
+                        ch.gain = Some(MIC_GAIN_MIN_DB);
+                    } else {
+                        ch.gain_max = None;
+                        ch.gain = None;
+                    }
+                }
+                Variant::Pro => {
+                    if idx >= variant.gain_inputs() {
+                        ch.gain_max = None;
+                        ch.gain = None;
+                    } else if ch.gain.is_some() {
+                        ch.gain = Some(0);
+                    }
+                    ch.phantom = false;
+                    ch.pad = false;
+                }
             }
         }
         // Playback pair n -> output pair n at 0 dB, as TotalMix sets it up.
@@ -431,18 +643,22 @@ impl BabyfaceClassic {
         let hw = Arc::new(Mutex::new(hw));
         let worker = AsyncWriter::new(Arc::new(Mutex::new(Box::new(HwdepSink(Arc::clone(&hw))))))
             .map(Arc::new);
+        let gain_inputs = variant.gain_inputs();
         let mut dev = Self {
+            variant,
             state,
-            meters: RefCell::new(DspMeters::default()),
+            meters: RefCell::new(DspMeters::new(variant.meter_slots())),
             hw,
             card,
             worker,
             firmware,
             serial,
             sent: RefCell::new(HashMap::new()),
-            sent_gain: RefCell::new([None; 2]),
-            sent_phantom: RefCell::new([None; 2]),
+            sent_gain: RefCell::new(vec![None; gain_inputs]),
+            sent_phantom: RefCell::new(vec![None; 2]),
+            sent_pad: RefCell::new(vec![None; 2]),
             sent_instrument: RefCell::new(None),
+            sent_switch: RefCell::new(None),
             armed: Cell::new(false),
             last_rate_poll: Cell::new(None),
         };
@@ -464,8 +680,22 @@ impl BabyfaceClassic {
     /// arrive through the `*_mut` accessors bypass `set_gain`, so
     /// `poll_events` runs this before its sync.
     fn snap_mic_gains(&mut self) {
-        for ch in self.state.inputs_mut() {
-            ch.gain = ch.gain.map(mic_gain_snap);
+        match self.variant {
+            Variant::Classic => {
+                for ch in self.state.inputs_mut() {
+                    ch.gain = ch.gain.map(mic_gain_snap);
+                }
+            }
+            Variant::Pro => {
+                for (idx, ch) in self.state.inputs_mut().iter_mut().enumerate() {
+                    let max = match idx {
+                        0 | 1 => PRO_MIC_GAIN_MAX_DB,
+                        2 | 3 => PRO_INST_GAIN_MAX,
+                        _ => continue,
+                    };
+                    ch.gain = ch.gain.map(|g| g.min(max));
+                }
+            }
         }
     }
 
@@ -520,7 +750,10 @@ impl BabyfaceClassic {
         let playbacks = st.playbacks();
         let outputs = st.outputs();
         let solo = inputs.iter().any(|c| c.solo) || playbacks.iter().any(|c| c.solo);
-        let mut cells = Vec::with_capacity(OUTPUTS * 22 + OUTPUTS);
+        let stride = self.variant.stride();
+        let playback_base = self.variant.inputs() as u16;
+        let sources = stride as usize;
+        let mut cells = Vec::with_capacity(OUTPUTS * sources + OUTPUTS);
 
         for out in 0..OUTPUTS {
             let pair = out / 2;
@@ -551,7 +784,7 @@ impl BabyfaceClassic {
                 } else {
                     0.0
                 };
-                cells.push((crosspoint_address(out as u16, i as u16), level18(gain)));
+                cells.push(((out as u16) * stride + i as u16, level18(gain)));
             }
             for ch in playbacks {
                 let audible = !ch.mute && (!solo || ch.solo);
@@ -567,8 +800,8 @@ impl BabyfaceClassic {
                 } else {
                     r
                 };
-                let src = PLAYBACK_BASE + ch.id as u16;
-                cells.push((crosspoint_address(out as u16, src), level18(gain)));
+                let src = playback_base + ch.id as u16;
+                cells.push(((out as u16) * stride + src, level18(gain)));
             }
             let master = outputs
                 .get(out)
@@ -592,7 +825,7 @@ impl BabyfaceClassic {
             }
             let (value, index) = mixer_word(level);
             let index = index | addr;
-            log::debug!("{}", describe(addr, level));
+            log::debug!("{}", describe(self.variant, addr, level));
             match self.vendor_out(REQ_MIXER, value, index) {
                 Ok(()) => {
                     sent.insert(addr, level);
@@ -601,7 +834,7 @@ impl BabyfaceClassic {
                     // Retried on the next sync.  A failed matrix write
                     // stops this sync here: the preamp writes below do
                     // not run over a partially written mix.
-                    log::warn!("Babyface-classic: 0x12 {addr:#05x} failed: {e}");
+                    log::warn!("{}: 0x12 {addr:#05x} failed: {e}", self.variant.model());
                     matrix_failed = true;
                     break;
                 }
@@ -609,24 +842,42 @@ impl BabyfaceClassic {
         }
         drop(sent);
         if matrix_failed {
-            log::warn!("Babyface-classic: skipping preamp writes until the matrix write succeeds");
+            log::warn!("{}: skipping preamp writes until the matrix write succeeds", self.variant.model());
             return;
         }
 
+        let model = self.variant.model();
         let mut sent_gain = self.sent_gain.borrow_mut();
-        for (idx, ch) in self.state.inputs().iter().take(2).enumerate() {
+        for (idx, ch) in self.state.inputs().iter().take(self.variant.gain_inputs()).enumerate() {
             let Some(db) = ch.gain else { continue };
-            let raw = mic_gain_raw(db);
+            let raw: u16 = match self.variant {
+                Variant::Classic => mic_gain_raw(db),
+                Variant::Pro => {
+                    if idx < 2 {
+                        pro_mic_gain_packed(db)
+                    } else {
+                        db.min(PRO_INST_GAIN_MAX) as u16
+                    }
+                }
+            };
             if sent_gain[idx] == Some(raw) {
                 continue;
             }
             match self.vendor_out(REQ_PGA, raw, idx as u16) {
                 Ok(()) => sent_gain[idx] = Some(raw),
-                Err(e) => log::warn!("Babyface-classic: mic gain {idx} failed: {e}"),
+                Err(e) => log::warn!("{model}: mic gain {idx} failed: {e}"),
             }
         }
         drop(sent_gain);
 
+        match self.variant {
+            Variant::Classic => self.sync_classic_switches(),
+            Variant::Pro => self.sync_pro_switch(),
+        }
+    }
+
+    /// Classic `0x17` settings writes: one masked write per switch.
+    fn sync_classic_switches(&self) {
         let mut sent_phantom = self.sent_phantom.borrow_mut();
         for (idx, ch) in self.state.inputs().iter().take(2).enumerate() {
             if sent_phantom[idx] == Some(ch.phantom) {
@@ -668,6 +919,63 @@ impl BabyfaceClassic {
             }
         }
     }
+
+    /// The Pro combined `0x17` switch word (mask `0x3f`): bit 0/1 =
+    /// phantom ch0/1, bit 2/3 = instrument ch2/3, bit 4/5 = pad ch0/1.
+    /// A `0x21` follow-up with value 0 follows every switch word; the
+    /// cache updates only after both writes succeed.
+    fn pro_switch_word(&self) -> u16 {
+        let inputs = self.state.inputs();
+        let phantom = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.phantom);
+        let pad = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.pad);
+        let instrument = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.instrument);
+        let mut word: u16 = 0;
+        if phantom(0) { word |= 0x0001; }
+        if phantom(1) { word |= 0x0002; }
+        if instrument(2) { word |= 0x0004; }
+        if instrument(3) { word |= 0x0008; }
+        if pad(0) { word |= 0x0010; }
+        if pad(1) { word |= 0x0020; }
+        word
+    }
+
+    fn sync_pro_switch(&self) {
+        let word = self.pro_switch_word();
+        {
+            let sent = self.sent_switch.borrow();
+            if *sent == Some(word) {
+                return;
+            }
+        }
+        match self.vendor_out(REQ_SETTINGS, word, 0x003f) {
+            Ok(()) => {}
+            Err(e) => {
+                log::warn!("Babyface Pro: switch word {word:#x} failed: {e}");
+                return;
+            }
+        }
+        match self.vendor_out(REQ_FOLLOWUP, 0, 0) {
+            Ok(()) => {
+                *self.sent_switch.borrow_mut() = Some(word);
+                // Fold phantom/pad caches so write_full_mixer semantics
+                // stay uniform; the switch word cache is authoritative.
+                let mut sp = self.sent_phantom.borrow_mut();
+                for idx in 0..2 {
+                    if let Some(ch) = self.state.inputs().get(idx) {
+                        sp[idx] = Some(ch.phantom);
+                    }
+                }
+                drop(sp);
+                let mut sd = self.sent_pad.borrow_mut();
+                for idx in 0..2 {
+                    if let Some(ch) = self.state.inputs().get(idx) {
+                        sd[idx] = Some(ch.pad);
+                    }
+                }
+            }
+            Err(e) => log::warn!("Babyface Pro: 0x21 follow-up failed: {e}"),
+        }
+    }
 }
 
 impl BabyfaceClassic {
@@ -694,14 +1002,18 @@ impl BabyfaceClassic {
     pub fn playback_meters(&self) -> Vec<f32> {
         self.pump_meters();
         let n = self.state.playbacks().len().min(METER_PLAYBACKS);
-        self.meters.borrow_mut().take(METER_PLAYBACK_BASE, n)
+        self.meters
+            .borrow_mut()
+            .take(self.variant.meter_playback_base(), n)
     }
 
     /// Hardware output peaks, one per output channel (FX bus excluded).
     pub fn output_meters(&self) -> Vec<f32> {
         self.pump_meters();
         let n = self.state.outputs().len().min(OUTPUTS);
-        self.meters.borrow_mut().take(METER_OUTPUT_BASE, n)
+        self.meters
+            .borrow_mut()
+            .take(self.variant.meter_output_base(), n)
     }
 
     /// Reads every pending driver event and folds meter packets in.
@@ -723,7 +1035,7 @@ impl BabyfaceClassic {
 
 impl RmeDevice for BabyfaceClassic {
     fn model_name(&self) -> &str {
-        MODEL
+        self.variant.model()
     }
 
     fn serial_number(&self) -> Option<&str> {
@@ -735,11 +1047,11 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn canonical_model(&self) -> &str {
-        MODEL
+        self.variant.model()
     }
 
     fn profile_id(&self) -> Option<crate::profile::ProfileId> {
-        Some(crate::profile::ProfileId::BabyfaceClassic)
+        Some(self.variant.profile_id())
     }
 
     fn factory_main_out_channel(&self) -> f32 {
@@ -747,7 +1059,7 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
-        PROFILE.block5
+        self.variant.profile().block5
     }
 
     fn is_connected(&self) -> bool {
@@ -764,7 +1076,7 @@ impl RmeDevice for BabyfaceClassic {
 
     fn meters(&self) -> Option<Vec<f32>> {
         self.pump_meters();
-        let n = self.state.inputs().len().min(INPUTS);
+        let n = self.state.inputs().len().min(self.variant.inputs());
         Some(self.meters.borrow_mut().take(0, n))
     }
 
@@ -778,7 +1090,7 @@ impl RmeDevice for BabyfaceClassic {
 
     fn input_meter_readings(&self) -> Option<Vec<MeterReading>> {
         self.pump_meters();
-        let n = self.state.inputs().len().min(INPUTS);
+        let n = self.state.inputs().len().min(self.variant.inputs());
         Some(self.meters.borrow_mut().take_readings(0, n))
     }
 
@@ -788,7 +1100,7 @@ impl RmeDevice for BabyfaceClassic {
         Some(
             self.meters
                 .borrow_mut()
-                .take_readings(METER_PLAYBACK_BASE, n),
+                .take_readings(self.variant.meter_playback_base(), n),
         )
     }
 
@@ -798,7 +1110,7 @@ impl RmeDevice for BabyfaceClassic {
         Some(
             self.meters
                 .borrow_mut()
-                .take_readings(METER_OUTPUT_BASE, n),
+                .take_readings(self.variant.meter_output_base(), n),
         )
     }
 
@@ -818,9 +1130,11 @@ impl RmeDevice for BabyfaceClassic {
         // The diff caches record queued writes; clearing them makes the
         // next sync re-send the whole model, preamps included.
         self.sent.borrow_mut().clear();
-        *self.sent_gain.borrow_mut() = [None; 2];
-        *self.sent_phantom.borrow_mut() = [None; 2];
+        self.sent_gain.borrow_mut().fill(None);
+        self.sent_phantom.borrow_mut().fill(None);
+        self.sent_pad.borrow_mut().fill(None);
         *self.sent_instrument.borrow_mut() = None;
+        *self.sent_switch.borrow_mut() = None;
         self.sync();
         Ok(())
     }
@@ -852,10 +1166,22 @@ impl RmeDevice for BabyfaceClassic {
         self.set_phantom(idx, on)
     }
 
-    fn set_pad(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(Error::InvalidChannel(
-            "the Babyface-classic has no pad".into(),
-        ))
+    fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        match self.variant {
+            Variant::Classic => Err(Error::InvalidChannel(
+                "the Babyface-classic has no pad".into(),
+            )),
+            Variant::Pro => {
+                if idx >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "Input {idx} has no pad switch"
+                    )));
+                }
+                let r = self.state.set_pad(idx, on);
+                self.sync();
+                r
+            }
+        }
     }
 
     fn set_input_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -887,31 +1213,31 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn loopback_supported(&self) -> bool {
-        PROFILE.capabilities().loopback
+        self.variant.profile().capabilities().loopback
     }
 
     fn low_cut_supported(&self) -> bool {
-        PROFILE.capabilities().low_cut
+        self.variant.profile().capabilities().low_cut
     }
 
     fn phase_supported(&self) -> bool {
-        PROFILE.capabilities().phase
+        self.variant.profile().capabilities().phase
     }
 
     fn output_balance_supported(&self) -> bool {
-        PROFILE.capabilities().output_balance
+        self.variant.profile().capabilities().output_balance
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
-        PROFILE.capabilities()
+        self.variant.profile().capabilities()
     }
 
     fn stereo_split_supported(&self) -> bool {
-        PROFILE.capabilities().stereo_split
+        self.variant.profile().capabilities().stereo_split
     }
 
     fn class_compliant(&self) -> bool {
-        PROFILE.capabilities().class_compliant
+        self.variant.profile().capabilities().class_compliant
     }
 
     fn output_pair_count(&self) -> usize {
@@ -966,7 +1292,7 @@ impl RmeDevice for BabyfaceClassic {
         _block: usize,
         _gain: f32,
     ) -> Result<(), Error> {
-        Err(unsupported("set_matrix_cell"))
+        Err(unsupported(self.variant.model(), "set_matrix_cell"))
     }
 
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
@@ -1000,7 +1326,11 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx != INSTRUMENT_INPUT {
+        let allowed = match self.variant {
+            Variant::Classic => idx == INSTRUMENT_INPUT,
+            Variant::Pro => idx == 2 || idx == 3,
+        };
+        if !allowed {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no Hi-Z instrument switch"
             )));
@@ -1015,53 +1345,67 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
-        if idx >= PHANTOM_BIT.len() {
+        if idx >= self.variant.gain_inputs() {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no mic gain"
             )));
         }
-        let r = self.state.set_gain(idx, mic_gain_snap(gain));
+        let gain = match self.variant {
+            Variant::Classic => mic_gain_snap(gain),
+            Variant::Pro => gain.min(match idx {
+                0 | 1 => PRO_MIC_GAIN_MAX_DB,
+                _ => PRO_INST_GAIN_MAX,
+            }),
+        };
+        let r = self.state.set_gain(idx, gain);
         self.sync();
         r
     }
 
     fn set_input_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
-        if idx >= PHANTOM_BIT.len() {
+        if idx >= self.variant.gain_inputs() {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no mic gain"
             )));
         }
-        let r = self.state.set_input_gain(idx, mic_gain_snap(gain));
+        let gain = match self.variant {
+            Variant::Classic => mic_gain_snap(gain),
+            Variant::Pro => gain.min(match idx {
+                0 | 1 => PRO_MIC_GAIN_MAX_DB,
+                _ => PRO_INST_GAIN_MAX,
+            }),
+        };
+        let r = self.state.set_input_gain(idx, gain);
         self.sync();
         r
     }
 
     fn set_input_level(&mut self, _idx: usize, _level: InputLevel) -> Result<(), Error> {
-        Err(unsupported("set_input_level"))
+        Err(unsupported(self.variant.model(), "set_input_level"))
     }
 
     fn set_autoset(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_autoset"))
+        Err(unsupported(self.variant.model(), "set_autoset"))
     }
 
     fn set_dynamics(&mut self, _channel: ChannelId, _dynamics: &Dynamics) -> Result<(), Error> {
-        Err(unsupported("set_dynamics"))
+        Err(unsupported(self.variant.model(), "set_dynamics"))
     }
 
     fn set_reverb(&mut self, _reverb: &Reverb) -> Result<(), Error> {
-        Err(unsupported("set_reverb"))
+        Err(unsupported(self.variant.model(), "set_reverb"))
     }
 
     fn set_echo(&mut self, _echo: &Echo) -> Result<(), Error> {
-        Err(unsupported("set_echo"))
+        Err(unsupported(self.variant.model(), "set_echo"))
     }
 
     fn set_fx_return(&mut self, _output: usize, _db: f32) -> Result<(), Error> {
-        Err(unsupported("set_fx_return"))
+        Err(unsupported(self.variant.model(), "set_fx_return"))
     }
 
     fn set_pitch(&mut self, _pitch_percent: f32) -> Result<(), Error> {
-        Err(unsupported("set_pitch"))
+        Err(unsupported(self.variant.model(), "set_pitch"))
     }
 
     fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
@@ -1084,43 +1428,43 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_loopback(&mut self, _out: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_loopback"))
+        Err(unsupported(self.variant.model(), "set_loopback"))
     }
 
     fn set_loopback_channel(&mut self, _channel: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_loopback_channel"))
+        Err(unsupported(self.variant.model(), "set_loopback_channel"))
     }
 
     fn set_ms_proc(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_ms_proc"))
+        Err(unsupported(self.variant.model(), "set_ms_proc"))
     }
 
     fn set_an12(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_an12"))
+        Err(unsupported(self.variant.model(), "set_an12"))
     }
 
     fn set_dim(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_dim"))
+        Err(unsupported(self.variant.model(), "set_dim"))
     }
 
     fn set_dim_with(&mut self, _on: bool, _amount_db: f32) -> Result<(), Error> {
-        Err(unsupported("set_dim_with"))
+        Err(unsupported(self.variant.model(), "set_dim_with"))
     }
 
     fn set_main_recall(&mut self, _db: f32) -> Result<(), Error> {
-        Err(unsupported("set_main_recall"))
+        Err(unsupported(self.variant.model(), "set_main_recall"))
     }
 
     fn set_main_out(&mut self, _pair: Option<usize>) -> Result<(), Error> {
-        Err(unsupported("set_main_out"))
+        Err(unsupported(self.variant.model(), "set_main_out"))
     }
 
     fn set_main_out_b(&mut self, _pair: Option<usize>) -> Result<(), Error> {
-        Err(unsupported("set_main_out_b"))
+        Err(unsupported(self.variant.model(), "set_main_out_b"))
     }
 
     fn set_mute_fx(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_mute_fx"))
+        Err(unsupported(self.variant.model(), "set_mute_fx"))
     }
 
     fn set_external_input(
@@ -1129,43 +1473,43 @@ impl RmeDevice for BabyfaceClassic {
         _source: Option<usize>,
         _gain_db: f32,
     ) -> Result<(), Error> {
-        Err(unsupported("set_external_input"))
+        Err(unsupported(self.variant.model(), "set_external_input"))
     }
 
     fn set_cue_target(&mut self, _pair: Option<usize>) -> Result<(), Error> {
-        Err(unsupported("set_cue_target"))
+        Err(unsupported(self.variant.model(), "set_cue_target"))
     }
 
     fn set_pfl(&mut self, _channel: ChannelId, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_pfl"))
+        Err(unsupported(self.variant.model(), "set_pfl"))
     }
 
     fn set_pfl_mode(&mut self, _pfl: bool, _exclusive: bool) -> Result<(), Error> {
-        Err(unsupported("set_pfl_mode"))
+        Err(unsupported(self.variant.model(), "set_pfl_mode"))
     }
 
     fn set_speaker_b(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_speaker_b"))
+        Err(unsupported(self.variant.model(), "set_speaker_b"))
     }
 
     fn set_mono(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_mono"))
+        Err(unsupported(self.variant.model(), "set_mono"))
     }
 
     fn set_speaker_b_linked(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_speaker_b_linked"))
+        Err(unsupported(self.variant.model(), "set_speaker_b_linked"))
     }
 
     fn set_eq_for_record(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_eq_for_record"))
+        Err(unsupported(self.variant.model(), "set_eq_for_record"))
     }
 
     fn set_optical_out_format(&mut self, _spdif: bool) -> Result<(), Error> {
-        Err(unsupported("set_optical_out_format"))
+        Err(unsupported(self.variant.model(), "set_optical_out_format"))
     }
 
     fn set_cue(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_cue"))
+        Err(unsupported(self.variant.model(), "set_cue"))
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
@@ -1197,7 +1541,7 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_output_solo(&mut self, _pair: usize, _which: usize, _solo: bool) -> Result<(), Error> {
-        Err(unsupported("set_output_solo"))
+        Err(unsupported(self.variant.model(), "set_output_solo"))
     }
 
     fn input_pair_linked(&self, pair: usize) -> bool {
@@ -1205,7 +1549,7 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn apply_input_eq(&mut self, _idx: usize, _eq: &InputEq) -> Result<(), Error> {
-        Err(unsupported("apply_input_eq"))
+        Err(unsupported(self.variant.model(), "apply_input_eq"))
     }
 
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
@@ -1298,51 +1642,51 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_phase(&mut self, _idx: usize, _invert: bool) -> Result<(), Error> {
-        Err(unsupported("set_phase"))
+        Err(unsupported(self.variant.model(), "set_phase"))
     }
 
     fn set_input_phase_right(&mut self, _idx: usize, _invert: bool) -> Result<(), Error> {
-        Err(unsupported("set_input_phase_right"))
+        Err(unsupported(self.variant.model(), "set_input_phase_right"))
     }
 
     fn set_input_gain_right(&mut self, _idx: usize, _gain: u32) -> Result<(), Error> {
-        Err(unsupported("set_input_gain_right"))
+        Err(unsupported(self.variant.model(), "set_input_gain_right"))
     }
 
     fn set_output_phase(&mut self, _idx: usize, _invert: bool) -> Result<(), Error> {
-        Err(unsupported("set_output_phase"))
+        Err(unsupported(self.variant.model(), "set_output_phase"))
     }
 
     fn set_no_trim(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_no_trim"))
+        Err(unsupported(self.variant.model(), "set_no_trim"))
     }
 
     fn set_fx_send(&mut self, _db: f32) -> Result<(), Error> {
-        Err(unsupported("set_fx_send"))
+        Err(unsupported(self.variant.model(), "set_fx_send"))
     }
 
     fn set_channel_fx_send(&mut self, _channel: ChannelId, _db: f32) -> Result<(), Error> {
-        Err(unsupported("set_channel_fx_send"))
+        Err(unsupported(self.variant.model(), "set_channel_fx_send"))
     }
 
     fn set_stereo_split(&mut self, _pb: usize, _split: bool) -> Result<(), Error> {
-        Err(unsupported("set_stereo_split"))
+        Err(unsupported(self.variant.model(), "set_stereo_split"))
     }
 
     fn set_width(&mut self, _width: f32) -> Result<(), Error> {
-        Err(unsupported("set_width"))
+        Err(unsupported(self.variant.model(), "set_width"))
     }
 
     fn set_channel_width(&mut self, _channel: ChannelId, _width: f32) -> Result<(), Error> {
-        Err(unsupported("set_channel_width"))
+        Err(unsupported(self.variant.model(), "set_channel_width"))
     }
 
     fn set_ref_level(&mut self, _idx: usize, _raw: u16) -> Result<(), Error> {
-        Err(unsupported("set_ref_level"))
+        Err(unsupported(self.variant.model(), "set_ref_level"))
     }
 
     fn set_eq_enabled(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_eq_enabled"))
+        Err(unsupported(self.variant.model(), "set_eq_enabled"))
     }
 
     fn set_eq_band_type(
@@ -1351,39 +1695,39 @@ impl RmeDevice for BabyfaceClassic {
         _band: usize,
         _band_type: EqBandType,
     ) -> Result<(), Error> {
-        Err(unsupported("set_eq_band_type"))
+        Err(unsupported(self.variant.model(), "set_eq_band_type"))
     }
 
     fn set_eq_band_freq(&mut self, _idx: usize, _band: usize, _freq_hz: u16) -> Result<(), Error> {
-        Err(unsupported("set_eq_band_freq"))
+        Err(unsupported(self.variant.model(), "set_eq_band_freq"))
     }
 
     fn set_eq_band_q(&mut self, _idx: usize, _band: usize, _q: f32) -> Result<(), Error> {
-        Err(unsupported("set_eq_band_q"))
+        Err(unsupported(self.variant.model(), "set_eq_band_q"))
     }
 
     fn set_eq_band_gain(&mut self, _idx: usize, _band: usize, _gain_db: f32) -> Result<(), Error> {
-        Err(unsupported("set_eq_band_gain"))
+        Err(unsupported(self.variant.model(), "set_eq_band_gain"))
     }
 
     fn set_eq_low_cut_enabled(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_eq_low_cut_enabled"))
+        Err(unsupported(self.variant.model(), "set_eq_low_cut_enabled"))
     }
 
     fn set_eq_low_cut_freq(&mut self, _idx: usize, _freq_hz: u16) -> Result<(), Error> {
-        Err(unsupported("set_eq_low_cut_freq"))
+        Err(unsupported(self.variant.model(), "set_eq_low_cut_freq"))
     }
 
     fn set_eq_low_cut_slope(&mut self, _idx: usize, _slope_db_oct: u8) -> Result<(), Error> {
-        Err(unsupported("set_eq_low_cut_slope"))
+        Err(unsupported(self.variant.model(), "set_eq_low_cut_slope"))
     }
 
     fn set_output_eq(&mut self, _idx: usize, _eq: &InputEq) -> Result<(), Error> {
-        Err(unsupported("set_output_eq"))
+        Err(unsupported(self.variant.model(), "set_output_eq"))
     }
 
     fn set_sensitivity(&mut self, _idx: usize, _sensitivity: Sensitivity) -> Result<(), Error> {
-        Err(unsupported("set_sensitivity"))
+        Err(unsupported(self.variant.model(), "set_sensitivity"))
     }
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
@@ -1540,5 +1884,45 @@ mod tests {
         // Short packets are ignored.
         m.apply(&[0u8; 16]);
         assert_eq!(m.take(0, 1), vec![0.0]);
+    }
+
+    #[test]
+    fn pro_mic_gain_packing_matches_the_driver_flush() {
+        assert_eq!(pro_mic_gain_packed(0), 0);
+        assert_eq!(pro_mic_gain_packed(62), 84);
+        assert_eq!(pro_mic_gain_packed(63), 116);
+        assert_eq!(pro_mic_gain_packed(65), 180);
+        assert_eq!(pro_mic_gain_packed(9), 3);
+        assert_eq!(pro_mic_gain_packed(99), 180);
+    }
+
+    #[test]
+    fn pro_meter_packet_slot_bases() {
+        let mut m = DspMeters::new(Variant::Pro.meter_slots());
+        let mut p = vec![0u8; Variant::Pro.meter_slots() * 12];
+        let tenth = (METER_FULL_SCALE / 10.0) as u32;
+        // Slot 12 = playback 0, slot 26 = output 0, slot 11 = input 11.
+        for slot in [11usize, 12, 26] {
+            let o = 40 * 8 + slot * 4;
+            p[o..o + 4].copy_from_slice(&tenth.to_le_bytes());
+        }
+        m.apply(&p);
+        assert!((m.take(11, 1)[0] - 0.1).abs() < 1e-4);
+        assert!((m.take(12, 1)[0] - 0.1).abs() < 1e-4);
+        assert!((m.take(26, 1)[0] - 0.1).abs() < 1e-4);
+        // A classic-length packet is short for the Pro and ignored.
+        m.apply(&vec![0u8; METER_PACKET]);
+        assert_eq!(m.take(12, 1), vec![0.0]);
+    }
+
+    #[test]
+    fn pro_variant_geometry() {
+        assert_eq!(Variant::Pro.stride(), 26);
+        assert_eq!(Variant::Pro.inputs(), 12);
+        assert_eq!(Variant::Pro.gain_inputs(), 4);
+        assert_eq!(Variant::Pro.meter_slots(), 40);
+        assert_eq!(Variant::Pro.meter_playback_base(), 12);
+        assert_eq!(Variant::Pro.meter_output_base(), 26);
+        assert_eq!(Variant::Classic.stride(), STRIDE);
     }
 }

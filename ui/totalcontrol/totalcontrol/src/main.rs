@@ -684,12 +684,14 @@ struct Opened {
 }
 
 /// The identity of a unit TCS can serve, by served profile.  The
-/// UC/UCX keep the core `DeviceIdentity`; the Babyface-classic has no
-/// core transport model, so its identity is its serial alone.
+/// UC/UCX keep the core `DeviceIdentity`; the Babyface-classic and the
+/// Babyface Pro have no core transport model, so their identity is
+/// their serial alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ServedIdentity {
     Fireface(totalcontrol_core::fireface::device::DeviceIdentity),
     BabyfaceClassic { serial: String },
+    BabyfacePro { serial: String },
     Packed {
         serial: String,
         profile: totalcontrol_core::profile::ProfileId,
@@ -701,6 +703,7 @@ impl ServedIdentity {
         match self {
             ServedIdentity::Fireface(identity) => &identity.serial,
             ServedIdentity::BabyfaceClassic { serial } => serial,
+            ServedIdentity::BabyfacePro { serial } => serial,
             ServedIdentity::Packed { serial, .. } => serial,
         }
     }
@@ -712,6 +715,11 @@ impl ServedIdentity {
             ServedIdentity::Fireface(identity) => identity.model.name().to_string(),
             ServedIdentity::BabyfaceClassic { .. } => totalcontrol_core::profiles::profile(
                 totalcontrol_core::profile::ProfileId::BabyfaceClassic,
+            )
+            .model_name
+            .to_string(),
+            ServedIdentity::BabyfacePro { .. } => totalcontrol_core::profiles::profile(
+                totalcontrol_core::profile::ProfileId::BabyfacePro,
             )
             .model_name
             .to_string(),
@@ -728,6 +736,9 @@ impl ServedIdentity {
             ServedIdentity::BabyfaceClassic { .. } => {
                 totalcontrol_core::profile::ProfileId::BabyfaceClassic.label()
             }
+            ServedIdentity::BabyfacePro { .. } => {
+                totalcontrol_core::profile::ProfileId::BabyfacePro.label()
+            }
             ServedIdentity::Packed { profile, .. } => profile.label(),
         }
     }
@@ -740,6 +751,7 @@ impl ServedIdentity {
                 totalcontrol_core::fireface::device::Model::Ucx => "ucx",
             },
             ServedIdentity::BabyfaceClassic { .. } => "babyface-classic",
+            ServedIdentity::BabyfacePro { .. } => "babyface-pro",
             ServedIdentity::Packed { .. } => "packed",
         }
     }
@@ -793,6 +805,9 @@ fn identity_matches(identity: &ServedIdentity, serial: &str, product: u32) -> bo
         ServedIdentity::BabyfaceClassic { .. } => {
             totalcontrol_core::fireface::abi::is_babyface_classic(product)
         }
+        ServedIdentity::BabyfacePro { .. } => {
+            totalcontrol_core::fireface::abi::is_babyface_pro(product)
+        }
         // The packed classes' USB product table is not yet known;
         // the held unit's own card is the ground truth (its product
         // is by construction none of the wire-protocol classes).
@@ -800,6 +815,7 @@ fn identity_matches(identity: &ServedIdentity, serial: &str, product: u32) -> bo
             !totalcontrol_core::fireface::abi::is_uc(product)
                 && !totalcontrol_core::fireface::abi::is_ucx(product)
                 && !totalcontrol_core::fireface::abi::is_babyface_classic(product)
+                && !totalcontrol_core::fireface::abi::is_babyface_pro(product)
         }
     }
 }
@@ -856,7 +872,11 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
     // snapshot's other keys would surface a spurious sync error.
     let is_babyface_classic =
         totalcontrol_core::profiles::by_model_name(model).is_some_and(|profile| {
-            profile.id == totalcontrol_core::profile::ProfileId::BabyfaceClassic
+            matches!(
+                profile.id,
+                totalcontrol_core::profile::ProfileId::BabyfaceClassic
+                    | totalcontrol_core::profile::ProfileId::BabyfacePro
+            )
         });
     if is_babyface_classic {
         let mut change = serde_json::Map::new();
@@ -1321,8 +1341,15 @@ fn open_core_unit(
         #[cfg(feature = "alsa")]
         CoreDevice::BabyfaceClassic(device) => Some(UnitPresence {
             card: device.card(),
-            identity: ServedIdentity::BabyfaceClassic {
-                serial: device.serial().unwrap_or_default().to_string(),
+            identity: match device.profile_id() {
+                Some(totalcontrol_core::profile::ProfileId::BabyfacePro) => {
+                    ServedIdentity::BabyfacePro {
+                        serial: device.serial().unwrap_or_default().to_string(),
+                    }
+                }
+                _ => ServedIdentity::BabyfaceClassic {
+                    serial: device.serial().unwrap_or_default().to_string(),
+                },
             },
         }),
         #[cfg(feature = "alsa")]
@@ -2730,13 +2757,14 @@ fn requested_identity(config: &Config) -> Result<Option<ServedIdentity>, String>
         Some("babyface_classic" | "babyface-classic") => {
             ServedIdentity::BabyfaceClassic { serial }
         }
+        Some("babyface_pro" | "babyface-pro") => ServedIdentity::BabyfacePro { serial },
         Some("packed") => ServedIdentity::Packed {
             serial,
             profile: totalcontrol_core::profile::ProfileId::UcxIi,
         },
         Some(other) => {
             return Err(format!(
-                "unknown --model {other:?}: expected ucx, uc, babyface_classic, packed or auto"
+                "unknown --model {other:?}: expected ucx, uc, babyface_classic, babyface_pro, packed or auto"
             ));
         }
     };
@@ -2771,6 +2799,14 @@ fn choose_candidate(
             .into_iter()
             .map(|(_card, serial)| Candidate {
                 identity: ServedIdentity::BabyfaceClassic { serial },
+            }),
+    );
+    #[cfg(feature = "alsa")]
+    found.extend(
+        totalcontrol_core::BabyfaceClassic::discover_pro()
+            .into_iter()
+            .map(|(_card, serial)| Candidate {
+                identity: ServedIdentity::BabyfacePro { serial },
             }),
     );
     #[cfg(feature = "alsa")]
@@ -2952,6 +2988,27 @@ fn spawn_supervisor(
                         profile_id: Some(profile.label().to_string()),
                     },
                 ));
+                #[cfg(feature = "alsa")]
+                present_list.extend(
+                    totalcontrol_core::BabyfaceClassic::discover_pro()
+                        .into_iter()
+                        .map(|(_card, serial)| {
+                            totalcontrol_link::payload::DeviceIdentity {
+                                model: ServedIdentity::BabyfacePro {
+                                    serial: serial.clone(),
+                                }
+                                .model_name(),
+                                serial,
+                                mock: false,
+                                incompatible: false,
+                                profile_id: Some(
+                                    totalcontrol_core::profile::ProfileId::BabyfacePro
+                                        .label()
+                                        .to_string(),
+                                ),
+                            }
+                        }),
+                );
                 #[cfg(feature = "alsa")]
                 present_list.extend(
                     totalcontrol_core::BabyfaceClassic::discover()

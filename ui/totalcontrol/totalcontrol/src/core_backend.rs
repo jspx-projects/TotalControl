@@ -776,7 +776,7 @@ pub enum Device {
     /// A Fireface on the kernel hwdep transport.
     #[cfg(feature = "alsa")]
     Fireface(totalcontrol_core::fireface::Fireface),
-    /// A Babyface-classic on the kernel hwdep transport.
+    /// A Babyface-classic or Babyface Pro on the kernel hwdep transport.
     #[cfg(feature = "alsa")]
     BabyfaceClassic(totalcontrol_core::BabyfaceClassic),
     /// A packed-class unit (UsbH19, UfxP, Hm product 8) on the
@@ -821,6 +821,10 @@ impl Device {
                 .map(Device::BabyfaceClassic)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
+            "babyface_pro" => totalcontrol_core::BabyfaceClassic::open_first_pro()
+                .map(Device::BabyfaceClassic)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            #[cfg(feature = "alsa")]
             "packed" => totalcontrol_core::fireface::Packed::open_first()
                 .map(Device::Packed)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
@@ -830,6 +834,13 @@ impl Device {
                     "packed" => {
                         return totalcontrol_core::fireface::Packed::open_first()
                             .map(Device::Packed)
+                            .map_err(|error| {
+                                io::Error::new(io::ErrorKind::Other, error.to_string())
+                            });
+                    }
+                    "babyface_pro" | "babyface-pro" => {
+                        return totalcontrol_core::BabyfaceClassic::open_first_pro()
+                            .map(Device::BabyfaceClassic)
                             .map_err(|error| {
                                 io::Error::new(io::ErrorKind::Other, error.to_string())
                             });
@@ -899,6 +910,12 @@ impl Device {
                 .map(Device::BabyfaceClassic)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
+            "babyface_pro" => {
+                totalcontrol_core::BabyfaceClassic::open_identity_pro(Some(serial))
+                    .map(Device::BabyfaceClassic)
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+            }
+            #[cfg(feature = "alsa")]
             "packed" => totalcontrol_core::fireface::Packed::open_identity(Some(serial))
                 .map(Device::Packed)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
@@ -908,6 +925,13 @@ impl Device {
                     "packed" => {
                         return totalcontrol_core::fireface::Packed::open_identity(Some(serial))
                             .map(Device::Packed)
+                            .map_err(|error| {
+                                io::Error::new(io::ErrorKind::Other, error.to_string())
+                            });
+                    }
+                    "babyface_pro" | "babyface-pro" => {
+                        return totalcontrol_core::BabyfaceClassic::open_identity_pro(Some(serial))
+                            .map(Device::BabyfaceClassic)
                             .map_err(|error| {
                                 io::Error::new(io::ErrorKind::Other, error.to_string())
                             });
