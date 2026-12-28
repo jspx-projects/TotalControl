@@ -1,7 +1,12 @@
 //! Fireface UFX III device profile (TotalMix FX product 0x28).
 //!
 //! Topology counts are decoded from the TotalMix FX 2.1 binary
-//! (94/94/94 at 1x, falling 62 at 2x and 46 at 4x). The settings class
+//! (94/94/94 at 1x, falling 62 at 2x and 46 at 4x) on the USB 3.0
+//! personality (USB product `0x3f83`). The USB 2.0 personality
+//! (USB product `0x3f84`) carries its own profile below
+//! (30/30/30 at 1x): the two personalities share the mixer
+//! product and settings class, and selection is by USB product
+//! id. The settings class
 //! is the packed-flush CUFXP class, shared with the UFX+ and UFX II.
 //! Channel structure by port: 12 analog inputs, AES pair, two ADAT
 //! ports of 8, and a 64-channel MADI bus. Outputs mirror this with
@@ -11,9 +16,10 @@
 //! for inputs and outputs, then generated MADI names).
 //! Operations and clocks are the UFX II sibling set, provisional
 //! until the per-product capability-mask
-//! bits are differential-decoded. No kernel driver or hardware
-//! backend exists yet; this profile is reachable through the mock
-//! simulation only.
+//! bits are differential-decoded. No kernel driver binds the
+//! USB 3.0 personality yet; this profile is reachable through the
+//! mock simulation only. The USB 2.0 personality below is
+//! kernel-bound.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId,
@@ -113,6 +119,51 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     device_layout: None,
     main_display_pairs: Some([47, 27, 17]),
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+    record_arm: true,
+    balance_derived: false,
+    line_in_ref_split: true,
+    ref_level_without_input_level: false,
+    equal_power_pan_only: false,
+    output_strip_level_is_ref_code: false,
+    midi_ports: 2,
+    phones_paths: 4,
+    dsp_weights: crate::profile::DspWeights::ZERO,
+};
+
+/// USB 2.0 personality channel table: the fixed 30-channel table
+/// (12 analog inputs, AES pair, two ADAT ports of 8), the first
+/// 30 channels of the USB 3.0 table. The wire counts fall to
+/// 22 at 2x and 18 at 4x.
+pub const CHANNELS_USB2: ChannelTable = super::ufx::CHANNELS;
+
+const REQUIRES_USB2: Requirements = Requirements {
+    min_inputs: 30,
+    min_outputs: 30,
+    min_playback: 30,
+    meter_len: None,
+};
+
+pub const PROFILE_USB2: DeviceProfile = DeviceProfile {
+    id: ProfileId::UfxIiiUsb2,
+    model_name: "Fireface UFX III (USB2)",
+    connection: crate::profile::HostConnection::Usb,
+    channels: &CHANNELS_USB2,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "AES", "ADAT 1", "ADAT 2", "Word Clock"],
+    preamps: PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: Some([15, 11, 9]),
+    requires: REQUIRES_USB2,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
     channel_width: true,

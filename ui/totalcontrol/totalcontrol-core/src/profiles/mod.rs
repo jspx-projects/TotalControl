@@ -35,7 +35,7 @@ use crate::profile::{DeviceProfile, ProfileId};
 /// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
 /// entries are experimental: no kernel driver or hardware backend serves
 /// them yet, and selection reaches them only through the mock simulation.
-pub const ALL: [&DeviceProfile; 26] = [
+pub const ALL: [&DeviceProfile; 29] = [
     &uc::PC,
     &uc::AP,
     &ucx::IF0,
@@ -59,6 +59,9 @@ pub const ALL: [&DeviceProfile; 26] = [
     &multiface_iii::PROFILE,
     &multiface_dante::PROFILE,
     &madiface_xt::PROFILE,
+    &madiface_xt::PROFILE_USB2,
+    &ufx_iii::PROFILE_USB2,
+    &ufx_plus::PROFILE_USB2,
     &digiface_avb::PROFILE,
     &rme_usb_io::PROFILE,
     &usb_madi::PROFILE,
@@ -89,6 +92,9 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
         ProfileId::MultifaceIii => &multiface_iii::PROFILE,
         ProfileId::MultifaceDante => &multiface_dante::PROFILE,
         ProfileId::MadifaceXt => &madiface_xt::PROFILE,
+        ProfileId::MadifaceXtUsb2 => &madiface_xt::PROFILE_USB2,
+        ProfileId::UfxIiiUsb2 => &ufx_iii::PROFILE_USB2,
+        ProfileId::UfxPlusUsb2 => &ufx_plus::PROFILE_USB2,
         ProfileId::DigifaceAvb => &digiface_avb::PROFILE,
         ProfileId::RmeUsbIo => &rme_usb_io::PROFILE,
         ProfileId::UsbMadi => &usb_madi::PROFILE,
@@ -369,7 +375,14 @@ mod tests {
         // UFX family: spec Pad = no and input rows carry no Pad or
         // Level switch evidence, so the input operation set offers
         // neither. 802 likewise carries no Level operation.
-        for id in [ProfileId::Ufx, ProfileId::UfxIi, ProfileId::UfxIii, ProfileId::UfxPlus] {
+        for id in [
+            ProfileId::Ufx,
+            ProfileId::UfxIi,
+            ProfileId::UfxIii,
+            ProfileId::UfxIiiUsb2,
+            ProfileId::UfxPlus,
+            ProfileId::UfxPlusUsb2,
+        ] {
             let p = profile(id);
             assert!(!p.input_ops.contains(Operation::Pad), "{id:?} pad op");
             assert!(!p.input_ops.contains(Operation::Level), "{id:?} level op");
@@ -433,9 +446,9 @@ mod tests {
         use crate::profile::ProfileId::*;
         fn expected(id: crate::profile::ProfileId) -> u8 {
             match id {
-                UcPc | UcAp | UcxIf0 | UcxIf5 | Ufx | UfxIi | UfxIii | UcxIi => 2,
-                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | Fireface802 | UcIi
-                | MadifaceXt => 1,
+                UcPc | UcAp | UcxIf0 | UcxIf5 | Ufx | UfxIi | UfxIii | UfxIiiUsb2 | UcxIi => 2,
+                BabyfaceClassic | BabyfacePro | BabyfaceProFx | UfxPlus | UfxPlusUsb2
+                | Fireface802 | UcIi | MadifaceXt | MadifaceXtUsb2 => 1,
                 MadifacePro | MadifaceUsb | DigifaceUsb | DigifaceAes | DigifaceDante
                 | DigifaceRavenna | MultifaceIii | MultifaceDante | DigifaceAvb | RmeUsbIo
                 | UsbMadi => 0,

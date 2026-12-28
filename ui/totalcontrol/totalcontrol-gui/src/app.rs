@@ -355,7 +355,9 @@ impl DeviceKind {
             | ProfileId::Ufx
             | ProfileId::UfxIi
             | ProfileId::UfxIii
+            | ProfileId::UfxIiiUsb2
             | ProfileId::UfxPlus
+            | ProfileId::UfxPlusUsb2
             | ProfileId::Fireface802
             | ProfileId::UcxIi
             | ProfileId::UcIi
@@ -367,6 +369,7 @@ impl DeviceKind {
             | ProfileId::MultifaceIii
             | ProfileId::MultifaceDante
             | ProfileId::MadifaceXt
+            | ProfileId::MadifaceXtUsb2
             | ProfileId::DigifaceAvb
             | ProfileId::RmeUsbIo
             | ProfileId::UsbMadi => None,
@@ -389,6 +392,8 @@ impl DeviceKind {
             | ProfileId::UfxIi
             | ProfileId::UfxIii
             | ProfileId::UfxPlus
+            | ProfileId::UfxIiiUsb2
+            | ProfileId::UfxPlusUsb2
             | ProfileId::Fireface802
             | ProfileId::UcxIi
             | ProfileId::UcIi
@@ -401,6 +406,7 @@ impl DeviceKind {
             | ProfileId::MultifaceIii
             | ProfileId::MultifaceDante
             | ProfileId::MadifaceXt
+            | ProfileId::MadifaceXtUsb2
             | ProfileId::DigifaceAvb
             | ProfileId::RmeUsbIo
             | ProfileId::UsbMadi => Self::MockUcx,
