@@ -171,6 +171,33 @@ static const struct ff_mode ff_mfiii_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .in_mps = 0xc00, .out_mps = 0xa58, .max_frames = 24 },
 };
 
+/* Multiface Dante (MADI pitch transport): same geometry shape as
+ * the Multiface III.  Word counts 40/24/16 at 1x/2x/4x; packet
+ * maxima from the descriptor ROM (IN 0xc00, OUT 0xb20). */
+static const struct ff_mode ff_mfdante_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 40, .in_mps = 0xc00, .out_mps = 0xb20, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 24, .in_mps = 0xc00, .out_mps = 0xb20, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 16, .in_mps = 0xc00, .out_mps = 0xb20, .max_frames = 24 },
+};
+
+/* Digiface AES (MADI pitch transport): capture words 14/10/8,
+ * playback words 16/12/10 at 1x/2x/4x; packet maxima from the
+ * descriptor ROM (IN 0x320, OUT 0x3e8). */
+static const struct ff_mode ff_dfaes_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 14, .out_words = 16, .in_mps = 0x320, .out_mps = 0x3e8, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 10, .out_words = 12, .in_mps = 0x320, .out_mps = 0x3e8, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 8, .out_words = 10, .in_mps = 0x320, .out_mps = 0x3e8, .max_frames = 24 },
+};
+
+/* Fireface UFX II (MADI pitch transport): word counts 30/22/18 at
+ * 1x/2x/4x; packet maxima from the descriptor ROM (IN 0xc00,
+ * OUT 0xb84). */
+static const struct ff_mode ff_ufxii_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 30, .in_mps = 0xc00, .out_mps = 0xb84, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 22, .in_mps = 0xc00, .out_mps = 0xb84, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 18, .in_mps = 0xc00, .out_mps = 0xb84, .max_frames = 24 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -934,6 +961,9 @@ enum {
 	FF_DEV_BFPFX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC_IF5,
 	FF_DEV_MULTIFACE_III,
+	FF_DEV_MULTIFACE_DANTE,
+	FF_DEV_DIGIFACE_AES,
+	FF_DEV_UFX_II,
 	FF_DEV_COUNT
 };
 
@@ -1336,6 +1366,87 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* Multiface Dante (MADI pitch transport): same
+		 * geometry shape as the Multiface III. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_J,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfdante_modes,
+		.n_modes = ARRAY_SIZE(ff_mfdante_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 40,
+		.max_playback = 40,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface AES (MADI pitch transport): MIDI pair on
+		 * interface 4, endpoints 0x0d/0x8c. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_K,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_dfaes_modes,
+		.n_modes = ARRAY_SIZE(ff_dfaes_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 4,
+		.midi_out_ep = 0x0d,
+		.midi_in_ep = 0x8c,
+		.midi_ports = 1,
+		.max_channels = 14,
+		.max_playback = 16,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX II (MADI pitch transport): MIDI pair
+		 * on interface 2, two ports. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_L,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ufxii_modes,
+		.n_modes = ARRAY_SIZE(ff_ufxii_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 30,
+		.max_playback = 30,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1378,6 +1489,12 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BFPFX_IF5_RME] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_I, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MULTIFACE_III] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_J, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MULTIFACE_DANTE] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_K, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_AES] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_L, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_II] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5005,6 +5122,9 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 			caps |= FF_TCAP_FIXED_URB;
 		break;
 	case FF_PRODUCT_ID_I:
+	case FF_PRODUCT_ID_J:
+	case FF_PRODUCT_ID_K:
+	case FF_PRODUCT_ID_L:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH;
 		break;

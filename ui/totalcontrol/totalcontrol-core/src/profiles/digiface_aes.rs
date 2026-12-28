@@ -11,9 +11,10 @@
 //! Input masks carry no EQ or dynamics bit.
 //! Output masks carry no dynamics or FX-return bit.
 //! Playback mask is zero, so playback carries no FX send.
-//! The remaining operations are provisional. Record arm is false. No kernel driver or
-//! hardware backend exists yet; this profile is reachable through
-//! the mock simulation only.
+//! The remaining operations are provisional. Record arm is false.
+//! The kernel driver binds this product on the MADI pitch
+//! transport (audio, meters and the EP `0x0b`/`0x8a` word pair);
+//! hardware stream-open confirmation is pending.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout,

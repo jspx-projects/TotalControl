@@ -84,6 +84,9 @@
 #define FF_PRODUCT_ID_G		0x3fcd
 #define FF_PRODUCT_ID_H		0x3f87
 #define FF_PRODUCT_ID_I		0x3f80
+#define FF_PRODUCT_ID_J		0x3f88
+#define FF_PRODUCT_ID_K		0x3f89
+#define FF_PRODUCT_ID_L		0x3fc4
 
 #define FF_IFACE_NONE		0xff
 
