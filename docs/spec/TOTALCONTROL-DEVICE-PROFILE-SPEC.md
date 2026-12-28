@@ -115,6 +115,9 @@ The UCX II clock-source list is the clock table for USB product `0x3f82`:
 Internal, Word Clock, SPDIF In, AES In, Optical In.
 The Babyface Pro FX USB product ID is `0x3f87`.
 Its alternate description is Babyface Pro II.
+The `uc_ii` identity has no retail unit.
+USB product `0x3f81` must not be bound.
+The `uc_ii` profile serves the mock simulation only.
 Every profile carries the meter layout of its protocol specification (§9).
 The experimental profiles carry the `Unified` layout or a sibling layout.
 Their operation sets remain provisional where this section states a caveat.
