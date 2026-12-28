@@ -5,9 +5,10 @@
 //! CHM, shared with the Digiface USB. Every channel name is
 //! generated (MADI bank-index form: M1-1..M2-64 at 1x). No channel
 //! carries a preamp. Operations are the Digiface USB sibling set,
-//! provisional. Record arm is false. No kernel driver or hardware
-//! backend exists yet; this profile is reachable through the mock
-//! simulation only.
+//! provisional. Record arm is false. The kernel binds the USB 2.0
+//! personality (USB product `0x3fcc`) on the pitch transport with
+//! verbatim queued words; this profile is also reachable through
+//! the mock simulation. The profile meter length stays unset.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,

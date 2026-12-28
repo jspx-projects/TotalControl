@@ -8,6 +8,8 @@ The MADIface USB uses the Hm model class.
 [`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md)
 applies to the MADIface USB unless this document states a difference.
 This document is the complete list of differences.
+The kernel driver binds the USB 2.0 personality on the pitch
+transport with verbatim queued words.
 
 ## Contents
 

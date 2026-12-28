@@ -106,10 +106,12 @@ The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UFX+, Fireface 802,
 UCX II, UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
 Digiface Dante, Digiface Ravenna, Multiface III, Multiface Dante,
 MADIface XT, Digiface AVB, RME USB.IO and USB.MADI
-profiles are experimental. No kernel driver binds these models yet. No
-hardware backend serves them yet. The profile table carries their topology
-only. The mock simulation selects them. Hardware selection reaches them
-when a driver and a backend land.
+profiles are experimental. The kernel driver and the packed backend serve
+the Babyface Pro FX, UFX, UFX II, Fireface 802, UCX II, Digiface AES,
+Multiface III, Multiface Dante, MADIface USB, Digiface USB, Digiface AVB,
+Digiface Dante, Digiface Ravenna and RME USB.IO models on hardware.
+The Babyface Pro, MADIface Pro, UC II and USB.MADI models have no kernel
+binding; the mock simulation selects them.
 
 The USB 2.0 personalities of the MADIface XT, Fireface UFX III and Fireface
 UFX+ carry separate profiles (`madiface_xt_usb2`, `ufx_iii_usb2`,

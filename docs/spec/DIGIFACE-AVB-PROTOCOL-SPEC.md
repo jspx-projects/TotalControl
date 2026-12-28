@@ -7,8 +7,8 @@ USB product `0x3ff1` and `0x3ff2`) control protocol.
 The Digiface AVB uses the Df model class.
 The userspace packed backend serves this model over the hwdep
 transport through the queued cell law of §6.
-No kernel driver binds this product yet, so hardware discovery
-awaits the kernel binding.
+The kernel driver binds the USB 2.0 personality on the pitch
+transport with verbatim queued words.
 
 ## Contents
 

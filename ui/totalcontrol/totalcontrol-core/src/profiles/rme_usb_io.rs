@@ -5,9 +5,10 @@
 //! halving per rate band). The settings class is CDF. Channel
 //! names are the plain factory numbers (the name function's
 //! default branch). No channel carries a preamp. Operations are
-//! the Digiface USB sibling set, provisional. No kernel driver or
-//! hardware backend exists yet; this profile is reachable through
-//! the mock simulation only.
+//! the Digiface USB sibling set, provisional. The kernel binds the
+//! USB 2.0 personality (USB product `0x3f8d`) on the pitch transport
+//! with verbatim queued words; this profile is also reachable
+//! through the mock simulation. The profile meter length stays unset.
 
 
 use crate::profile::{ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId,
