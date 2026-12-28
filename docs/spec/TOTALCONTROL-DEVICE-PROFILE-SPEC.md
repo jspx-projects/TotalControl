@@ -89,6 +89,9 @@ the code. It contains one entry per supported profile.
 | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
 | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
 | `madiface_xt` | isochronous | USB | MADIface XT | 1 | experimental |
+| `madiface_xt_usb2` | isochronous | USB | MADIface XT (USB2) | 1 | experimental |
+| `ufx_iii_usb2` | isochronous | USB | Fireface UFX III (USB2) | 2 | experimental |
+| `ufx_plus_usb2` | isochronous | USB | Fireface UFX+ (USB2) | 1 | experimental |
 | `digiface_avb` | isochronous | USB | Digiface AVB | 0 | experimental |
 | `rme_usb_io` | isochronous | USB | RME USB.IO | 0 | experimental |
 | `usb_madi` | isochronous | USB | USB.MADI | 0 | experimental |
@@ -107,6 +110,16 @@ profiles are experimental. No kernel driver binds these models yet. No
 hardware backend serves them yet. The profile table carries their topology
 only. The mock simulation selects them. Hardware selection reaches them
 when a driver and a backend land.
+
+The USB 2.0 personalities of the MADIface XT, Fireface UFX III and Fireface
+UFX+ carry separate profiles (`madiface_xt_usb2`, `ufx_iii_usb2`,
+`ufx_plus_usb2`).
+Selection is by USB product id (`0x3fcb`, `0x3f84`, `0x3fc2`).
+The 1x counts are 68 inputs and 70 outputs for the MADIface XT personality
+and 30 inputs and 30 outputs for the two Fireface personalities.
+The kernel driver binds the three USB 2.0 personalities on the MADI pitch
+transport; hardware stream-open confirmation is pending.
+The USB 3.0 personalities of the same units stay unbound.
 
 The new-model profiles carry 1x channel counts.
 Their factory channel names are the name-table names.
