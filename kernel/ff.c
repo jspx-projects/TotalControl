@@ -964,6 +964,7 @@ enum {
 	FF_DEV_MULTIFACE_DANTE,
 	FF_DEV_DIGIFACE_AES,
 	FF_DEV_UFX_II,
+	FF_DEV_UFX_IF5_RME,
 	FF_DEV_COUNT
 };
 
@@ -1447,6 +1448,37 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX (packed interrupt personality): IF5
+		 * audio sharing the Fireface 802 word table (the two
+		 * models share the word-count leaves), IF1 state
+		 * pair EP 0x0c/0x8d plus meter EP 0x85, IF4 status,
+		 * IF2 MIDI.  The ALSA node carries 30 logical
+		 * channels. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_M,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
+		.quirks = 0,
+		.modes = ff_802_modes,
+		.n_modes = ARRAY_SIZE(ff_802_modes),
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
+		.status_iface = 4,
+		.status_ep = 0x8b,
+		.state_iface = 1,
+		.state_out_ep = 0x0c,
+		.state_in_ep = 0x8d,
+		.meter_in_ep = 0x85,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 30,
+		.max_rate = 192000,
+		.meter_len = 392,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1495,6 +1527,8 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_AES] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_L, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_II] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_M, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_IF5_RME] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5117,6 +5151,7 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_F:
 	case FF_PRODUCT_ID_G:
 	case FF_PRODUCT_ID_H:
+	case FF_PRODUCT_ID_M:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO;
 		if (d->transport == FF_XPORT_INTERRUPT)
 			caps |= FF_TCAP_FIXED_URB;

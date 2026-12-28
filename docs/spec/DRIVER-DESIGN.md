@@ -236,7 +236,7 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II) use no-op `ff_ops`:
+The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II) use no-op `ff_ops`:
 the kernel selects the audio alternate setting and writes no device
 words beyond `SET_INTERFACE`. Clock, settings and mute words belong
 to the userspace packed backend, which owns the device state.
@@ -256,6 +256,7 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | Babyface-classic IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; family IF5 connect sequence (60-slot channel init, DDS quad, settings group); word counts 12/8/6 capture and 14/10/8 playback at 1x/2x/4x |
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
+| Fireface UFX | interrupt IF5 | S32 | packed personality; shares the Fireface 802 word table (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
 | Multiface III | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`): 128 packets per URB, law-seeded variable lengths, capture-header refill 12 URBs ahead; alternate 1 at every band (24/16/12 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
 | Multiface Dante | ISO IF0 | float32 | packed personality on the MADI pitch transport; alternate 1 at every band (40/24/16 words per frame at 1x/2x/4x); state pair EP `0x0b`/`0x8a` on interface 1, meter EP `0x84` |
