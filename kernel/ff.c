@@ -122,22 +122,23 @@ static const struct ff_mode ff_ucx_modes[] = {
 /* Babyface-classic ISO interface 0.  Same packet format as the UCX; the
  * counts follow from wMaxPacketSize: IN = 4 + frames * words * 4,
  * OUT = frames * (1 + out_words) * 4. */
-/* Packed ISO interface 0 (UCX II and Fireface 802 personalities).
- * Packet totals are wMaxPacketSize times the transaction count from
- * the unit USB dumps (ucx2-usb-desc, ff802-usb-desc); words and
- * max_frames decompose them under the UCX packet form (IN header
- * word, one OUT lead word per frame).  Hardware confirmation of the
- * stream-open sequence is pending; see the packed ops below. */
+/* Packed interrupt interface 5 (UCX II and Fireface 802 personalities).
+ * The endpoint packet sizes are the unit USB dumps' IF5 maxima
+ * (ucx2-usb-desc, ff802-usb-desc); the word counts decompose them as
+ * words * pkt_frames * 4, with pkt_frames 8/16/32 by band.  The second
+ * endpoint pair is interrupt at 2x+4x on the 802 and at 4x on the UCX II;
+ * at the other bands it stays bulk and idle.  Hardware confirmation of
+ * the stream-open sequence is pending; see the packed ops below. */
 static const struct ff_mode ff_ucx2_modes[] = {
-	{ .alt = 1, .neps = 1, .words = 20, .in_mps = 564, .out_mps = 588, .max_frames = 7 },
-	{ .alt = 2, .neps = 1, .words = 16, .in_mps = 836, .out_mps = 884, .max_frames = 13 },
-	{ .alt = 3, .neps = 1, .words = 14, .in_mps = 1408, .out_mps = 1504, .max_frames = 25 },
+	{ .alt = 1, .neps = 1, .words = 20, .pkt_frames = 8 },
+	{ .alt = 2, .neps = 1, .words = 16, .pkt_frames = 16 },
+	{ .alt = 3, .neps = 2, .words = 8, .words2 = 6, .pkt_frames = 32 },
 };
 
 static const struct ff_mode ff_802_modes[] = {
-	{ .alt = 1, .neps = 1, .words = 30, .in_mps = 844, .out_mps = 868, .max_frames = 7 },
-	{ .alt = 2, .neps = 1, .words = 22, .in_mps = 1152, .out_mps = 1200, .max_frames = 13 },
-	{ .alt = 3, .neps = 1, .words = 18, .in_mps = 1808, .out_mps = 1904, .max_frames = 25 },
+	{ .alt = 1, .neps = 1, .words = 32, .pkt_frames = 8 },
+	{ .alt = 2, .neps = 2, .words = 16, .words2 = 8, .pkt_frames = 16 },
+	{ .alt = 3, .neps = 2, .words = 8, .words2 = 8, .pkt_frames = 32 },
 };
 
 static const struct ff_mode ff_babyface_classic_modes[] = {
@@ -183,7 +184,7 @@ static unsigned int ff_mode_channels(struct ff *chip, unsigned int rate)
 
 	/* Playback words: the stream open/close words mute and unmute
 	 * playback channels. */
-	return m->neps * ff_mode_out_words(m);
+	return ff_mode_total_words(m, true);
 }
 
 /*
@@ -892,8 +893,8 @@ enum {
 	FF_DEV_UCX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC,
 	FF_DEV_UC_WIN_RME,
-	FF_DEV_UCX2_ISO_RME,
-	FF_DEV_802_ISO_RME,
+	FF_DEV_UCX2_IF5_RME,
+	FF_DEV_802_IF5_RME,
 	FF_DEV_COUNT
 };
 
@@ -1151,18 +1152,18 @@ static const struct ff_device_desc ff_devices[] = {
 		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
 		.ops = &ff_uc_ops,
 	}, {
-		/* Packed ISO personality: IF0 audio, IF1 state/meter,
+		/* Packed interrupt personality: IF5 audio, IF1 state/meter,
 		 * IF4 status.  Geometry from the unit USB dump. */
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_F,
-		.iface = 0,
-		.transport = FF_XPORT_ISO,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
 		.quirks = 0,
 		.modes = ff_ucx2_modes,
 		.n_modes = ARRAY_SIZE(ff_ucx2_modes),
-		.audio_iface = 0,
-		.out_ep = 0x0e,
-		.in_ep = 0x8f,
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
 		.status_iface = 4,
 		.status_ep = 0x8b,
 		.state_iface = 1,
@@ -1180,14 +1181,14 @@ static const struct ff_device_desc ff_devices[] = {
 	}, {
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_G,
-		.iface = 0,
-		.transport = FF_XPORT_ISO,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
 		.quirks = 0,
 		.modes = ff_802_modes,
 		.n_modes = ARRAY_SIZE(ff_802_modes),
-		.audio_iface = 0,
-		.out_ep = 0x0e,
-		.in_ep = 0x8f,
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
 		.status_iface = 4,
 		.status_ep = 0x8b,
 		.state_iface = 1,
@@ -1232,10 +1233,10 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_E, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
-	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_F, 0),
-	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UCX2_ISO_RME] },
-	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_G, 0),
-	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_802_ISO_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_F, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UCX2_IF5_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_G, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_802_IF5_RME] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -1701,8 +1702,8 @@ static void ff_capture_urb(struct ff_ep *ep, struct urb *urb)
 	struct ff *chip = ep->chip;
 	struct ff_stream *s = &chip->streams[SNDRV_PCM_STREAM_CAPTURE];
 	struct snd_pcm_substream *subs = s->substream;
-	const unsigned int words = chip->mode->words;
-	const unsigned int total = chip->mode->neps * words;
+	const unsigned int words = ff_mode_cap_words(chip->mode, ep->index);
+	const unsigned int total = ff_mode_total_words(chip->mode, false);
 	unsigned int frames = urb->actual_length / (words * FF_SAMPLE_BYTES);
 	unsigned long flags;
 	bool elapsed = false;
@@ -1728,12 +1729,14 @@ static void ff_capture_urb(struct ff_ep *ep, struct urb *urb)
 		return;
 
 	if (chip->caps & FF_TCAP_SPDIF_CS) {
-		unsigned int cs_ep = FF_SPDIF_CS_CHANNEL / words;
-		unsigned int cs_word = FF_SPDIF_CS_CHANNEL % words;
+		unsigned int cs_off = ff_mode_ep_offset(chip->mode, ep->index,
+							false);
 
-		if (ep->index == cs_ep)
+		if (FF_SPDIF_CS_CHANNEL >= cs_off &&
+		    FF_SPDIF_CS_CHANNEL < cs_off + words)
 			ff_spdif_cs_frames(chip, urb->transfer_buffer, frames,
-					   words * FF_SAMPLE_BYTES, cs_word);
+					   words * FF_SAMPLE_BYTES,
+					   FF_SPDIF_CS_CHANNEL - cs_off);
 	}
 
 	snd_pcm_stream_lock_irqsave(subs, flags);
@@ -1760,11 +1763,15 @@ static void ff_capture_urb(struct ff_ep *ep, struct urb *urb)
 		if (chip->s32_samples)
 			ff_capture_copy_int32(subs->runtime, s->pos[ep->index],
 						urb->transfer_buffer, frames, words,
-						ep->index * words, words, 1, total);
+						ff_mode_ep_offset(chip->mode,
+								  ep->index, false),
+						words, 1, total);
 		else
 			ff_capture_copy(subs->runtime, s->pos[ep->index],
 					  urb->transfer_buffer, frames, words,
-					  ep->index * words, words, 1, total);
+					  ff_mode_ep_offset(chip->mode,
+							    ep->index, false),
+					  words, 1, total);
 		elapsed = ff_stream_advance(chip, s, subs->runtime,
 					      ep->index, frames);
 	}
@@ -1820,7 +1827,7 @@ static void ff_playback_urb(struct ff_ep *ep, struct urb *urb)
 	struct ff *chip = ep->chip;
 	struct ff_stream *s = &chip->streams[SNDRV_PCM_STREAM_PLAYBACK];
 	struct snd_pcm_substream *subs = s->substream;
-	const unsigned int words = ff_mode_out_words(chip->mode);
+	const unsigned int words = ff_mode_pb_words(chip->mode, ep->index);
 	unsigned int frames = urb->actual_length / (words * FF_SAMPLE_BYTES);
 	unsigned long flags;
 	bool elapsed = false;
@@ -1893,14 +1900,18 @@ static void ff_playback_urb(struct ff_ep *ep, struct urb *urb)
 		} else if (chip->s32_samples) {
 			ff_playback_copy_int32(subs->runtime, s->pos[ep->index],
 						 urb->transfer_buffer, frames,
-						 words, ep->index * words,
+						 words,
+						 ff_mode_ep_offset(chip->mode,
+								   ep->index, true),
 						 words);
 			elapsed = ff_stream_advance(chip, s, subs->runtime,
 						      ep->index, frames);
 		} else {
 			ff_playback_copy(subs->runtime, s->pos[ep->index],
 					   urb->transfer_buffer, frames, words,
-					   ep->index * words, words);
+					   ff_mode_ep_offset(chip->mode,
+							     ep->index, true),
+					   words);
 			elapsed = ff_stream_advance(chip, s, subs->runtime,
 						      ep->index, frames);
 		}
@@ -3052,13 +3063,11 @@ static void ff_int_setup_urbs(struct ff *chip, unsigned int bytes)
 	unsigned int in_bytes = bytes;
 	int dir, e, i;
 
-	/* The input word count follows the current alternate setting: 18 at
-	 * 1x, 14 at 2x and 6 per input endpoint at 4x.  The receive URB is
-	 * the same scaled frame count as the playback URB; using the maximum
-	 * across all modes mis-sizes the 2x/4x receive URB. */
-	if (chip->caps & FF_TCAP_FIXED_URB)
-		in_bytes = chip->urb_frames * m->words * FF_SAMPLE_BYTES;
-
+	/* The word count follows the current alternate setting and, where
+	 * a second endpoint pair carries fewer words, the endpoint: each
+	 * URB holds exactly urb_frames frames of its own endpoint's words.
+	 * Using the maximum across endpoints mis-sizes the smaller pair's
+	 * URB (extra packets past the frame count). */
 	for (dir = 0; dir < 2; dir++) {
 		for (e = 0; e < m->neps; e++) {
 			struct ff_ep *ep = &chip->eps[dir][e];
@@ -3070,8 +3079,15 @@ static void ff_int_setup_urbs(struct ff *chip, unsigned int bytes)
 				pipe = usb_sndintpipe(chip->dev, 1 + 2 * e);
 			else
 				pipe = usb_rcvintpipe(chip->dev, 2 + 2 * e);
-			len = dir == SNDRV_PCM_STREAM_PLAYBACK ? bytes :
-							       in_bytes;
+			if (chip->caps & FF_TCAP_FIXED_URB)
+				len = chip->urb_frames *
+				      (dir == SNDRV_PCM_STREAM_PLAYBACK ?
+				       ff_mode_pb_words(m, e) :
+				       ff_mode_cap_words(m, e)) *
+				      FF_SAMPLE_BYTES;
+			else
+				len = dir == SNDRV_PCM_STREAM_PLAYBACK ? bytes :
+								       in_bytes;
 
 			for (i = 0; i < chip->nurbs; i++) {
 				struct ff_urb *u = &ep->urbs[i];
@@ -3362,8 +3378,7 @@ static int ff_engine_start(struct ff *chip)
 	if (chip->iso)
 		bytes = chip->iso_packets * max(m->in_mps, m->out_mps);
 	else
-		bytes = chip->urb_frames *
-			max(m->words, ff_mode_out_words(m)) *
+		bytes = chip->urb_frames * ff_mode_max_ep_words(m) *
 			FF_SAMPLE_BYTES;
 	if (WARN_ON(bytes > chip->urb_bytes_max))
 		return -EINVAL;
@@ -3720,9 +3735,10 @@ void ff_query_envelope(struct ff *chip, struct ff_hwdep_envelope *env)
 		env->rates[n].rate = rate;
 		env->rates[n].period_floor = ff_urb_frames(chip, rate);
 		env->rates[n].buffer_min = ff_buffer_min(chip, rate);
-		env->rates[n].capture_channels = m->neps * m->words;
+		env->rates[n].capture_channels =
+			ff_mode_total_words(m, false);
 		env->rates[n].playback_channels =
-			m->neps * ff_mode_out_words(m);
+			ff_mode_total_words(m, true);
 		n++;
 	}
 	env->count = n;
@@ -4478,6 +4494,8 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_F:
 	case FF_PRODUCT_ID_G:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO;
+		if (d->transport == FF_XPORT_INTERRUPT)
+			caps |= FF_TCAP_FIXED_URB;
 		break;
 	default:
 		break;
@@ -4627,8 +4645,7 @@ static int ff_probe(struct usb_interface *intf,
 			unsigned int frames = chip->base_urb_frames << i;
 
 			span = max(span, frames *
-				   max(chip->modes[i].words,
-				       ff_mode_out_words(&chip->modes[i])));
+				   ff_mode_max_ep_words(&chip->modes[i]));
 		}
 		chip->urb_bytes_max = span * FF_SAMPLE_BYTES;
 	}

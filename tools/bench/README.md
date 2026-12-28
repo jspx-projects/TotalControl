@@ -45,6 +45,11 @@ another card.
 | `burst19.c`, `burst19r.c` | fast timestamped `0x19` sampling; `burst19r` reopens across a USB reset. |
 | `ff-xrun-probe.c` | host-ring xrun + clock-diagnostic counters. |
 
+### Protocol (link and Remote)
+| Tool | Purpose |
+|---|---|
+| `tc-bench.py` | native TCS link socket: snapshot dump, filtered delta listen, reversible one-record writes. Remote protocol: state fetch, single/multi-record get/set, and a burst write with restore for change-log resync verification. |
+
 ### Host / ALSA measurement
 | Tool | Purpose |
 |---|---|
