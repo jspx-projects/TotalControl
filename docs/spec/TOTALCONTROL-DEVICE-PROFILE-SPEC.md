@@ -125,7 +125,10 @@ The 1x counts are 68 inputs and 70 outputs for the MADIface XT personality
 and 30 inputs and 30 outputs for the two Fireface personalities.
 The kernel driver binds the three USB 2.0 personalities on the MADI pitch
 transport; hardware stream-open confirmation is pending.
-The USB 3.0 personalities of the same units stay unbound.
+The kernel driver also binds the three USB 3.0 personalities
+(`0x3fca`, `0x3f83`, `0x3fc1`) on the MADI pitch transport at
+alternate 2 (196 inputs on the MADIface XT, 94 on the two Fireface
+units, at the 1x rate); hardware stream-open confirmation is pending.
 
 The new-model profiles carry 1x channel counts.
 Their factory channel names are the name-table names.
