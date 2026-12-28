@@ -10,9 +10,10 @@
 //! mono name function `FUN_14005e140`, tables `DAT_1401b1030` input /
 //! `DAT_140191290` output, shared with the UFX II).
 //! Operations are the UCX sibling set, provisional until the
-//! per-product capability-mask bits are differential-decoded. No
-//! kernel driver or hardware backend exists yet; this profile is
-//! reachable through the mock simulation only.
+//! per-product capability-mask bits are differential-decoded.
+//! The kernel driver binds this product on interrupt interface 5
+//! with the packed backend; hardware stream-open confirmation is
+//! pending.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,

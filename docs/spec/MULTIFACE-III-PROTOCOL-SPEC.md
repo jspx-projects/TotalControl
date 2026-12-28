@@ -83,6 +83,17 @@ The header check runs once per 256-word block.
 State reads use EP0 requests `0x1c`, `0x1e` and `0x1f`, each with a 4-byte value.
 The transport facts in this section are verified.
 
+The kernel binds this product on interface 0 alternate 1.
+Playback packets are pure audio.
+Capture packets carry the 4-byte header word before the audio.
+The kernel seeds the packet lengths from the pitch law at stream start.
+Capture completion refills the length slot 12 URBs ahead from the header frame counts.
+A set flag bit in a block-start header word counts an error and restarts the engine.
+The meter fetch uses EP `0x84` with a 512-byte transfer.
+Packed register words leave on EP `0x0b` of interface 1.
+State responses arrive on EP `0x8a` of interface 1.
+Both endpoints are verified.
+
 ## 3. Channel model
 
 Channel counts per family fall with the rate band.
@@ -265,6 +276,6 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. Kernel binding. The kernel ISO engine implements the Fireface packet form. This product uses the 128-packet pitch form of §2. The binding needs that framing in the kernel before any descriptor entry is added. The framing pieces are: 128-packet URBs with variable per-packet lengths in both directions, the capture header frame count and flag check per 256-word block, the meter fetch on EP `0x84`, and the EP0 rate and settings writes at stream start.
+1. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
 2. Windows driver model code and handler bodies for this product.
 3. Hardware stream-open verification of the transport facts in §2.

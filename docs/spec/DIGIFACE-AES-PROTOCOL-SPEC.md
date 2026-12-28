@@ -47,6 +47,55 @@ Gate B fails: product `0x26` receives no synthetic bit 35.
 Gate C fails: neither head carries a field-15 entry.
 The profile sets `record_arm: false`.
 
+### USB transport
+
+The USB2 configuration length is 225 bytes.
+Interface 0 carries the audio endpoints.
+Interface 1 carries the interrupt, bulk and meter endpoints.
+Interface 2 carries the bulk pair.
+Interface 3 carries the state pair.
+Interface 4 carries the MIDI class pair.
+
+| Interface | Alternate | Endpoints |
+|---|---|---|
+| 0 | 0 | EP `0x81` isochronous maxpacket 0, EP `0x02` isochronous maxpacket 0 |
+| 0 | 1 | EP `0x81` isochronous maxpacket `0x320`, EP `0x02` isochronous maxpacket `0x3e8` |
+| 1 | 0 | EP `0x83` interrupt 8 bytes, EP `0x84` bulk `0x200`, EP `0x05` bulk `0x200`, EP `0x8a` bulk `0x200`, EP `0x0b` bulk `0x200` |
+| 2 | 0 | EP `0x86` bulk `0x200`, EP `0x07` bulk `0x200` |
+| 3 | 0 | EP `0x88` bulk `0x200`, EP `0x09` bulk `0x200` |
+| 4 | 0 | EP `0x0d` bulk `0x200`, EP `0x8c` bulk `0x200` |
+
+Words per packet use the rate band law.
+Capture words and playback words differ.
+
+| Rate | Capture words | Playback words |
+|---|---|---|
+| At or below 50000 Hz | 14 | 16 |
+| Above 50000 Hz and at or below 100000 Hz | 10 | 12 |
+| Above 100000 Hz | 8 | 10 |
+
+Audio transfers carry 128 packets.
+Packet byte length is frames in the packet times words times 4.
+The capture header word carries the frame count in its low bits.
+The frame-count mask is `0x1f` below 199489 Hz and `0x7f` at or above 199489 Hz.
+The flag mask is `0xc0` below 199489 Hz and `0x80` at or above 199489 Hz.
+A set flag bit in a block-start header word increments the header error counter and requests a stream reset.
+The header check runs once per 256-word block.
+State reads use EP0 requests `0x1c`, `0x1e` and `0x1f`, each with a 4-byte value.
+The transport facts in this section are verified.
+
+The kernel binds this product on interface 0 alternate 1.
+The kernel MIDI pair is EP `0x0d`/`0x8c` on interface 4.
+Playback packets are pure audio.
+Capture packets carry the 4-byte header word before the audio.
+The kernel seeds the packet lengths from the pitch law at stream start.
+Capture completion refills the length slot 12 URBs ahead from the header frame counts.
+A set flag bit in a block-start header word counts an error and restarts the engine.
+The meter fetch uses EP `0x84` with a 512-byte transfer.
+Packed register words leave on EP `0x0b` of interface 1.
+State responses arrive on EP `0x8a` of interface 1.
+Both endpoints are verified.
+
 ## 3. Channel model
 
 Channel counts per family fall with the rate band.
@@ -224,3 +273,5 @@ Groups 3 and 2 carry the pre-effects signal.
 ## 9. Open items
 
 1. Windows driver model code and handler bodies for this product.
+2. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
+3. Hardware stream-open verification of the transport facts in §2.

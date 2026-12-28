@@ -144,7 +144,13 @@ The send and receive laws are §7.2 of
 [`FIREFFACE-802-PROTOCOL-SPEC.md`](FIREFFACE-802-PROTOCOL-SPEC.md).
 A pan-only change sends nothing on product 4.
 The packed backend states these laws for product 4.
-The kernel driver binds no UFX unit yet.
+The kernel driver binds this product on interrupt interface 5.
+The word counts share the Fireface 802 table: 32 words at 1x on one endpoint pair, 16+8 at 2x and 8+8 at 4x on two pairs.
+The ALSA node carries 30 logical channels.
+The state pair is EP `0x0c`/`0x8d` on interface 1.
+The meter fetch uses EP `0x85` with a 392-byte page.
+The status endpoint is EP `0x8b` on interface 4.
+Hardware stream-open confirmation is pending.
 
 ## 7. Clock sources
 
@@ -190,6 +196,4 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
 3. Model cells of the old-form record-arm word `0x3f98` below version
    `0x8c`.
    The packed backend sends no `0x3f98` word on this product.
-4. Kernel binding for USB product `0x3fc8`.
-   The packed backend states the send laws for product 4 in userspace.
-5. Hardware confirmation of the packed stream-open sequence.
+4. Hardware confirmation of the packed stream-open sequence on interrupt interface 5.
