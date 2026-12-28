@@ -114,8 +114,10 @@ The kernel driver binds the Babyface Pro (USB product `0x3fc0`, ISO
 interface 0 and interrupt interface 5) and the MADIface Pro (USB product
 `0x3fc3`, MADI pitch transport); their userspace backends are pending, so
 the mock simulation selects them.
-The UC II and USB.MADI models have no kernel
-binding; the mock simulation selects them.
+The UC II identity is a non-existent model and must never be bound;
+its profile serves the mock simulation only.
+The USB.MADI model has no kernel binding yet; the mock simulation
+selects it.
 
 The USB 2.0 personalities of the MADIface XT, Fireface UFX III and Fireface
 UFX+ carry separate profiles (`madiface_xt_usb2`, `ufx_iii_usb2`,
