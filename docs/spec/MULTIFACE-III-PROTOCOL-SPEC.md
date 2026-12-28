@@ -265,6 +265,6 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. Kernel binding. The kernel ISO engine implements the Fireface packet form. This product uses the 128-packet pitch form of §2. The binding needs that framing in the kernel before any descriptor entry is added.
+1. Kernel binding. The kernel ISO engine implements the Fireface packet form. This product uses the 128-packet pitch form of §2. The binding needs that framing in the kernel before any descriptor entry is added. The framing pieces are: 128-packet URBs with variable per-packet lengths in both directions, the capture header frame count and flag check per 256-word block, the meter fetch on EP `0x84`, and the EP0 rate and settings writes at stream start.
 2. Windows driver model code and handler bodies for this product.
 3. Hardware stream-open verification of the transport facts in §2.
