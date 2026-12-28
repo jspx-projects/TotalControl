@@ -77,7 +77,7 @@ MODULE_PARM_DESC(iso_packets, "ISO transport: microframes (USB packets) per URB 
 module_param(nurbs, uint, 0444);
 MODULE_PARM_DESC(nurbs, "URBs in flight per endpoint (2..32, default 2); raised so at least 64 frames stay queued, except on the ISO and UCX IF5 short-URB geometries.");
 module_param(ucx_if5, bool, 0444);
-MODULE_PARM_DESC(ucx_if5, "Fireface UCX: bind the interrupt interface 5 (default true). Set N to bind the isochronous interface 0 instead.");
+MODULE_PARM_DESC(ucx_if5, "Fireface UCX and Babyface classic: bind the interrupt interface 5 (default true). Set N to bind the isochronous interface 0 instead.");
 module_param(ucx_if5_frames, uint, 0444);
 MODULE_PARM_DESC(ucx_if5_frames, "Fireface UCX interrupt transport: frames per URB at 1x rates, doubled at 2x and quadrupled at 4x (8..1024, default 16 = 2 blocks of 8).");
 module_param(uc_pc_frames, uint, 0444);
@@ -148,6 +148,15 @@ static const struct ff_mode ff_bfpfx_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .pkt_frames = 8 },
 	{ .alt = 2, .neps = 1, .words = 8, .pkt_frames = 16 },
 	{ .alt = 3, .neps = 1, .words = 6, .pkt_frames = 32 },
+};
+
+/* Babyface-classic interrupt interface 5: one endpoint pair at every
+ * band.  Word counts from the driver size leaf for the model (capture
+ * 12/8/6, playback 14/10/8 at 1x/2x/4x). */
+static const struct ff_mode ff_bfclassic_if5_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .pkt_frames = 8 },
+	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .pkt_frames = 16 },
+	{ .alt = 3, .neps = 1, .words = 6, .out_words = 8, .pkt_frames = 32 },
 };
 
 static const struct ff_mode ff_babyface_classic_modes[] = {
@@ -905,6 +914,7 @@ enum {
 	FF_DEV_UCX2_IF5_RME,
 	FF_DEV_802_IF5_RME,
 	FF_DEV_BFPFX_IF5_RME,
+	FF_DEV_BABYFACE_CLASSIC_IF5,
 	FF_DEV_COUNT
 };
 
@@ -1242,6 +1252,39 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 268,
 		.ops = &ff_packed_ops,
+	}, {
+		/* Babyface-classic interrupt interface 5: the reference
+		 * driver uses the family IF5 sequence for this model
+		 * (60-slot channel init, DDS quad, settings group and
+		 * stream start), with the model's own word counts.
+		 * State/status geometry matches the ISO descriptor:
+		 * IF1 meter-only, interface 4 not claimed. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_E,
+		.iface = 5,
+		.transport = FF_XPORT_INTERRUPT,
+		.quirks = FF_QUIRK_ALT_RESELECT |
+			  FF_QUIRK_IF5_PRE_START |
+			  FF_QUIRK_IF5_PLAYBACK_MASK,
+		.modes = ff_bfclassic_if5_modes,
+		.n_modes = ARRAY_SIZE(ff_bfclassic_if5_modes),
+		.audio_iface = 5,
+		.out_ep = 0x01,
+		.in_ep = 0x02,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.meter_in_ep = 0x85,
+		.meter_len = 512,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 12,
+		.max_playback = 14,
+		.max_rate = 192000,
+		.chan_init = ff_ucx_if5_chan_init,
+		.n_chan_init = ARRAY_SIZE(ff_ucx_if5_chan_init),
+		.ops = &ff_ucx_if5_ops,
 	},
 };
 
@@ -1272,6 +1315,10 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_E, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_SMSC, FF_PRODUCT_ID_E, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC_IF5] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_E, 5),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_CLASSIC_IF5] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_F, 5),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UCX2_IF5_RME] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_G, 5),
@@ -4526,11 +4573,16 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_E:
 		caps |= FF_TCAP_FLASH_GUARD |
 			FF_TCAP_MUTE_ON_STOP |
-			FF_TCAP_FRAME_LEAD |
-			FF_TCAP_STATUS_RUNNING_ONLY |
-			FF_TCAP_LEAD_HORIZON |
 			FF_TCAP_MUTE_MASK_18BIT |
-			FF_TCAP_KILL_BOTH;
+			FF_TCAP_IF5_SELECT;
+		if (d->transport == FF_XPORT_INTERRUPT) {
+			caps |= FF_TCAP_FIXED_URB | FF_TCAP_SPDIF_CS;
+		} else {
+			caps |= FF_TCAP_FRAME_LEAD |
+				FF_TCAP_STATUS_RUNNING_ONLY |
+				FF_TCAP_LEAD_HORIZON |
+				FF_TCAP_KILL_BOTH;
+		}
 		break;
 	case FF_PRODUCT_ID_F:
 	case FF_PRODUCT_ID_G:
@@ -4570,7 +4622,7 @@ static int ff_probe(struct usb_interface *intf,
 	    USB_CLASS_VENDOR_SPEC)
 		return -ENODEV;
 
-	/* One card per physical UCX: bind either IF0 or IF5, never both. */
+	/* One card per physical unit: bind either IF0 or IF5, never both. */
 	if (caps & FF_TCAP_IF5_SELECT &&
 	    ((ucx_if5 && desc->transport != FF_XPORT_INTERRUPT) ||
 	     (!ucx_if5 && desc->transport != FF_XPORT_ISO)))
@@ -4642,7 +4694,7 @@ static int ff_probe(struct usb_interface *intf,
 	chip->iso_packets = clamp(iso_packets, 1u,
 				  (unsigned int)FF_MAX_ISO_PACKETS);
 	{
-		unsigned int short_frames = desc->product == FF_PRODUCT_ID_D ?
+		unsigned int short_frames = caps & FF_TCAP_IF5_SELECT ?
 			ucx_if5_frames : uc_pc_frames;
 		unsigned int base;
 

@@ -14,7 +14,7 @@ Terminology:
 | transport | The USB streaming path: interrupt or isochronous. |
 | USB interface | A numbered `bInterfaceNumber` in the active configuration (IF0 audio, IF1 state/meter, IF2 MIDI, IF3 firmware programming, IF4 page stream, IF5 status). The protocol specifications own the numbering. |
 | userspace interface | An ALSA node the host opens: PCM, hwdep or rawmidi. |
-| personality | A device firmware/USB variant: UC PC, UC AP, UCX IF0, UCX IF5, Babyface-classic. |
+| personality | A device firmware/USB variant: UC PC, UC AP, UCX IF0, UCX IF5, Babyface-classic IF0, Babyface-classic IF5. |
 | engine | The running URB set for one card. |
 | quirk | A descriptor flag that selects a device-specific transport behaviour. |
 | device clock | The device's master sample clock (its crystal). The host follows it; capture and playback both run on it. |
@@ -252,7 +252,8 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | UC AP | ISO IF0 | float32 | IN header + planar frames; OUT per-frame lead word |
 | UCX IF0 | ISO IF0 | float32 | fallback; select with `ucx_if5=0` |
 | UCX IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; Windows mode-setup block; alt 1/2/3 for 1x/2x/4x |
-| Babyface-classic | ISO IF0 | float32 | UCX-family packet format; 12 capture / 14 playback words at 1x |
+| Babyface-classic IF0 | ISO IF0 | float32 | UCX-family packet format; 12 capture / 14 playback words at 1x; fallback; select with `ucx_if5=0` |
+| Babyface-classic IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; family IF5 connect sequence (60-slot channel init, DDS quad, settings group); word counts 12/8/6 capture and 14/10/8 playback at 1x/2x/4x |
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
@@ -267,7 +268,7 @@ format.
 
 ### 3.1 S/PDIF input channel status
 
-The UCX IF5 interrupt capture stream carries the S/PDIF input's 192-bit
+The UCX IF5 and Babyface-classic IF5 interrupt capture streams carry the S/PDIF input's 192-bit
 channel status in the low byte of stream channel 8. Bit `0x04` is one C
 bit; bit `0x10` marks the block start. The status is always present in the
 stream; the Windows “TMS” setting is a driver option and is never sent to
@@ -280,7 +281,7 @@ until a capture stream has produced a complete block. `tools/fireface-spdif-cs`
 decodes it.
 
 The ISO stream's low byte is zero in the same desk capture, so the control
-is exposed on the UCX IF5 personality only. The other low-byte bits are
+is exposed on the IF5 personalities only. The other low-byte bits are
 unknown; `0x08` was observed set in the IF5 capture and needs a source
 that carries a known P/U/V value.
 
@@ -315,12 +316,12 @@ Module parameters: `iso_packets` (default 4),
 16), `fixed_rate`.
 
 - Interrupt: one URB carries the model's short base scaled by the rate band
-  (1x/2x/4x). The UC PC base is `uc_pc_frames`; the UCX IF5 base is
-  `ucx_if5_frames`; both default to two 8-frame blocks. Two URBs are queued,
+  (1x/2x/4x). The UC PC base is `uc_pc_frames`; the UCX IF5 and
+  Babyface-classic IF5 base is `ucx_if5_frames`; both default to two 8-frame blocks. Two URBs are queued,
   so the host queue is 32/64/128 frames. The PCM buffer covers
   `(nurbs + 2) * urb_frames`, rounded up to whole periods, where
   `urb_frames` is the per-rate URB size the engine computes.
-- The interrupt engine is one implementation for the UC PC and UCX IF5. The
+- The interrupt engine is one implementation for the UC PC, UCX IF5 and Babyface-classic IF5. The
   model supplies the frame base, the caps and the transport setup; the ISO
   engine separately serves UC AP and UCX IF0.
 - ISO: one URB carries `iso_packets` packets, one per 125 us microframe.
@@ -907,7 +908,7 @@ session model.
 
 ### 4.4 Interrupt transport (PC mode)
 
-The interrupt personalities (UC PC, UCX IF5, UCX II, Fireface 802) carry
+The interrupt personalities (UC PC, UCX IF5, Babyface-classic IF5, UCX II, Fireface 802) carry
 sample words only: an OUT URB holds `urb_frames` playback frames, an IN
 URB holds up to `urb_frames` capture frames. Where a personality splits
 a band over two endpoint pairs, each endpoint carries its own word
@@ -1352,7 +1353,7 @@ Scope labels used in this section and in the TODO:
 | Label | Personalities |
 |---|---|
 | all | every personality |
-| ISO | UC AP, UCX IF0, Babyface-classic |
+| ISO | UC AP, UCX IF0, Babyface-classic IF0 |
 | `WIN_SESSION` | UC PC, UC Win, UCX IF5 |
 | UC | UC PC and UC AP |
 | status | personalities with a status endpoint (all except Babyface-classic) |
