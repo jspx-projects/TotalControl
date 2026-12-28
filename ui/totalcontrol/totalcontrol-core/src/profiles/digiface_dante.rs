@@ -6,9 +6,10 @@
 //! names are generated (DA 1..DA 64 and MA 1..MA 64). No channel
 //! carries a preamp. Operations are the Digiface USB sibling set,
 //! provisional. Record arm is not established for this class and is
-//! carried as false. No USB product ID is assigned in the driver
-//! configuration; no kernel driver or hardware backend exists yet.
-//! This profile is reachable through the mock simulation only.
+//! carried as false. The kernel binds the USB 2.0 personality
+//! (USB product `0x3fa1`) on the pitch transport with verbatim
+//! queued words; this profile is also reachable through the mock
+//! simulation. The profile meter length stays unset.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,

@@ -209,6 +209,26 @@ static const struct ff_mode ff_xt_usb2_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 20, .out_words = 22, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 24 },
 };
 
+/* Queued HS products (MADI pitch transport, queued cell law):
+ * word counts 64/32/16 at 1x/2x/4x in both directions; packet
+ * maxima from the descriptor ROMs (IN 0xc00, OUT 0xc00).  Shared
+ * by the MADIface USB, Digiface AVB, Digiface Dante, Digiface
+ * Ravenna and RME USB.IO USB 2.0 personalities. */
+static const struct ff_mode ff_mfusb_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 64, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 32, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 16, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 24 },
+};
+
+/* Digiface USB (MADI pitch transport, queued cell law): capture
+ * words 32/16/8, playback words 34/18/10 at 1x/2x/4x; packet
+ * maxima from the descriptor ROM (IN 0x380, OUT 0x3e8). */
+static const struct ff_mode ff_digusb_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 32, .out_words = 34, .in_mps = 0x380, .out_mps = 0x3e8, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 16, .out_words = 18, .in_mps = 0x380, .out_mps = 0x3e8, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 8, .out_words = 10, .in_mps = 0x380, .out_mps = 0x3e8, .max_frames = 24 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -443,8 +463,15 @@ int ff_reg_send(struct ff *chip, const struct ff_hwdep_word *words,
 		u8 *p = buf;
 
 		for (i = 0; i < n; i++) {
-			u32 w = ff_word_encode(words[done + i].addr,
-						 words[done + i].value);
+			/* Queued-class words carry the full 16-bit
+			 * high half verbatim (queue slot plus type
+			 * and address bits); every other packed
+			 * class takes the parity-encoded form. */
+			u32 w = (chip->caps & FF_TCAP_QUEUED_WORDS) ?
+				((u32)words[done + i].addr << 16) |
+				words[done + i].value :
+				ff_word_encode(words[done + i].addr,
+					       words[done + i].value);
 
 			*p++ = w;
 			*p++ = w >> 8;
@@ -979,6 +1006,12 @@ enum {
 	FF_DEV_MADIFACE_XT_USB2,
 	FF_DEV_UFX_III_USB2,
 	FF_DEV_UFX_PLUS_USB2,
+	FF_DEV_MADIFACE_USB,
+	FF_DEV_DIGIFACE_USB,
+	FF_DEV_DIGIFACE_AVB_USB2,
+	FF_DEV_DIGIFACE_DANTE_USB2,
+	FF_DEV_DIGIFACE_RAVENNA_USB2,
+	FF_DEV_RME_USB_IO_USB2,
 	FF_DEV_COUNT
 };
 
@@ -1581,6 +1614,179 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* MADIface USB, USB 2.0 personality (MADI pitch
+		 * transport, queued cell law): IF1 word channel EP
+		 * 0x0b OUT (packed words), meter EP 0x84, IF2 MIDI
+		 * pair.  Geometry from the descriptor ROM; word
+		 * counts and the 512-byte meter fetch from the
+		 * reference driver leaves. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_Q,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface USB (MADI pitch transport, queued cell
+		 * law): IF1 word channel EP 0x0b OUT, meter EP
+		 * 0x84; the unit carries no MIDI interface. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_R,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_digusb_modes,
+		.n_modes = ARRAY_SIZE(ff_digusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = FF_IFACE_NONE,
+		.midi_out_ep = 0,
+		.midi_in_ep = 0,
+		.midi_ports = 0,
+		.max_channels = 32,
+		.max_playback = 34,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface AVB, USB 2.0 personality (MADI pitch
+		 * transport, queued cell law): IF1 word channel EP
+		 * 0x05 OUT, meter EP 0x84; no MIDI interface (the
+		 * class-2/6 and class-10 interfaces stay
+		 * unclaimed). */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_S,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = FF_IFACE_NONE,
+		.midi_out_ep = 0,
+		.midi_in_ep = 0,
+		.midi_ports = 0,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface Dante, USB 2.0 personality (MADI pitch
+		 * transport, queued cell law): IF1 word channel EP
+		 * 0x05 OUT, meter EP 0x84, IF3 MIDI pair. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_T,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface Ravenna, USB 2.0 personality (MADI pitch
+		 * transport, queued cell law): IF1 word channel EP
+		 * 0x05 OUT, meter EP 0x84, IF3 MIDI pair. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_U,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* RME USB.IO, USB 2.0 personality (MADI pitch
+		 * transport, queued cell law): IF1 word channel EP
+		 * 0x05 OUT, meter EP 0x84, IF3 MIDI pair. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_V,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfusb_modes,
+		.n_modes = ARRAY_SIZE(ff_mfusb_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 64,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1637,6 +1843,18 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_III_USB2] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_P, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_PLUS_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_Q, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MADIFACE_USB] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_R, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_USB] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_S, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_AVB_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_T, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_DANTE_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_U, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_RAVENNA_USB2] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_V, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_RME_USB_IO_USB2] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5273,6 +5491,15 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_P:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH;
+		break;
+	case FF_PRODUCT_ID_Q:
+	case FF_PRODUCT_ID_R:
+	case FF_PRODUCT_ID_S:
+	case FF_PRODUCT_ID_T:
+	case FF_PRODUCT_ID_U:
+	case FF_PRODUCT_ID_V:
+		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
+			FF_TCAP_MADI_PITCH | FF_TCAP_QUEUED_WORDS;
 		break;
 	default:
 		break;

@@ -91,6 +91,12 @@
 #define FF_PRODUCT_ID_N		0x3fcb
 #define FF_PRODUCT_ID_O		0x3f84
 #define FF_PRODUCT_ID_P		0x3fc2
+#define FF_PRODUCT_ID_Q		0x3fcc
+#define FF_PRODUCT_ID_R		0x3fa0
+#define FF_PRODUCT_ID_S		0x3ff2
+#define FF_PRODUCT_ID_T		0x3fa1
+#define FF_PRODUCT_ID_U		0x3f8a
+#define FF_PRODUCT_ID_V		0x3f8d
 
 #define FF_IFACE_NONE		0xff
 
@@ -238,6 +244,7 @@ unsigned int ff_rate_family(unsigned int rate);
 #define FF_TCAP_SPDIF_CS		BIT(13)	/* collect S/PDIF input channel status */
 #define FF_TCAP_PACKED_INFO		BIT(14)	/* fill the packed info words at probe */
 #define FF_TCAP_MADI_PITCH		BIT(15)	/* 128-packet pitch framing (MADI family) */
+#define FF_TCAP_QUEUED_WORDS		BIT(16)	/* verbatim slot words, no parity (queued class) */
 
 struct ff;
 

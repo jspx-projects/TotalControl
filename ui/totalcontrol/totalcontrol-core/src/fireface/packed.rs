@@ -820,6 +820,34 @@ pub fn queued_submit_word(
     renumber: bool,
 ) -> u32 {
     let scaled = round_half_away(level_linear * 32768.0);
+    let address = queued_address(playback, source, destination, mode, renumber);
+    let value = queued_packed_value(scaled);
+    (address << 16) | value
+}
+
+/// The packed value of one scaled queued level: the value keeps
+/// 15 bits while it lies in -16384..16383; outside that range it
+/// shifts right by 3 (arithmetic) and carries bit 15 set. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_packed_value(scaled: i32) -> u32 {
+    if (-16384..=16383).contains(&scaled) {
+        scaled as u32 & 0x7fff
+    } else {
+        ((scaled >> 3) as u32 & 0x7fff) | 0x8000
+    }
+}
+
+/// The address of one queued cell after the renumbering law:
+/// destination times `0x200`, plus `0x100` for a playback
+/// source, plus the source. Laws: DIGIFACE-USB-PROTOCOL-SPEC
+/// section 6.
+pub fn queued_address(
+    playback: bool,
+    source: usize,
+    destination: usize,
+    mode: u8,
+    renumber: bool,
+) -> u32 {
     let mut src = source as u32 & 0xff;
     let mut dest = destination as u32 & 0xff;
     if renumber && mode > 2 {
@@ -836,13 +864,132 @@ pub fn queued_submit_word(
             }
         }
     }
-    let address = (dest << 9) | if playback { 0x100 } else { 0 } | src;
-    let value = if (-16384..=16383).contains(&scaled) {
-        scaled as u32 & 0x7fff
+    (dest << 9) | if playback { 0x100 } else { 0 } | src
+}
+
+/// The device words of one queued cell send: the driver submit
+/// handler turns one 16-byte entry `(queue slot, packed value,
+/// address word, flag 0)` into one value word, plus one address
+/// word when the slot first binds to the address. The value
+/// word carries the queue slot in bits 16..29, address bit 16
+/// in bit 31 and bit 30 clear, over the packed value. The
+/// address word sets bit 30 and carries the address low bits
+/// in the low half. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_device_words(
+    queue_slot: u16,
+    address: u32,
+    packed_value: u32,
+    bind_address: bool,
+) -> Vec<u32> {
+    let high = (queue_slot & 0x3fff) as u32 | ((address >> 16) & 1) << 15;
+    let mut words = vec![(high << 16) | (packed_value & 0xffff)];
+    if bind_address {
+        words.push(((high | 0x4000) << 16) | (address & 0xffff));
+    }
+    words
+}
+
+/// The slot count of the queued slot init sweep: 2048 slots on
+/// products `0x09`, `0x1d`, `0x1e` and `0x20`, 4096 slots on
+/// every other queued product. Laws: DIGIFACE-USB-PROTOCOL-SPEC
+/// section 6.
+pub fn queued_init_slot_count(product: u32) -> usize {
+    if product < 0x21 && matches!(product, 0x09 | 0x1d | 0x1e | 0x20) {
+        0x800
     } else {
-        ((scaled >> 3) as u32 & 0x7fff) | 0x8000
-    };
-    (address << 16) | value
+        0x1000
+    }
+}
+
+/// The device words of the queued slot init sweep: one address
+/// word per slot, binding every slot to the sentinel address
+/// `0x1ffff`, with no value word. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_init_words(product: u32) -> Vec<u32> {
+    (0..queued_init_slot_count(product) as u32)
+        .map(|slot| (((slot & 0x3fff) | 0xc000) << 16) | 0xffff)
+        .collect()
+}
+
+/// The EP0 request of the queued output-level send: register
+/// `0x15`, no data. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub const QUEUED_OUTPUT_LEVEL_REQUEST: u8 = 0x15;
+
+/// The `(wValue, wIndex)` pair of one queued output-level send:
+/// wValue is the packed level, wIndex is `0x100` plus the low
+/// byte of the renumbered output index. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_output_level_ep0(index: u32, packed_value: u16) -> (u16, u16) {
+    (packed_value, 0x100 + (index as u16 & 0xff))
+}
+
+/// Whether one queued output-level send is suppressed: indexes
+/// below 6 send nothing while the transport gate word reads
+/// zero. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn queued_output_level_suppressed(index: usize) -> bool {
+    index < 6
+}
+
+/// Per-address queue-slot bindings of the queued cell law: each
+/// queued address slot binds to one device queue slot. A bind
+/// returns the slot and whether the binding is new (the send
+/// then carries the address word); an unbind frees the slot for
+/// reuse. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub struct QueuedSlotBindings {
+    by_address: Vec<Option<u16>>,
+    free: Vec<u16>,
+    next: u16,
+    capacity: usize,
+}
+
+impl QueuedSlotBindings {
+    /// Bindings over `capacity` device queue slots, none bound.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            by_address: vec![None; HmCellQueue::SLOT_COUNT],
+            free: Vec::new(),
+            next: 0,
+            capacity: capacity.min(0x4000),
+        }
+    }
+
+    /// The bound queue slot of one address slot, if bound.
+    pub fn queue_slot(&self, address_slot: usize) -> Option<u16> {
+        self.by_address.get(address_slot).copied().flatten()
+    }
+
+    /// Bind one address slot: the existing queue slot and
+    /// `false` when already bound, else the lowest free queue
+    /// slot and `true`. `None` when every queue slot is bound.
+    pub fn bind(&mut self, address_slot: usize) -> Option<(u16, bool)> {
+        if address_slot >= self.by_address.len() {
+            return None;
+        }
+        if let Some(slot) = self.queue_slot(address_slot) {
+            return Some((slot, false));
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                if self.next as usize >= self.capacity {
+                    return None;
+                }
+                let slot = self.next;
+                self.next += 1;
+                slot
+            }
+        };
+        *self.by_address.get_mut(address_slot)? = Some(slot);
+        Some((slot, true))
+    }
+
+    /// Free the binding of one address slot, if any. Returns
+    /// the freed queue slot.
+    pub fn unbind(&mut self, address_slot: usize) -> Option<u16> {
+        let slot = self.by_address.get_mut(address_slot)?.take()?;
+        self.free.push(slot);
+        Some(slot)
+    }
 }
 
 /// The Df queued-transport mode of one unit, read from bits
@@ -1915,6 +2062,73 @@ mod tests {
         assert!(!queued_renumber_gate(0x27, true, true));
         assert!(!queued_renumber_gate(0x27, false, false));
         assert!(!queued_renumber_gate(0x1e, false, true));
+    }
+
+    #[test]
+    fn queued_device_words_form_bind_and_update() {
+        // New entry: value word then address word. Slot 5,
+        // address 0x607, packed 0x8800.
+        let packed = queued_packed_value(16384);
+        assert_eq!(packed, 0x8800);
+        assert_eq!(
+            queued_device_words(5, 0x607, packed, true),
+            vec![0x0005_8800, 0x4005_0607]
+        );
+        // Update: value word only.
+        assert_eq!(
+            queued_device_words(5, 0x607, packed, false),
+            vec![0x0005_8800]
+        );
+        // Address bit 16 lands in bit 31 of both high halves.
+        assert_eq!(
+            queued_device_words(9, 0x1_0401, 0x1234, true),
+            vec![0x8009_1234, 0xc009_0401]
+        );
+        // Level-0 removal: zero value word for the bound slot.
+        assert_eq!(queued_device_words(5, 0x607, 0, false), vec![0x0005_0000]);
+    }
+
+    #[test]
+    fn queued_init_sweep_counts_and_words() {
+        assert_eq!(queued_init_slot_count(0x20), 0x800);
+        assert_eq!(queued_init_slot_count(0x09), 0x800);
+        assert_eq!(queued_init_slot_count(0x1e), 0x800);
+        assert_eq!(queued_init_slot_count(0x21), 0x1000);
+        assert_eq!(queued_init_slot_count(0x2c), 0x1000);
+        let words = queued_init_words(0x20);
+        assert_eq!(words.len(), 0x800);
+        assert_eq!(words[0], 0xc000_ffff);
+        assert_eq!(words[7], 0xc007_ffff);
+        assert_eq!(words[0x7ff], 0xc7ff_ffff);
+    }
+
+    #[test]
+    fn queued_slot_bindings_allocate_reuse_and_unbind() {
+        let mut bindings = QueuedSlotBindings::new(2);
+        let address_a = HmCellQueue::slot_index(false, 0, 0);
+        let address_b = HmCellQueue::slot_index(false, 1, 0);
+        assert_eq!(bindings.bind(address_a), Some((0, true)));
+        assert_eq!(bindings.bind(address_b), Some((1, true)));
+        // Already bound: existing slot, not new.
+        assert_eq!(bindings.bind(address_a), Some((0, false)));
+        // Pool exhausted.
+        assert_eq!(bindings.bind(HmCellQueue::slot_index(false, 2, 0)), None);
+        // Unbind frees the slot for reuse.
+        assert_eq!(bindings.unbind(address_a), Some(0));
+        assert_eq!(bindings.queue_slot(address_a), None);
+        assert_eq!(bindings.bind(HmCellQueue::slot_index(false, 2, 0)), Some((0, true)));
+        // Out-of-range address slot binds nothing.
+        assert_eq!(bindings.bind(usize::MAX), None);
+    }
+
+    #[test]
+    fn queued_output_level_ep0_form_and_gate() {
+        assert_eq!(queued_output_level_ep0(7, 0x1234), (0x1234, 0x107));
+        assert_eq!(queued_output_level_ep0(0x107, 0), (0, 0x107));
+        assert!(queued_output_level_suppressed(0));
+        assert!(queued_output_level_suppressed(5));
+        assert!(!queued_output_level_suppressed(6));
+        assert!(!queued_output_level_suppressed(100));
     }
 
     #[test]

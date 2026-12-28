@@ -9,10 +9,10 @@
 //! `0x1401b2870` plus PH L/R). Operations are a minimal provisional
 //! set (no preamps,
 //! no DSP section); the per-product capability-mask bits are not yet
-//! differential-decoded. Audio streams through the mainline USB audio
-//! driver; the control interface is a separate future driver. No
-//! kernel or backend exists yet; this profile is reachable through
-//! the mock simulation only.
+//! differential-decoded. The kernel binds this unit (USB product
+//! `0x3fa0`) on the pitch transport with verbatim queued words;
+//! this profile is also reachable through the mock simulation.
+//! The profile meter length stays unset.
 
 use crate::channel::ChannelType;
 use crate::profile::{

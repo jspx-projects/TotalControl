@@ -78,6 +78,12 @@ pub trait PackedTransport {
     fn send_one_shot(&mut self) -> bool {
         false
     }
+    /// Send one queued output level through EP0: register
+    /// `0x15`, wValue the packed level, wIndex `0x100` plus the
+    /// renumbered output index low byte. Reports device success.
+    fn send_output_level(&mut self, _index: u32, _packed_value: u16) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -141,6 +147,19 @@ impl PackedTransport for HwdepPackedTransport {
         self.dev
             .vendor(
                 DF_ONE_SHOT_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                windex,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_output_level(&mut self, index: u32, packed_value: u16) -> bool {
+        let (value, windex) = queued_output_level_ep0(index, packed_value);
+        self.dev
+            .vendor(
+                QUEUED_OUTPUT_LEVEL_REQUEST,
                 crate::fireface::hwdep::Direction::Out,
                 value,
                 windex,
@@ -680,6 +699,14 @@ pub struct PackedFireface<T: PackedTransport> {
     zero_flag_is_zero: bool,
     /// Whether the Df one-shot send has succeeded this session.
     one_shot_sent: bool,
+    /// Per-address device queue-slot bindings of the queued
+    /// cell law, present on queued profiles.
+    queued_bindings: QueuedSlotBindings,
+    /// Whether the queued slot init sweep has sent this session.
+    queued_sweep_done: bool,
+    /// The last sent queued output level per output index
+    /// (linear volume, mute), for change detection.
+    queued_output_levels: Vec<(f32, bool)>,
 }
 
 struct CaptureState {
@@ -748,6 +775,9 @@ impl<T: PackedTransport> PackedFireface<T> {
             info_fourth: 0,
             zero_flag_is_zero: false,
             one_shot_sent: false,
+            queued_bindings: QueuedSlotBindings::new(queued_init_slot_count(product)),
+            queued_sweep_done: false,
+            queued_output_levels: Vec::new(),
         };
         if queued {
             // No startup dump seeds the model, so the flushed
@@ -931,6 +961,19 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// synchronously, so the trait flush (wait for queued
     /// writes) is a correct no-op here.
     pub fn flush_cells(&mut self) -> Result<(), Error> {
+        if self.queued && !self.queued_sweep_done {
+            // The queued slot init sweep binds every device
+            // queue slot to the sentinel address once per
+            // session, before the startup countdown expires.
+            let mut pairs: Vec<(u16, u16)> = queued_init_words(self.product)
+                .iter()
+                .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                .collect();
+            for chunk in pairs.chunks_mut(crate::fireface::abi::HWDEP_MAX_WORDS) {
+                self.transport.write_words(chunk)?;
+            }
+            self.queued_sweep_done = true;
+        }
         if !self.countdown.writes_allowed() {
             // Queued profiles still fire the loopback tail and
             // the one-shot send during the startup countdown;
@@ -961,6 +1004,7 @@ impl<T: PackedTransport> PackedFireface<T> {
                     .collect();
                 let queue = &mut self.cell_queue;
                 let transport = &mut self.transport;
+                let bindings = &mut self.queued_bindings;
                 queue.drain(&mut |slot| {
                     let scaled = entries
                         .iter()
@@ -970,18 +1014,23 @@ impl<T: PackedTransport> PackedFireface<T> {
                     let dest = (slot >> 9) & 0xff;
                     let playback = (slot >> 8) & 1 == 1;
                     let src = slot & 0xff;
-                    let word = queued_submit_word(
-                        playback,
-                        src,
-                        dest,
-                        scaled as f32 / 32768.0,
-                        mode,
-                        renumber,
-                    );
-                    let pair = ((word >> 16) as u16, (word & 0xffff) as u16);
-                    match transport.write_words(&[pair]) {
+                    let address = queued_address(playback, src, dest, mode, renumber);
+                    let packed = queued_packed_value(scaled);
+                    let Some((queue_slot, bind)) = bindings.bind(slot) else {
+                        drain_failed = true;
+                        return false;
+                    };
+                    let words = queued_device_words(queue_slot, address, packed, bind);
+                    let pairs: Vec<(u16, u16)> = words
+                        .iter()
+                        .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                        .collect();
+                    match transport.write_words(&pairs) {
                         Ok(()) => true,
                         Err(_) => {
+                            if bind {
+                                bindings.unbind(slot);
+                            }
                             drain_failed = true;
                             false
                         }
@@ -1135,23 +1184,30 @@ impl<T: PackedTransport> PackedFireface<T> {
                 } else {
                     10f32.powf(cell.level_db / 20.0)
                 };
-                let word = queued_submit_word(
-                    playback,
-                    source,
-                    cell.destination,
-                    linear,
-                    mode,
-                    renumber,
-                );
-                let pair = ((word >> 16) as u16, (word & 0xffff) as u16);
+                let address = queued_address(playback, source, cell.destination, mode, renumber);
+                let address_slot = HmCellQueue::slot_index(playback, source, cell.destination);
                 let mut submit_failed = false;
                 {
                     let queue = &mut self.cell_queue;
                     let transport = &mut self.transport;
-                    let accepted = queue.enqueue(playback, source, cell.destination, linear, &mut |_, _, _| {
-                        match transport.write_words(&[pair]) {
+                    let bindings = &mut self.queued_bindings;
+                    let accepted = queue.enqueue(playback, source, cell.destination, linear, &mut |slot, scaled, _| {
+                        let packed = queued_packed_value(scaled);
+                        let Some((queue_slot, bind)) = bindings.bind(slot) else {
+                            submit_failed = true;
+                            return false;
+                        };
+                        let words = queued_device_words(queue_slot, address, packed, bind);
+                        let pairs: Vec<(u16, u16)> = words
+                            .iter()
+                            .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                            .collect();
+                        match transport.write_words(&pairs) {
                             Ok(()) => true,
                             Err(_) => {
+                                if bind {
+                                    bindings.unbind(slot);
+                                }
                                 submit_failed = true;
                                 false
                             }
@@ -1168,8 +1224,48 @@ impl<T: PackedTransport> PackedFireface<T> {
                     )));
                 }
                 if linear == 0.0 {
-                    self.transport.write_words(&[pair])?;
+                    // A level-0 write unbinds the cell and sends
+                    // the zero value word for its queue slot.
+                    if let Some(queue_slot) = self.queued_bindings.unbind(address_slot) {
+                        let words = queued_device_words(queue_slot, address, 0, false);
+                        let pairs: Vec<(u16, u16)> = words
+                            .iter()
+                            .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                            .collect();
+                        self.transport.write_words(&pairs)?;
+                    }
                 }
+            }
+            // Output levels send through the EP0 output-level
+            // law: the packed linear volume, zero while muted,
+            // renumbered output index. Indexes below 6 send
+            // nothing while the transport gate word reads zero.
+            self.queued_output_levels
+                .resize(self.inner.outputs().len(), (f32::NAN, false));
+            for index in 0..self.inner.outputs().len() {
+                let (volume, mute) = {
+                    let output = &self.inner.outputs()[index];
+                    (output.volume, output.mute)
+                };
+                if self.queued_output_levels[index] == (volume, mute) {
+                    continue;
+                }
+                if !queued_output_level_suppressed(index) {
+                    let scaled = if mute {
+                        0
+                    } else {
+                        round_half_away(volume * 32768.0)
+                    };
+                    let packed = queued_packed_value(scaled) as u16;
+                    let dest = queued_pan_index(index as u32, mode, renumber);
+                    if !self.transport.send_output_level(dest, packed) {
+                        return Err(Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::BrokenPipe,
+                            "queued output level send failed",
+                        )));
+                    }
+                }
+                self.queued_output_levels[index] = (volume, mute);
             }
         }
 
@@ -1795,11 +1891,15 @@ pub struct FakePackedTransport {
     pub index_bools: Vec<(u32, bool)>,
     /// Number of one-shot sends.
     pub one_shots: u32,
+    /// Every queued output-level send `(index, packed value)`.
+    pub output_levels: Vec<(u32, u16)>,
     incoming: VecDeque<u32>,
     /// When true, every write fails.
     pub fail_writes: bool,
     /// When true, every single-bit send fails.
     pub fail_index_bools: bool,
+    /// When true, every output-level send fails.
+    pub fail_output_levels: bool,
 }
 
 impl FakePackedTransport {
@@ -1808,9 +1908,11 @@ impl FakePackedTransport {
             writes: Vec::new(),
             index_bools: Vec::new(),
             one_shots: 0,
+            output_levels: Vec::new(),
             incoming: VecDeque::new(),
             fail_writes: false,
             fail_index_bools: false,
+            fail_output_levels: false,
         }
     }
 
@@ -1874,6 +1976,14 @@ impl PackedTransport for FakePackedTransport {
 
     fn send_one_shot(&mut self) -> bool {
         self.one_shots += 1;
+        true
+    }
+
+    fn send_output_level(&mut self, index: u32, packed_value: u16) -> bool {
+        if self.fail_output_levels {
+            return false;
+        }
+        self.output_levels.push((index, packed_value));
         true
     }
 }
@@ -2011,13 +2121,21 @@ mod tests {
     }
 
     fn digiface_usb() -> PackedFireface<FakePackedTransport> {
-        PackedFireface::with_transport(
+        let mut device = PackedFireface::with_transport(
             FakePackedTransport::new(),
             ProfileId::DigifaceUsb,
             0x20,
             0x20,
         )
-        .unwrap()
+        .unwrap();
+        // Run the first flush so the slot init sweep and the
+        // initial output levels settle, then forget them.
+        device.flush_cells().unwrap();
+        device.transport.clear_writes();
+        device.transport.index_bools.clear();
+        device.transport.output_levels.clear();
+        device.transport.one_shots = 0;
+        device
     }
 
     #[test]
@@ -2028,10 +2146,10 @@ mod tests {
             .set_volume(ChannelId::Input(0), 0, 0.5)
             .unwrap();
         let words = device.transport.written_words();
-        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
-        assert!(words.contains(&expected), "got {words:04x?}");
-        // No strip words ride a queued flush.
-        assert_eq!(words.len(), 1, "got {words:04x?}");
+        // First bind of queue slot 0: value word, then address
+        // word. No strip words ride a queued flush.
+        let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
+        assert_eq!(words, expected, "got {words:04x?}");
     }
 
     #[test]
@@ -2041,8 +2159,8 @@ mod tests {
             .set_volume(ChannelId::Playback(0), 0, 0.5)
             .unwrap();
         let words = device.transport.written_words();
-        let expected = queued_submit_word(true, 0, 0, 0.5, 0, false);
-        assert!(words.contains(&expected), "got {words:04x?}");
+        let expected = queued_device_words(0, 0x100, queued_packed_value(16384), true);
+        assert_eq!(words, expected, "got {words:04x?}");
     }
 
     #[test]
@@ -2053,6 +2171,7 @@ mod tests {
         device.set_pan(ChannelId::Input(0), 0, 50).unwrap();
         assert!(device.transport.writes.is_empty());
         assert!(device.transport.index_bools.is_empty());
+        assert!(device.transport.output_levels.is_empty());
     }
 
     #[test]
@@ -2064,8 +2183,8 @@ mod tests {
         device.transport.clear_writes();
         device.poll_events().unwrap();
         let words = device.transport.written_words();
-        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
-        assert!(words.contains(&expected), "got {words:04x?}");
+        let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
+        assert_eq!(words, expected, "got {words:04x?}");
     }
 
     #[test]
@@ -2091,20 +2210,27 @@ mod tests {
         .unwrap();
         assert!(device.is_queued());
         // The Df construction countdown is 5: matrix sends are
-        // suppressed, the one-shot fires once.
+        // suppressed, the slot init sweep and the one-shot fire.
         device
             .set_volume(ChannelId::Input(0), 0, 0.5)
             .unwrap();
-        assert!(device.transport.writes.is_empty());
+        assert_eq!(
+            device.transport.written_words(),
+            queued_init_words(0x21),
+            "got {:04x?}",
+            device.transport.written_words()
+        );
         assert_eq!(device.transport.one_shots, 1);
         device.flush_cells().unwrap();
         assert_eq!(device.transport.one_shots, 1);
-        // After the countdown the queued word sends.
+        // After the countdown the queued cell sends through
+        // its newly bound queue slot.
+        device.transport.clear_writes();
         device.set_countdown(0);
         device.flush_cells().unwrap();
         let words = device.transport.written_words();
-        let expected = queued_submit_word(false, 0, 0, 0.5, 0, false);
-        assert!(words.contains(&expected), "got {words:04x?}");
+        let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
+        assert_eq!(words, expected, "got {words:04x?}");
     }
 
     #[test]
