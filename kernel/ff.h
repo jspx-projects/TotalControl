@@ -102,6 +102,7 @@
 #define FF_PRODUCT_ID_Y		0x3fca
 #define FF_PRODUCT_ID_Z		0x3f83
 #define FF_PRODUCT_ID_AA	0x3fc1
+#define FF_PRODUCT_ID_AB	0x3f8f
 
 #define FF_IFACE_NONE		0xff
 

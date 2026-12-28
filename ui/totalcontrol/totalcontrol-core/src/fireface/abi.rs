@@ -33,6 +33,10 @@ pub fn is_babyface_classic(product: u32) -> bool {
     product == PRODUCT_BABYFACE_CLASSIC
 }
 
+pub fn is_babyface_pro(product: u32) -> bool {
+    product == PRODUCT_BABYFACE_PRO
+}
+
 /* Packed-class USB product ids (vendor `0x2a39`, or `0x0424` on the
  * USB 3.0 alternate descriptors).  Each entry maps a USB product id
  * to the reference-host product id of the unit. */

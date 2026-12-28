@@ -138,6 +138,9 @@ pub enum DeviceKind {
     Uc,
     /// The Babyface-classic through the kernel hwdep transport.
     BabyfaceClassic,
+    /// The Babyface Pro through the kernel hwdep transport (the shared
+    /// UcBf backend, experimental).
+    BabyfacePro,
     /// A control-only device: our hwdep control card paired with a mainline
     /// audio card. The first such device is the Digiface USB.
     Digiface,
@@ -302,11 +305,12 @@ fn choose_startup_target(
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 8] = [
+    pub const ALL: [DeviceKind; 9] = [
         DeviceKind::Fireface,
         DeviceKind::Ucx,
         DeviceKind::Uc,
         DeviceKind::BabyfaceClassic,
+        DeviceKind::BabyfacePro,
         DeviceKind::Digiface,
         DeviceKind::MockUcx,
         DeviceKind::MockUc,
@@ -319,6 +323,7 @@ impl DeviceKind {
             DeviceKind::Ucx => "Fireface UCX",
             DeviceKind::Uc => "Fireface UC",
             DeviceKind::BabyfaceClassic => "Babyface-classic (experimental)",
+            DeviceKind::BabyfacePro => "Babyface Pro (experimental)",
             DeviceKind::Digiface => "Digiface USB",
             DeviceKind::MockUcx => "Fireface UCX (simulated)",
             DeviceKind::MockUc => "Fireface UC (simulated)",
@@ -349,8 +354,9 @@ impl DeviceKind {
             ProfileId::UcPc | ProfileId::UcAp => Some(Self::Uc),
             ProfileId::UcxIf0 | ProfileId::UcxIf5 => Some(Self::Ucx),
             ProfileId::BabyfaceClassic => Some(Self::BabyfaceClassic),
+            ProfileId::BabyfacePro => Some(Self::BabyfacePro),
             ProfileId::DigifaceUsb => Some(Self::Digiface),
-            ProfileId::BabyfacePro
+            ProfileId::BabyfaceProFx
             | ProfileId::BabyfaceProFx
             | ProfileId::Ufx
             | ProfileId::UfxIi
@@ -1147,6 +1153,13 @@ impl DeviceHandle {
                 }
                 Err(e) => log::debug!("Babyface-classic hwdep open not available: {e:?}"),
             }
+            match BabyfaceClassic::open_first_pro() {
+                Ok(d) => {
+                    log::info!("Device backend: hwdep (Babyface Pro)");
+                    return Some(DeviceHandle::BabyfaceClassic(d));
+                }
+                Err(e) => log::debug!("Babyface Pro hwdep open not available: {e:?}"),
+            }
             // Control-only devices: pair our control card with the mainline
             // audio card and open the backend on the control card.
             let cards = crate::control_only::read_sound_cards();
@@ -1214,7 +1227,12 @@ impl DeviceHandle {
                 FirefaceModel::Uc => DeviceKind::Uc,
             },
             #[cfg(feature = "alsa")]
-            DeviceHandle::BabyfaceClassic(_) => DeviceKind::BabyfaceClassic,
+            DeviceHandle::BabyfaceClassic(d) => match d.profile_id() {
+                Some(totalcontrol_core::profile::ProfileId::BabyfacePro) => {
+                    DeviceKind::BabyfacePro
+                }
+                _ => DeviceKind::BabyfaceClassic,
+            },
         }
     }
 
@@ -1250,6 +1268,12 @@ impl DeviceHandle {
             DeviceKind::BabyfaceClassic => BabyfaceClassic::open_first()
                 .ok()
                 .map(DeviceHandle::BabyfaceClassic),
+            #[cfg(feature = "alsa")]
+            DeviceKind::BabyfacePro => BabyfaceClassic::open_first_pro()
+                .ok()
+                .map(DeviceHandle::BabyfaceClassic),
+            #[cfg(not(feature = "alsa"))]
+            DeviceKind::BabyfacePro => None,
             #[cfg(not(feature = "alsa"))]
             DeviceKind::BabyfaceClassic => None,
             #[cfg(not(feature = "alsa"))]
@@ -1305,6 +1329,9 @@ impl DeviceHandle {
             if BabyfaceClassic::present() {
                 out.push(DeviceTarget::kind_only(DeviceKind::BabyfaceClassic));
             }
+            if BabyfaceClassic::present_pro() {
+                out.push(DeviceTarget::kind_only(DeviceKind::BabyfacePro));
+            }
             // Control-only devices: a paired control card and audio card.
             let cards = crate::control_only::read_sound_cards();
             for desc in crate::control_only::descriptors() {
@@ -1340,7 +1367,7 @@ impl DeviceHandle {
             DeviceHandle::Fireface(d) => DeviceTarget::from_identity(d.identity()),
             #[cfg(feature = "alsa")]
             DeviceHandle::BabyfaceClassic(_) => {
-                DeviceTarget::kind_only(DeviceKind::BabyfaceClassic)
+                DeviceTarget::kind_only(self.kind())
             }
         }
     }
@@ -2305,7 +2332,9 @@ impl DeviceHandle {
                 d.info().is_ucx
                     || matches!(
                         d.info().kind,
-                        DeviceKind::BabyfaceClassic | DeviceKind::MockBabyfaceClassic
+                        DeviceKind::BabyfaceClassic
+                        | DeviceKind::BabyfacePro
+                        | DeviceKind::MockBabyfaceClassic
                     )
             }
             #[cfg(feature = "alsa")]
@@ -14011,6 +14040,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     DeviceKind::Uc => ("uc", false),
                     DeviceKind::Ucx => ("ucx", false),
                     DeviceKind::BabyfaceClassic => ("babyface-classic", false),
+                    DeviceKind::BabyfacePro => ("babyface-pro", false),
                     DeviceKind::Fireface | DeviceKind::Digiface => ("auto", false),
                 };
                 tc_action(
@@ -31043,6 +31073,7 @@ mod tests {
             DeviceKind::Ucx,
             DeviceKind::Uc,
             DeviceKind::BabyfaceClassic,
+            DeviceKind::BabyfacePro,
             DeviceKind::Digiface,
             DeviceKind::MockUcx,
             DeviceKind::MockUc,

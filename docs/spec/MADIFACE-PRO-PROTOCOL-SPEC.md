@@ -65,7 +65,10 @@ The state response endpoint `0x8a` is interrupt-attributed in the
 descriptor ROM.
 The kernel descriptor advertises no state response endpoint until
 the response read path is decoded.
-The userspace backend for this product is pending.
+The userspace backend serves this product through the packed
+backend on the queued cell law.
+The backend sends operate send-only: the unit has no state
+response path (§9 item 3).
 
 ## 3. Channel model
 
@@ -146,6 +149,17 @@ No register increments apply to this product.
 The per-cell write law is the queued setter of §2, not the plain
 cache setter.
 
+The backend gain send for channels 0..3 is the EP0 request
+`0x1a` with `wIndex` equal to the channel.
+Channels 0 and 1 pack the integer-dB value with the
+Babyface-Pro flush packing
+([`BABYFACE-PRO-PROTOCOL-SPEC.md`](BABYFACE-PRO-PROTOCOL-SPEC.md) §6).
+Channels 2 and 3 send the half-dB count verbatim.
+The backend sends no phantom, pad, instrument or clock write
+for this product.
+Each of those setters fails with an error.
+Their wire forms are open (§9 item 1).
+
 ## 7. Clock sources
 
 The macOS Settings status table for USB product `0x3fc3` lists six sources in status-index order.
@@ -212,7 +226,10 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. Windows driver model code and handler bodies for this product.
-2. Queued-setter queue-drain caller and cadence.
+1. The settings-word packer for this product: the phantom, pad,
+   instrument and clock wire forms (§6). The gain handler is
+   decoded (§6).
+2. Queued-setter queue-drain caller and cadence. The backend
+   drains synchronously at flush entry.
 3. The state response read path on endpoint `0x8a`.
 4. Hardware stream-open confirmation on the kernel binding.

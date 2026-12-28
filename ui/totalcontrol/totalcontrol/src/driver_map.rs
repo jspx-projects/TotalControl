@@ -858,22 +858,34 @@ fn expand(ucx: bool) -> Vec<DriverRow> {
 /// the actual writes through its `RmeDevice` setters; these rows carry
 /// authority and rejection only.
 fn expand_babyface_classic() -> Vec<DriverRow> {
+    expand_ucbf("Babyface-classic has no such field", true)
+}
+
+/// The Babyface Pro rows: the classic expansion minus the Pad
+/// override.  The Pro owns a pad switch on inputs 0/1 (the backend
+/// rejects it on every other input); every other field the classic
+/// does not implement stays unsupported.
+fn expand_babyface_pro() -> Vec<DriverRow> {
+    expand_ucbf("Babyface Pro has no such field", false)
+}
+
+fn expand_ucbf(note: &'static str, pad_unsupported: bool) -> Vec<DriverRow> {
     let mut rows = expand(false);
     for row in &mut rows {
         let unsupported = matches!(
             (row.family, row.field),
             (Family::Input | Family::Output, FieldId::ReferenceLevel)
                 | (Family::Input | Family::Output, FieldId::Phase)
-                | (Family::Input, FieldId::Pad)
                 | (Family::Output, FieldId::Loopback)
                 | (Family::Input | Family::Playback, FieldId::Width)
                 | (Family::Input | Family::Playback, FieldId::MsCoding)
                 | (Family::Playback, FieldId::FxSend)
-        );
+        ) || (pad_unsupported
+            && matches!((row.family, row.field), (Family::Input, FieldId::Pad)));
         if unsupported {
             row.write = NO;
             row.readback = Readback::None;
-            row.note = "Babyface-classic has no such field";
+            row.note = note;
         }
     }
     rows
@@ -898,6 +910,11 @@ pub static UC: DriverMap = DriverMap {
 pub static BABYFACE_CLASSIC: DriverMap = DriverMap {
     model: "Babyface-classic",
     rows: babyface_classic_rows,
+};
+
+pub static BABYFACE_PRO: DriverMap = DriverMap {
+    model: "Babyface Pro",
+    rows: babyface_pro_rows,
 };
 
 /// The simulation map for every profile without decoded hardware
@@ -928,6 +945,11 @@ pub fn babyface_classic_rows() -> &'static [DriverRow] {
     ROWS.get_or_init(expand_babyface_classic)
 }
 
+pub fn babyface_pro_rows() -> &'static [DriverRow] {
+    static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
+    ROWS.get_or_init(expand_babyface_pro)
+}
+
 /// Whether a profile is the UC class. The one place the UC/UCX
 /// class split is decided: resolved through [`for_profile`], so an
 /// unknown profile panics here instead of silently taking the UCX
@@ -953,6 +975,15 @@ pub fn is_babyface_classic_profile(profile: &DeviceProfile) -> bool {
     profile.id == totalcontrol_core::profile::ProfileId::BabyfaceClassic
 }
 
+/// Whether a profile is a UcBf Babyface (classic or Pro).
+pub fn is_ucbf_profile(profile: &DeviceProfile) -> bool {
+    matches!(
+        profile.id,
+        totalcontrol_core::profile::ProfileId::BabyfaceClassic
+            | totalcontrol_core::profile::ProfileId::BabyfacePro
+    )
+}
+
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
     // Exact match on the profile id: a hardware-served profile must
@@ -968,6 +999,7 @@ pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
         totalcontrol_core::profile::ProfileId::UcxIf0
         | totalcontrol_core::profile::ProfileId::UcxIf5 => &UCX,
         totalcontrol_core::profile::ProfileId::BabyfaceClassic => &BABYFACE_CLASSIC,
+        totalcontrol_core::profile::ProfileId::BabyfacePro => &BABYFACE_PRO,
         _ => &SIMULATION,
     }
 }
@@ -1013,7 +1045,7 @@ pub fn other_row(
     // The Babyface-classic takes the UCX column except where its
     // backend owns no write: the rate follows the host stream and
     // there is no pitch/DDS control.
-    let write = if is_babyface_classic_profile(profile) {
+    let write = if is_ucbf_profile(profile) {
         match field {
             FieldId::Pitch => NO,
             FieldId::SampleRate => HOST,
@@ -1080,6 +1112,42 @@ mod tests {
     #[test]
     fn the_babyface_classic_map_covers_every_served_channel_field() {
         assert_coverage(&BABYFACE_CLASSIC);
+    }
+
+    #[test]
+    fn the_babyface_pro_map_covers_every_served_channel_field() {
+        assert_coverage(&BABYFACE_PRO);
+    }
+
+    #[test]
+    fn the_babyface_pro_keeps_the_pad_write_the_classic_lacks() {
+        // The Pro pad is a real switch-word write; the classic has none.
+        assert_ne!(
+            BABYFACE_PRO
+                .row(Family::Input, FieldId::Pad)
+                .unwrap()
+                .write,
+            DeviceWrite::Unsupported
+        );
+        assert_eq!(
+            BABYFACE_CLASSIC
+                .row(Family::Input, FieldId::Pad)
+                .unwrap()
+                .write,
+            DeviceWrite::Unsupported
+        );
+        // Everything else unsupported on the classic stays unsupported.
+        for (family, field) in [
+            (Family::Input, FieldId::ReferenceLevel),
+            (Family::Output, FieldId::Phase),
+            (Family::Playback, FieldId::FxSend),
+        ] {
+            assert_eq!(
+                BABYFACE_PRO.row(family, field).unwrap().write,
+                DeviceWrite::Unsupported,
+                "{field:?}/{family:?}"
+            );
+        }
     }
 
     #[test]

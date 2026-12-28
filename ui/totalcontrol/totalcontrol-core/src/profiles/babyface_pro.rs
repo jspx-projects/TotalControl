@@ -9,8 +9,9 @@
 //! `DAT_14017f420` output, shared with the Babyface Pro FX).
 //! Operations follow the shared CUCBF class of the Babyface classic:
 //! no EQ and no Dynamics despite bit 8 in the capability mask.
-//! No kernel driver or hardware backend exists yet; this profile is
-//! reachable through the mock simulation only.
+//! The kernel driver binds this product (USB `0x3fc0`, IF5 default and
+//! ISO IF0); the shared UcBf backend serves it experimentally. The
+//! protocol law is in `docs/spec/BABYFACE-PRO-PROTOCOL-SPEC.md`.
 
 use crate::channel::ChannelType;
 use crate::profile::{
