@@ -7,8 +7,8 @@ USB product `0x3fa0`) control protocol.
 The Digiface USB uses the Hm model class.
 The userspace packed backend serves this model over the hwdep
 transport through the queued cell law of §6.
-No kernel driver binds this product yet, so hardware discovery
-awaits the kernel binding.
+The kernel driver binds the USB 2.0 personality on the pitch
+transport with verbatim queued words.
 
 ## Contents
 
@@ -185,6 +185,29 @@ The bulk OUT endpoint is `0x0b` on products `0x09`, `0x20` and
 `0x2c`, and `0x05` on the Df products `0x1e`, `0x21`, `0x27`
 and `0x29`.
 
+The driver turns one flag-0 entry into bulk words over the
+queue slot and the packed value.
+The value word carries the queue slot in bits 16..29, address
+bit 16 in bit 31, bit 30 clear, and the packed value in the
+low half.
+The address word sets bit 30, carries the queue slot and
+address bit 16 in the high half, and the address low bits in
+the low half.
+A new entry sends the value word, then the address word.
+An update sends the value word only.
+A level-0 write unbinds the address and sends the value word
+with packed value zero for its queue slot.
+An entry with a negative packed value sends no value word.
+The init sweep sends one address word per queue slot and no
+value word: slot count `0x800` on products `0x09`, `0x1d`,
+`0x1e` and `0x20`, else `0x1000`, binding every slot to the
+sentinel address `0x1ffff`.
+A queued output level sends through EP0 register `0x15`:
+wValue is the packed level, zero while muted, wIndex is
+`0x100` plus the renumbered output index low byte.
+An output index below 6 sends nothing while the transport
+gate word reads zero.
+
 | Family | Behaviour |
 |---|---|
 | Output (mode > 1) | writes directly to the device; caches the value on success |
@@ -253,13 +276,17 @@ The EP0 encodings behind the SyncRef values are open item 1.
 | Alt setting | rate band: 1 = 1x, 2 = 2x, 3 = 4x |
 | Audio pipe order | (0, 1), IN/OUT swapped group |
 | Host-declared latencies (format 1) | input 10, output 10 |
+| USB 2.0 audio endpoints | IF0 alt1 EP `0x81` ISO maxpacket `0x380`, EP `0x02` ISO maxpacket `0x3e8` |
+| USB 2.0 word channel | IF1 EP `0x0b` bulk OUT, EP `0x84` bulk IN (512-byte meter fetch) |
+| USB 2.0 wire words | capture 32/16/8, playback 34/18/10 at 1x/2x/4x intervals |
+| Kernel binding | pitch transport, verbatim queued words, IF0 iso |
 
 The applet status word carries four rate nibbles.
 The nibble fields are bits 12..15, 16..19, 20..23 and 24..27.
 Nibble values 0 to 11 select 32, 44.1, 48, 50, 64, 88.2, 96,
 100, 128, 176.4, 192 and 200 kHz.
-USB descriptors, speed class, endpoint addresses and streaming
-format are open item 2.
+The USB 2.0 descriptors above come from the descriptor ROM.
+The streaming format is open item 2.
 
 ## 9. Startup dump
 
@@ -500,3 +527,8 @@ Groups 3 and 2 carry the pre-effects signal.
    The mode nibble and the renumbering gate inputs are stated
    in §6.
    The kernel info structure carries no mode-nibble field yet.
+6. The output-level gate word writer.
+   Output indexes below 6 send nothing while the gate word
+   reads zero (§6).
+   Deciding evidence is the writer of the gate word in the
+   reference host transport object.

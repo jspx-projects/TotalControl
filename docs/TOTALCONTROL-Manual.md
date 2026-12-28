@@ -86,8 +86,9 @@ Digiface AVB and RME USB.IO are served by the userspace packed backend
 through the queued cell law: they report no stored state at connect, so
 changes made after start send through the queue, and the Digiface Dante
 and Digiface Ravenna also take one startup register write. The kernel
-driver does not bind these units yet, so they are not discovered on real
-hardware until that binding lands.
+driver binds the USB 2.0 personalities of the MADIface USB, Digiface USB,
+Digiface AVB, Digiface Dante, Digiface Ravenna and RME USB.IO for audio,
+meters and mixer words. The USB.MADI kernel binding is still open.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the
