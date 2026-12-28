@@ -84,15 +84,24 @@ fn word_form(decoder: DumpDecoder, product: u32, firmware: u16) -> PackedWordFor
 }
 
 /// The element stride of one packed class: UsbH19 `0x40`, UfxP
-/// `0x30`, Hm `0x26`. `None` for the word-pair class, which has no
-/// packed word law.
+/// `0x30`, Hm `0x26`, UcxUfx `0x100` (products 4 and `0x0a` only:
+/// element = block times `0x100` plus register). `None` for the
+/// Df class, which states no packed word law.
 pub fn element_stride(decoder: DumpDecoder) -> Option<u32> {
     match decoder {
         DumpDecoder::UsbH19 => Some(0x40),
         DumpDecoder::UfxP => Some(0x30),
         DumpDecoder::Hm => Some(0x26),
-        DumpDecoder::UcxUfx | DumpDecoder::Df => None,
+        DumpDecoder::UcxUfx => Some(0x100),
+        DumpDecoder::Df => None,
     }
+}
+
+/// Whether one UcxUfx product routes through the generic packed
+/// backend: products 4 (UFX) and `0x0a` (Fireface 802). Product 6
+/// (UCX) keeps its word-pair backend.
+pub fn ucxufx_packed_product(product: u32) -> bool {
+    matches!(product, 4 | 0x0a)
 }
 
 /// Where a strip family's channel elements sit: a base element
@@ -178,6 +187,12 @@ pub struct PackedStripParams {
     /// `(field, exclusive channel bound)` pairs: the field sends
     /// only below the bound.
     pub channel_limited: &'static [(u16, usize)],
+    /// `(field, minimum channel)` pairs: the field sends only at
+    /// or above the minimum channel.
+    pub channel_limited_min: &'static [(u16, usize)],
+    /// `(field, register)` pairs: the field sends at the given
+    /// register instead of its descriptor register.
+    pub forced_registers: &'static [(u16, u16)],
     /// Fields that send no packed word on this family.
     pub skip_fields: &'static [u16],
 }
@@ -190,12 +205,27 @@ fn base_strip_params(
     channel_limited: &'static [(u16, usize)],
     skip_fields: &'static [u16],
 ) -> Option<PackedStripParams> {
+    base_strip_params_full(decoder, product, firmware, field_bound, channel_limited, &[], &[], skip_fields)
+}
+
+fn base_strip_params_full(
+    decoder: DumpDecoder,
+    product: u32,
+    firmware: u16,
+    field_bound: u16,
+    channel_limited: &'static [(u16, usize)],
+    channel_limited_min: &'static [(u16, usize)],
+    forced_registers: &'static [(u16, u16)],
+    skip_fields: &'static [u16],
+) -> Option<PackedStripParams> {
     element_stride(decoder)?;
     Some(PackedStripParams {
         form: word_form(decoder, product, firmware),
         flag_bit0_threshold: flag_bit0_threshold(decoder, product),
         field_bound,
         channel_limited,
+        channel_limited_min,
+        forced_registers,
         skip_fields,
     })
 }
@@ -210,6 +240,36 @@ pub fn input_strip_params(
     product: u32,
     firmware: u16,
 ) -> Option<PackedStripParams> {
+    // UcxUfx input specials (FIREFFACE-802 §7, FIREFFACE-UFX §6):
+    // product 4 sends field 4 only below channel 8 and field 5
+    // only at or above channel 8; product `0x0a` sends field 4
+    // only below channel 8 at register 8, and field 5 only below
+    // channel 8. Product 6 states no packed strip.
+    if decoder == DumpDecoder::UcxUfx {
+        return match product {
+            4 => base_strip_params_full(
+                decoder,
+                product,
+                firmware,
+                0x33,
+                &[(0x04, 8)],
+                &[(0x05, 8)],
+                &[],
+                &[],
+            ),
+            0x0a => base_strip_params_full(
+                decoder,
+                product,
+                firmware,
+                0x33,
+                &[(0x04, 8), (0x05, 8)],
+                &[],
+                &[(0x04, 8)],
+                &[],
+            ),
+            _ => None,
+        };
+    }
     let channel_limited: &'static [(u16, usize)] = match decoder {
         DumpDecoder::UsbH19 if product == 0x24 || product == 0x25 => &[(0x06, 4), (0x0e, 4)],
         DumpDecoder::UfxP => &[(0x06, 8), (0x0d, 8), (0x0e, 8)],
@@ -229,9 +289,16 @@ pub fn output_strip_params(
     firmware: u16,
     capability_0x1000: bool,
 ) -> Option<PackedStripParams> {
+    // UcxUfx output sends only on products 4 and `0x0a`; its
+    // descriptor loop skips field `0x02`, which the output
+    // triple's register 2 carries instead.
+    if decoder == DumpDecoder::UcxUfx && !ucxufx_packed_product(product) {
+        return None;
+    }
     let field_bound = if capability_0x1000 { 0x35 } else { 0x33 };
     let skip_fields: &'static [u16] = match decoder {
         DumpDecoder::UsbH19 | DumpDecoder::UfxP => &[0x0c],
+        DumpDecoder::UcxUfx => &[0x02],
         _ => &[],
     };
     base_strip_params(decoder, product, firmware, field_bound, &[], skip_fields)
@@ -274,7 +341,8 @@ pub fn main_flush_present(decoder: DumpDecoder, product: u32) -> bool {
     match decoder {
         DumpDecoder::UsbH19 | DumpDecoder::UfxP => true,
         DumpDecoder::Hm => product == 7 || product == 8,
-        DumpDecoder::UcxUfx | DumpDecoder::Df => false,
+        DumpDecoder::UcxUfx => ucxufx_packed_product(product),
+        DumpDecoder::Df => false,
     }
 }
 
@@ -288,6 +356,8 @@ pub fn main_flush_present(decoder: DumpDecoder, product: u32) -> bool {
 /// - a flag-bit-0 field at or above the class channel threshold
 ///   sends no word;
 /// - a channel-limited field at or above its bound sends no word;
+/// - a field below its minimum channel sends no word;
+/// - a forced-register field sends at its forced register;
 /// - field `0x0b` clamps its cell to -65..0 before the factor;
 /// - on an output scan, field `0x03` clamps the same way, and
 ///   sends -65.0 while the channel's mute-force flag is set;
@@ -325,6 +395,13 @@ pub fn strip_words(
             {
                 continue;
             }
+            if params
+                .channel_limited_min
+                .iter()
+                .any(|&(field, minimum)| field == descriptor.field && channel < minimum)
+            {
+                continue;
+            }
             let mut cell = cell;
             if descriptor.field == 0x0b {
                 cell = cell.clamp(-65.0, 0.0);
@@ -336,14 +413,23 @@ pub fn strip_words(
                     cell = cell.clamp(-65.0, 0.0);
                 }
             }
+            let register = params
+                .forced_registers
+                .iter()
+                .find(|&&(field, _)| field == descriptor.field)
+                .map(|&(_, register)| register)
+                .unwrap_or(descriptor.register);
+            if register == 0xffff {
+                continue;
+            }
             let payload = scaled_payload(cell, descriptor.factor);
-            words.push(strip_word(layout, params.form, channel, descriptor.register, payload));
+            words.push(strip_word(layout, params.form, channel, register, payload));
             if descriptor.field == 0x00 && channel % 2 == 0 {
                 words.push(strip_word(
                     layout,
                     params.form,
                     channel + 1,
-                    descriptor.register,
+                    register,
                     payload,
                 ));
             }
@@ -599,6 +685,83 @@ pub fn ufxp_matrix_words(
                 | (pan_payload as u32 & 0x1fff),
         );
     }
+    words
+}
+
+/// The UcxUfx matrix send of one source-to-destination cell on
+/// products 4 and `0x0a`. The caller sends only while the cell
+/// level changed: the host caches the scaled coefficient and a
+/// level-equal call sends nothing, so a pan-only change sends
+/// nothing. One call sends, in order: the tenths level word and
+/// the tenths pan word (input sources only, source below
+/// `input_count`), then the coefficient word.
+///
+/// The tenths level word sits at element `(input_count +
+/// destination) * 0x100 + 0xe0 + source`; its payload is the
+/// level clamped to -65..6 dB times 10, rounded half away from
+/// zero, kept in 12 bits shifted by 4, with bit 2 set while the
+/// destination pair is split (`destination_linked` clear). The
+/// tenths pan word sits at the same element; its payload is the
+/// pan times 100, rounded half away from zero and clamped to
+/// -100..100, kept in 12 bits shifted by 4, with bit 3 set and
+/// bit 2 set while the destination pair is split. The pan word
+/// sends only while the pan value is below 10.0; model pans lie
+/// in -1..1, so it always sends.
+///
+/// The coefficient word comes from the transport law: the linear
+/// level (0 at or below -65 dB) times 32768 times 8, rounded
+/// half away from zero, is the cached scaled value; the
+/// transport argument is that value plus its sign-extension
+/// correction, divided by 8 truncated toward zero. An argument
+/// outside -16384..16383 shifts right by 3 (arithmetic) and
+/// carries bit 15 set; inside that range it keeps its low 15
+/// bits. The coefficient element is `((family + 2 *
+/// destination) * 0x20 + source) | 0x4000`, where family 0 is an
+/// input source and family 1 a playback source (source is the
+/// playback index). Laws: FIREFFACE-802-PROTOCOL-SPEC section
+/// 7, FIREFFACE-UFX-PROTOCOL-SPEC section 6 (host setter and
+/// transport decode).
+pub fn ucxufx_matrix_words(
+    input_count: usize,
+    source: usize,
+    destination: usize,
+    level_db: f32,
+    pan: f32,
+    destination_linked: bool,
+) -> Vec<u32> {
+    let mut words = Vec::new();
+    let split_bit: u32 = if destination_linked { 0 } else { 4 };
+    if source < input_count {
+        let element = ((input_count + destination) as u32) * 0x100 + 0xe0 + source as u32;
+        let tenths = round_half_away(level_db.clamp(-65.0, 6.0) * 10.0);
+        let level_payload = ((tenths as u32 & 0xfff) << 4) | split_bit;
+        words.push((element << 16) | level_payload);
+        if pan < 10.0 {
+            let pan100 = round_half_away(pan * 100.0).clamp(-100, 100);
+            let pan_payload = (((pan100 << 4) as u32) & 0xfff0) | 8 | split_bit;
+            words.push((element << 16) | pan_payload);
+        }
+    }
+    let linear = if level_db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(level_db / 20.0)
+    };
+    let scaled8 = round_half_away(linear * 32768.0 * 8.0);
+    let argument = (scaled8 + ((scaled8 >> 31) & 7)) >> 3;
+    let ext = 0x7fff_u32 < (argument as u32).wrapping_add(0x4000);
+    let payload = if ext {
+        ((argument >> 3) as u32 & 0x7fff) | 0x8000
+    } else {
+        argument as u32 & 0x7fff
+    };
+    let (family, local_source) = if source >= input_count {
+        (1u32, (source - input_count) as u32)
+    } else {
+        (0u32, source as u32)
+    };
+    let element = ((family + 2 * destination as u32) * 0x20 + local_source) | 0x4000;
+    words.push((element << 16) | payload);
     words
 }
 
@@ -924,6 +1087,15 @@ pub fn settings_params(
             special_fields: &[],
             fifteen_name,
         }),
+        // UcxUfx settings descriptor registers are full
+        // addresses (`0x3c00` and above), so the bank base is 0
+        // and each word is register over payload. Products 4 and
+        // `0x0a` only; product 6 keeps its word-pair backend.
+        DumpDecoder::UcxUfx if ucxufx_packed_product(product) => Some(SettingsParams {
+            base: 0,
+            special_fields: &[],
+            fifteen_name,
+        }),
         DumpDecoder::UcxUfx | DumpDecoder::Df => None,
     }
 }
@@ -1004,6 +1176,10 @@ pub fn selector_base(decoder: DumpDecoder, product: u32, firmware: u16) -> Optio
         }),
         DumpDecoder::UfxP => Some(0x3050_0000),
         DumpDecoder::Hm => (firmware > 0x34).then_some(0x3bf8_0000),
+        // UcxUfx products 4 and `0x0a` send the selector word at
+        // `0x3d000000` (fields `0x17`/`0x11`/`0x12`, value times
+        // 0.5). Product 6 keeps its word-pair backend.
+        DumpDecoder::UcxUfx if ucxufx_packed_product(product) => Some(0x3d00_0000),
         DumpDecoder::UcxUfx | DumpDecoder::Df => None,
     }
 }
@@ -1321,8 +1497,13 @@ mod tests {
             strip_word(layout, PackedWordForm::Full16, 1, 2, 7),
             0x0028_0007
         );
-        assert!(input_layout(DumpDecoder::UcxUfx).is_none());
+        // UcxUfx packs at stride `0x100`, but only products 4
+        // and `0x0a` state strip parameters; product 6 does not.
+        let layout = input_layout(DumpDecoder::UcxUfx).expect("layout");
+        assert_eq!(layout.channel_stride, 0x100);
         assert!(input_strip_params(DumpDecoder::UcxUfx, 0x06, 0).is_none());
+        assert!(input_strip_params(DumpDecoder::UcxUfx, 4, 0).is_some());
+        assert!(input_strip_params(DumpDecoder::UcxUfx, 0x0a, 0).is_some());
     }
 
     #[test]
@@ -1459,6 +1640,8 @@ mod tests {
         assert!(main_flush_present(DumpDecoder::UsbH19, 0x22));
         assert!(main_flush_present(DumpDecoder::UfxP, 0x1c));
         assert!(!main_flush_present(DumpDecoder::UcxUfx, 0x06));
+        assert!(main_flush_present(DumpDecoder::UcxUfx, 4));
+        assert!(main_flush_present(DumpDecoder::UcxUfx, 0x0a));
     }
 
     #[test]
@@ -1580,10 +1763,21 @@ mod tests {
         assert_eq!(settings_words(params, &descriptors, &[Some(2.0)]), vec![0x3b60_0002]);
         assert_eq!(settings_words(params, &descriptors, &[None]), Vec::<u32>::new());
         assert!(settings_params(DumpDecoder::UcxUfx, 0x06, 0).is_none());
+        // Products 4 and `0x0a` send settings at base 0: their
+        // descriptor registers are full addresses.
+        let params = settings_params(DumpDecoder::UcxUfx, 0x0a, 8).expect("params");
+        assert_eq!(params.base, 0);
+        assert!(params.fifteen_name);
+        let descriptors = [entry(0x2c, 0x3c00, 1.0)];
+        assert_eq!(
+            settings_words(params, &descriptors, &[Some(1.0)]),
+            vec![0x3c00_0001]
+        );
         // Product 8 below firmware 0x24 is outside the
         // generation: the leaf sends unchanged.
         let params = settings_params(DumpDecoder::Hm, 8, 0x10).expect("params");
         assert!(!params.fifteen_name);
+        let descriptors = [entry(0x2c, 0, 1.0)];
         assert_eq!(settings_words(params, &descriptors, &[Some(5.0)]), vec![0x3b60_0005]);
         // Fields 0x11/0x12/0x17 send at the special base on
         // UsbH19 product 0x25 and on UfxP, not on other UsbH19
@@ -1621,6 +1815,70 @@ mod tests {
         assert!(words.is_empty());
         let words = ufxp_matrix_words(0, 0, 500.0, 0.0, None, 0);
         assert_eq!(words[0] & 0x1fff, 4095);
+    }
+
+    #[test]
+    fn a_ucxufx_matrix_send_packs_tenths_pan_then_coefficient_words() {
+        // Input source 2 to destination 3, -6 dB, pan 0.25,
+        // linked destination: tenths level word, tenths pan
+        // word, coefficient word.
+        let words = ucxufx_matrix_words(30, 2, 3, -6.0, 0.25, true);
+        assert_eq!(words, vec![0x21e2_fc40, 0x21e2_0198, 0x40c2_8804]);
+        // A split destination pair sets bit 2 of both tenths
+        // words.
+        let words = ucxufx_matrix_words(30, 2, 3, -6.0, 0.25, false);
+        assert_eq!(words[0] & 0xffff, 0xfc44);
+        assert_eq!(words[1] & 0xffff, 0x019c);
+        // A playback source (family 1) sends no tenths words:
+        // only the coefficient word at the family-1 element.
+        let words = ucxufx_matrix_words(30, 30, 3, -6.0, 0.25, true);
+        assert_eq!(words, vec![0x40e0_8804]);
+        // At or below -65 dB the coefficient is zero.
+        let words = ucxufx_matrix_words(30, 30, 3, -70.0, 0.0, true);
+        assert_eq!(words, vec![0x40e0_0000]);
+        // The selector word of products 4 and `0x0a` sits at
+        // `0x3d000000`; product 6 states none.
+        assert_eq!(
+            selector_base(DumpDecoder::UcxUfx, 4, 0),
+            Some(0x3d00_0000)
+        );
+        assert_eq!(
+            selector_base(DumpDecoder::UcxUfx, 0x0a, 0),
+            Some(0x3d00_0000)
+        );
+        assert_eq!(selector_base(DumpDecoder::UcxUfx, 0x06, 0), None);
+    }
+
+    #[test]
+    fn ucxufx_input_fields_4_and_5_stop_at_their_product_bounds() {
+        let layout = input_layout(DumpDecoder::UcxUfx).expect("layout");
+        let descriptors = [entry(0x04, 7, 1.0), entry(0x05, 7, 10.0)];
+        let values: Vec<Vec<Option<f32>>> = (0..13).map(|_| vec![Some(1.0), Some(2.0)]).collect();
+        // Product 4: field 4 below channel 8, field 5 at or
+        // above channel 8, both at register 7, and the
+        // flag-bit-0 threshold 12 stops both at channel 12.
+        let params = input_strip_params(DumpDecoder::UcxUfx, 4, 0).expect("params");
+        let words = strip_words(params, layout, &descriptors, &values, false, &[]);
+        assert_eq!(words.len(), 8 + 4);
+        assert!(words.iter().take(8).all(|word| word >> 16 & 0xff == 7));
+        assert!(words.iter().skip(8).all(|word| word >> 16 & 0xff == 7));
+        // Product `0x0a`: field 4 below channel 8 at forced
+        // register 8; field 5 below channel 8 at register 7.
+        let params = input_strip_params(DumpDecoder::UcxUfx, 0x0a, 0).expect("params");
+        let words = strip_words(params, layout, &descriptors, &values, false, &[]);
+        assert_eq!(words.len(), 16);
+        assert_eq!(words[0] >> 16 & 0xff, 8);
+        assert_eq!(words[1] >> 16 & 0xff, 7);
+        // The output descriptor loop skips field `0x02` on
+        // UcxUfx products.
+        let out_descriptors = [entry(0x02, 2, 1.0), entry(0x03, 3, 10.0)];
+        let out_values = vec![vec![Some(1.0), Some(-3.0)]];
+        let params =
+            output_strip_params(DumpDecoder::UcxUfx, 0x0a, 0, false).expect("params");
+        let out_words = strip_words(params, layout, &out_descriptors, &out_values, true, &[]);
+        assert_eq!(out_words.len(), 1);
+        assert_eq!(out_words[0] >> 16 & 0xff, 3);
+        assert!(output_strip_params(DumpDecoder::UcxUfx, 0x06, 0, false).is_none());
     }
 
     #[test]

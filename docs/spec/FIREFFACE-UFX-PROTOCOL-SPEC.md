@@ -127,9 +127,24 @@ for product 4 as follows.
 | Record-arm register `0x3f98` | current form | old form (fields `0x22`/`0x18`) when version < `0x8c` |
 | Reverb register `0x2d` | plain | permuted when version > `0x9f` |
 | Standalone-MIDI gate `0x3d43` | may be written | product 4 is excluded |
+| Output descriptor loop field `0x02` | word-pair backend | skipped; the output triple carries it at register 2 |
+| Selector word base | word-pair backend | `0x3d000000`, fields `0x17`/`0x11`/`0x12` at value times 0.5 |
+| Settings bank base | word-pair backend | base 0; descriptor registers are full addresses |
 
 The reverb flag and permutation apply from version 160.
 The legacy output form applies below version 158.
+
+Strip receive on product 4 uses sequential blocks.
+Input blocks are 0 to `input_count - 1`.
+Output blocks are `input_count` to `input_count + output_count - 1`.
+One matrix send on product 4 carries a tenths level word, a tenths
+pan word and a coefficient word for an input source.
+A playback source sends only the coefficient word.
+The send and receive laws are §7.2 of
+[`FIREFFACE-802-PROTOCOL-SPEC.md`](FIREFFACE-802-PROTOCOL-SPEC.md).
+A pan-only change sends nothing on product 4.
+The packed backend states these laws for product 4.
+The kernel driver binds no UFX unit yet.
 
 ## 7. Clock sources
 
@@ -172,3 +187,9 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
    Counts fall 30 → 22 → 18 across bands.
    The profile schema carries only the 1x counts.
 2. Clock-source wire encodings for the shared table entries.
+3. Model cells of the old-form record-arm word `0x3f98` below version
+   `0x8c`.
+   The packed backend sends no `0x3f98` word on this product.
+4. Kernel binding for USB product `0x3fc8`.
+   The packed backend states the send laws for product 4 in userspace.
+5. Hardware confirmation of the packed stream-open sequence.

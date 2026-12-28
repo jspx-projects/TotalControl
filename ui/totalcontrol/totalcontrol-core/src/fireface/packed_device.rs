@@ -24,12 +24,16 @@
 //!
 //! Binding scope follows the stated send laws
 //! ([`super::packed::main_flush_present`]): every UsbH19 product,
-//! every UfxP product, and Hm product 8 bind through the main
-//! flush. Hm products `0x09`, `0x20` and `0x2c` and the Df class
-//! state no main flush scan and no startup word dump; they bind
-//! through the queued cell law with the profile model as the
-//! seed. On UfxP profiles matrix cells send in the
-//! per-crosspoint form ([`super::packed::ufxp_matrix_words`]).
+//! every UfxP product, Hm product 8, and the UcxUfx products 4
+//! (UFX) and `0x0a` (Fireface 802) bind through the main flush.
+//! Product 6 (UCX) keeps its word-pair backend. Hm products
+//! `0x09`, `0x20` and `0x2c` and the Df class state no main flush
+//! scan and no startup word dump; they bind through the queued
+//! cell law with the profile model as the seed. On UfxP
+//! profiles matrix cells send in the per-crosspoint form
+//! ([`super::packed::ufxp_matrix_words`]); on the UcxUfx
+//! products 4 and `0x0a` they send in the tenths-record plus
+//! coefficient form ([`super::packed::ucxufx_matrix_words`]).
 //!
 //! Profile selection at open is by the USB product-id table
 //! ([`super::abi::packed_tmfx_product`]): a candidate card selects
@@ -700,9 +704,7 @@ impl<T: PackedTransport> PackedFireface<T> {
         let profile = crate::profiles::profile(profile_id);
         let (decoder, queued) = match profile_id.startup_capture() {
             StartupCapture::WordDump(spec) => {
-                if spec.decoder == DumpDecoder::UcxUfx
-                    || !main_flush_present(spec.decoder, product)
-                {
+                if !main_flush_present(spec.decoder, product) {
                     return Err(Error::InvalidChannel(format!(
                         "packed class {:?} product {product:#x} states no main flush",
                         spec.decoder
@@ -1070,6 +1072,38 @@ impl<T: PackedTransport> PackedFireface<T> {
                     cell.pan,
                     cached_level,
                     cached_pan,
+                ));
+            }
+        } else if self.decoder == DumpDecoder::UcxUfx {
+            // UcxUfx products 4 and `0x0a` send matrix cells in
+            // the tenths-record plus coefficient form. The host
+            // caches the scaled coefficient and an unchanged
+            // level sends nothing, so a pan-only change sends
+            // nothing.
+            let previous_matrix = previous.map(|state| state.matrix.as_slice());
+            for cell in &current.matrix {
+                let old = previous_matrix.and_then(|cells| {
+                    cells.iter().find(|old| {
+                        old.source == cell.source && old.destination == cell.destination
+                    })
+                });
+                if old.map(|old| old.level_db) == Some(cell.level_db) {
+                    continue;
+                }
+                let linked = self
+                    .inner
+                    .settings()
+                    .output_link
+                    .get(cell.destination / 2)
+                    .copied()
+                    .unwrap_or(true);
+                words.extend(ucxufx_matrix_words(
+                    input_count,
+                    cell.source,
+                    cell.destination,
+                    cell.level_db,
+                    cell.pan,
+                    linked,
                 ));
             }
         } else if self.queued {
@@ -1674,8 +1708,7 @@ pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileI
             && (matches!(
                 id.startup_capture(),
                 StartupCapture::WordDump(spec)
-                    if spec.decoder != DumpDecoder::UcxUfx
-                        && main_flush_present(spec.decoder, product)
+                    if main_flush_present(spec.decoder, product)
             ) || id.queued_dump_decoder().is_some())
     })
 }

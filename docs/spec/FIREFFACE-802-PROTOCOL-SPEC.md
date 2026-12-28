@@ -143,16 +143,85 @@ bit `0x1000`, writes the fixed float words, and returns.
 The return skips the UCX tail writes of field 15 and field 16.
 Field 6 keeps the shared register on this product.
 
-## 7. Flush differences
+## 7. Flush differences and the packed backend
 
 The shared flush applies with the UFX differences of
 [`FIREFFACE-UFX-PROTOCOL-SPEC.md`](FIREFFACE-UFX-PROTOCOL-SPEC.md) §6
 except the record-arm register form.
 The flag-bit-0 threshold is 12, as for the UFX.
-Input field 4 is skipped on channels > 7.
-Input field 5 is skipped on channels < 8.
+Input field 4 sends only on channels 0..7.
+Input field 4 sends at register 8 on this product.
+Input field 5 sends only on channels 0..7, at its descriptor register.
+The channel limits above apply to product `0x0a` only.
+Product 4 sends field 5 on channels 8 and above instead.
+The output descriptor loop skips field `0x02`.
+The output triple carries field `0x02` at register 2.
+Settings descriptor registers are full addresses (`0x3c00` and above).
+The settings bank base is 0.
+The selector word sits at base `0x3d000000`.
+The selector carries fields `0x17`, `0x11` and `0x12` at value times 0.5.
 Settings tail words are product-10 forms (`0x3f9e` base, `0x3d44`/`0x3d45`
 by version word above `0x13`).
+
+### 7.1 Receive blocks
+
+Strip words arrive in sequential blocks.
+Input blocks are 0 to `input_count - 1`.
+Output blocks are `input_count` to `input_count + output_count - 1`.
+The block is the unified channel element.
+An output-block word at a register with bits 5..7 set to `0xa0`, `0xc0`
+or `0xe0` is a stand-alone input-mix record.
+Product 6 (UCX) keeps the pair-table blocks of Appendix A of the UCX
+specification.
+
+### 7.2 Matrix send and receive
+
+One matrix send carries three words for an input source.
+The first word is the tenths level record.
+It sits at element `(input_count + destination) * 0x100 + 0xe0 + source`.
+Its payload is the level clamped to -65..6 dB times 10, rounded half
+away from zero, in 12 bits shifted by 4.
+Bit 2 of the payload is set while the destination pair is split.
+The second word is the tenths pan record at the same element.
+Its payload is the pan times 100, rounded half away from zero and
+clamped to -100..100, in 12 bits shifted by 4, with bit 3 set.
+Bit 2 of the pan payload is set while the destination pair is split.
+The pan word sends while the pan value is below 10.0.
+The third word is the matrix coefficient.
+A playback source sends only the coefficient word.
+The coefficient element is `((family + 2 * destination) * 0x20 + source)
+| 0x4000`.
+Family 0 is an input source.
+Family 1 is a playback source.
+The source of a family-1 coefficient is the playback index.
+The coefficient argument is the linear level times 32768 times 8,
+rounded half away from zero, plus its sign-extension correction,
+divided by 8 truncated toward zero.
+The linear level is 0 at or below -65 dB.
+An argument outside -16384..16383 shifts right by 3 and sets bit 15.
+An argument inside that range keeps its low 15 bits.
+The host caches the scaled coefficient.
+A call with an unchanged level sends nothing.
+A pan-only change therefore sends nothing.
+
+A coefficient word at `0x4000` and above decodes by the same element
+law.
+The signed 15-bit value at bit 15 set stands for the value shifted
+left by 3.
+The level in dB is `20 * log10(argument / 32768)`.
+An argument of zero or below decodes to -65 dB.
+A tenths record at an output block decodes at register `0xe0 + source`.
+Value bit 3 selects the pan half.
+The value is the signed word shifted right by 4.
+A tenths record is preferred over a coefficient record for the same
+cell.
+Within one kind, the last record for a cell wins.
+
+The packed backend serves this product through the generic packed
+backend.
+The kernel driver binds USB product `0x3fcd` with the packed ops.
+Product 4 (UFX) states the same send laws.
+The kernel driver binds no UFX unit yet.
 
 ## 8. Clock sources
 
@@ -211,3 +280,12 @@ open item in their own specifications; no such word is decoded there yet.
 
 1. Personality of the second USB product ID `0x3fdd`.
 2. Rate-band topology in the profile schema (30 → 22 → 18).
+3. Register bank of the output-DSP block at firmware `0x1c` and above.
+   The packed backend sends no output-DSP word on this product.
+4. Model cells of the global word `0x3f98` (monitor and talkback).
+   The packed backend sends no `0x3f98` word on this product.
+5. Model cell of the per-output special word.
+   The packed backend sends no per-output special word on this product.
+6. Model cells of the settings tail words `0x3f9e`, `0x3d44` and `0x3d45`.
+   The packed backend sends no settings tail word on this product.
+7. Hardware confirmation of the packed stream-open sequence.
