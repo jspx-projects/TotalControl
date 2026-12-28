@@ -29,6 +29,9 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 | Product | Product code `0x22` | The Multiface III model identity. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One descriptor row, stride 12 bytes. |
 | Capability word | word | The class capability word. |
+| Words | count | Audio words per frame at the current rate band. |
+| Packet | transfer unit | One isochronous packet inside a 128-packet audio transfer. |
+| Header word | word | The first word of a capture block, carrying the frame count and flag bits. |
 
 ## 2. Device model
 
@@ -45,6 +48,40 @@ Gate A passes: `0x100008bc & 0xa020000` clears gate A.
 Gate B fails: product `0x22` receives no synthetic bit 35.
 Gate C fails: neither head carries a field-15 entry.
 The profile sets `record_arm: false`.
+
+### USB transport
+
+The USB2 configuration length is 149 bytes.
+Interface 0 carries the audio endpoints.
+Interface 1 carries the interrupt, bulk and meter endpoints.
+Interface 2 carries the bulk pair.
+Interface 3 carries the state pair.
+
+| Interface | Alternate | Endpoints |
+|---|---|---|
+| 0 | 0 | EP `0x81` isochronous maxpacket 0, EP `0x02` isochronous maxpacket 0 |
+| 0 | 1 | EP `0x81` isochronous maxpacket `0xc00`, EP `0x02` isochronous maxpacket `0xa58` |
+| 1 | 0 | EP `0x83` interrupt 8 bytes, EP `0x84` bulk `0x200`, EP `0x05` bulk `0x200`, EP `0x8a` bulk `0x200`, EP `0x0b` bulk `0x200` |
+| 2 | 0 | EP `0x86` bulk `0x200`, EP `0x07` bulk `0x200` |
+| 3 | 0 | EP `0x88` bulk `0x200`, EP `0x09` bulk `0x200` |
+
+Audio transfers carry 128 packets.
+Packet byte length is frames in the packet times words times 4.
+Words per packet use the rate band law:
+
+| Rate | Words |
+|---|---|
+| At or below 50000 Hz | 24 |
+| Above 50000 Hz and at or below 100000 Hz | 16 |
+| Above 100000 Hz | 12 |
+
+The capture header word carries the frame count in its low bits.
+The frame-count mask is `0x1f` below 199489 Hz and `0x7f` at or above 199489 Hz.
+The flag mask is `0xc0` below 199489 Hz and `0x80` at or above 199489 Hz.
+A set flag bit in a block-start header word increments the header error counter and requests a stream reset.
+The header check runs once per 256-word block.
+State reads use EP0 requests `0x1c`, `0x1e` and `0x1f`, each with a 4-byte value.
+The transport facts in this section are verified.
 
 ## 3. Channel model
 
@@ -198,6 +235,8 @@ That boolean occupies bit `0x80` of EP0 request `0x10`.
 
 ## 8. Metering
 
+The meter fetch reads EP `0x84` with a 512-byte transfer length.
+The fetch stores into a 5-page ring.
 The macOS driver geometry for this product is 5 pages of 392 bytes.
 The control interface is 1.
 This product takes the shared else branch with the UFX II and the Digiface AES.
@@ -226,4 +265,6 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. Windows driver model code and handler bodies for this product.
+1. Kernel binding. The kernel ISO engine implements the Fireface packet form. This product uses the 128-packet pitch form of §2. The binding needs that framing in the kernel before any descriptor entry is added. The framing pieces are: 128-packet URBs with variable per-packet lengths in both directions, the capture header frame count and flag check per 256-word block, the meter fetch on EP `0x84`, and the EP0 rate and settings writes at stream start.
+2. Windows driver model code and handler bodies for this product.
+3. Hardware stream-open verification of the transport facts in §2.
