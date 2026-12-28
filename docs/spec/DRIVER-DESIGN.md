@@ -253,8 +253,8 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | UCX IF0 | ISO IF0 | float32 | fallback; select with `ucx_if5=0` |
 | UCX IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; Windows mode-setup block; alt 1/2/3 for 1x/2x/4x |
 | Babyface-classic | ISO IF0 | float32 | UCX-family packet format; 12 capture / 14 playback words at 1x |
-| UCX II | ISO IF0 | float32 | packed personality; packet totals from the unit USB dump under the UCX packet form; audio opens at the selected alternate setting only |
-| Fireface 802 | ISO IF0 | float32 | packed personality; same geometry law as UCX II |
+| UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
+| Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32
@@ -906,9 +906,12 @@ session model.
 
 ### 4.4 Interrupt transport (PC mode)
 
-The interrupt personalities (UC PC, UCX IF5) carry sample words only: an
-OUT URB holds `urb_frames` playback frames, an IN URB holds up to
-`urb_frames` capture frames.
+The interrupt personalities (UC PC, UCX IF5, UCX II, Fireface 802) carry
+sample words only: an OUT URB holds `urb_frames` playback frames, an IN
+URB holds up to `urb_frames` capture frames. Where a personality splits
+a band over two endpoint pairs, each endpoint carries its own word
+count per frame; the pairs are the consecutive channel slices of the
+frame, in endpoint order.
 
 Regulation is the interrupt endpoint handshake. The device accepts an OUT
 URB when its output stage can consume it, and delivers an IN URB when a

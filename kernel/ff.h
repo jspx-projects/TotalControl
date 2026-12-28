@@ -36,6 +36,13 @@
  *   the Windows interrupt endpoints 0x01/0x82.  The module parameter
  *   ucx_if5 chooses which personality binds (default IF5).
  *
+ * Fireface UCX II (2a39:3f82) and Fireface 802 (2a39:3fcd), packed
+ * personalities:
+ *   interface 5 interrupt endpoints 0x01 OUT / 0x82 IN (0x03/0x84 as the
+ *   second pair), S32 words, no header.  The kernel selects the audio
+ *   alternate setting only; clock, settings and mute words belong to
+ *   the userspace packed backend.
+ *
  * Babyface-classic (0424:3fc7 / 2a39:3fc7):
  *   UCX-family layout.  Interface 0 has the ISO endpoints 0x03 OUT /
  *   0x84 IN with the UCX packet format; capture carries 12/8/6 words and
@@ -225,8 +232,10 @@ struct ff;
 struct ff_mode {
 	unsigned int alt;
 	unsigned int neps;		/* endpoints per direction */
-	unsigned int words;		/* channels (32-bit words) per endpoint */
-	unsigned int out_words;		/* playback words; 0 = same as words */
+	unsigned int words;		/* capture words on endpoint 0 */
+	unsigned int words2;		/* capture words on endpoint 1; 0 = same as words */
+	unsigned int out_words;		/* playback words on endpoint 0; 0 = same as words */
+	unsigned int out_words2;	/* playback words on endpoint 1; 0 = endpoint 1 capture words */
 	unsigned int pkt_frames;	/* interrupt: frames in one max packet */
 	/* ISO only */
 	unsigned int in_mps;
@@ -234,9 +243,63 @@ struct ff_mode {
 	unsigned int max_frames;
 };
 
+static inline unsigned int ff_mode_cap_words(const struct ff_mode *m,
+					     unsigned int ep)
+{
+	return ep && m->words2 ? m->words2 : m->words;
+}
+
+static inline unsigned int ff_mode_pb_words(const struct ff_mode *m,
+					    unsigned int ep)
+{
+	if (ep)
+		return m->out_words2 ? m->out_words2 :
+			ff_mode_cap_words(m, ep);
+	return m->out_words ? m->out_words : m->words;
+}
+
 static inline unsigned int ff_mode_out_words(const struct ff_mode *m)
 {
-	return m->out_words ? m->out_words : m->words;
+	return ff_mode_pb_words(m, 0);
+}
+
+/* Total words per frame in one direction, summed over the endpoints. */
+static inline unsigned int ff_mode_total_words(const struct ff_mode *m,
+					       bool playback)
+{
+	unsigned int total = playback ? ff_mode_pb_words(m, 0) :
+					 ff_mode_cap_words(m, 0);
+	unsigned int e;
+
+	for (e = 1; e < m->neps; e++)
+		total += playback ? ff_mode_pb_words(m, e) :
+				    ff_mode_cap_words(m, e);
+	return total;
+}
+
+/* Channel offset of endpoint `ep` within one frame. */
+static inline unsigned int ff_mode_ep_offset(const struct ff_mode *m,
+					     unsigned int ep, bool playback)
+{
+	unsigned int off = 0;
+	unsigned int e;
+
+	for (e = 0; e < ep; e++)
+		off += playback ? ff_mode_pb_words(m, e) :
+				  ff_mode_cap_words(m, e);
+	return off;
+}
+
+/* Largest single-endpoint word count in either direction. */
+static inline unsigned int ff_mode_max_ep_words(const struct ff_mode *m)
+{
+	unsigned int w = max(ff_mode_cap_words(m, 0), ff_mode_pb_words(m, 0));
+	unsigned int e;
+
+	for (e = 1; e < m->neps; e++)
+		w = max(w, max(ff_mode_cap_words(m, e),
+			       ff_mode_pb_words(m, e)));
+	return w;
 }
 
 struct ff_urb {
