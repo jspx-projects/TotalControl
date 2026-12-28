@@ -236,7 +236,7 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802, Babyface Pro FX) use no-op `ff_ops`:
+The packed personalities (UCX II, Fireface 802, Babyface Pro FX, Multiface III) use no-op `ff_ops`:
 the kernel selects the audio alternate setting and writes no device
 words beyond `SET_INTERFACE`. Clock, settings and mute words belong
 to the userspace packed backend, which owns the device state.
@@ -257,6 +257,7 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Babyface Pro FX | interrupt IF5 | S32 | packed personality; one endpoint pair at every band (12/8/6 words per frame at 1x/2x/4x) |
+| Multiface III | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`): 128 packets per URB, law-seeded variable lengths, capture-header refill 12 URBs ahead; alternate 1 at every band (24/16/12 words per frame at 1x/2x/4x); no word channel advertised until the state endpoints are pinned |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32
@@ -265,6 +266,16 @@ channel-init value matches. The driver resolves the format at probe
 (`ff_wire_s32`) and writes the matching `0x16` value, so wire and init
 always agree. The kernel converts between the wire format and the ALSA
 format.
+
+The MADI pitch transport (`FF_TCAP_MADI_PITCH`) carries 128 packets per
+URB, eight URBs in flight. Packet frame counts follow the seeded law in
+`kernel/ff-madi-pitch.h`: eleven accumulator URBs plus one even-spread
+URB per 1536-packet cycle. Playback consumes the length slots in submit
+sequence. Capture completion refills the slot 12 URBs ahead from the
+packet header counts, falling back to the previous slot average on a
+zero header count. A set header flag bit in a 256-word block-start word
+counts an error and queues the engine recovery. Pure law host test:
+`kernel/test/madi-pitch-test.c`.
 
 ### 3.1 S/PDIF input channel status
 

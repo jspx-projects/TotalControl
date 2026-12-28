@@ -159,6 +159,18 @@ static const struct ff_mode ff_bfclassic_if5_modes[] = {
 	{ .alt = 3, .neps = 1, .words = 6, .out_words = 8, .pkt_frames = 32 },
 };
 
+/* Multiface III (MADI pitch transport): one alternate setting at
+ * every band; the URB carries 128 packets whose lengths follow the
+ * pitch law.  Word counts from the driver size leaf (24/16/12 at
+ * 1x/2x/4x); packet maxima from the descriptor ROM (IN 0xc00,
+ * OUT 0xa58).  max_frames is the largest packet frame count of the
+ * band at the top rate of the band. */
+static const struct ff_mode ff_mfiii_modes[] = {
+	{ .alt = 1, .neps = 1, .words = 24, .in_mps = 0xc00, .out_mps = 0xa58, .max_frames = 6 },
+	{ .alt = 1, .neps = 1, .words = 16, .in_mps = 0xc00, .out_mps = 0xa58, .max_frames = 12 },
+	{ .alt = 1, .neps = 1, .words = 12, .in_mps = 0xc00, .out_mps = 0xa58, .max_frames = 24 },
+};
+
 static const struct ff_mode ff_babyface_classic_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 12, .out_words = 14, .in_mps = 340, .out_mps = 420, .max_frames = 7 },
 	{ .alt = 2, .neps = 1, .words = 8, .out_words = 10, .in_mps = 420, .out_mps = 572, .max_frames = 13 },
@@ -221,6 +233,12 @@ static unsigned int ff_max_channels(struct ff *chip, int stream,
 
 static unsigned int ff_urb_frames(struct ff *chip, unsigned int rate)
 {
+	if (chip->caps & FF_TCAP_MADI_PITCH)
+		/* Nominal carrier frames of one 128-packet URB.  The
+		 * exact per-packet counts come from the pitch law
+		 * tables; this nominal value sizes queues and the
+		 * in-flight accounting only. */
+		return (unsigned int)((u64)rate * FF_MADI_PACKETS / 8000);
 	if (chip->iso)
 		return chip->iso_packets * DIV_ROUND_UP(rate, 8000);
 	/* The interrupt URB is a fixed number of frames at 1x and doubles or
@@ -915,6 +933,7 @@ enum {
 	FF_DEV_802_IF5_RME,
 	FF_DEV_BFPFX_IF5_RME,
 	FF_DEV_BABYFACE_CLASSIC_IF5,
+	FF_DEV_MULTIFACE_III,
 	FF_DEV_COUNT
 };
 
@@ -1285,6 +1304,36 @@ static const struct ff_device_desc ff_devices[] = {
 		.chan_init = ff_ucx_if5_chan_init,
 		.n_chan_init = ARRAY_SIZE(ff_ucx_if5_chan_init),
 		.ops = &ff_ucx_if5_ops,
+	}, {
+		/* Multiface III (MADI pitch transport): IF0 audio on
+		 * one alternate at every band, IF1 meter/state share,
+		 * IF2 MIDI pair, IF3 unclaimed.  Geometry from the
+		 * descriptor ROM.  The state word endpoints are not
+		 * yet pinned for this product, so no word channel is
+		 * advertised: ff_reg_send stays unavailable rather
+		 * than guessing an endpoint. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_I,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_mfiii_modes,
+		.n_modes = ARRAY_SIZE(ff_mfiii_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 24,
+		.max_playback = 24,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1325,6 +1374,8 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_802_IF5_RME] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_H, 5),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BFPFX_IF5_RME] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_I, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MULTIFACE_III] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -2659,6 +2710,346 @@ static void ff_iso_playback_fill(struct ff_ep *ep, struct urb *urb)
 		ff_period_elapsed(chip, SNDRV_PCM_STREAM_PLAYBACK);
 }
 
+static void ff_urb_complete(struct urb *urb);
+
+/*
+ * MADI pitch transport (FF_TCAP_MADI_PITCH).
+ *
+ * Audio transfers carry 128 packets per URB.  Playback packets are
+ * pure audio of frames * words * 4 bytes; capture packets carry a
+ * 4-byte header word (frame count in the low bits, flag bits above)
+ * followed by the same audio.  Packet frame counts come from the
+ * pitch-law tables (ff-madi-pitch.h): playback consumes table slot
+ * (seq & 15), and capture completion refills slot ((seq + 12) & 15)
+ * from the measured header counts, the reference closed loop that
+ * keeps the host outside length in step with the device clock.
+ * A set flag bit in a 256-word block-start header word counts an
+ * error and queues the engine recovery, the reference reset path.
+ */
+static void ff_madi_playback_fill(struct ff_ep *ep, struct urb *urb)
+{
+	struct ff *chip = ep->chip;
+	struct ff_stream *s = &chip->streams[SNDRV_PCM_STREAM_PLAYBACK];
+	struct snd_pcm_substream *subs = s->substream;
+	const struct ff_mode *m = chip->mode;
+	const unsigned int words = ff_mode_out_words(m);
+	struct ff_urb *u = urb->context;
+	unsigned int frames[FF_MADI_PACKETS];
+	unsigned int total = 0, off = 0, seq, slot;
+	unsigned long flags;
+	bool elapsed = false, starved = false, stop = false, unmute = false;
+	int i;
+
+	spin_lock_irqsave(&chip->madi_lock, flags);
+	seq = chip->madi_out_seq++;
+	slot = seq & (FF_MADI_SLOTS - 1);
+	for (i = 0; i < FF_MADI_PACKETS; i++) {
+		unsigned int f = chip->madi_frames_tab[slot][i];
+
+		if (!f) {
+			/* Startup slots the capture refill has not
+			 * reached yet: the seeded law sequence. */
+			unsigned int g = ((seq % (FF_MADI_LAW_URBS *
+						  FF_MADI_PACKETS)) *
+					 FF_MADI_PACKETS + i) %
+					(FF_MADI_LAW_URBS * FF_MADI_PACKETS);
+
+			f = chip->madi_law_tab[g / FF_MADI_PACKETS]
+						[g % FF_MADI_PACKETS];
+		}
+		frames[i] = f;
+		total += f;
+	}
+	spin_unlock_irqrestore(&chip->madi_lock, flags);
+	if (u)
+		u->seq = seq;
+
+	for (i = 0; i < FF_MADI_PACKETS; i++) {
+		unsigned int len = frames[i] * words * FF_SAMPLE_BYTES;
+
+		if (off + len > ep->buf_size) {
+			atomic_inc(&chip->out_capacity_err);
+			total -= frames[i];
+			frames[i] = 0;
+			len = 0;
+		}
+		urb->iso_frame_desc[i].offset = off;
+		urb->iso_frame_desc[i].length = len;
+		off += len;
+	}
+	urb->transfer_buffer_length = off;
+	if (u)
+		u->frames = total;
+
+	if (!subs) {
+		memset(urb->transfer_buffer, 0, off);
+		return;
+	}
+
+	snd_pcm_stream_lock_irqsave(subs, flags);
+	if (s->running) {
+		struct snd_pcm_runtime *rt = subs->runtime;
+		unsigned long appl = READ_ONCE(rt->control->appl_ptr);
+		unsigned long own = s->pos[ep->index] % rt->boundary;
+		unsigned long filled = (appl + rt->boundary - own) %
+					       rt->boundary;
+
+		if (total > filled) {
+			starved = true;
+			if (!s->out_prefill_pending) {
+				if (!s->out_starve_streak)
+					ff_ring_event(chip, subs,
+						      &chip->out_underruns,
+						      "playback underrun",
+						      appl, own);
+				s->out_starve_streak++;
+				stop = s->out_starve_streak >= 2 &&
+				       !s->out_start_urbs;
+			}
+		} else {
+			s->out_starve_streak = 0;
+		}
+
+		if (ff_prefill_gate(chip, s, starved, true))
+			unmute = true;
+		if (s->out_start_urbs)
+			s->out_start_urbs--;
+		ff_ring_trace(chip, subs, s->pos[ep->index], appl, own,
+			      total, !s->out_prefill_pending);
+	}
+	for (i = 0; i < FF_MADI_PACKETS; i++) {
+		__le32 *dst = (__le32 *)((u8 *)urb->transfer_buffer +
+					  urb->iso_frame_desc[i].offset);
+		unsigned int len = urb->iso_frame_desc[i].length;
+
+		if (s->running && frames[i] && !starved) {
+			if (chip->s32_samples)
+				ff_playback_copy_int32(subs->runtime,
+						       s->pos[ep->index], dst,
+						       frames[i], words,
+						       ff_mode_ep_offset(m,
+									   ep->index,
+									   true),
+						       words);
+			else
+				ff_playback_copy(subs->runtime,
+						 s->pos[ep->index], dst,
+						 frames[i], words,
+						 ff_mode_ep_offset(m,
+								   ep->index,
+								   true),
+						 words);
+			elapsed |= ff_stream_advance(chip, s, subs->runtime,
+						     ep->index, frames[i]);
+		} else {
+			memset(dst, 0, len);
+		}
+	}
+	snd_pcm_stream_unlock_irqrestore(subs, flags);
+	if (unmute)
+		queue_work(system_unbound_wq, &chip->prefill_work);
+	if (stop)
+		snd_pcm_stop_xrun(subs);
+	if (elapsed)
+		ff_period_elapsed(chip, SNDRV_PCM_STREAM_PLAYBACK);
+}
+
+static void ff_madi_capture_urb(struct ff_ep *ep, struct urb *urb)
+{
+	struct ff *chip = ep->chip;
+	struct ff_stream *s = &chip->streams[SNDRV_PCM_STREAM_CAPTURE];
+	struct snd_pcm_substream *subs = s->substream;
+	const struct ff_mode *m = chip->mode;
+	const unsigned int words = ff_mode_cap_words(m, ep->index);
+	const u32 mask = chip->rate < 199489 ? 0x1f : 0x7f;
+	const u32 flagmask = chip->rate < 199489 ? 0xc0 : 0x80;
+	struct ff_urb *u = urb->context;
+	unsigned int copy_frames[FF_MADI_PACKETS];
+	unsigned int hdr_frames[FF_MADI_PACKETS];
+	unsigned int total = 0, seq = u ? u->seq : 0;
+	unsigned long flags;
+	bool elapsed = false, flag_err = false;
+	int i;
+
+	/* Header flag check, once per 256-word block of the
+	 * completed transfer. */
+	{
+		const __le32 *w = urb->transfer_buffer;
+		unsigned int nwords = urb->actual_length / FF_SAMPLE_BYTES;
+		unsigned int b;
+
+		for (b = 0; b * 256 < nwords; b++)
+			if (le32_to_cpu(w[b * 256]) & flagmask)
+				flag_err = true;
+	}
+
+	for (i = 0; i < FF_MADI_PACKETS; i++) {
+		const struct usb_iso_packet_descriptor *d =
+			&urb->iso_frame_desc[i];
+		const u8 *pkt = (const u8 *)urb->transfer_buffer + d->offset;
+
+		copy_frames[i] = 0;
+		hdr_frames[i] = 0;
+		if (d->status) {
+			atomic_inc(&chip->in_status_err);
+			continue;
+		}
+		if (d->actual_length < FF_ISO_IN_HEADER) {
+			atomic_inc(&chip->in_short);
+			continue;
+		}
+		if ((d->actual_length - FF_ISO_IN_HEADER) %
+		    (words * FF_SAMPLE_BYTES)) {
+			atomic_inc(&chip->in_misaligned);
+			continue;
+		}
+		copy_frames[i] = (d->actual_length - FF_ISO_IN_HEADER) /
+				 (words * FF_SAMPLE_BYTES);
+		hdr_frames[i] = le32_to_cpup((const __le32 *)pkt) & mask;
+		if (hdr_frames[i] != copy_frames[i])
+			atomic_inc(&chip->in_frames_mismatch);
+		total += copy_frames[i];
+	}
+
+	/* Refill the length slot 12 URBs ahead from the measured
+	 * header counts; a zero header count falls back to the
+	 * previous slot's URB average, rounded. */
+	spin_lock_irqsave(&chip->madi_lock, flags);
+	{
+		unsigned int slot = (seq + 12) & (FF_MADI_SLOTS - 1);
+		unsigned int prev = (slot + FF_MADI_SLOTS - 1) &
+				    (FF_MADI_SLOTS - 1);
+		unsigned int sum = 0;
+
+		for (i = 0; i < FF_MADI_PACKETS; i++) {
+			unsigned int f = hdr_frames[i];
+
+			if (!f)
+				f = (chip->madi_sum_tab[prev] + 64) >> 7;
+			chip->madi_frames_tab[slot][i] = (u16)f;
+			sum += f;
+		}
+		chip->madi_sum_tab[slot] = sum;
+	}
+	spin_unlock_irqrestore(&chip->madi_lock, flags);
+	if (u)
+		u->seq = seq + chip->nurbs;
+
+	if (subs) {
+		snd_pcm_stream_lock_irqsave(subs, flags);
+		if (s->running) {
+			struct snd_pcm_runtime *rt = subs->runtime;
+			unsigned long appl = READ_ONCE(rt->control->appl_ptr);
+			unsigned long own = s->pos[0] % rt->boundary;
+			unsigned long unread = (own + rt->boundary - appl) %
+					       rt->boundary;
+
+			if (unread + total > rt->buffer_size)
+				ff_ring_event(chip, subs, &chip->in_overruns,
+					      "capture overwrite", appl, own);
+			for (i = 0; i < FF_MADI_PACKETS; i++) {
+				const u8 *pkt = (const u8 *)urb->transfer_buffer +
+						urb->iso_frame_desc[i].offset;
+
+				if (!copy_frames[i])
+					continue;
+				if (chip->s32_samples)
+					ff_capture_copy_int32(subs->runtime,
+							      s->pos[0],
+							      (const __le32 *)(pkt + FF_ISO_IN_HEADER),
+							      copy_frames[i],
+							      words, 0, words, 1,
+							      words);
+				else
+					ff_capture_copy(subs->runtime, s->pos[0],
+							(const __le32 *)(pkt + FF_ISO_IN_HEADER),
+							copy_frames[i], words, 0,
+							words, 1, words);
+				elapsed |= ff_stream_advance(chip, s,
+							     subs->runtime, 0,
+							     copy_frames[i]);
+			}
+		}
+		snd_pcm_stream_unlock_irqrestore(subs, flags);
+	}
+	if (elapsed)
+		ff_period_elapsed(chip, SNDRV_PCM_STREAM_CAPTURE);
+
+	if (flag_err) {
+		atomic_inc(&chip->madi_hdr_errors);
+		if (!READ_ONCE(chip->engine_broken)) {
+			WRITE_ONCE(chip->engine_broken, true);
+			queue_work(system_unbound_wq, &chip->recover_work);
+		}
+	}
+}
+
+static void ff_madi_setup_urbs(struct ff *chip)
+{
+	const struct ff_mode *m = chip->mode;
+	struct ff_ep *ein = &chip->eps[SNDRV_PCM_STREAM_CAPTURE][0];
+	struct ff_ep *eout = &chip->eps[SNDRV_PCM_STREAM_PLAYBACK][0];
+	unsigned long flags;
+	int i, p;
+
+	spin_lock_irqsave(&chip->madi_lock, flags);
+	memset(chip->madi_frames_tab, 0, sizeof(chip->madi_frames_tab));
+	memset(chip->madi_sum_tab, 0, sizeof(chip->madi_sum_tab));
+	ff_madi_seed(chip->rate, &chip->madi_law_tab[0][0],
+		     chip->madi_sum_tab);
+	memcpy(chip->madi_frames_tab, chip->madi_law_tab,
+	       sizeof(chip->madi_law_tab));
+	chip->madi_in_seq = 0;
+	chip->madi_out_seq = 0;
+	spin_unlock_irqrestore(&chip->madi_lock, flags);
+
+	ein->buf_size = chip->urb_bytes_max;
+	for (i = 0; i < chip->nurbs; i++) {
+		struct urb *urb = ein->urbs[i].urb;
+
+		urb->dev = chip->dev;
+		urb->pipe = usb_rcvisocpipe(chip->dev, chip->in_ep);
+		urb->interval = 1;
+		urb->transfer_flags = URB_ISO_ASAP | URB_NO_TRANSFER_DMA_MAP;
+		urb->transfer_buffer = ein->urbs[i].buf;
+		urb->transfer_dma = ein->urbs[i].dma;
+		urb->number_of_packets = FF_MADI_PACKETS;
+		urb->complete = ff_urb_complete;
+		urb->context = &ein->urbs[i];
+		urb->transfer_buffer_length = FF_MADI_PACKETS * m->in_mps;
+		for (p = 0; p < FF_MADI_PACKETS; p++) {
+			urb->iso_frame_desc[p].offset = p * m->in_mps;
+			urb->iso_frame_desc[p].length = m->in_mps;
+			urb->iso_frame_desc[p].actual_length = 0;
+			urb->iso_frame_desc[p].status = 0;
+		}
+		ein->urbs[i].frames = chip->urb_frames;
+		ein->urbs[i].seq = i;
+	}
+
+	eout->buf_size = chip->urb_bytes_max;
+	for (i = 0; i < chip->nurbs; i++) {
+		struct urb *urb = eout->urbs[i].urb;
+
+		urb->dev = chip->dev;
+		urb->pipe = usb_sndisocpipe(chip->dev, chip->out_ep);
+		urb->interval = 1;
+		urb->transfer_flags = URB_ISO_ASAP | URB_NO_TRANSFER_DMA_MAP;
+		urb->transfer_buffer = eout->urbs[i].buf;
+		urb->transfer_dma = eout->urbs[i].dma;
+		urb->number_of_packets = FF_MADI_PACKETS;
+		urb->complete = ff_urb_complete;
+		urb->context = &eout->urbs[i];
+		for (p = 0; p < FF_MADI_PACKETS; p++) {
+			urb->iso_frame_desc[p].offset = 0;
+			urb->iso_frame_desc[p].length = 0;
+			urb->iso_frame_desc[p].actual_length = 0;
+			urb->iso_frame_desc[p].status = 0;
+		}
+		ff_madi_playback_fill(eout, urb);
+	}
+}
+
 /*
  * ISO URB continuity.  start_frame and number_of_packets are in the
  * units the HCD reports; the watchdog only compares successive URBs, so
@@ -2952,12 +3343,16 @@ static void ff_urb_complete(struct urb *urb)
 		return;
 
 	if (ep->dir == SNDRV_PCM_STREAM_CAPTURE) {
-		if (chip->iso)
+		if (chip->caps & FF_TCAP_MADI_PITCH)
+			ff_madi_capture_urb(ep, urb);
+		else if (chip->iso)
 			ff_iso_capture_urb(ep, urb);
 		else
 			ff_capture_urb(ep, urb);
 	} else {
-		if (chip->iso)
+		if (chip->caps & FF_TCAP_MADI_PITCH)
+			ff_madi_playback_fill(ep, urb);
+		else if (chip->iso)
 			ff_iso_playback_fill(ep, urb);
 		else
 			ff_playback_urb(ep, urb);
@@ -3506,7 +3901,9 @@ static int ff_engine_start(struct ff *chip)
 	chip->streams[SNDRV_PCM_STREAM_PLAYBACK].running = false;
 	chip->streams[SNDRV_PCM_STREAM_CAPTURE].running = false;
 
-	if (chip->iso)
+	if (chip->caps & FF_TCAP_MADI_PITCH)
+		ff_madi_setup_urbs(chip);
+	else if (chip->iso)
 		ff_iso_setup_urbs(chip);
 	else
 		ff_int_setup_urbs(chip, bytes);
@@ -3581,7 +3978,7 @@ static int ff_engine_start(struct ff *chip)
 			goto error;
 	}
 
-	if (chip->iso)
+	if (chip->iso && !(chip->caps & FF_TCAP_MADI_PITCH))
 		ff_iso_align(chip);
 
 	WRITE_ONCE(chip->status_armed_at,
@@ -3809,8 +4206,10 @@ void ff_query_envelope(struct ff *chip, struct ff_hwdep_envelope *env)
 	env->nurbs = chip->nurbs;
 	env->iso = chip->iso ? 1 : 0;
 	env->iso_packets = chip->iso_packets;
-	env->fb_delay = chip->iso ? ff_iso_fb_delay(chip) : chip->fb_delay;
-	env->out_lead = chip->iso && !READ_ONCE(chip->engine_running) ?
+	env->fb_delay = chip->iso && !(chip->caps & FF_TCAP_MADI_PITCH) ?
+		ff_iso_fb_delay(chip) : chip->fb_delay;
+	env->out_lead = chip->iso && !(chip->caps & FF_TCAP_MADI_PITCH) &&
+		!READ_ONCE(chip->engine_running) ?
 		ff_iso_out_lead(chip) : chip->out_lead;
 	env->lead_bias = chip->mode ? 2 * chip->mode->max_frames - 2 : 0;
 	for (i = 0; i < ARRAY_SIZE(ff_rates) && n < FF_HWDEP_MAX_RATES; i++) {
@@ -3946,6 +4345,10 @@ static int ff_pcm_open(struct snd_pcm_substream *subs)
 		return -ENODEV;
 
 	rt->hw = ff_pcm_hw;
+	/* The template caps channels at the widest classic unit; a
+	 * wider descriptor raises its own cap here. */
+	rt->hw.channels_max = max(chip->desc->max_channels,
+				  ff_desc_playback(chip->desc));
 	ret = snd_pcm_hw_constraint_list(rt, 0, SNDRV_PCM_HW_PARAM_RATE,
 					 &ff_rate_list);
 	if (ret < 0)
@@ -4403,7 +4806,12 @@ static int ff_alloc_urbs(struct ff *chip)
 		return -ENOMEM;
 
 	for (dir = 0; dir < 2; dir++) {
-		for (e = 0; e < FF_MAX_EPS; e++) {
+		/* The pitch URB buffer is 128 packets: allocate only
+		 * the endpoints the modes use. */
+		unsigned int max_eps = (chip->caps & FF_TCAP_MADI_PITCH) ?
+			chip->desc->modes[0].neps : FF_MAX_EPS;
+
+		for (e = 0; e < max_eps; e++) {
 			struct ff_ep *ep = &chip->eps[dir][e];
 
 			ep->chip = chip;
@@ -4412,10 +4820,13 @@ static int ff_alloc_urbs(struct ff *chip)
 			atomic_set(&ep->inflight, 0);
 			for (i = 0; i < chip->nurbs; i++) {
 				struct ff_urb *u = &ep->urbs[i];
+				int n_packets = (chip->caps &
+						 FF_TCAP_MADI_PITCH) ?
+					FF_MADI_PACKETS :
+					(chip->iso ? FF_MAX_ISO_PACKETS : 0);
 
 				u->ep = ep;
-				u->urb = usb_alloc_urb(chip->iso ?
-						       FF_MAX_ISO_PACKETS : 0,
+				u->urb = usb_alloc_urb(n_packets,
 						       GFP_KERNEL);
 				if (!u->urb)
 					return -ENOMEM;
@@ -4591,6 +5002,10 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 		if (d->transport == FF_XPORT_INTERRUPT)
 			caps |= FF_TCAP_FIXED_URB;
 		break;
+	case FF_PRODUCT_ID_I:
+		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
+			FF_TCAP_MADI_PITCH;
+		break;
 	default:
 		break;
 	}
@@ -4669,6 +5084,8 @@ static int ff_probe(struct usb_interface *intf,
 	mutex_init(&chip->mutex);
 	mutex_init(&chip->ctl_lock);
 	spin_lock_init(&chip->fb_lock);
+	spin_lock_init(&chip->madi_lock);
+	atomic_set(&chip->madi_hdr_errors, 0);
 	spin_lock_init(&chip->gate_lock);
 	spin_lock_init(&chip->cs_lock);
 	chip->cs_pos = FF_SPDIF_CS_BITS + 1;
@@ -4693,6 +5110,13 @@ static int ff_probe(struct usb_interface *intf,
 	chip->nurbs = clamp(nurbs, 2u, (unsigned int)FF_MAX_URBS);
 	chip->iso_packets = clamp(iso_packets, 1u,
 				  (unsigned int)FF_MAX_ISO_PACKETS);
+	if (caps & FF_TCAP_MADI_PITCH) {
+		/* The pitch transport fixes the URB geometry: 128
+		 * packets per URB, eight URBs in flight.  Set before
+		 * the base-frame and buffer-size derivation below. */
+		chip->iso_packets = FF_MADI_PACKETS;
+		chip->nurbs = FF_MADI_URBS;
+	}
 	{
 		unsigned int short_frames = caps & FF_TCAP_IF5_SELECT ?
 			ucx_if5_frames : uc_pc_frames;

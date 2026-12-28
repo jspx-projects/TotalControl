@@ -68,6 +68,7 @@
 
 #include "ff-uapi.h"
 #include "ff-cadence.h"
+#include "ff-madi-pitch.h"
 
 #define FF_VENDOR_SMSC	0x0424
 #define FF_VENDOR_RME		0x2a39
@@ -82,6 +83,7 @@
 #define FF_PRODUCT_ID_F		0x3f82
 #define FF_PRODUCT_ID_G		0x3fcd
 #define FF_PRODUCT_ID_H		0x3f87
+#define FF_PRODUCT_ID_I		0x3f80
 
 #define FF_IFACE_NONE		0xff
 
@@ -228,6 +230,7 @@ unsigned int ff_rate_family(unsigned int rate);
 #define FF_TCAP_FLASH_GUARD		BIT(12)	/* refuse flash vendor requests/words */
 #define FF_TCAP_SPDIF_CS		BIT(13)	/* collect S/PDIF input channel status */
 #define FF_TCAP_PACKED_INFO		BIT(14)	/* fill the packed info words at probe */
+#define FF_TCAP_MADI_PITCH		BIT(15)	/* 128-packet pitch framing (MADI family) */
 
 struct ff;
 
@@ -311,6 +314,7 @@ struct ff_urb {
 	void *buf;
 	dma_addr_t dma;
 	unsigned int frames;	/* playback frames in the last fill */
+	unsigned int seq;	/* pitch transport: submit sequence number */
 };
 
 struct ff_ep {
@@ -547,6 +551,19 @@ struct ff {
 	unsigned int fb_delay;
 	unsigned int out_lead;
 	bool iso_frames_ok;
+
+	/* MADI pitch transport (FF_TCAP_MADI_PITCH): the packet-length
+	 * tables and submit sequences, all under madi_lock.  The law
+	 * table is seeded once per engine start and never mutated; the
+	 * frames table is seeded from it and then refilled 12 URBs
+	 * ahead from capture header counts, the reference closed loop. */
+	spinlock_t madi_lock;
+	u16 madi_frames_tab[FF_MADI_SLOTS][FF_MADI_PACKETS];
+	u16 madi_law_tab[FF_MADI_LAW_URBS][FF_MADI_PACKETS];
+	u32 madi_sum_tab[FF_MADI_SLOTS];
+	unsigned int madi_in_seq;
+	unsigned int madi_out_seq;
+	atomic_t madi_hdr_errors;
 
 	/* Device timestamp (Stage 1): the start-frame anchor maps the
 	 * running IN packet index to host nanoseconds (for high-speed,
