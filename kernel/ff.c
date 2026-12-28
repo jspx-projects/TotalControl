@@ -200,13 +200,32 @@ static const struct ff_mode ff_ufxii_modes[] = {
 
 /* MADIface XT USB 2.0 personality (MADI pitch transport):
  * capture words 68/36/20, playback words 70/38/22 at 1x/2x/4x;
- * packet maxima from the descriptor ROM (IN 0xc00, OUT 0x1300).
- * The USB 3.0 personality carries its own (larger) leaves and is
- * not bound. */
+ * packet maxima from the descriptor ROM (IN 0xc00, OUT 0x1300). */
 static const struct ff_mode ff_xt_usb2_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 68, .out_words = 70, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 6 },
 	{ .alt = 1, .neps = 1, .words = 36, .out_words = 38, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 12 },
 	{ .alt = 1, .neps = 1, .words = 20, .out_words = 22, .in_mps = 0xc00, .out_mps = 0x1300, .max_frames = 24 },
+};
+
+/* MADIface XT USB 3.0 personality (MADI pitch transport): the
+ * descriptor ROM offers alternate 2 with isochronous endpoints
+ * both ways at 8192 bytes per interval; alternate 1 carries the
+ * capture endpoint as bulk.  Capture words 196/100/52, playback
+ * words 198/102/54 at 1x/2x/4x (driver word leaf). */
+static const struct ff_mode ff_xt_usb3_modes[] = {
+	{ .alt = 2, .neps = 1, .words = 196, .out_words = 198, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 6 },
+	{ .alt = 2, .neps = 1, .words = 100, .out_words = 102, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 12 },
+	{ .alt = 2, .neps = 1, .words = 52, .out_words = 54, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 24 },
+};
+
+/* Fireface UFX III and UFX+ USB 3.0 personalities (MADI pitch
+ * transport): alternate 2 isochronous both ways at 8192 bytes
+ * per interval (descriptor ROM); wire words 94/54/34 at
+ * 1x/2x/4x in both directions (driver word leaf, flag 0). */
+static const struct ff_mode ff_ufx_usb3_modes[] = {
+	{ .alt = 2, .neps = 1, .words = 94, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 6 },
+	{ .alt = 2, .neps = 1, .words = 54, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 12 },
+	{ .alt = 2, .neps = 1, .words = 34, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 24 },
 };
 
 /* Queued HS products (MADI pitch transport, queued cell law):
@@ -1043,6 +1062,9 @@ enum {
 	FF_DEV_DIGIFACE_RAVENNA_USB2,
 	FF_DEV_RME_USB_IO_USB2,
 	FF_DEV_MADIFACE_PRO,
+	FF_DEV_MADIFACE_XT_USB3,
+	FF_DEV_UFX_III_USB3,
+	FF_DEV_UFX_PLUS_USB3,
 	FF_DEV_COUNT
 };
 
@@ -1916,6 +1938,92 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* MADIface XT USB 3.0 personality (MADI pitch
+		 * transport): alternate 2 iso both ways, state
+		 * pair EP 0x0b/0x8a, meter EP 0x84, MIDI pair on
+		 * interface 2.  Geometry from the descriptor
+		 * ROM; word counts from the driver word leaf. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_Y,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_xt_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_xt_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 196,
+		.max_playback = 198,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX III USB 3.0 personality: same
+		 * geometry shape and word leaf as the UFX+ USB
+		 * 3.0 personality; two MIDI ports. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_Z,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ufx_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_ufx_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 2,
+		.max_channels = 94,
+		.max_playback = 94,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Fireface UFX+ USB 3.0 personality: same word
+		 * leaf and geometry as the UFX III USB 3.0
+		 * personality; one MIDI port. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AA,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_ufx_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_ufx_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x0b,
+		.state_in_ep = 0x8a,
+		.meter_in_ep = 0x84,
+		.midi_iface = 2,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 94,
+		.max_playback = 94,
+		.max_rate = 192000,
+		.meter_len = 512,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -1990,6 +2098,12 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_BABYFACE_PRO_IF5] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_X, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MADIFACE_PRO] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_Y, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_MADIFACE_XT_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_Z, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_III_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AA, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_PLUS_USB3] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -5625,6 +5739,9 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_N:
 	case FF_PRODUCT_ID_O:
 	case FF_PRODUCT_ID_P:
+	case FF_PRODUCT_ID_Y:
+	case FF_PRODUCT_ID_Z:
+	case FF_PRODUCT_ID_AA:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH;
 		break;

@@ -13,7 +13,8 @@ This document is the complete list of differences.
 The kernel driver binds the USB 2.0 personality (`0x3fc2`) for audio,
 meters and mixer words on the MADI pitch transport; hardware
 stream-open confirmation is pending.
-The USB 3.0 personality (`0x3fc1`) stays unbound.
+The kernel driver binds the USB 3.0 personality (`0x3fc1`) on the
+MADI pitch transport; hardware stream-open confirmation is pending.
 
 ## Contents
 
@@ -70,6 +71,29 @@ The init words differ between the two IDs.
 The USB 2.0 personality profile (`ufx_plus_usb2`) carries the 1x counts
 (30/30/30, 15 output pairs, 15 playback pairs).
 Its factory names are the fixed-table names of channels 0..29.
+
+Open items for this personality: wire sample format and hardware
+stream-open verification.
+
+### 2.2 USB transport (USB 3.0 personality)
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3fc1` |
+| Audio interface | 0, alternate 2 at every band |
+| Capture endpoint | EP `0x81`, isochronous, 8192 bytes per interval |
+| Playback endpoint | EP `0x02`, isochronous, 8192 bytes per interval |
+| Packets per transfer | 128, variable lengths (MADI pitch transport) |
+| Words per frame | 94 (1x), 54 (2x), 34 (4x), both directions |
+| State word pair | EP `0x0b` OUT, EP `0x8a` IN, interface 1, bulk |
+| Meter endpoint | EP `0x84` IN, interface 1, bulk, 512 bytes per fetch |
+| MIDI pair | EP `0x07` OUT, EP `0x86` IN, interface 2, one port |
+
+Alternate 1 carries the capture endpoint as bulk in the descriptor
+ROM.
+Alternate 2 carries both audio endpoints as isochronous.
+The wire word counts differ from the channel-model counts of §3 at
+2x and 4x.
 
 Open items for this personality: wire sample format and hardware
 stream-open verification.
