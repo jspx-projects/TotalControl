@@ -277,7 +277,37 @@ zero header count. A set header flag bit in a 256-word block-start word
 counts an error and queues the engine recovery. Pure law host test:
 `kernel/test/madi-pitch-test.c`.
 
-### 3.1 S/PDIF input channel status
+### 3.1 Driver families
+
+Two reference drivers serve the supported products.
+The Fireface driver serves the Fireface and Babyface products.
+The MADIface driver serves the Multiface, Digiface, MADIface and UFX II generation products.
+The families differ in the audio packet form and in the word channel.
+
+| Family | Audio transport | Packet form | Word channel |
+|---|---|---|---|
+| Fireface | ISO IF0 or interrupt IF5, by personality | Fixed packets per URB; fixed packet lengths per alternate setting | Bulk state pair on the state interface |
+| MADIface packed | ISO, function 10 | 128 packets per URB; variable packet lengths from the pitch law | Packed bulk words; endpoints pinned per product |
+| MADIface queued | ISO, function 10; group-A capture may use function 9 | 128 packets per URB; variable packet lengths from the pitch law | Queued cell setters over EP0 plus bulk submits |
+
+The Fireface packet form locks the sample clock to the USB microframe grid.
+Packet lengths are exact frame counts for the rate band.
+The interrupt personalities carry whole URBs of 8, 16 or 32 frame blocks.
+
+The MADIface packet form carries a variable frame count per packet.
+The count tracks the device clock fractionally between packets.
+At 44100 Hz the average is 5.5125 frames per packet.
+The MADIface descriptors carry no feedback endpoint.
+The capture packet header carries the frame count.
+The header count is the feedback signal.
+The host follows the device clock.
+Playback lengths follow the measured capture counts, delayed by twelve URBs.
+
+Hypothesis: the MADIface form descends from the HDSPe card design, where the card is the clock master.
+The Fireface form descends from a USB-first design, where the bus disciplines the clock.
+The deciding evidence is vendor design documentation, which is not available.
+
+### 3.2 S/PDIF input channel status
 
 The UCX IF5 and Babyface-classic IF5 interrupt capture streams carry the S/PDIF input's 192-bit
 channel status in the low byte of stream channel 8. Bit `0x04` is one C
