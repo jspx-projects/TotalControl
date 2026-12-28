@@ -71,8 +71,9 @@ Multiface Dante, Digiface AES, Fireface UFX II, Fireface UFX III, Fireface UFX+
 and MADIface XT) are served by TCS through its packed backend when the kernel
 driver binds the unit; the unit is selected by its USB product id.
 Profiles for the Babyface Pro and MADIface Pro exist for
-simulation. Hardware support for the Babyface Pro and
-MADIface Pro is not implemented. The kernel driver binds the Fireface 802,
+simulation. The kernel driver binds both units for audio; their
+userspace backends are pending, so TCS simulation selects them.
+The kernel driver binds the Fireface 802,
 the Fireface UFX and the Fireface UCX II: all are served by TCS through its packed backend.
 The kernel driver also binds the Multiface III, Multiface Dante, Digiface AES and Fireface UFX II for audio, meters and mixer words.
 The MADIface XT, Fireface UFX III and Fireface UFX+ carry separate profiles for their USB 2.0 personalities (68 input channels on the MADIface XT, 30 on the two Fireface units, at the 1x rate).

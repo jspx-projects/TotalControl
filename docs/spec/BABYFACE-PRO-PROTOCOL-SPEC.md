@@ -49,6 +49,17 @@ products `{4, 0x1c, 0x1f, 0x25, 0x28}`.
 Gate C: the UcBf flush has no field-15 register entry.
 The profile sets `record_arm: false`.
 
+The kernel driver binds USB product `0x3fc0` on interrupt interface 5
+by default and on isochronous interface 0 with `ucx_if5=0`.
+Both personalities carry 14/10/8 words per frame at 1x/2x/4x.
+The isochronous interface 0 packet maxima are 396/524/804 bytes in
+and 420/572/900 bytes out at 1x/2x/4x.
+The interrupt interface 5 packet maxima are 448/640/1024 bytes at
+1x/2x/4x.
+The state interface is 1, the meter endpoint is `0x85`
+(512 bytes), and the MIDI pair is `0x07`/`0x86` on interface 2.
+The userspace backend for this product is pending.
+
 ## 3. Channel model
 
 Channel counts per family fall with the rate band.
@@ -283,3 +294,6 @@ Bits 0, 1, 25, 26, 28 and 29 are switch bits.
    The driver stores the dword raw.
    Bit meanings are stated in §9.
 4. Device-object packing of `(src, family, dest, level)` into the driver dword.
+5. Hardware stream-open confirmation on both kernel personalities.
+6. The 18-bit playback-mask form on this product. The kernel carries
+   the Babyface-classic form; a unit capture decides it.

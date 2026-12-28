@@ -236,7 +236,7 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II, MADIface XT USB 2.0, Fireface UFX III USB 2.0, Fireface UFX+ USB 2.0, MADIface USB USB 2.0, Digiface USB, Digiface AVB USB 2.0, Digiface Dante USB 2.0, Digiface Ravenna USB 2.0, RME USB.IO USB 2.0) use no-op `ff_ops`:
+The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II, MADIface XT USB 2.0, Fireface UFX III USB 2.0, Fireface UFX+ USB 2.0, MADIface USB USB 2.0, Digiface USB, Digiface AVB USB 2.0, Digiface Dante USB 2.0, Digiface Ravenna USB 2.0, RME USB.IO USB 2.0, MADIface Pro) use no-op `ff_ops`:
 the kernel selects the audio alternate setting and writes no device
 words beyond `SET_INTERFACE`. Clock, settings and mute words belong
 to the userspace packed backend, which owns the device state.
@@ -254,6 +254,8 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | UCX IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; Windows mode-setup block; alt 1/2/3 for 1x/2x/4x |
 | Babyface-classic IF0 | ISO IF0 | float32 | UCX-family packet format; 12 capture / 14 playback words at 1x; fallback; select with `ucx_if5=0` |
 | Babyface-classic IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; family IF5 connect sequence (60-slot channel init, DDS quad, settings group); word counts 12/8/6 capture and 14/10/8 playback at 1x/2x/4x |
+| Babyface Pro IF0 | ISO IF0 | float32 | Babyface-classic packet format; 14/10/8 words per frame in both directions at 1x/2x/4x (IN maxima 396/524/804, OUT maxima 420/572/900); fallback; select with `ucx_if5=0` |
+| Babyface Pro IF5 | interrupt IF5 | S32 | default; `ucx_if5=0` selects ISO; family IF5 connect sequence; word counts 14/10/8 per frame in both directions at 1x/2x/4x (packet maxima 448/640/1024) |
 | UCX II | interrupt IF5 | S32 | packed personality; word counts from the unit USB dump's IF5 packet sizes (20/16/(8+6) words per frame at 1x/2x/4x) |
 | Fireface 802 | interrupt IF5 | S32 | packed personality; same geometry law (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
 | Fireface UFX | interrupt IF5 | S32 | packed personality; shares the Fireface 802 word table (32/(16+8)/(8+8) words per frame); the ALSA node carries the first 30 words |
@@ -271,6 +273,7 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | Digiface Dante (USB 2.0 personality, USB product `0x3fa1`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
 | Digiface Ravenna (USB 2.0 personality, USB product `0x3f8a`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
 | RME USB.IO (USB 2.0 personality, USB product `0x3f8d`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
+| MADIface Pro (USB product `0x3fc3`) | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`, `FF_TCAP_QUEUED_WORDS`); alternate 1 at every band (capture 70/38/20, playback 70/38/22 words per frame at 1x/2x/4x); IN max packet `0xc00`, OUT max packet `0x1300`; word channel EP `0x0b` on interface 1 (state response EP `0x8a` is interrupt-attributed and stays unadvertised), meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 2, one port |
 
 The wire format is keyed to the transport: interrupt personalities carry
 S32 (the Windows reference pairing), ISO personalities carry float32

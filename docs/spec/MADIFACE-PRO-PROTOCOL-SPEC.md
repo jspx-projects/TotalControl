@@ -52,6 +52,21 @@ The cell setter delegates to the queued setter for this product only.
 The queued slot table applies.
 The plain stride-20 cache setter of the sibling products does not apply.
 
+The kernel driver binds USB product `0x3fc3` on isochronous
+interface 0 on the MADI pitch transport.
+It selects alternate 1 at every rate band.
+Capture carries 70/38/20 words per frame at 1x/2x/4x.
+Playback carries 70/38/22 words per frame at 1x/2x/4x.
+The packet maxima are `0xc00` bytes in and `0x1300` bytes out.
+The word channel is endpoint `0x0b` on interface 1.
+The meter endpoint is `0x84` (512 bytes).
+The MIDI pair is `0x07`/`0x86` on interface 2.
+The state response endpoint `0x8a` is interrupt-attributed in the
+descriptor ROM.
+The kernel descriptor advertises no state response endpoint until
+the response read path is decoded.
+The userspace backend for this product is pending.
+
 ## 3. Channel model
 
 Channel counts per family fall with the rate band.
@@ -199,3 +214,5 @@ Groups 3 and 2 carry the pre-effects signal.
 
 1. Windows driver model code and handler bodies for this product.
 2. Queued-setter queue-drain caller and cadence.
+3. The state response read path on endpoint `0x8a`.
+4. Hardware stream-open confirmation on the kernel binding.
