@@ -61,7 +61,9 @@ reduced control set.
 
 The supported devices are the Fireface UC and Fireface UCX. Babyface-classic
 support is experimental: it uses the same kernel driver and covers the controls
-described in its protocol specification. TCS serves the Babyface-classic as
+described in its protocol specification. The kernel binds the Babyface-classic
+on its interrupt interface by default; the `ucx_if5=0` module parameter binds
+the isochronous interface instead. TCS serves the Babyface-classic as
 well, loading its saved state at startup without a comparison (the unit has
 no state readback); on a first run it writes the default state. The packed-class
 profiles (Fireface UCX II, Fireface UC II, Babyface Pro FX, Multiface III,

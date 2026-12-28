@@ -31,10 +31,11 @@
  *   isochronous endpoints 0x01/0x82; IN packets are a 4-byte header plus
  *   planar frames, OUT packets are frames with a per-frame lead word.
  *
- * Fireface UCX (0424:3fc9 / 2a39:3fc9):
- *   interface 0 has the ISO endpoints 0x0e OUT / 0x8f IN; interface 5 has
- *   the Windows interrupt endpoints 0x01/0x82.  The module parameter
- *   ucx_if5 chooses which personality binds (default IF5).
+ * Fireface UCX (0424:3fc9 / 2a39:3fc9) and Babyface classic
+ * (0424:3fc7 / 2a39:3fc7):
+ *   interface 0 has the ISO endpoints; interface 5 has the Windows
+ *   interrupt endpoints 0x01/0x82.  The module parameter ucx_if5
+ *   chooses which personality binds (default IF5).
  *
  * Fireface UCX II (2a39:3f82), Fireface 802 (2a39:3fcd) and Babyface
  * Pro FX (2a39:3f87), packed personalities:
@@ -46,8 +47,9 @@
  * Babyface-classic (0424:3fc7 / 2a39:3fc7):
  *   UCX-family layout.  Interface 0 has the ISO endpoints 0x03 OUT /
  *   0x84 IN with the UCX packet format; capture carries 12/8/6 words and
- *   playback 14/10/8 words at 1x/2x/4x.  Interface 1 bulk IN 0x85 streams
- *   the DSP meter packets.  USB-MIDI is on interface 2.
+ *   playback 14/10/8 words at 1x/2x/4x.  Interface 5 carries the same
+ *   word counts on the interrupt endpoints.  Interface 1 bulk IN 0x85
+ *   streams the DSP meter packets.  USB-MIDI is on interface 2.
  */
 #ifndef FF_H
 #define FF_H

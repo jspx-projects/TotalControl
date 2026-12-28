@@ -33,7 +33,7 @@ implemented by `snd-fireface-uc` and the `BabyfaceClassic` backend.
 | Settings class | `UcBf`, product `0x05` |
 | Native USB IDs | `0424:3fc7`, `2a39:3fc7` |
 | Tested firmware | 226 |
-| Default transport | isochronous interface 0 |
+| Default transport | interrupt interface 5 (isochronous interface 0 with `ucx_if5=0`) |
 | 1× rates | 32, 44.1, 48 kHz |
 | 2× rates | 64, 88.2, 96 kHz |
 | 4× rates | 128, 176.4, 192 kHz |
@@ -62,15 +62,12 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
 | 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel; the Windows driver drives it for this model with no model gate (§2.2); firmware answering is open |
 | 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
-| 5 | `0x01` OUT, `0x82` IN | interrupt | audio (Windows driver) |
+| 5 | `0x01` OUT, `0x02` IN | interrupt | audio, S32 words (§2.3) |
 
-The Windows driver selects interface 5 for this product at every rate
-band, one endpoint pair per band, with 12 capture words and 14 playback
-words at 1x, 8 and 10 at 2x, and 6 and 8 at 4x.
-The kernel binds interface 0 only; an interface 5 binding is not
-implemented.
+The kernel binds interface 5 by default and interface 0 with `ucx_if5=0`.
+The reference Windows driver (device model 1) selects interface 5.
 
-The audio interface uses the UCX packet format and the UCX stream open/close
+The ISO audio interface uses the UCX packet format and the UCX stream open/close
 words. The alternate settings are:
 
 | Rate family | Alternate setting | Capture words | Playback words |
@@ -174,6 +171,31 @@ helpers carry no model gate. The driver opens the pipes lazily by
 endpoint number for this model as well. Whether the firmware exposes
 interface 3 and answers the tagged pages is open. The kernel does not
 claim interface 3.
+
+### 2.3 Audio interface 5
+
+Interface 5 carries one interrupt endpoint pair: `0x01` OUT and `0x02` IN.
+The alternate settings are 1, 2 and 3 for the 1x, 2x and 4x rate bands.
+One frame carries the §1 word counts: capture 12/8/6 and playback 14/10/8
+words at 1x/2x/4x. One max packet carries 8, 16 and 32 frames at 1x, 2x
+and 4x. The wire format is S32 with no header and no lead word.
+
+The kernel binds this interface by default. The module parameter
+`ucx_if5=0` binds interface 0 instead. One card binds at most one of the
+two interfaces.
+
+The connect sequence is the device-family interrupt sequence: a 60-slot
+channel init (requests `0x16`, wValue 0, wIndex 0..29 and 0x20..0x20+29),
+the four-word DDS quad (`0x1b`), the settings group (`0x10` words ending
+in `0x3000`), and the stream-start words (`0x10` `0x8000`/`0x8000`, then
+`0x1d`). The playback mute law is the 18-bit mask form (§4, requests
+`0x13`/`0x14`). The options and level words are device settings owned by
+the host application, following the family split in
+`DRIVER-DESIGN.md` §3.
+
+Open item: hardware verification of the interface-5 stream on the unit
+is outstanding. The word counts and the connect sequence are decoded
+from the reference Windows driver for model 1.
 
 ## 3. PCM streams
 
