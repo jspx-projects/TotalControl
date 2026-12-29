@@ -64,6 +64,11 @@ pub struct DeviceIdentity {
     /// model name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    /// The unit's firmware version, as the device reports it. Only the
+    /// served identity carries it; presence-list entries and older
+    /// peers omit it and it reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,6 +486,7 @@ mod tests {
                 mock: false,
                 incompatible: false,
                 profile_id: Some(id.label().to_string()),
+                firmware: None,
             };
             let text = serde_json::to_string(&identity).unwrap();
             let back: DeviceIdentity = serde_json::from_str(&text).unwrap();

@@ -164,7 +164,6 @@ impl Surface {
 #[derive(Debug, Clone, Default)]
 struct MixerPrefs {
     surround_51: bool,
-    surround_71: bool,
     vu_release_db_s: Option<u32>,
 }
 
@@ -488,10 +487,6 @@ fn read_mixer_prefs(settings: &Settings, unit: Option<&str>) -> Option<MixerPref
     Some(MixerPrefs {
         surround_51: value
             .get("surround_51")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false),
-        surround_71: value
-            .get("surround_71")
             .and_then(|value| value.as_bool())
             .unwrap_or(false),
         vu_release_db_s: value
@@ -1392,13 +1387,6 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
                 .push(dialog::check(
                     "Virtual 5.1 output",
                     mixer.surround_51,
-                    Message::Noop,
-                    false,
-                    scale,
-                ))
-                .push(dialog::check(
-                    "Virtual 7.1 output",
-                    mixer.surround_71,
                     Message::Noop,
                     false,
                     scale,
@@ -3104,7 +3092,7 @@ mod tests {
         let path = dir.join("current.tcws");
         std::fs::write(
             &path,
-            r#"{"surround_51":true,"surround_71":false,"vu_release_db_s":20}"#,
+            r#"{"surround_51":true,"vu_release_db_s":20}"#,
         )
         .expect("write fixture");
         let mut settings = super::Settings::default();
@@ -3114,7 +3102,6 @@ mod tests {
         );
         let prefs = super::read_mixer_prefs(&settings, Some("u")).expect("workspace");
         assert!(prefs.surround_51);
-        assert!(!prefs.surround_71);
         assert_eq!(prefs.vu_release_db_s, Some(20));
         let _ = std::fs::remove_dir_all(&dir);
     }

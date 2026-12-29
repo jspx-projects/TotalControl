@@ -237,7 +237,14 @@ impl AudioPathService {
             .spawn(move || run_pw_worker(&worker_inbox, &worker_snapshot, &worker_stop, &worker_card))
             .expect("starting the engine PipeWire worker");
 
-        Self { inbox, snapshot, stop, joins: vec![kernel_join, worker_join] }
+        let quantum_snapshot = Arc::clone(&snapshot);
+        let quantum_stop = Arc::clone(&stop);
+        let quantum_join = std::thread::Builder::new()
+            .name("totalcontrol-engine-quantum".into())
+            .spawn(move || run_quantum_probe(&quantum_snapshot, &quantum_stop))
+            .expect("starting the engine quantum probe");
+
+        Self { inbox, snapshot, stop, joins: vec![kernel_join, worker_join, quantum_join] }
     }
 
     /// The current engine snapshot (a cheap, non-blocking copy).
@@ -322,6 +329,27 @@ fn collect_kernel_facts(card_id: &Arc<Mutex<String>>, snapshot: &Arc<Mutex<Engin
     }
 }
 
+/// The graph-quantum probe: `pw-top` takes two samples (~2 s), so it runs
+/// on its own thread and never delays an intent in the PipeWire worker.
+/// A slow cadence is enough; the value only confirms a Buffer selection.
+fn run_quantum_probe(snapshot: &Arc<Mutex<EngineSnapshot>>, stop: &AtomicBool) {
+    loop {
+        // ~5 s between probes, responsive to shutdown.
+        for _ in 0..20 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(q) = pw_clock::graph_quantum() {
+            snapshot.lock().unwrap().graph_quantum = Some(q);
+        }
+    }
+}
+
 /// The PipeWire worker: executes intents and the graph reads, every call
 /// bounded by the `pw_clock` timeout. A stall here delays only the graph facts.
 fn run_pw_worker(inbox: &Arc<IntentInbox>, snapshot: &Arc<Mutex<EngineSnapshot>>, stop: &AtomicBool, card_id: &Arc<Mutex<String>>) {
@@ -339,9 +367,30 @@ fn run_pw_worker(inbox: &Arc<IntentInbox>, snapshot: &Arc<Mutex<EngineSnapshot>>
     let mut last_node_check: Option<Instant> = None;
     let mut policy_retry_at: Option<Instant> = None;
     let mut policy_warned = false;
+    // TCS owns the engine plane and publishes the graph clock on every
+    // change (CLIENT-SPEC §8); no client polls it. The worker therefore
+    // reads the clock itself on a slow cadence. `pw-metadata` is cheap;
+    // the expensive `pw-top` quantum probe runs on its own thread so it
+    // never delays an intent.
+    let mut last_clock_read: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
+        let clock_due = last_clock_read
+            .map_or(true, |at| now.duration_since(at) >= Duration::from_secs(1));
+        if clock_due {
+            last_clock_read = Some(now);
+            let clock = pw_clock::read();
+            let sink_running = pw_clock::fireface_sink_running();
+            let host_volume = pw_clock::fireface_sink_volume();
+            let mut snap = snapshot.lock().unwrap();
+            snap.clock = clock;
+            snap.sink_running = sink_running;
+            if host_volume.is_some() {
+                snap.host_volume = host_volume;
+            }
+            snap.pw_at = Some(Instant::now());
+        }
         let node_check_due = last_node_check
             .map_or(true, |at| now.duration_since(at) >= Duration::from_secs(1));
         if node_check_due {
