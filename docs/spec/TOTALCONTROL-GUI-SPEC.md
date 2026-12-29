@@ -286,19 +286,15 @@ that same height. The standard height is 350 px at scale 1.0.
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
 `ARC & Function Keys`, `Control Room` and `Reset Mix`.
-`Audio Config` opens the device Audio Configuration panel immediately left of the CONTROLS sidebar and is
-disabled without a connected device. `TotalControl` opens the
-application settings dialog. `MIDI` opens the MIDI settings page (§1.4).
-`OSC` opens the OSC settings page (§1.4).
-`Remote` opens the Remote settings page (§1.4.3).
+`Audio Config` opens the settings window's Audio Config tab (§16.10) and is
+disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
+`Remote` open their tabs in the settings window (§16.10).
 `Channel Layout` opens the Channel Layout dialog (§1.4.2).
 `ARC & Function Keys` opens the ARC assignment dialog
-(§1.4.1). `Control Room` opens the Control Room settings
-panel above the Control Room when the active backend has a mapped Control Room
-path; it is currently present for the UCX and omitted for the UC and
-Babyface-classic until their monitoring writes are mapped. Opening it switches
-to the mixer tab first (the Control Room is a mixer feature), even when invoked
-from the Matrix tab. `Reset Mix` is a submenu; choosing an entry closes the menu, rewrites
+(§1.4.1). `Control Room` opens the settings window's Control Room tab when the
+active backend has a mapped Control Room path; it is currently present for the
+UCX and omitted for the UC and Babyface-classic until their monitoring writes
+are mapped. `Reset Mix` is a submenu; choosing an entry closes the menu, rewrites
 the whole mixer and pushes it in a single scene apply:
 
 | Entry | Effect |
@@ -1724,7 +1720,7 @@ range.
 - RME range-limit behaviour: verify whether the front-panel control stops
   when the higher gain reaches a range limit.
 
-### 3.3 Audio Configuration panel
+### 3.3 Audio Configuration page
 
 The rate, quantum and period authority model is in
 [`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md). This
@@ -1732,14 +1728,15 @@ panel presents that model; where the two differ, the audio-path specification
 wins.
 
 The device card at the top of the sidebar (or the gear on the folded rail)
-opens the Audio Configuration panel, anchored immediately left of the CONTROLS sidebar.
-Its title is `Audio Config`, matching the Options menu item. The device card's
-tooltip is `Audio Config` while a device is connected and `Audio Config (only
-while a device is connected)` otherwise. The panel is a scrollable inspector, not
-a modal and not dimmed; a click outside or `Escape` closes it.
-The panel carries the tray Audio Config page (§16.10) in two columns separated
+opens the settings window (§16.10) on the Audio Config tab; the Options menu's
+Audio Config entry opens the same tab. The device card's tooltip is `Audio
+Config` while a device is connected and `Audio Config (only while a device is
+connected)` otherwise. The tab needs a connected unit. The page is scrollable,
+not a modal and not dimmed; `Escape` or a second press of the device card closes
+the settings window.
+The tab carries the Audio Configuration page in two columns separated
 by a vertical rule. The left column holds DEVICE SETTINGS, GLOBAL and AUDIO
-ENGINE. The right column holds DEVICE INFO and DIAGNOSTICS. The panel starts
+ENGINE. The right column holds DEVICE INFO and DIAGNOSTICS. The page starts
 with the group the unit itself owns. Where
 the unit has no readback, the saved scene value is written at connect and the
 sheet shows that value. A value is written when it changes there.
@@ -2920,8 +2917,8 @@ applied to the running device as they change.
 
 ## 13. Latency display
 
-The Audio Configuration panel and the Audio Config tab's AUDIO ENGINE group
-have a `Latency in` row and a `Latency out` row. `Latency out` carries the
+The Audio Config tab's AUDIO ENGINE group (§16.10)
+has a `Latency in` row and a `Latency out` row. `Latency out` carries the
 tooltip "Latency out (host to analog output)"; `Latency in` carries "Latency
 in (analog input to host)". Both are
 fixed blocks in the value column, aligned with the pickers: the caption
@@ -3411,18 +3408,34 @@ and exits. The single-instance socket is
 
 ### 16.10 Settings windows
 
-The Settings entry opens one settings window with five tabs in this order:
-Audio Config, OSC, MIDI, TotalControl and Remote. The tabs sit at the top. The
-selected tab shares the page surface and joins the page below it; an
-unselected tab is a darker face with an outline. The window keeps the selected
-tab until the user chooses another. Every tab writes each change immediately
-and the window closes from its Close action.
+The GUI owns one settings window, a second window of the mixer process. It has
+six tabs in this order: Audio Config, OSC, MIDI, TotalControl, Remote and
+Control Room. The tabs sit at the top. The selected tab shares the page surface
+and joins the page below it; an unselected tab is a darker face with an outline.
+The window keeps the selected tab until the user chooses another. Every tab
+edits the live GUI state and writes each change over the TCS link immediately,
+exactly as the separate settings dialogs did. The window has an empty gray
+header band; the OS window title names it `TotalControl Settings`, so the band
+repeats no title.
 
-The tray menu opens the tabbed window from All Settings and one page in its own
-window from the page entries. A page window has the page title in the window
-title, the page and a Close action, with no tab strip. A page body does not
-repeat the tab name; the tab strip or the window title names it. Every window
-shares one settings document and one writer. The settings process listens on
+The settings doors open the window on their tab. The sidebar device card and
+the folded-rail gear open Audio Config; the Control Room strip's settings cell
+opens Control Room; each Options menu entry opens its own tab; the tray
+settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
+card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
+toggles: a second press closes the open window. An Options entry or the tray
+entry focuses the open window on its tab instead of closing it. Opening the
+window closes any separate in-window settings dialog. `Escape` closes the
+window, and closing it leaves the mixer running. The Audio Config tab needs a
+connected unit; the other tabs open regardless.
+
+The tray settings binary is a separate tabbed settings window launched by the
+daemon popup. The tray menu opens
+its tabbed window from All Settings and one page in its own window from the
+page entries. A page window has the page title in the window title, the page
+and a Close action, with no tab strip. A page body does not repeat the tab
+name; the tab strip or the window title names it. Every window shares one
+settings document and one writer. The settings process listens on
 `$XDG_RUNTIME_DIR/totaldaemon-settings.sock`, the compatibility name of the
 settings binary. A second launch sends `show all`, `show <page>`, `toggle` or
 `hide` to the running process and exits. The page names are `audio`, `osc`,
@@ -3443,7 +3456,7 @@ from the definition alone.
 The client holds no per-page control layout for such a page.
 §16.11 owns the look of every element a definition can name.
 
-The Audio Config tab keeps the Audio Configuration inspector's shape. The left
+The Audio Config tab carries the Audio Configuration page (§3.3). The left
 column is 360 px at scale 1 and holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE.
 A vertical rule separates it from DEVICE INFO and DIAGNOSTICS.
 The right column reports facts: its labels stand in the first stack and its
@@ -3492,20 +3505,32 @@ SETTINGS. Below it, GLOBAL carries the Width slider and the host-side flags:
 checkbox followed by its label. The `Optical` picker in DEVICE SETTINGS owns
 the ADAT/S/PDIF choice; GLOBAL has no separate S/PDIF opt-out control.
 
+AUDIO ENGINE also carries the host-performance and virtual-output rows, which
+are host-audio controls rather than device-owned settings and stand whether or
+not the graph runs. The `Keep the audio CPUs awake while streaming` checkbox
+and the `Max sleep time` row with `10 µs` and `0 µs` hold a kernel latency
+constraint while the card streams and release it when the stream stops; the
+checkbox tooltip reports when `/dev/cpu_dma_latency` is unavailable or denied.
+The `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes enable the virtual
+surround playback outputs.
+
 The Remote tab is report-only.
 It shows the endpoint, the port, the connected client count and the user names with their rights.
 It writes nothing.
 The GUI Remote settings page (§1.4.3) is the editor for the port and the user list.
 
-The TotalControl tab carries the TCS-owned startup sync and audio performance rows.
-They write TCS settings immediately. Audio performance has the
-`Keep the audio CPUs awake while streaming` checkbox and the `Max sleep time`
-row with `10 µs` and `0 µs`; it holds a kernel latency constraint while the
-card streams and releases it when the stream stops. Virtual surround is
-TCS-state and is edited in the mixer GUI. The VU release is GUI config and is
-edited by the GUI. The OVR full-scale sample count is a TCS setting and is
-exposed in the TCS settings window because every client must observe the same
-OVR rule.
+The TotalControl tab carries the TCS-owned startup sync rows, the background
+and device-handling options, the VU meters, the snapshots and the OVR
+full-scale sample count. They write TCS settings immediately. The VU release is
+GUI config and is edited by the GUI. The OVR full-scale sample count is a TCS
+setting and is exposed in the settings window because every client must observe
+the same OVR rule. The audio-performance rows and the virtual-surround outputs
+are host-audio options and stand in the Audio Config tab's AUDIO ENGINE
+section, not here.
+
+The Control Room tab carries the Control Room settings editor: the talkback,
+listenback, recall, dim and external-input rows, with a Default action that
+resets them. It edits the GUI's Control Room preferences.
 
 The tray reads the TCS state from the settings socket. The socket's `get`,
 `set`, `switch` and pending-mismatch answers carry the Remote endpoint, the

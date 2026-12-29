@@ -405,7 +405,7 @@ host `192.168.56.101` shows `@101`. It is not a TCS or device value. The
 the Remote link. The clock source is not part of the Remote state.
 
 The Settings entry opens one settings window with five tabs: **Audio Config**,
-**OSC**, **MIDI**, **Startup** and **Remote**. The selected tab shares the
+**OSC**, **MIDI**, **TotalControl** and **Remote**. The selected tab shares the
 page colour and joins the page below it; the other tabs are darker. Every
 change is stored immediately and the Close action closes the window.
 
@@ -439,7 +439,7 @@ and a Close action. The page body does not repeat the name.
   or the Global OSC address space.
 - **MIDI** selects the controller port, its input and output, the protocol
   definition and the assignments.
-- **Startup** holds startup sync and audio performance. Both are TCS settings
+- **TotalControl** holds startup sync and audio performance. Both are TCS settings
   and take effect at the next connect or engine start. The OVR full-scale
   sample count is also a TCS setting because every client must observe the same
   OVR rule. Virtual surround is part of the current mix and is edited in the
@@ -608,7 +608,8 @@ why the mixer may occasionally show a simulation instead of your hardware.
 ### Low-latency host tuning
 
 TCS can hold the latency constraint for you: enable `Keep the audio
-CPUs awake while streaming` in the TCS settings TotalControl tab, and choose the `Max
+CPUs awake while streaming` in the settings window's **Audio Config** tab under
+**AUDIO ENGINE**, and choose the `Max
 sleep time`: `0 µs` forbids every sleep state (the strongest protection, the
 highest idle power), `10 µs` allows the shallowest sleep states (most of the
 protection, less power). The setting is off by default, takes effect while the
@@ -690,9 +691,10 @@ When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
-opens the Audio Configuration panel immediately left of the CONTROLS sidebar,
-which carries clock source, sample rate, pitch, the digital input formats, the
-word clock options and firmware and serial information.
+opens the settings window on the **Audio Config** tab, which carries clock
+source, sample rate, pitch, the digital input formats, the word clock options
+and firmware and serial information. A second click on the device card closes
+the settings window.
 
 `Word clock in 75 Ohm termination` switches the internal 75 Ohm resistor that
 terminates the word-clock input. The option appears only on devices that
@@ -1331,7 +1333,7 @@ of consecutive full-scale samples, three by default.
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
 interface that much lower and the playback meter reads correspondingly
-low. The Audio Configuration panel shows the host volume and has a `0 dB`
+low. The Audio Config tab shows the host volume and has a `0 dB`
 button; set it
 to unity and use the interface's own faders for monitoring. A linked pair
 shows one meter bar per channel; each bar shows that channel's own signal,
@@ -1901,11 +1903,11 @@ are stored in TCS-state and restored when that scene is opened.
 ### Control Room Settings
 
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
-External Input and Gain, and the Solo/PFL modes are set in the Control Room
-Settings panel. Press `settings`, immediately above `assign`; the dialog
-opens centered over the window like the other settings dialogs.
+External Input and Gain, and the Solo/PFL modes are set on the settings
+window's **Control Room** tab. Press `settings`, immediately above `assign`;
+the settings window opens on that tab. A second press closes the window.
 
-The panel has four sections:
+The tab has four sections:
 
 - **Talkback**: source and Dim.
 - **Listenback**: source and Dim.
@@ -2005,13 +2007,17 @@ The top bar has a `SCENE` menu before `OPTIONS`. `SCENE` opens and saves the
 mixer scene described in section 13, and contains the built-in `Factory
 Scenes` layouts.
 
-The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `Control Room`
-and `Reset Mix`, in that order. `Control Room` is shown for models whose
-Control Room path is implemented; the UC and Babyface-classic currently omit it
-until their monitoring writes are mapped.
+The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
+`Remote`, `Channel Layout`, `ARC & Function Keys`, `Control Room` and
+`Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote` and
+`Control Room` open their tab in the settings window — a separate window with
+one tab per settings area. The mixer window stays usable while it is open.
+`Control Room` is shown for models whose Control Room path is implemented; the
+UC and Babyface-classic currently omit it until their monitoring writes are
+mapped. `Channel Layout` and `ARC & Function Keys` open their own dialogs.
 
-`TotalControl` opens the app settings dialog. Its **BACKGROUND** section
-has a **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
+The settings window's **TotalControl** tab has a **BACKGROUND** section with a
+**Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
 default. The choice sets the text size in every settings dialog — MIDI,
 OSC, Remote, ARC & Function Keys, Channel Layout and this dialog — and
 takes effect at once. It does not change the mixer zoom. The choice is
@@ -2041,12 +2047,13 @@ is linked. A pair you split before the reset is linked again. The reset then
 clears the matrix and rebuilds the factory routing, so the split/link state
 from the previous mix does not survive.
 
-`TotalControl` opens the centered GUI preferences dialog: background
-behaviour, the VU display and the virtual surround outputs described in
-Appendix B. MIDI, OSC and the startup policy are TCS settings and are edited
-in the TCS settings window described under TCS tray and settings. The mixer is dimmed and
-cannot be used with the mouse or keyboard until the dialog closes. Independent
-options are checkboxes; one-of-many choices are radio buttons.
+The settings window's **TotalControl** tab holds the GUI preferences:
+background behaviour, the VU display and the snapshots. The virtual surround
+outputs and the CPU-awake option are in the **Audio Config** tab's **AUDIO
+ENGINE** section. MIDI, OSC, Remote and the startup policy each have their own
+tab in the settings window. The settings window is a separate window, so the
+mixer stays usable while it is open. Independent options are checkboxes;
+one-of-many choices are radio buttons.
 
 ## 13. Scenes, snapshots, layouts, undo and redo
 
@@ -2343,7 +2350,7 @@ with the stored ones.
 
 ## 14. Latency
 
-The Audio Configuration panel shows `Latency in` and `Latency out`.
+The Audio Config tab shows `Latency in` and `Latency out`.
 `Latency out` (hover: "Latency out (host to analog output)") is the
 host-to-analog-output latency. `Latency in` (hover: "Latency in (analog input
 to host)") is the analog-input-to-host latency. Both show the value as `x.x ms`
@@ -2946,8 +2953,8 @@ channels are presented as `AUX0…AUX17`.  Desktop players that send a surround
 stream cannot map those speaker positions onto AUX channels, so PipeWire
 keeps only the front pair.
 
-For surround media, open `Options → TotalControl` and enable `Virtual 5.1 output`,
-`Virtual 7.1 output`, or both. The sinks exist while TCS runs and
+For surround media, open `Options → Audio Config` and, under **AUDIO ENGINE**,
+enable `Virtual 5.1 output`, `Virtual 7.1 output`, or both. The sinks exist while TCS runs and
 follow the selected Fireface/MR18 device:
 
 - `TotalControl Surround 5.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 SL/SR

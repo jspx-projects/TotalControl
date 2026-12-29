@@ -303,6 +303,24 @@ pub fn window_settings(
     }
 }
 
+/// The separate settings window (GUI-SPEC §16.10). Like the mixer window
+/// its close is handled by the app (`Message::WindowClosed`): closing it
+/// leaves the mixer running. It opens at a size that fits the two-column
+/// Audio Config page and shrinks freely.
+pub fn settings_window_settings() -> window::Settings {
+    window::Settings {
+        exit_on_close_request: false,
+        size: Size::new(880.0, 660.0),
+        min_size: Some(Size::new(560.0, 420.0)),
+        icon: window_icon(),
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APP_ID.to_owned(),
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_view;

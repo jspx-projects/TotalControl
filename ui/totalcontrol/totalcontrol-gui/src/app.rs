@@ -2448,6 +2448,41 @@ pub enum ResetMix {
     TotalReset,
 }
 
+/// The pages of the separate settings window (GUI-SPEC §16.10), in tab
+/// order. The GUI owns this window; every page edits live GUI state and
+/// writes over the link, exactly as the separate dialogs did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Audio,
+    Osc,
+    Midi,
+    TotalControl,
+    Remote,
+    ControlRoom,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::Audio,
+        SettingsTab::Osc,
+        SettingsTab::Midi,
+        SettingsTab::TotalControl,
+        SettingsTab::Remote,
+        SettingsTab::ControlRoom,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsTab::Audio => "Audio Config",
+            SettingsTab::Osc => "OSC",
+            SettingsTab::Midi => "MIDI",
+            SettingsTab::TotalControl => "TotalControl",
+            SettingsTab::Remote => "Remote",
+            SettingsTab::ControlRoom => "Control Room",
+        }
+    }
+}
+
 /// The top-bar Workspace menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceMenu {
@@ -2993,6 +3028,14 @@ pub enum Message {
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
+    /// Open the separate settings window on a tab, or focus it there.
+    OpenSettingsWindow(SettingsTab),
+    /// A settings door: close the window when open, else open it on the tab.
+    ToggleSettingsWindow(SettingsTab),
+    /// Select a tab in the open settings window.
+    SettingsWindowTab(SettingsTab),
+    /// Close the separate settings window.
+    CloseSettingsWindow,
     /// Shows or hides the FX column beside the mixer.
     ToggleFxPanel,
     /// Opens the Assign menu at its first level, or closes it.
@@ -3607,6 +3650,11 @@ pub struct TotalControl {
     /// compositor. `None` until queried: a dialog claim needs a
     /// confirmed `Some(false)`, never an assumption.
     pub window_minimized: Option<bool>,
+    /// The separate settings window, if open (GUI-SPEC §16.10). The GUI
+    /// owns it; the tray gear and the device/CR/Options doors open it.
+    pub settings_window: Option<window::Id>,
+    /// The settings window's selected tab.
+    pub settings_tab: SettingsTab,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
     /// When the last resize was actually applied to `window_width`/
@@ -4755,6 +4803,8 @@ fn new_with_device_handle(
         channel_layout_tab: 0,
         channel_layout_selected: None,
         window_focused: true,
+        settings_window: None,
+        settings_tab: SettingsTab::Audio,
         show_device_panel: false,
         talkback_on: false,
         control_room: ControlRoomSettings::default(),
@@ -7708,7 +7758,10 @@ fn finish_params<'a>(
 /// The window title: which device this window drives, and whether it is
 /// there. That is what the taskbar and the window switcher show, where
 /// "TotalControl - RME Mixer" said the same thing for every state.
-pub fn title(state: &TotalControl, _window: window::Id) -> String {
+pub fn title(state: &TotalControl, window: window::Id) -> String {
+    if state.settings_window == Some(window) {
+        return "TotalControl Settings".to_string();
+    }
     // A TC client with no served unit names no model: the mirror
     // still carries the placeholder profile, and claiming that model
     // would say a powered-off unit is present.
@@ -11587,6 +11640,10 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ToggleOscLog
             | Message::ClearOscLog
             | Message::ToggleDevicePanel
+            | Message::OpenSettingsWindow(_)
+            | Message::ToggleSettingsWindow(_)
+            | Message::SettingsWindowTab(_)
+            | Message::CloseSettingsWindow
             | Message::ToggleAbout
             | Message::ToggleSettings
             | Message::ToggleWorkspace
@@ -12762,6 +12819,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 | Message::OptionsChannelLayout
                 | Message::ToggleChannelLayout
                 | Message::OptionsAudio
+                | Message::OpenSettingsWindow(_)
+                | Message::ToggleSettingsWindow(_)
+                | Message::SettingsWindowTab(_)
+                | Message::CloseSettingsWindow
         )
     {
         return Task::none();
@@ -12829,6 +12890,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Message::OptionsOsc | Message::ToggleOsc => TcSync::GetOsc,
             Message::OptionsRemote | Message::ToggleRemoteSettings => TcSync::GetRemote,
             Message::OptionsArcFunctionKeys | Message::ToggleArcFunctionKeys => TcSync::GetArc,
+            Message::OpenSettingsWindow(tab)
+            | Message::ToggleSettingsWindow(tab)
+            | Message::SettingsWindowTab(tab) => match tab {
+                SettingsTab::TotalControl => TcSync::GetStartup,
+                SettingsTab::Midi => TcSync::GetMidi,
+                SettingsTab::Osc => TcSync::GetOsc,
+                SettingsTab::Remote => TcSync::GetRemote,
+                // Audio reads the device link directly; Control Room is
+                // local GUI prefs. Neither needs a startup-plane refresh.
+                SettingsTab::Audio | SettingsTab::ControlRoom => TcSync::None,
+            },
             Message::ArcMenuValueSet { .. } | Message::ArcMenuButtonPressed { .. } => {
                 TcSync::SetArcMenu
             }
@@ -13819,6 +13891,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::WindowClosed(id) => {
+            // The settings window closes on its own; the mixer lives on.
+            if state.settings_window == Some(id) {
+                state.settings_window = None;
+                return Task::none();
+            }
             // Our own hide already forgot the id; this is a close we did not
             // ask for. With a tray the app lives on hidden, without one a
             // daemon with no window would run unseen: quit.
@@ -13865,9 +13942,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             crate::tray::TrayEvent::Settings => {
                 suspend_mixer_input(state);
-                state.show_settings = true;
-                state.show_device_panel = false;
-                return show_window(state);
+                return open_settings_window(state, SettingsTab::TotalControl);
             }
             crate::tray::TrayEvent::Dim => return update(state, Message::DimToggle),
             crate::tray::TrayEvent::Snapshot(n) => {
@@ -14309,6 +14384,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // behind it stays open.
             if state.open_pick.is_some() {
                 state.open_pick = None;
+            } else if state.settings_window.is_some() {
+                return close_settings_window(state);
             } else if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
@@ -15991,8 +16068,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.options_menu = OptionsMenu::Closed;
             refresh_controller_devices(state);
             suspend_mixer_input(state);
-            state.show_midi_settings = true;
-            state.show_device_panel = false;
+            return open_settings_window(state, SettingsTab::Midi);
         }
         Message::ToggleMidi => {
             if !state.show_midi_settings {
@@ -16004,8 +16080,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OptionsOsc => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
-            state.show_osc_settings = true;
-            state.show_device_panel = false;
+            return open_settings_window(state, SettingsTab::Osc);
         }
         Message::ToggleOsc => {
             if !state.show_osc_settings {
@@ -16017,7 +16092,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OptionsRemote => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
-            state.show_remote_settings = true;
+            return open_settings_window(state, SettingsTab::Remote);
         }
         Message::ToggleRemoteSettings => {
             if !state.show_remote_settings {
@@ -16235,6 +16310,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let pan = channel_pan(state, cid, out);
             let next = (i16::from(pan) + delta).clamp(-100, 100) as i8;
             let _ = update(state, Message::PanChanged(cid, out, next));
+        }
+        Message::OpenSettingsWindow(tab) => {
+            return open_settings_window(state, tab);
+        }
+        Message::ToggleSettingsWindow(tab) => {
+            if state.settings_window.is_some() {
+                return close_settings_window(state);
+            }
+            return open_settings_window(state, tab);
+        }
+        Message::SettingsWindowTab(tab) => {
+            state.settings_tab = tab;
+        }
+        Message::CloseSettingsWindow => {
+            return close_settings_window(state);
         }
         Message::ToggleDevicePanel => {
             if !state.connected || state.device.is_mock() {
@@ -16483,22 +16573,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OptionsSettings => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
-            state.show_settings = true;
-            state.show_device_panel = false;
+            return open_settings_window(state, SettingsTab::TotalControl);
         }
         Message::OptionsAudio => {
             state.options_menu = OptionsMenu::Closed;
-            if !state.connected || state.device.is_mock() {
-                state.show_device_panel = false;
-                state.notice = Some((
-                    "Connect a Fireface to open audio configuration.".into(),
-                    Instant::now(),
-                ));
-                return Task::none();
-            }
             suspend_mixer_input(state);
-            state.show_device_panel = true;
-            state.show_settings = false;
+            return open_settings_window(state, SettingsTab::Audio);
         }
         Message::CloseOptions => state.options_menu = OptionsMenu::Closed,
         Message::SetSurround51(on) => {
@@ -17363,7 +17443,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OpenControlRoomSettings => {
             close_top_menus(state);
             suspend_mixer_input(state);
-            state.control_room_settings_open = true;
+            return open_settings_window(state, SettingsTab::ControlRoom);
         }
         Message::CloseControlRoomSettings => {
             state.control_room_settings_open = false;
@@ -18349,7 +18429,7 @@ fn handle_global_event(
             if modifiers.contains(keyboard::Modifiers::CTRL) {
                 if let Key::Character(c) = &key {
                     if c.as_str() == "," {
-                        return Some(Message::ToggleSettings);
+                        return Some(Message::ToggleSettingsWindow(SettingsTab::TotalControl));
                     }
                 }
             }
@@ -18448,6 +18528,9 @@ fn profiling() -> bool {
 }
 
 pub fn view(state: &TotalControl, window: window::Id) -> Element<'_, Message> {
+    if state.settings_window == Some(window) {
+        return settings_window_view(state);
+    }
     let started = Instant::now();
     let element = view_inner(state, window);
     if profiling() {
@@ -18912,7 +18995,7 @@ fn buffer_quanta(state: &TotalControl) -> Vec<u32> {
 /// DEVICE SETTINGS, GLOBAL and AUDIO ENGINE on the left; DEVICE INFO
 /// and DIAGNOSTICS on the right. Every row sends the same device
 /// message the previous panel sent.
-fn device_panel(state: &TotalControl) -> Element<'_, Message> {
+fn device_panel_columns(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let text_size = theme::TEXT_DIALOG * scale;
     let settings = state.device.settings();
@@ -19034,18 +19117,6 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center)
         .into()
     };
-
-    let header = row![
-        text("Audio Config")
-            .color(theme::text_primary())
-            .size(text_size),
-        iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(strip::centered_label_auto("Close", text_size))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleDevicePanel),
-    ]
-    .align_y(iced::Alignment::Center);
 
     let device_controls = audio_path::device_controls_visible(detected_path(state));
     let internal = settings.clock_source == "Internal";
@@ -19914,16 +19985,172 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_XL * scale)
     .width(Length::Fill);
+    columns.into()
+}
+
+/// The docked Audio Configuration inspector (sidebar device chip). Its
+/// two-column body is shared with the settings window's Audio Config tab.
+fn device_panel(state: &TotalControl) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let header = row![
+        text("Audio Config")
+            .color(theme::text_primary())
+            .size(text_size),
+        iced::widget::Space::new().width(Length::Fill),
+        iced::widget::button(strip::centered_label_auto("Close", text_size))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleDevicePanel),
+    ]
+    .align_y(iced::Alignment::Center);
     let body = column![
         header,
         iced::widget::Space::new().height(theme::SPACE_LG * scale),
-        columns,
+        device_panel_columns(state),
     ]
     .spacing(0)
     .width(Length::Fill);
     popover(state, body.into(), Message::ToggleDevicePanel, 720.0)
 }
 
+
+/// The separate settings window (GUI-SPEC §16.10): an empty gray header
+/// band (the OS window title names it, so the band repeats no title), the
+/// top tab strip, and the selected page on the dark backing. The GUI owns
+/// this window; every page edits live GUI state and writes over the link,
+/// exactly as the separate dialogs did.
+fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let tab = state.settings_tab;
+
+    // The selected tab shares the page colour and sits directly on the
+    // page, so the two read as one surface (as the tray settings app).
+    let mut strip = row![].spacing(2);
+    for t in SettingsTab::ALL {
+        let label = text(t.title()).size(text_size);
+        let mut button = iced::widget::button(label)
+            .padding([theme::SPACE_LG * scale, theme::SPACE_XL * scale])
+            .style(theme::settings_tab(t == tab));
+        if t != tab {
+            button = button.on_press(Message::SettingsWindowTab(t));
+        }
+        strip = strip.push(button);
+    }
+    strip = strip.push(iced::widget::Space::new().width(Length::Fill));
+
+    let tabbed = container(column![strip, settings_tab_page(state, tab)].spacing(0))
+        .style(theme::tabbed_backing)
+        .padding(theme::SPACE_XL * scale)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let band = container(iced::widget::Space::new().height(theme::SPACE_MD * scale))
+        .style(theme::menu_header)
+        .padding([theme::SPACE_LG * scale, theme::SPACE_XL * scale])
+        .width(Length::Fill);
+    column![band, tabbed]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// One settings-window page: the selected tab's editor body on the page
+/// surface, scrollable. The bodies are the same ones the separate dialogs
+/// render, so every row keeps its message and device write.
+fn settings_tab_page(state: &TotalControl, tab: SettingsTab) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let body: Element<'_, Message> = match tab {
+        SettingsTab::Audio => device_panel_columns(state),
+        SettingsTab::Osc => dialog_content(state, osc_sections(state)),
+        SettingsTab::Midi => dialog_content(state, midi_sections(state)),
+        SettingsTab::TotalControl => dialog_content(state, settings_sections(state)),
+        SettingsTab::Remote => dialog_content(state, remote_sections(state)),
+        SettingsTab::ControlRoom => {
+            let content = dialog_content(state, control_room_sections(state));
+            column![
+                content,
+                row![
+                    iced::widget::Space::new().width(Length::Fill),
+                    iced::widget::button(strip::centered_label_auto("Default", text_size))
+                        .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
+                        .style(theme::menu_button)
+                        .on_press(Message::ResetControlRoomSettings),
+                ]
+                .spacing(theme::SPACE_MD * f),
+            ]
+            .spacing(theme::SPACE_XL * f)
+            .into()
+        }
+    };
+    container(
+        scrollable(body)
+            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            .style(theme::scrollable)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .style(theme::tabbed_page)
+    .padding(theme::SPACE_XL * scale)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// A settings page rendered from its definition sections, without the
+/// dialog chrome (header band, footer, modal surface): the tab strip and
+/// the window frame carry those instead.
+fn dialog_content<'a>(
+    state: &'a TotalControl,
+    sections: Vec<crate::widgets::dialog::DialogSection<'a>>,
+) -> Element<'a, Message> {
+    let text_size = state.dialog_text_size;
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
+    let (body, content_w) =
+        crate::widgets::dialog::render_dialog(sections, text_size, state.open_pick, window_bottom);
+    container(body)
+        .width(Length::Fixed(content_w))
+        .align_x(iced::Alignment::Start)
+        .into()
+}
+
+/// Open the settings window on a tab, or focus the open one there. The
+/// Audio Config tab needs a connected unit, like the docked inspector it
+/// replaces; the other tabs open regardless.
+fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Message> {
+    if tab == SettingsTab::Audio && (!state.connected || state.device.is_mock()) {
+        state.notice = Some((
+            "Connect a Fireface to open audio configuration.".into(),
+            Instant::now(),
+        ));
+        return Task::none();
+    }
+    state.settings_tab = tab;
+    // One settings surface at a time: the separate in-window dialogs close.
+    state.show_device_panel = false;
+    state.show_settings = false;
+    state.show_midi_settings = false;
+    state.show_osc_settings = false;
+    state.show_remote_settings = false;
+    state.control_room_settings_open = false;
+    if let Some(id) = state.settings_window {
+        return window::gain_focus(id);
+    }
+    let (id, open) = window::open(crate::settings_window_settings());
+    state.settings_window = Some(id);
+    open.discard()
+}
+
+/// Close the settings window. The mixer window and the session live on.
+fn close_settings_window(state: &mut TotalControl) -> Task<Message> {
+    match state.settings_window.take() {
+        Some(id) => window::close(id),
+        None => Task::none(),
+    }
+}
 
 /// The card of the Audio Configuration inspector, docked immediately left
 /// of the CONTROLS sidebar and closing on `close` when a click lands outside
@@ -20780,7 +21007,7 @@ fn controller_options_items(
 
 /// The Remote settings page (Options > Remote): the TCS Remote
 /// server configuration and user management.
-fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
+fn remote_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
     let text_size = state.dialog_text_size;
@@ -21036,10 +21263,15 @@ fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
         ),
         DialogSection::new("User management", user_items),
     ];
+    sections
+}
+
+fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.dialog_text_size;
     definition_dialog(
         state,
         "Remote",
-        sections,
+        remote_sections(state),
         vec![crate::widgets::dialog::action_button(
             "Close",
             Message::ToggleRemoteSettings,
@@ -21068,7 +21300,7 @@ fn midi_panel(state: &TotalControl) -> Element<'_, Message> {
 /// The OSC settings page (Options > OSC): the TCS OSC listener
 /// configuration. The page has one section, so it carries no section
 /// heading (GUI-SPEC §16.11, level 3).
-fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
+fn osc_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
@@ -21192,10 +21424,15 @@ fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
             )),
         ],
     )];
+    sections
+}
+
+fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.dialog_text_size;
     definition_dialog(
         state,
         "OSC",
-        sections,
+        osc_sections(state),
         vec![crate::widgets::dialog::action_button(
             "Close",
             Message::ToggleOsc,
@@ -22329,7 +22566,7 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
 /// The app's own settings (as opposed to the device's): how TotalControl behaves
 /// around its window, not what the card does. One definition
 /// (GUI-SPEC §1.3, §16.11) rendered by the shared dialog renderer.
-fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
+fn settings_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
     let text_size = state.dialog_text_size;
@@ -22563,6 +22800,11 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         DialogSection::new("VU METERS", vu_items),
         DialogSection::new("SNAPSHOTS", snapshots_items),
     ];
+    sections
+}
+
+fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.dialog_text_size;
     let footer = vec![crate::widgets::dialog::action_button(
         "Close",
         Message::ToggleSettings,
@@ -22571,7 +22813,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     definition_dialog(
         state,
         "TotalControl settings",
-        sections,
+        settings_sections(state),
         footer,
         Message::ToggleSettings,
     )
@@ -28587,13 +28829,10 @@ fn control_room_panel(
             cell(
                 "settings",
                 theme::TEXT_MD,
-                state.control_room_settings_open,
-                // The button toggles the dialog: pressing it again closes it.
-                Some(if state.control_room_settings_open {
-                    Message::CloseControlRoomSettings
-                } else {
-                    Message::OpenControlRoomSettings
-                }),
+                state.settings_window.is_some() && state.settings_tab == SettingsTab::ControlRoom,
+                // The button toggles the settings window: pressing it again
+                // closes it. It opens on the Control Room tab.
+                Some(Message::ToggleSettingsWindow(SettingsTab::ControlRoom)),
             ),
             assign.into(),
         ]),
@@ -28719,7 +28958,7 @@ fn db_control(
 /// shell (§1.3, §16.11), like every other settings dialog. Settings
 /// apply as they are made; `Close`, Escape and a click on the scrim
 /// dismiss it.
-fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
+fn control_room_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
 
@@ -28828,10 +29067,15 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
             ],
         ),
     ];
+    sections
+}
+
+fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.dialog_text_size;
     definition_dialog(
         state,
         "Control Room Settings",
-        sections,
+        control_room_sections(state),
         vec![
             crate::widgets::dialog::action_button(
                 "Default",
@@ -29974,6 +30218,7 @@ mod tests {
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
         ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
+        SettingsTab,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
         TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
@@ -31886,7 +32131,8 @@ mod tests {
         assert_eq!(state.options_menu, OptionsMenu::Root);
         let _ = update(&mut state, Message::OptionsSettings);
         assert_eq!(state.options_menu, OptionsMenu::Closed);
-        assert!(state.show_settings);
+        assert!(state.settings_window.is_some());
+        assert_eq!(state.settings_tab, SettingsTab::TotalControl);
     }
 
     #[test]
@@ -31924,7 +32170,7 @@ mod tests {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::ToggleOptions);
         let _ = update(&mut state, Message::OptionsAudio);
-        assert!(!state.show_device_panel);
+        assert!(state.settings_window.is_none());
         assert_eq!(state.options_menu, OptionsMenu::Closed);
         assert!(state
             .notice
@@ -31935,7 +32181,68 @@ mod tests {
         state.options_menu = OptionsMenu::Root;
         let _ = update(&mut state, Message::OpenControlRoomSettings);
         assert_eq!(state.options_menu, OptionsMenu::Closed);
-        assert!(state.control_room_settings_open);
+        assert!(state.settings_window.is_some());
+        assert_eq!(state.settings_tab, SettingsTab::ControlRoom);
+    }
+
+    #[test]
+    fn a_settings_door_toggles_the_window_open_and_closed() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::Osc));
+        assert!(state.settings_window.is_some());
+        assert_eq!(state.settings_tab, SettingsTab::Osc);
+        // The same door pressed again closes the window.
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::Osc));
+        assert!(state.settings_window.is_none());
+    }
+
+    #[test]
+    fn opening_another_tab_focuses_the_open_window_and_switches_to_it() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
+        let id = state.settings_window.expect("window opens");
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Remote));
+        assert_eq!(state.settings_window, Some(id));
+        assert_eq!(state.settings_tab, SettingsTab::Remote);
+        // The tab strip selects a page without closing the window.
+        let _ = update(&mut state, Message::SettingsWindowTab(SettingsTab::ControlRoom));
+        assert_eq!(state.settings_window, Some(id));
+        assert_eq!(state.settings_tab, SettingsTab::ControlRoom);
+    }
+
+    #[test]
+    fn escape_and_close_and_window_closed_all_close_the_settings_window() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
+        let _ = update(&mut state, Message::EscapePressed);
+        assert!(state.settings_window.is_none());
+
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
+        let _ = update(&mut state, Message::CloseSettingsWindow);
+        assert!(state.settings_window.is_none());
+
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
+        let id = state.settings_window.expect("window opens");
+        let _ = update(&mut state, Message::WindowClosed(id));
+        assert!(state.settings_window.is_none());
+    }
+
+    #[test]
+    fn the_settings_window_replaces_the_in_window_dialogs_and_gates_audio() {
+        let mut state = new(true, None, None);
+        state.show_settings = true;
+        state.control_room_settings_open = true;
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
+        assert!(!state.show_settings);
+        assert!(!state.control_room_settings_open);
+        // The Audio tab needs a real device, like the inspector it replaces.
+        let _ = update(&mut state, Message::CloseSettingsWindow);
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::Audio));
+        assert!(state.settings_window.is_none());
+        assert!(state
+            .notice
+            .as_ref()
+            .is_some_and(|(text, _)| text.contains("audio configuration")));
     }
 
     #[test]
