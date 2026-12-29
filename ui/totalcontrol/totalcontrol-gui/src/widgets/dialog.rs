@@ -774,14 +774,23 @@ pub fn render_dialog<'a>(
     let gap = Stacks::stack_gap(text_size);
     let content_w = stacks_width(&stacks, text_size);
     let mut body = column![].spacing(0.0).width(Length::Shrink);
-    let mut heading_seen = false;
-    let mut first_section = true;
+    // The gap before each item comes from the §16.11 matrix: it depends
+    // only on the previous item's kind and the next item's kind. A
+    // heading gap is one gap, never the below-space plus a row space.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Prev {
+        None,
+        Section,
+        Subsection,
+        Row,
+    }
+    let mut prev = Prev::None;
     for section in sections {
         let DialogSection { title, tip, items } = section;
         let mut section_started = false;
         if let Some(title) = &title {
             if !title.is_empty() {
-                if heading_seen {
+                if prev != Prev::None {
                     body = body.push(Space_height(theme::DIALOG_SECTION_GAP_EM * text_size));
                 }
                 let mut heading: Element<'a, Message> = text(title.to_uppercase())
@@ -797,37 +806,47 @@ pub fn render_dialog<'a>(
                     );
                 }
                 body = body.push(heading);
-                body = body.push(Space_height(
-                    theme::DIALOG_SECTION_BELOW_EM * text_size,
-                ));
-                heading_seen = true;
+                prev = Prev::Section;
                 section_started = true;
             }
         }
-        let _ = first_section;
-        first_section = false;
-        let mut item_seen = section_started;
         let mut started_items = false;
         for item in items {
             match item {
                 DialogItem::Subsection(title) => {
-                    if item_seen {
-                        body = body.push(Space_height(
-                            theme::DIALOG_SUBSECTION_GAP_EM * text_size,
-                        ));
+                    let gap = match prev {
+                        Prev::None => 0.0,
+                        Prev::Section => theme::DIALOG_SECTION_BELOW_EM,
+                        Prev::Subsection | Prev::Row => theme::DIALOG_SUBSECTION_GAP_EM,
+                    };
+                    if gap > 0.0 {
+                        body = body.push(Space_height(gap * text_size));
                     }
                     body = body.push(
+                        // A subsection heading (GUI-SPEC §16.11 level 3):
+                        // the secondary colour, italics, two points over
+                        // the dialog text size. The primary (white) colour
+                        // is reserved for user-editable content and its
+                        // labels, so a heading never stands in it.
                         text(title)
-                            .color(theme::text_primary())
-                            .size(text_size),
+                            .font(iced::Font {
+                                style: iced::font::Style::Italic,
+                                ..iced::Font::DEFAULT
+                            })
+                            .color(theme::text_sec())
+                            .size(text_size + 2.0),
                     );
-                    item_seen = true;
+                    prev = Prev::Subsection;
+                    started_items = true;
                 }
                 DialogItem::Buttons(buttons) => {
-                    if item_seen {
-                        body = body.push(Space_height(
-                            theme::DIALOG_ROW_GAP_EM * text_size,
-                        ));
+                    let gap = match prev {
+                        Prev::None => 0.0,
+                        Prev::Section | Prev::Subsection => theme::DIALOG_SECTION_BELOW_EM,
+                        Prev::Row => theme::DIALOG_ROW_GAP_EM,
+                    };
+                    if gap > 0.0 {
+                        body = body.push(Space_height(gap * text_size));
                     }
                     let mut brow = row![
                         Space_width(stacks.label_w + gap),
@@ -846,17 +865,21 @@ pub fn render_dialog<'a>(
                     .align_y(Alignment::Center);
                     let _ = &mut brow;
                     body = body.push(brow);
-                    item_seen = true;
+                    prev = Prev::Row;
+                    started_items = true;
                 }
                 DialogItem::Row(row) => {
-                    if item_seen {
-                        body = body.push(Space_height(
-                            theme::DIALOG_ROW_GAP_EM * text_size,
-                        ));
+                    let gap = match prev {
+                        Prev::None => 0.0,
+                        Prev::Section | Prev::Subsection => theme::DIALOG_SECTION_BELOW_EM,
+                        Prev::Row => theme::DIALOG_ROW_GAP_EM,
+                    };
+                    if gap > 0.0 {
+                        body = body.push(Space_height(gap * text_size));
                     }
                     let first_in_section = section_started && !started_items;
                     body = body.push(render_row(row, &stacks, text_size, open_pick, window_bottom, first_in_section));
-                    item_seen = true;
+                    prev = Prev::Row;
                     started_items = true;
                 }
             }
