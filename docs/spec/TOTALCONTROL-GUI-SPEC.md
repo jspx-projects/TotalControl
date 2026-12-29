@@ -1736,16 +1736,19 @@ opens the Audio Configuration panel, anchored immediately left of the CONTROLS s
 Its title is `Audio Config`, matching the Options menu item. The device card's
 tooltip is `Audio Config` while a device is connected and `Audio Config (only
 while a device is connected)` otherwise. The panel is a scrollable inspector, not
-a modal and not dimmed; a click outside or `Escape` closes it. It starts with
-the group the unit itself owns. Where
+a modal and not dimmed; a click outside or `Escape` closes it.
+The panel carries the tray Audio Config page (§16.10) in two columns separated
+by a vertical rule. The left column holds DEVICE SETTINGS, GLOBAL and AUDIO
+ENGINE. The right column holds DEVICE INFO and DIAGNOSTICS. The panel starts
+with the group the unit itself owns. Where
 the unit has no readback, the saved scene value is written at connect and the
 sheet shows that value. A value is written when it changes there.
 
 | Row | UC | UCX |
 |---|---|---|
 | Clock source | yes | yes |
-| Sample rate | yes | yes, when the device owns the rate |
-| Current rate | yes | yes |
+| Rate | yes | yes, when the device owns the rate |
+| Actual rate | yes | yes |
 | Line In reference | yes | — |
 | Line Out reference | yes | — |
 | Phones reference | yes | — |
@@ -1758,7 +1761,8 @@ sheet shows that value. A value is written when it changes there.
 | Firmware | yes | yes |
 | Serial | yes | yes |
 
-On/off options are checkboxes after their caption. `Optical` and `SPDIF` are
+On/off options are checkboxes with their label, except the word-clock
+termination checkbox, which stands after its caption. `Optical` and `SPDIF` are
 dropdowns (`ADAT`/`SPDIF`, `Consumer`/`Professional`). Every caption and
 control shares one left edge, and every dropdown has the same width. A
 dropdown menu opens below its field when it fits in the free space below,
@@ -1775,11 +1779,11 @@ never lists host engine modes. It is shown on every path. The picker is active
 only while audio is stopped (no PCM owner and no host stream); while audio
 runs it is a read-only report of the actual source.
 
-The `Input status` section lists only the digital inputs that carry a signal,
-in the order S/PDIF coax, Optical and Word clock. Each row shows `Lock` or
-`No lock` and the detected rate in kHz; the rate is an em dash when the input
-is not locked. The section is absent when no input carries a signal. Rows
-appear and disappear as signals arrive, so the controls below them move.
+DEVICE INFO lists only the digital inputs that carry a signal, in the order
+S/PDIF coax, Optical and Word clock. Each row shows `Lock` or `No lock` and the
+detected rate; the rate is an em dash when the input is not locked. A row with
+no reported input is absent. Rows appear and disappear as signals arrive, so
+the rows below them move.
 
 The `Single speed word clock` row and the `Word clock in` row with its
 `75 Ohm termination` label are clock-sync controls shown on every path. The

@@ -18881,21 +18881,154 @@ fn reverb_kind_class(kind: u8) -> ReverbKindClass {
 const ECHO_TYPES: [&str; 3] = ["Stereo Echo", "Stereo Cross", "Pong Echo"];
 const ECHO_HIGH_CUTS: [&str; 6] = ["Off", "16k", "12k", "8k", "4k", "2k"];
 
+/// The buffer values the Audio Config Buffer picker offers: the quanta
+/// at or above the current rate's floor, inside the host policy bounds.
+/// The floor is included exactly so the lowest achievable latency is
+/// selectable.
+fn buffer_quanta(state: &TotalControl) -> Vec<u32> {
+    const ALL_QUANTA: [u32; 11] = [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 2048];
+    let floor = minimum_quantum(state, running_rate(state));
+    let (policy_min, policy_max) = state
+        .engine
+        .map(|engine| (engine.min_quantum, engine.max_quantum))
+        .unwrap_or((0, 0));
+    let lower = floor.max(policy_min);
+    let iso = clock_facts(state).is_iso();
+    let in_policy = |q: &u32| {
+        quantum_allowed(*q, floor, iso)
+            && *q >= lower
+            && (policy_max == 0 || *q <= policy_max)
+    };
+    let mut quanta: Vec<u32> = ALL_QUANTA.iter().copied().filter(in_policy).collect();
+    if in_policy(&floor) && !quanta.contains(&floor) {
+        quanta.push(floor);
+        quanta.sort_unstable();
+    }
+    quanta
+}
+
+/// The Audio Configuration panel: the tray settings Audio Config page
+/// (GUI-SPEC §16.10) rendered in the GUI from GUI state. Two columns:
+/// DEVICE SETTINGS, GLOBAL and AUDIO ENGINE on the left; DEVICE INFO
+/// and DIAGNOSTICS on the right. Every row sends the same device
+/// message the previous panel sent.
 fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    // Match Control Room Settings: 16 pt at the current UI scale.
     let text_size = theme::TEXT_DIALOG * scale;
     let settings = state.device.settings();
-    let modifiers = state.modifiers;
+    let caps = state.device.capabilities();
+    let uc = state.device.is_uc_model();
+    let ucx = state.device.is_ucx_model();
+    // One label column on every settings surface (GUI-SPEC §16.10).
+    const LABEL_W: f32 = 140.0;
 
-    // Caption column shared by every labelled row, so the controls line up.
-    // "Single speed:" wraps above "word clock", so the column only needs the
-    // longest remaining caption.
-    const LABEL_W: f32 = 110.0;
-    let section = |label: &'static str| -> Element<'static, Message> {
+    let caption = |label: &'static str, editable: bool| {
+        text(label)
+            .color(if editable {
+                theme::text_primary()
+            } else {
+                theme::text_sec()
+            })
+            .size(text_size)
+            .width(Length::Fixed(LABEL_W * scale))
+    };
+    let right_read_row = |label: &'static str, value: String| {
         row![
-            text(label).color(theme::text_sec()).size(text_size),
-            iced::widget::rule::horizontal(1),
+            caption(label, false),
+            iced::widget::Space::new().width(Length::Fill),
+            readout(value, text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+
+    // Every listbox in the left column's second stack shares one width:
+    // the widest entry among them plus the chrome (GUI-SPEC §16.11.1).
+    let mut stack_pick_w =
+        crate::widgets::dialog::pick_width(&settings.clock_sources, text_size);
+    let mut widen = |choices: &[String]| {
+        let w = crate::widgets::dialog::pick_width(choices, text_size);
+        if w > stack_pick_w {
+            stack_pick_w = w;
+        }
+    };
+    let rate_labels: Vec<String> = device_rates(state).iter().map(|r| rate_label(*r)).collect();
+    widen(&rate_labels);
+    widen(&["ADAT".to_string(), "SPDIF".to_string()]);
+    widen(&["Consumer".to_string(), "Professional".to_string()]);
+    widen(&[
+        "Lo Gain".to_string(),
+        "+4 dBu".to_string(),
+        "-10 dBV".to_string(),
+    ]);
+    let buffer_labels: Vec<String> =
+        buffer_quanta(state).iter().map(|q| format!("{q} samples")).collect();
+    widen(&buffer_labels);
+
+    let field = |p: iced::widget::PickList<'static, String, Vec<String>, String, Message>| {
+        p.style(theme::pick_list)
+            .menu_style(theme::menu)
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .text_size(text_size)
+            .width(Length::Fixed(stack_pick_w))
+    };
+    let ref_row = |label: &'static str,
+                   options: [&'static str; 3],
+                   codes: [u16; 3],
+                   current: u16,
+                   message: fn(u16) -> Message|
+     -> Element<'static, Message> {
+        let opts: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+        let selected = options
+            .iter()
+            .zip(codes)
+            .find(|(_, c)| *c == current)
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_else(|| options[0].to_string());
+        let opts_for_pick = opts.clone();
+        row![
+            caption(label, true),
+            field(pick_list(opts, Some(selected), move |s| {
+                let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
+                message(codes[idx])
+            })),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let square_check = |on: bool, message: Message| {
+        iced::widget::button(strip::centered_label_fixed(
+            if on { "\u{2713}" } else { "" },
+            text_size,
+        ))
+        .padding(0)
+        .width(Length::Fixed(SETTINGS_CONTROL_H * scale))
+        .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+        .style(theme::toggle_button(on, theme::ACCENT))
+        .on_press(message)
+    };
+    let check_toggle = |label: &'static str, on: bool, message: Message| {
+        iced::widget::checkbox(on)
+            .label(label)
+            .text_size(text_size)
+            .style(theme::checkbox)
+            .on_toggle(move |_| message.clone())
+    };
+    let choice_row = |label: &'static str,
+                      options: [&'static str; 2],
+                      current: bool,
+                      message: fn(bool) -> Message|
+     -> Element<'static, Message> {
+        let list: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+        let selected = options[if current { 1 } else { 0 }].to_string();
+        let second = options[1];
+        row![
+            caption(label, true),
+            field(pick_list(list, Some(selected), move |s| {
+                message(s == second)
+            })),
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center)
@@ -18914,74 +19047,313 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     ]
     .align_y(iced::Alignment::Center);
 
-    let mut body = column![header]
-        .spacing(theme::SPACE_LG * scale)
-        .width(Length::Fill);
+    let device_controls = audio_path::device_controls_visible(detected_path(state));
+    let internal = settings.clock_source == "Internal";
+    let audio_running = state.card_stream.is_some()
+        || !matches!(state.pcm_owner, audio_path::PcmOwner::Idle);
 
-    // One device-owned group for every model: identity, clock, sample rate
-    // and the format switches the unit itself holds. `device_group` leaves
-    // out the rows a model has no register for.
-    body = body.push(device_group(state, LABEL_W));
+    // ── Left column: DEVICE SETTINGS ──────────────────────────────────
+    let mut left = crate::widgets::dialog::Body::new(scale)
+        .width(Length::Fixed(360.0 * scale))
+        .section("DEVICE SETTINGS");
 
-    if state.device.rate_follows_sound_server() || state.device.is_mock() {
-        body = body.push(engine_section(state, LABEL_W));
+    let clock_control: Element<'static, Message> = if audio_running {
+        readonly_field(
+            settings.clock_source.clone(),
+            "Stop audio to change the clock source.",
+            scale,
+            text_size,
+        )
+    } else {
+        field(pick_list(
+            settings.clock_sources.clone(),
+            Some(settings.clock_source.clone()),
+            Message::ClockSourceSelected,
+        ))
+        .into()
+    };
+    if device_controls {
+        left = left.push(
+            row![caption("Clock source", !audio_running), clock_control]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+        );
+    } else {
+        left = left.push(
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(30.0 * scale))
+                .into(),
+        );
     }
 
-    // There is no SPDIF enable/emphasis/professional row here. Those are
-    // generic IEC958 controls that `snd-usb-audio` synthesizes; the hwdep
-    // backends do not expose them. The card's SPDIF settings are "Optical
-    // Out
-    // ADAT/SPDIF" and "SPDIF In TMS"; see PROTOCOL.md's captured UI
-    // reference). They reached TotalControl through the CC-mode ALSA surface,
-    // and once `open()` started refusing CC-mode cards they were three
-    // buttons that could not do anything on any backend. The real
-    // optical-format control lives in the device group above.
-
-    let caps = state.device.capabilities();
-    // Capability only (audit I2): the UC's profile has no DSP surface
-    // (`dsp: false`), so no model veto is needed to exclude it here.
-    if caps.protocol_features {
-        let knob_cell =
-            |label: &'static str, k: Element<'static, Message>| -> Element<'static, Message> {
-                column![k, text(label).color(theme::text_sec()).size(text_size),]
-                    .spacing(theme::SPACE_SM * scale)
-                    .align_x(iced::Alignment::Center)
-                    .width(Length::Fill)
-                    .into()
-            };
-        let mut output_row = row![].spacing(theme::SPACE_MD * scale);
-        // Pitch is owned by the slider in the device group above; there is
-        // no pitch knob here.
-        if caps.width {
-            output_row = output_row.push(knob_cell(
-                "Width",
-                knob(Knob {
-                    value: settings.width,
-                    range: (-1.0, 1.0),
-                    label: format!("{:+.2}", settings.width),
-                    secondary_value: None,
-                    on_readout_change: None,
-                    arc_from_center: true,
-                    level_arc_color: Some(theme::text_primary()),
-                    interactive: true,
-                    wheel_step: None,
-                    db_curve: false,
-                    log_scale: false,
-                    modifiers,
+    // The device rate row keeps one vertical slot in every state: an
+    // editable picker, a grayed report under an owner, or a filler.
+    let rate_picker = if state.device.is_mock() {
+        audio_path::PickerState::Active
+    } else {
+        audio_path::rate_picker_state(
+            detected_path(state),
+            !internal,
+            state.card_stream.is_some() || state.conductor.is_some(),
+        )
+    };
+    match rate_picker {
+        audio_path::PickerState::Active => {
+            let device_rate_row = row![
+                caption("Rate", true),
+                strip::hint(
+                    pick_list(
+                        device_rates(state)
+                            .into_iter()
+                            .map(NominalRate)
+                            .collect::<Vec<_>>(),
+                        Some(NominalRate(settings.sample_rate)),
+                        |NominalRate(rate)| Message::SampleRateSelected(rate),
+                    )
+                    .style(if device_rate_pending(state) {
+                        theme::pick_list_pending
+                    } else {
+                        theme::pick_list
+                    })
+                    .menu_style(theme::menu)
+                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                    .text_size(text_size)
+                    .width(Length::Fixed(stack_pick_w)),
+                    match state.device.device_rate().filter(|rate| *rate > 0) {
+                        Some(actual) if actual != settings.sample_rate => format!(
+                            "Device reports {}; applying {}\u{2026}",
+                            rate_label(actual),
+                            rate_label(settings.sample_rate)
+                        ),
+                        _ => "The device sample rate.".to_string(),
+                    },
                     scale,
-                    on_change: Box::new(|v| Message::WidthChanged(v.clamp(-1.0, 1.0))),
-                    on_reset: Box::new(|| Message::WidthChanged(0.0)),
-                }),
-            ));
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center);
+            left = left.push(
+                container(device_rate_row)
+                    .height(Length::Fixed(30.0 * scale))
+                    .align_y(iced::Alignment::Center)
+                    .width(Length::Fill)
+                    .into(),
+            );
         }
-        if caps.width {
-            body = body.push(output_row);
+        audio_path::PickerState::Grayed => {
+            let owned_rate = state
+                .device
+                .device_rate()
+                .filter(|r| *r > 0)
+                .or_else(|| state.card_stream.map(|s| s.rate).filter(|r| *r > 0))
+                .unwrap_or(settings.sample_rate);
+            left = left.push(
+                container(
+                    row![
+                        caption("Rate", false),
+                        owned_field(
+                            rate_label(owned_rate),
+                            &clock_owner_name(state),
+                            scale,
+                            text_size,
+                        ),
+                    ]
+                    .spacing(theme::SPACE_MD * scale)
+                    .align_y(iced::Alignment::Center),
+                )
+                .height(Length::Fixed(30.0 * scale))
+                .align_y(iced::Alignment::Center)
+                .width(Length::Fill)
+                .into(),
+            );
         }
+        audio_path::PickerState::Filler => {
+            left = left.push(
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(30.0 * scale))
+                    .into(),
+            );
+        }
+    }
 
-        // The global flags as a two-column grid of equal toggles, the same
-        // family as the sidebar's group cells.  Only include a toggle when
-        // the backend has a path that reaches the device or a real host
-        // mode; otherwise a press would only change cached state.
+    let current_text = actual_device_rate(state)
+        .map(hz_label)
+        .unwrap_or_else(|| "\u{2014}".into());
+    let current_hint = if !internal {
+        "Reported by the device \u{2014} set by the external clock source."
+    } else if detected_path(state).is_external() {
+        "Reported by the device \u{2014} set by the running owner."
+    } else {
+        "The device's actual clock \u{2014} nominal rate with pitch applied."
+    };
+    left = left.push(
+        container(
+            row![
+                caption("Actual rate", false),
+                strip::hint(
+                    text(current_text)
+                        .color(theme::text_sec())
+                        .size(text_size)
+                        .width(Length::Fill),
+                    current_hint,
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        )
+        .height(Length::Fixed(30.0 * scale))
+        .align_y(iced::Alignment::Center)
+        .width(Length::Fill)
+        .into(),
+    );
+
+    if uc || ucx {
+        if device_controls {
+            left = left.push(
+                check_toggle(
+                    "Single speed word clock",
+                    settings.word_clock_single_speed,
+                    Message::WordClockSingleSpeedChanged(!settings.word_clock_single_speed),
+                )
+                .into(),
+            );
+        } else {
+            left = left.push(
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .into(),
+            );
+        }
+    }
+    if caps.optical_out {
+        left = left.push(choice_row(
+            "Optical",
+            ["ADAT", "SPDIF"],
+            settings.optical_out_spdif,
+            Message::OpticalOutFormatChanged,
+        ));
+    }
+    if uc || ucx {
+        left = left.push(choice_row(
+            "SPDIF",
+            ["Consumer", "Professional"],
+            settings.spdif_professional,
+            Message::SpdifProfessionalChanged,
+        ));
+    }
+    if caps.word_clock_termination {
+        if device_controls {
+            left = left.push(
+                row![
+                    caption("Word clock in", true),
+                    square_check(
+                        settings.word_clock_termination,
+                        Message::WordClockTerminationChanged(!settings.word_clock_termination),
+                    ),
+                    text("75 Ohm termination")
+                        .color(theme::text_sec())
+                        .size(text_size),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        } else {
+            left = left.push(
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .into(),
+            );
+        }
+    }
+    if caps.pitch {
+        let value = if internal { state.pro_pitch } else { 0.0 };
+        let slider = crate::widgets::pitch_slider::pitch_slider(
+            value,
+            scale,
+            (-5.0, pitch_slider_max(state)),
+            internal,
+            state.modifiers,
+            Message::PitchChanged,
+            || Message::PitchChanged(0.0),
+        );
+        let slider = strip::hint(
+            slider,
+            if internal {
+                "Pitch"
+            } else {
+                "External clock: pitch is held at 0 %."
+            },
+            scale,
+        );
+        left = left.push(
+            row![
+                caption("Pitch", internal),
+                slider,
+                text(format!("{value:+.1} %"))
+                    .color(theme::text_sec())
+                    .size(text_size)
+                    .width(Length::Fixed(58.0 * scale)),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        );
+    }
+    if uc {
+        left = left
+            .push(ref_row(
+                "Line In",
+                ["Lo Gain", "+4 dBu", "-10 dBV"],
+                [0, 1, 3],
+                settings.line_in_ref,
+                Message::LineInRefSelected,
+            ))
+            .push(ref_row(
+                "Line Out",
+                ["Hi Gain", "+4 dBu", "-10 dBV"],
+                [2, 3, 1],
+                settings.line_out_ref,
+                Message::LineOutRefSelected,
+            ))
+            .push(ref_row(
+                "Phones",
+                ["Hi Gain", "+4 dBu", "-10 dBV"],
+                [1, 3, 2],
+                settings.phones_ref,
+                Message::PhonesRefSelected,
+            ));
+    }
+
+    // ── Left column: GLOBAL ───────────────────────────────────────────
+    if caps.protocol_features {
+        let mut global_rows: Vec<Element<'static, Message>> = Vec::new();
+        if caps.width {
+            let width_slider = slider(-1.0..=1.0, settings.width, |v| {
+                Message::WidthChanged(v.clamp(-1.0, 1.0))
+            })
+            .step(0.01)
+            .style(theme::db_slider);
+            global_rows.push(
+                row![
+                    caption("Width", true),
+                    width_slider,
+                    text(format!("{:+.2}", settings.width))
+                        .color(theme::text_sec())
+                        .size(text_size)
+                        .width(Length::Fixed(58.0 * scale)),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        }
         let mut flags: Vec<(&'static str, bool, fn(bool) -> Message)> = Vec::new();
         if caps.an12 {
             flags.push(("AN 1>2", settings.an12, Message::An12Changed));
@@ -18989,45 +19361,266 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         if caps.input_link {
             flags.push(("Input Link", settings.input_link, Message::InputLinkChanged));
         }
-        // EQ + D for record and the optical-out format live in the
-        // device group above, capability-gated there (audit I3): one
-        // owner per row. The copies that stood here were vetoed for
-        // every UC-family model and capability-false elsewhere, so
-        // they never rendered on any backend.
-        if !flags.is_empty() {
-            let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
-            for pair in flags.chunks(2) {
-                let mut line = row![].spacing(theme::SPACE_SM * scale);
-                for &(label, active, on_toggle) in pair {
-                    line = line.push(
-                        iced::widget::button(strip::centered_label_wide(label, text_size))
-                            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                            .width(Length::Fill)
-                            .style(theme::toggle_button(active, theme::ACCENT))
-                            .on_press(on_toggle(!active)),
-                    );
-                }
-                if pair.len() == 1 {
-                    line = line.push(iced::widget::Space::new().width(Length::Fill));
-                }
-                grid = grid.push(line);
+        for pair in flags.chunks(2) {
+            let mut line = row![].spacing(theme::SPACE_SM * scale);
+            for &(label, active, on_toggle) in pair {
+                line = line.push(
+                    iced::widget::button(strip::centered_label_wide(label, text_size))
+                        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                        .width(Length::Fill)
+                        .style(theme::toggle_button(active, theme::ACCENT))
+                        .on_press(on_toggle(!active)),
+                );
             }
-            body = body.push(grid);
+            if pair.len() == 1 {
+                line = line.push(iced::widget::Space::new().width(Length::Fill));
+            }
+            global_rows.push(line.into());
         }
-    } else if !(caps.word_clock_termination && !caps.eq_for_record) {
-        // This text shows for the backends whose card is short without
-        // the DSP surface (Babyface-classic, CC mode) but not for the
-        // UC, which carries word-clock termination and the optical
-        // format without EQ-for-record (its profile globals). The
-        // Babyface-classic carries neither global (clock and sample
-        // rate only), so the listed features are absent there exactly
-        // as the text says; CC backends report no word-clock
-        // termination. The capability pair replaces the old UC model
-        // check with the same truth table (audit I2, decode-based).
-        // Say why the card is shorter rather than leaving two knobs and
-        // five toggles silently missing: on the class-compliant personality
-        // everything below the sample rate lives in RME's own protocol.
-        body = body.push(
+        if caps.eq_for_record {
+            global_rows.push(
+                check_toggle(
+                    "EQ + D for record",
+                    settings.eq_for_record,
+                    Message::EqForRecordChanged(!settings.eq_for_record),
+                )
+                .into(),
+            );
+        }
+        if !global_rows.is_empty() {
+            left = left.section("GLOBAL");
+            for row in global_rows {
+                left = left.push(row);
+            }
+        }
+    }
+
+    // ── Left column: AUDIO ENGINE ─────────────────────────────────────
+    let external_owner = detected_path(state).is_external();
+    let clock = state.engine;
+    let heading_label: String = if external_owner {
+        match state.pcm_owner {
+            audio_path::PcmOwner::Jack => "AUDIO ENGINE \u{00b7} JACK".to_string(),
+            _ => "AUDIO ENGINE \u{00b7} ALSA".to_string(),
+        }
+    } else if let Some(conductor) = state.conductor.as_ref() {
+        format!("AUDIO ENGINE \u{00b7} {}", conductor.name)
+    } else if state.device.is_mock() {
+        "AUDIO ENGINE \u{00b7} PIPEWIRE (SIMULATED)".to_string()
+    } else {
+        "AUDIO ENGINE \u{00b7} PIPEWIRE".to_string()
+    };
+    left = left.section(heading_label);
+    if clock.is_none() && !external_owner && state.conductor.is_none() {
+        left = left.push(
+            text(
+                "PipeWire is not running: the sample rate and buffer size are \
+                 set by whatever opens the card.",
+            )
+            .color(theme::text_sec())
+            .size(text_size)
+            .into(),
+        );
+    } else {
+        left = left.push(
+            row![
+                caption("Graph rate", false),
+                strip::hint(
+                    text(hz_label(
+                        state
+                            .card_stream
+                            .map(|stream| stream.rate)
+                            .filter(|rate| *rate > 0)
+                            .unwrap_or_else(|| running_rate(state)),
+                    ))
+                    .color(if graph_rate_pending(state) {
+                        theme::ysim()
+                    } else {
+                        theme::text_sec()
+                    })
+                    .size(text_size)
+                    .width(Length::Fill),
+                    if graph_rate_pending(state) {
+                        "Applying the new rate\u{2026}"
+                    } else {
+                        "The rate the graph is running at."
+                    },
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        );
+        if let Some((graph, device)) = external_clock_mismatch(state) {
+            left = left.push(
+                row![
+                    caption("", false),
+                    text(format!(
+                        "External clock: graph {} / device {} \u{2014} set the host to the device rate.",
+                        rate_label(graph),
+                        rate_label(device)
+                    ))
+                    .color(theme::ysim())
+                    .size(theme::TEXT_SM * scale),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        }
+        // The Buffer picker: TotalControl writes the graph default quantum,
+        // except under an external owner, where the quantum is the owner's
+        // ALSA period — a grayed read-only report naming the owner.
+        let quanta = buffer_quanta(state);
+        let shown = if state.engine_force_quantum > 0 {
+            state.engine_force_quantum
+        } else {
+            safe_default_quantum(state)
+        };
+        let quantum_opts: Vec<String> = quanta.iter().map(|q| format!("{q} samples")).collect();
+        let quantum_sel = quantum_opts
+            .iter()
+            .find(|o| o.as_str() == format!("{shown} samples"))
+            .cloned()
+            .unwrap_or_else(|| {
+                quantum_opts
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| format!("{shown} samples"))
+            });
+        let quantum_list = quantum_opts.clone();
+        let quanta_for_pick = quanta.clone();
+        let quantum_style = if quantum_pending(state) {
+            theme::pick_list_pending
+        } else {
+            theme::pick_list
+        };
+        let quantum_pick = pick_list(quantum_opts, Some(quantum_sel), move |label| {
+            let idx = quantum_list.iter().position(|l| *l == label).unwrap_or(0);
+            let q = quanta_for_pick.get(idx).copied().unwrap_or(0);
+            Message::EngineQuantum(q)
+        })
+        .style(quantum_style)
+        .menu_style(theme::menu)
+        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+        .text_size(text_size)
+        .width(Length::Fixed(stack_pick_w));
+        let host_stream = state.card_stream.is_some() || state.conductor.is_some();
+        let quantum_control: Element<'static, Message> =
+            if audio_path::quantum_picker_state(detected_path(state), host_stream)
+                == audio_path::PickerState::Grayed
+            {
+                let value = if external_owner {
+                    state
+                        .card_stream
+                        .map(|s| s.period)
+                        .filter(|p| *p > 0)
+                        .map(|p| format!("{p} samples"))
+                } else {
+                    state
+                        .graph_quantum
+                        .or_else(|| clock.map(|c| c.effective_quantum()))
+                        .filter(|q| *q > 0)
+                        .map(|q| format!("{q} samples"))
+                };
+                owned_field(
+                    value.unwrap_or_else(|| "\u{2014}".into()),
+                    &clock_owner_name(state),
+                    scale,
+                    text_size,
+                )
+            } else {
+                strip::hint(
+                    quantum_pick,
+                    "The graph quantum; orange until the graph runs at the selection.",
+                    scale,
+                )
+            };
+        left = left.push(
+            row![caption("Buffer", true), quantum_control]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+        );
+        if !external_owner && clock_facts(state).zero_slack(running_rate(state)) {
+            let need = 2 * clock_facts(state).quantum_floor(running_rate(state));
+            left = left.push(
+                row![
+                    caption("", false),
+                    text(format!("Audio stream can stutter below {need} samples"))
+                        .color(theme::ysim())
+                        .size(theme::TEXT_SM * scale),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        }
+        let rtl_clock = clock.unwrap_or(PwClock {
+            rate: 0,
+            quantum: 0,
+            force_rate: 0,
+            force_quantum: 0,
+            min_quantum: 0,
+            max_quantum: 0,
+        });
+        left = left.push(
+            row![
+                caption("Latency out", false),
+                strip::hint(
+                    latency_out_readout(state, rtl_clock),
+                    "Latency out (host to analog output)",
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Start)
+            .into(),
+        );
+        left = left.push(
+            row![
+                caption("Latency in", false),
+                strip::hint(
+                    latency_in_readout(state, rtl_clock),
+                    "Latency in (analog input to host)",
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Start)
+            .into(),
+        );
+        if let Some((percent, db)) = state.host_volume {
+            let colour = if db < -0.5 {
+                theme::ysim()
+            } else {
+                theme::text_sec()
+            };
+            left = left.push(
+                row![
+                    caption("Host volume", false),
+                    text(format!("{percent}% ({db:.1} dB)"))
+                        .size(text_size)
+                        .color(colour),
+                    iced::widget::Space::new().width(Length::Fill),
+                    button(strip::centered_label_auto(
+                        "0 dB",
+                        theme::TEXT_DIALOG * scale
+                    ))
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .style(theme::ghost_button)
+                    .on_press(Message::HostVolumeUnity),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        }
+    }
+
+    if !caps.protocol_features && !(caps.word_clock_termination && !caps.eq_for_record) {
+        left = left.push(
             text(
                 "Class Compliant mode: routing, preamps, gains and clock only. \
                  Pitch, Width, MS Proc, AN 1>2, Input Link, EQ + D for record and \
@@ -19036,11 +19629,239 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                  same reason.",
             )
             .color(theme::text_sec())
-            .size(text_size),
+            .size(text_size)
+            .into(),
         );
     }
-    popover(state, body.into(), Message::ToggleDevicePanel, 360.0)
+
+    // ── Right column: DEVICE INFO ─────────────────────────────────────
+    let mut right = crate::widgets::dialog::Body::new(scale)
+        .width(Length::Fill)
+        .section("DEVICE INFO");
+    right = right.push(right_read_row("Model", state.device.canonical_model().to_string()));
+    right = right.push(right_read_row(
+        "Serial",
+        state
+            .device
+            .serial()
+            .map(str::to_string)
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    right = right.push(right_read_row(
+        "Firmware",
+        state
+            .device
+            .firmware()
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    for sync in state.device.input_sync_status().iter().flatten() {
+        let label = match sync.input {
+            SyncInput::SpdifCoax => "S/PDIF coax",
+            SyncInput::Optical => "Optical",
+            SyncInput::WordClock => "Word clock",
+        };
+        let value = if sync.lock {
+            sync.rate
+                .map(|rate| format!("Lock \u{00b7} {}", hz_label(rate)))
+                .unwrap_or_else(|| "Lock".into())
+        } else {
+            "No lock".into()
+        };
+        right = right.push(right_read_row(label, value));
+    }
+    let stream = state.card_stream;
+    right = right.push(right_read_row(
+        "State",
+        if stream.is_some() {
+            "RUNNING".into()
+        } else {
+            "\u{2014}".into()
+        },
+    ));
+    right = right.push(right_read_row(
+        "Format",
+        stream
+            .map(|s| s.format.label().to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    right = right.push(right_read_row(
+        "Channels",
+        stream
+            .map(|s| s.channels.to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+
+    // ── Right column: DIAGNOSTICS ─────────────────────────────────────
+    if let (Some(now), Some(base)) = (state.transport_counters, state.transport_baseline) {
+        let delta = transport_delta(&now, &base);
+        let perrun_base = state.transport_perrun_base.unwrap_or(now);
+        let perrun = transport_delta(&now, &perrun_base);
+        right = right.section_row(
+            row![
+                text("DIAGNOSTICS").color(theme::text_sec()).size(text_size),
+                iced::widget::Space::new().width(Length::Fill),
+                strip::hint(
+                    button(strip::centered_label_auto(
+                        "reset",
+                        theme::TEXT_DIALOG * scale
+                    ))
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .style(theme::ghost_button)
+                    .on_press(Message::ResetTransportErrors),
+                    "Clear counters.",
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        );
+        let usb_run = perrun.in_status_err + perrun.out_pkt_status;
+        let bad_run_in = perrun.in_short + perrun.in_misaligned;
+        let bad_run_out = perrun.out_pkt_len_err + perrun.out_capacity_err;
+        let feedback_run = perrun.in_pos_gap
+            + perrun.in_frames_mismatch
+            + perrun.out_fb_ahead
+            + perrun.out_fb_stale;
+        let pointer = delta.hw_ptr_mismatch + delta.delta_zero;
+        let (stall_value, stall_bad, stall_tip) =
+            if ring_cushion_ns(state.card_stream).is_some() {
+                (
+                    format!("{:.1} ms", now.ring_max_stall_ns as f64 / 1_000_000.0),
+                    u32::from(max_stall_is_red(
+                        state.card_stream,
+                        now.ring_max_stall_ns,
+                    )),
+                    "Current stream. Longest host write stall after startup; red when it exceeds the playable ring cushion (buffer minus one period) at the current rate. Correlate with underrun/overrun.",
+                )
+            } else {
+                (
+                    "\u{2014}".into(),
+                    0,
+                    "No playback stream: max stall is measured only while a stream runs.",
+                )
+            };
+        let sections: [(
+            &'static str,
+            &'static str,
+            Vec<(&'static str, String, u32, &'static str)>,
+        ); 3] = [
+            (
+                "Scheduling",
+                "Underrun/overrun are cumulative and cleared by reset: the metric for tuning quantum and host load. Never cleared by a stream restart.",
+                vec![(
+                    "underrun / overrun",
+                    format!("{} / {}", delta.out_underruns, delta.in_overruns),
+                    delta.out_underruns + delta.in_overruns,
+                    "Cumulative. Playback ring ran dry / capture ring overflowed.",
+                )],
+            ),
+            (
+                "This stream",
+                "Cleared when the stream restarts: a rate or quantum change, or a recovery. Not cleared by starting or stopping a player. Ring stall and packet-level transport detail for the current stream.",
+                vec![
+                    ("max stall", stall_value, stall_bad, stall_tip),
+                    (
+                        "usb",
+                        usb_run.to_string(),
+                        usb_run,
+                        "USB packet status errors this stream.",
+                    ),
+                    (
+                        "bad packets",
+                        format!("{} / {}", bad_run_in, bad_run_out),
+                        bad_run_in + bad_run_out,
+                        "Short, malformed or dropped packets this stream.",
+                    ),
+                    (
+                        "feedback",
+                        feedback_run.to_string(),
+                        feedback_run,
+                        "Clock-tracking packet detail this stream: position gaps, frame-count mismatches, feedback ahead/stale.",
+                    ),
+                ],
+            ),
+            (
+                "Session",
+                "Cumulative, cleared by reset. Engine, transport and clock faults accumulated since the last reset.",
+                vec![
+                    (
+                        "recover",
+                        delta.recoveries.to_string(),
+                        delta.recoveries,
+                        "Cumulative. Driver engine restarted after a fault.",
+                    ),
+                    (
+                        "gaps",
+                        format!("{} / {}", delta.in_gaps, delta.out_gaps),
+                        delta.in_gaps + delta.out_gaps,
+                        "Cumulative. Missing USB packets (late or absent completions).",
+                    ),
+                    (
+                        "rate mismatch",
+                        delta.rate_mismatch.to_string(),
+                        delta.rate_mismatch,
+                        "Cumulative. Sustained capture cadence disagrees with the set rate.",
+                    ),
+                    (
+                        "pointer",
+                        pointer.to_string(),
+                        pointer,
+                        "Cumulative. Driver buffer pointer diverged from the ALSA core pointer.",
+                    ),
+                    (
+                        "events dropped",
+                        delta.events_dropped.to_string(),
+                        delta.events_dropped,
+                        "Cumulative. Control events discarded (hwdep queue full).",
+                    ),
+                ],
+            ),
+        ];
+        for (header, header_tip, rows) in sections {
+            right = right.subsection_row(strip::hint(header3(header, scale), header_tip, scale));
+            for (label, value, bad, tip) in rows {
+                let colour = if bad == 0 {
+                    theme::text_sec()
+                } else {
+                    Color::from_rgb8(0xe0, 0x5a, 0x5a)
+                };
+                right = right.push(
+                    row![
+                        strip::hint(
+                            text(label).size(text_size).color(theme::text_sec()),
+                            tip,
+                            scale
+                        ),
+                        iced::widget::Space::new().width(Length::Fill),
+                        text(value).size(text_size).color(colour),
+                    ]
+                    .spacing(theme::SPACE_MD * scale)
+                    .align_y(iced::Alignment::Center)
+                    .into(),
+                );
+            }
+        }
+    }
+
+    let columns = row![
+        left.into_element(),
+        iced::widget::rule::vertical(1),
+        right.into_element()
+    ]
+    .spacing(theme::SPACE_XL * scale)
+    .width(Length::Fill);
+    let body = column![
+        header,
+        iced::widget::Space::new().height(theme::SPACE_LG * scale),
+        columns,
+    ]
+    .spacing(0)
+    .width(Length::Fill);
+    popover(state, body.into(), Message::ToggleDevicePanel, 720.0)
 }
+
 
 /// The card of the Audio Configuration inspector, docked immediately left
 /// of the CONTROLS sidebar and closing on `close` when a click lands outside
@@ -22245,465 +23066,6 @@ pub(crate) fn sidebar_px(state: &TotalControl) -> f32 {
 /// reference register (they are per channel) and its options word carries
 /// the optical format, SPDIF professional, word-clock output rate and
 /// termination, and EQ + D for record (`docs/spec/UCX-CONTROL-SPEC.md` §11).
-fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let settings = state.device.settings();
-    let uc = state.device.is_uc_model();
-    let ucx = state.device.is_ucx_model();
-    let section = |label: &'static str| -> Element<'static, Message> {
-        row![
-            text(label).color(theme::text_sec()).size(text_size),
-            iced::widget::rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-        .into()
-    };
-    let caption = |label: &'static str| {
-        text(label)
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(label_w * scale))
-    };
-    let field = |p: iced::widget::PickList<'static, String, Vec<String>, String, Message>| {
-        p.style(theme::pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .text_size(text_size)
-            .width(Length::Fill)
-    };
-    let ref_row = |label: &'static str,
-                   options: [&'static str; 3],
-                   codes: [u16; 3],
-                   current: u16,
-                   message: fn(u16) -> Message|
-     -> Element<'static, Message> {
-        let opts: Vec<String> = options.iter().map(|s| s.to_string()).collect();
-        let selected = options
-            .iter()
-            .zip(codes)
-            .find(|(_, c)| *c == current)
-            .map(|(s, _)| s.to_string())
-            .unwrap_or_else(|| options[0].to_string());
-        let opts_for_pick = opts.clone();
-        row![
-            caption(label),
-            field(pick_list(opts, Some(selected), move |s| {
-                let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
-                message(codes[idx])
-            })),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-        .into()
-    };
-    let checkbox = |on: bool, message: Message| {
-        iced::widget::button(strip::centered_label_fixed(
-            if on { "\u{2713}" } else { "" },
-            text_size,
-        ))
-        .padding(0)
-        .width(Length::Fixed(SETTINGS_CONTROL_H * scale))
-        .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
-        .style(theme::toggle_button(on, theme::ACCENT))
-        .on_press(message)
-    };
-    let check_row = |label: &'static str, on: bool, message: Message| {
-        row![caption(label), checkbox(on, message)]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center)
-    };
-    let choice = |options: [&'static str; 2], current: bool, message: fn(bool) -> Message| {
-        let list: Vec<String> = options.iter().map(|s| s.to_string()).collect();
-        let selected = options[if current { 1 } else { 0 }].to_string();
-        let second = options[1];
-        field(pick_list(list, Some(selected), move |s| {
-            message(s == second)
-        }))
-    };
-    let choice_row = |label: &'static str,
-                      options: [&'static str; 2],
-                      current: bool,
-                      message: fn(bool) -> Message| {
-        row![caption(label), choice(options, current, message)]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center)
-    };
-
-    let firmware = state
-        .device
-        .firmware()
-        .map(|f| f.to_string())
-        .unwrap_or_else(|| "\u{2014}".into());
-    let serial = state
-        .device
-        .serial()
-        .map(str::to_string)
-        .unwrap_or_else(|| "\u{2014}".into());
-    // The device rate row: an editable picker of the device-supported rates.
-    // Selecting a rate routes through the engine-rate path for rate-following
-    // devices, so it changes the card, not just the model value.
-    let device_rate_row = row![
-        caption("Sample rate"),
-        strip::hint(
-            pick_list(
-                device_rates(state).into_iter().map(NominalRate).collect::<Vec<_>>(),
-                Some(NominalRate(settings.sample_rate)),
-                |NominalRate(rate)| Message::SampleRateSelected(rate),
-            )
-            .style(if device_rate_pending(state) {
-                theme::pick_list_pending
-            } else {
-                theme::pick_list
-            })
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .text_size(text_size)
-            .width(Length::Fill),
-            match state.device.device_rate().filter(|rate| *rate > 0) {
-                Some(actual) if actual != settings.sample_rate => format!(
-                    "Device reports {}; applying {}\u{2026}",
-                    rate_label(actual),
-                    rate_label(settings.sample_rate)
-                ),
-                _ => "The device sample rate.".to_string(),
-            },
-            scale,
-        ),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Center);
-
-    // Device-path controls (clock source, pitch, word clock) are shown on
-    // every path; the clock source is active only while audio is stopped.
-    let device_controls = audio_path::device_controls_visible(detected_path(state));
-    let mut body = column![section("DEVICE")];
-    // The clock source is a device setting. It is read-only while a PCM owner
-    // or a stream is active; the row keeps its slot.
-    let audio_running = state.card_stream.is_some()
-        || !matches!(state.pcm_owner, audio_path::PcmOwner::Idle);
-    let clock_control: Element<'static, Message> = if audio_running {
-        readonly_field(
-            settings.clock_source.clone(),
-            "Stop audio to change the clock source.",
-            scale,
-            text_size,
-        )
-    } else {
-        field(pick_list(
-            settings.clock_sources.clone(),
-            Some(settings.clock_source.clone()),
-            Message::ClockSourceSelected,
-        ))
-        .into()
-    };
-    if device_controls {
-        body = body.push(
-            row![caption("Clock source"), clock_control]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-        );
-    } else {
-        body = body.push(
-            iced::widget::Space::new()
-                .width(Length::Fill)
-                .height(Length::Fixed(30.0 * scale)),
-        );
-    }
-    // The device rate is a device fact. Under an external owner or an external
-    // clock it is a read-only readout; otherwise it is an editable picker.
-    let internal = settings.clock_source == "Internal";
-    let device_mode = true;
-    // Row 1: the nominal-rate picker. Active in Device mode on the internal
-    // clock (the PipeWire force, or the server-free idle write while no owner
-    // holds the PCM); grayed under an external owner, which sets the rate;
-    // a nonvisible filler in convenience mode or under an external clock.
-    // The row keeps one vertical slot in every state (GUI spec §4).
-    let rate_picker = if state.device.is_mock() {
-        audio_path::PickerState::Active
-    } else {
-        audio_path::rate_picker_state(
-            detected_path(state),
-            !internal,
-            state.card_stream.is_some() || state.conductor.is_some(),
-        )
-    };
-    match rate_picker {
-        audio_path::PickerState::Active => {
-            body = body.push(
-                container(device_rate_row)
-                    .height(Length::Fixed(30.0 * scale))
-                    .align_y(iced::Alignment::Center)
-                    .width(Length::Fill),
-            );
-        }
-        audio_path::PickerState::Grayed => {
-            // The owner sets the rate: report the device truth, grayed, with
-            // the owner named in the tooltip. Never a false "applying…".
-            let owned_rate = state
-                .device
-                .device_rate()
-                .filter(|r| *r > 0)
-                .or_else(|| state.card_stream.map(|s| s.rate).filter(|r| *r > 0))
-                .unwrap_or(settings.sample_rate);
-            body = body.push(
-                container(
-                    row![
-                        caption("Sample rate"),
-                        owned_field(
-                            rate_label(owned_rate),
-                            &clock_owner_name(state),
-                            scale,
-                            text_size,
-                        ),
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                )
-                .height(Length::Fixed(30.0 * scale))
-                .align_y(iced::Alignment::Center)
-                .width(Length::Fill),
-            );
-        }
-        audio_path::PickerState::Filler => {
-            body = body.push(
-                iced::widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(30.0 * scale)),
-            );
-        }
-    }
-    // Row 2: the current (actual) device clock, read-only. Always shown, so the
-    // displayed rate is the truth: the nominal rate with pitch applied in
-    // professional mode, the conducted/reported rate otherwise.
-    let current_text = actual_device_rate(state)
-        .map(hz_label)
-        .unwrap_or_else(|| "\u{2014}".into());
-    let current_hint = if !internal {
-        "Reported by the device \u{2014} set by the external clock source."
-    } else if detected_path(state).is_external() {
-        "Reported by the device \u{2014} set by the running owner."
-    } else if !device_mode {
-        "Reported by the device \u{2014} follows the host stream."
-    } else {
-        "The device's actual clock \u{2014} nominal rate with pitch applied."
-    };
-    body = body.push(
-        container(
-            row![
-                caption("Current rate"),
-                strip::hint(
-                    text(current_text)
-                        .color(theme::text_sec())
-                        .size(text_size)
-                        .width(Length::Fill),
-                    current_hint,
-                    scale,
-                ),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        )
-        .height(Length::Fixed(30.0 * scale))
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    );
-    if uc {
-        // UC-only: the Gain tab's reference levels are one word (`0x17`).
-        // The UCX sets them per channel, in the channel panels.
-        body = body
-            .push(ref_row(
-                "Line In",
-                ["Lo Gain", "+4 dBu", "-10 dBV"],
-                [0, 1, 3],
-                settings.line_in_ref,
-                Message::LineInRefSelected,
-            ))
-            .push(ref_row(
-                "Line Out",
-                ["Hi Gain", "+4 dBu", "-10 dBV"],
-                [2, 3, 1],
-                settings.line_out_ref,
-                Message::LineOutRefSelected,
-            ))
-            .push(ref_row(
-                "Phones",
-                ["Hi Gain", "+4 dBu", "-10 dBV"],
-                [1, 3, 2],
-                settings.phones_ref,
-                Message::PhonesRefSelected,
-            ));
-    }
-    // Both options words carry the output format and word-clock input
-    // termination (UC bit 0, UCX 0x008).  The UCX adds EQ + D for record
-    // (H67/H68/H75, H71/H101). The format rows are capability-gated
-    // (audit I3): profile derivation gives optical-out to UC+UCX and
-    // EQ + D to UCX only, exactly the rows below — a future profile
-    // with either global gets its row without a new model branch.
-    let caps = state.device.capabilities();
-    if uc || ucx {
-        // Single-speed word clock is a clock-sync control: a Device-path
-        // option, kept as a same-height filler in convenience (GUI spec §4).
-        if device_controls {
-            body = body.push(check_row(
-                "Single speed word clock",
-                settings.word_clock_single_speed,
-                Message::WordClockSingleSpeedChanged(!settings.word_clock_single_speed),
-            ));
-        } else {
-            body = body.push(
-                iced::widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale)),
-            );
-        }
-    }
-    if caps.optical_out {
-        body = body.push(choice_row(
-            "Optical",
-            ["ADAT", "SPDIF"],
-            settings.optical_out_spdif,
-            Message::OpticalOutFormatChanged,
-        ));
-    }
-    if uc || ucx {
-        body = body.push(choice_row(
-            "SPDIF",
-            ["Consumer", "Professional"],
-            settings.spdif_professional,
-            Message::SpdifProfessionalChanged,
-        ));
-    }
-    if caps.eq_for_record {
-        body = body.push(check_row(
-            "EQ + D for record",
-            settings.eq_for_record,
-            Message::EqForRecordChanged(!settings.eq_for_record),
-        ));
-    }
-    // Software word-clock termination is capability-gated: the earlier UC
-    // sets termination with a rear mechanical switch and reports no software
-    // control, so the row is hidden there.
-    if state.device.capabilities().word_clock_termination {
-        // Word-clock input termination is a clock-sync control: a Device-path
-        // option, kept as a same-height filler in convenience (GUI spec §4).
-        if device_controls {
-            body = body.push(
-                row![
-                    caption("Word clock in"),
-                    checkbox(
-                        settings.word_clock_termination,
-                        Message::WordClockTerminationChanged(!settings.word_clock_termination),
-                    ),
-                    text("75 Ohm termination")
-                        .color(theme::text_sec())
-                        .size(text_size),
-                ]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-            );
-        } else {
-            body = body.push(
-                iced::widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale)),
-            );
-        }
-    }
-    // The pitch slider is the last control in the device section, directly
-    // above the firmware and serial readouts.  It is active on the internal
-    // clock; under an external clock the unit is slaved, the slider is
-    // disabled at 0 % and the tooltip says why.
-    if state.device.capabilities().pitch {
-        let value = if internal { state.pro_pitch } else { 0.0 };
-        let slider = crate::widgets::pitch_slider::pitch_slider(
-            value,
-            scale,
-            (-5.0, pitch_slider_max(state)),
-            internal,
-            state.modifiers,
-            Message::PitchChanged,
-            || Message::PitchChanged(0.0),
-        );
-        let slider = strip::hint(
-            slider,
-            if internal {
-                "Pitch"
-            } else {
-                "External clock: pitch is held at 0 %."
-            },
-            scale,
-        );
-        body = body.push(
-            row![
-                caption("Pitch"),
-                slider,
-                text(format!("{value:+.1} %"))
-                    .color(theme::text_sec())
-                    .size(text_size)
-                    .width(Length::Fixed(58.0 * scale)),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    if state.device.firmware().is_some() {
-        body = body.push(
-            row![
-                caption("Firmware"),
-                readout(firmware, text_size),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    if state.device.serial().is_some() {
-        body = body.push(
-            row![
-                caption("Serial"),
-                readout(serial, text_size),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    // Digital-input lock and detected rate.  Only UCX reports the status
-    // word, and only inputs that carry a signal get a row, so an unused
-    // unit does not grow a permanent diagnostic block.
-    let sync = state.device.input_sync_status();
-    let present: Vec<_> = sync.iter().flatten().collect();
-    if !present.is_empty() {
-        body = body.push(section("INPUT STATUS"));
-        for sync in present {
-            let label = match sync.input {
-                SyncInput::SpdifCoax => "S/PDIF coax",
-                SyncInput::Optical => "Optical",
-                SyncInput::WordClock => "Word clock",
-            };
-            let state_text = if sync.lock { "Lock" } else { "No lock" };
-            let rate = if sync.lock {
-                sync.rate
-                    .map(rate_label)
-                    .unwrap_or_else(|| "\u{2014}".into())
-            } else {
-                "\u{2014}".into()
-            };
-            body = body.push(
-                row![
-                    caption(label),
-                    readout(format!("{state_text} \u{00b7} {rate}"), text_size),
-                ]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-            );
-        }
-    }
-    body.spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill)
-        .into()
-}
-
 /// The playable cushion of the current playback ring in nanoseconds: the
 /// queued audio above the period being consumed, from the live stream's own
 /// rate, period and buffer. `None` when no stream runs, so the max stall has
@@ -22721,465 +23083,6 @@ fn max_stall_is_red(
     max_stall_ns: u64,
 ) -> bool {
     ring_cushion_ns(stream).is_some_and(|cushion| max_stall_ns > cushion)
-}
-
-fn engine_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let caption = |label: &'static str| {
-        text(label)
-            .color(theme::text_sec())
-            .size(text_size)
-            .width(Length::Fixed(label_w * scale))
-    };
-    let external_owner = detected_path(state).is_external();
-    let clock = state.engine;
-    let heading_label: String = if external_owner {
-        match state.pcm_owner {
-            audio_path::PcmOwner::Jack => "AUDIO ENGINE \u{00b7} JACK".to_string(),
-            _ => "AUDIO ENGINE \u{00b7} ALSA".to_string(),
-        }
-    } else if let Some(conductor) = state.conductor.as_ref() {
-        format!("AUDIO ENGINE \u{00b7} {}", conductor.name)
-    } else if state.device.is_mock() {
-        "AUDIO ENGINE \u{00b7} PIPEWIRE (SIMULATED)".to_string()
-    } else {
-        "AUDIO ENGINE \u{00b7} PIPEWIRE".to_string()
-    };
-    let heading = row![
-        text(heading_label).color(theme::text_sec()).size(text_size),
-        iced::widget::rule::horizontal(1),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Center);
-
-    // The group renders even with PipeWire stopped: under an external owner
-    // (JACK / direct ALSA) the rate and period come from the kernel and the
-    // owner, not from the graph. Only a serverless, owner-less device falls
-    // back to the notice.
-    if clock.is_none() && !external_owner && state.conductor.is_none() {
-        return column![
-            heading,
-            text(
-                "PipeWire is not running: the sample rate and buffer size are \
-                 set by whatever opens the card.",
-            )
-            .color(theme::text_sec())
-            .size(text_size),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill)
-        .into();
-    }
-
-    // The period floor is one URB and scales with rate; the driver reports it
-    // in the envelope (the single owner). Offer only quanta at or above the
-    // current rate's floor, and include the exact floor so the lowest
-    // achievable latency is selectable. PipeWire takes quanta that are not
-    // powers of two.
-    const ALL_QUANTA: [u32; 11] = [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 2048];
-    // The rate's period floor is the picker's lower bound. The safe default is
-    // a preference, not a bound.
-    let floor = minimum_quantum(state, running_rate(state));
-    // The host policy's own bounds are part of the achievable set: an item
-    // outside `[min-quantum, max-quantum]` could never be honoured.
-    let (policy_min, policy_max) = state
-        .engine
-        .map(|engine| (engine.min_quantum, engine.max_quantum))
-        .unwrap_or((0, 0));
-    let lower = floor.max(policy_min);
-    let iso = clock_facts(state).is_iso();
-    let in_policy = |q: &u32| {
-        quantum_allowed(*q, floor, iso)
-            && *q >= lower
-            && (policy_max == 0 || *q <= policy_max)
-    };
-    let mut quanta: Vec<u32> = ALL_QUANTA.iter().copied().filter(in_policy).collect();
-    if in_policy(&floor) && !quanta.contains(&floor) {
-        quanta.push(floor);
-        quanta.sort_unstable();
-    }
-    // The selected value is the user's setting; a zero value shows the safe
-    // default. A host stream makes the picker a grayed report of its period.
-    let shown = if state.engine_force_quantum > 0 {
-        state.engine_force_quantum
-    } else {
-        safe_default_quantum(state)
-    };
-    let quantum_opts: Vec<String> = quanta.iter().map(|q| format!("{q} samples")).collect();
-    let quantum_sel = quantum_opts
-        .iter()
-        .find(|o| o.as_str() == format!("{shown} samples"))
-        .cloned()
-        .unwrap_or_else(|| {
-            quantum_opts
-                .first()
-                .cloned()
-                .unwrap_or_else(|| format!("{shown} samples"))
-        });
-    let quantum_list = quantum_opts.clone();
-    let quanta_for_pick = quanta.clone();
-    // The selected value in the listbox is the pending indicator: orange
-    // while the running graph quantum differs from the request, normal
-    // colour once matched.  No separate "actual" readout.
-    let quantum_style = if quantum_pending(state) {
-        theme::pick_list_pending
-    } else {
-        theme::pick_list
-    };
-    let quantum_pick = pick_list(quantum_opts, Some(quantum_sel), move |label| {
-        let idx = quantum_list.iter().position(|l| *l == label).unwrap_or(0);
-        let q = quanta_for_pick.get(idx).copied().unwrap_or(0);
-        Message::EngineQuantum(q)
-    })
-    .style(quantum_style)
-    .menu_style(theme::menu)
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .text_size(text_size)
-    .width(Length::Fill);
-
-    let mut body = column![heading];
-    // The graph rate is reported in every state: the host stream or the graph
-    // default sets it.
-    body = body.push(
-        row![
-            caption("Graph"),
-            strip::hint(
-                text(hz_label(
-                    state
-                        .card_stream
-                        .map(|stream| stream.rate)
-                        .filter(|rate| *rate > 0)
-                        .unwrap_or_else(|| running_rate(state)),
-                ))
-                .color(if graph_rate_pending(state) {
-                    theme::ysim()
-                } else {
-                    theme::text_sec()
-                })
-                .size(text_size)
-                .width(Length::Fill),
-                if graph_rate_pending(state) {
-                    "Applying the new rate\u{2026}"
-                } else {
-                    "The rate the graph is running at."
-                },
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    );
-    if let Some((graph, device)) = external_clock_mismatch(state) {
-        body = body.push(
-            row![
-                caption(""),
-                text(format!(
-                    "External clock: graph {} / device {} \u{2014} set the host to the device rate.",
-                    rate_label(graph),
-                    rate_label(device)
-                ))
-                .color(theme::ysim())
-                .size(theme::TEXT_SM * scale),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    // The quantum picker: TotalControl writes the graph default quantum, except under
-    // an external owner, where the quantum is the owner's ALSA period — a
-    // grayed read-only report naming the owner (gray-when-owned).
-    let host_stream = state.card_stream.is_some() || state.conductor.is_some();
-    let quantum_control: Element<'static, Message> =
-        if audio_path::quantum_picker_state(detected_path(state), host_stream)
-            == audio_path::PickerState::Grayed
-        {
-            // Under an external owner the quantum is the owner's ALSA period;
-            // under a PipeWire conductor it is the graph quantum the stream
-            // runs at.
-            let value = if external_owner {
-                state
-                    .card_stream
-                    .map(|s| s.period)
-                    .filter(|p| *p > 0)
-                    .map(|p| format!("{p} samples"))
-            } else {
-                state
-                    .graph_quantum
-                    .or_else(|| clock.map(|c| c.effective_quantum()))
-                    .filter(|q| *q > 0)
-                    .map(|q| format!("{q} samples"))
-            };
-            owned_field(
-                value.unwrap_or_else(|| "\u{2014}".into()),
-                &clock_owner_name(state),
-                scale,
-                text_size,
-            )
-        } else {
-            strip::hint(
-                quantum_pick,
-                "The graph quantum; orange until the graph runs at the selection.",
-                scale,
-            )
-        };
-    body = body.push(
-        row![caption("Quantum"), quantum_control]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    );
-    // The zero-slack corner is PipeWire's duplex wake: below twice the rate
-    // floor, varispeed can silence playback. Warn only on the PipeWire path;
-    // an external owner's just-in-time write-ahead covers the floor.
-    if !external_owner && clock_facts(state).zero_slack(running_rate(state)) {
-        let need = 2 * clock_facts(state).quantum_floor(running_rate(state));
-        body = body.push(
-            row![
-                caption(""),
-                text(format!("Audio stream can stutter below {need} samples"))
-                    .color(theme::ysim())
-                    .size(theme::TEXT_SM * scale),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    // Both latency rows use the same top-aligned caption and fixed-height
-    // block: the first line carries the total (`x.x ms`) and the formula
-    // lines follow below. The input row shows `—` when it is not measured so
-    // the panel keeps a stable height.
-    let rtl_clock = clock.unwrap_or(PwClock {
-        rate: 0,
-        quantum: 0,
-        force_rate: 0,
-        force_quantum: 0,
-        min_quantum: 0,
-        max_quantum: 0,
-    });
-    body = body.push(
-        row![
-            caption("Latency in"),
-            strip::hint(
-                latency_in_readout(state, rtl_clock),
-                "Latency in (analog input to host)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Start),
-    );
-    body = body.push(
-        row![
-            caption("Latency out"),
-            strip::hint(
-                latency_out_readout(state, rtl_clock),
-                "Latency out (host to analog output)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Start),
-    );
-    // Transport diagnostics in three sections by reset behaviour:
-    //  - Scheduling: underrun/overrun, cumulative, cleared only by reset.
-    //  - This stream: ring stall and per-run transport detail, cleared on
-    //    stream restart (rate/quantum change or recovery), not by player
-    //    start/stop.
-    //  - Session: cumulative counters, cleared only by reset.
-    // `reset` rebaselines the counted rows; max stall follows the stream.
-    // Counting runs on every tick, independent of this drawer. The manual
-    // explains meaning and mitigation.
-    if let (Some(now), Some(base)) = (state.transport_counters, state.transport_baseline) {
-        let delta = transport_delta(&now, &base);
-        // Per-run detail since the last reset (or engine-run start). The
-        // kernel resets these counters on every engine run; the baseline
-        // makes `reset` clear them too, so no row survives a reset.
-        let perrun_base = state.transport_perrun_base.unwrap_or(now);
-        let perrun = transport_delta(&now, &perrun_base);
-        body = body.push(
-            row![
-                strip::hint(header2("Diagnostics", scale), "Transport error counters.", scale),
-                iced::widget::Space::new().width(Length::Fill),
-                strip::hint(
-                    button(strip::centered_label_auto(
-                        "reset",
-                        theme::TEXT_DIALOG * scale
-                    ))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .style(theme::ghost_button)
-                    .on_press(Message::ResetTransportErrors),
-                    "Clear counters.",
-                    scale,
-                ),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-        // Section 2 values: per-run transport detail (this stream). The
-        // per-run counters reset on stream restart, so the expected startup
-        // and rate-switch packet burst is naturally excluded.
-        let usb_run = perrun.in_status_err + perrun.out_pkt_status;
-        let bad_run_in = perrun.in_short + perrun.in_misaligned;
-        let bad_run_out = perrun.out_pkt_len_err + perrun.out_capacity_err;
-        let feedback_run = perrun.in_pos_gap
-            + perrun.in_frames_mismatch
-            + perrun.out_fb_ahead
-            + perrun.out_fb_stale;
-        // Section 3 values: cumulative session counters.
-        let pointer = delta.hw_ptr_mismatch + delta.delta_zero;
-        // The max stall is a per-stream watermark. Judge it only against the
-        // stream that produced it: the playable ring cushion is the queued
-        // audio above the next period, in time. No stream means no judgement.
-        let (stall_value, stall_bad, stall_tip) =
-            if ring_cushion_ns(state.card_stream).is_some() {
-                (
-                    format!("{:.1} ms", now.ring_max_stall_ns as f64 / 1_000_000.0),
-                    u32::from(max_stall_is_red(
-                        state.card_stream,
-                        now.ring_max_stall_ns,
-                    )),
-                    "Current stream. Longest host write stall after startup; red when it exceeds the playable ring cushion (buffer minus one period) at the current rate. Correlate with underrun/overrun.",
-                )
-            } else {
-                (
-                    "\u{2014}".into(),
-                    0,
-                    "No playback stream: max stall is measured only while a stream runs.",
-                )
-            };
-        let sections: [(
-            &'static str,
-            &'static str,
-            Vec<(&'static str, String, u32, &'static str)>,
-        ); 3] = [
-            (
-                "Scheduling",
-                "Underrun/overrun are cumulative and cleared by reset: the metric for tuning quantum and host load. Never cleared by a stream restart.",
-                vec![(
-                    "underrun / overrun",
-                    format!("{} / {}", delta.out_underruns, delta.in_overruns),
-                    delta.out_underruns + delta.in_overruns,
-                    "Cumulative. Playback ring ran dry / capture ring overflowed.",
-                )],
-            ),
-            (
-                "This stream",
-                "Cleared when the stream restarts: a rate or quantum change, or a recovery. Not cleared by starting or stopping a player. Ring stall and packet-level transport detail for the current stream.",
-                vec![
-                    ("max stall", stall_value, stall_bad, stall_tip),
-                    (
-                        "usb",
-                        usb_run.to_string(),
-                        usb_run,
-                        "USB packet status errors this stream.",
-                    ),
-                    (
-                        "bad packets",
-                        format!("{} / {}", bad_run_in, bad_run_out),
-                        bad_run_in + bad_run_out,
-                        "Short, malformed or dropped packets this stream.",
-                    ),
-                    (
-                        "feedback",
-                        feedback_run.to_string(),
-                        feedback_run,
-                        "Clock-tracking packet detail this stream: position gaps, frame-count mismatches, feedback ahead/stale.",
-                    ),
-                ],
-            ),
-            (
-                "Session",
-                "Cumulative, cleared by reset. Engine, transport and clock faults accumulated since the last reset.",
-                vec![
-                    (
-                        "recover",
-                        delta.recoveries.to_string(),
-                        delta.recoveries,
-                        "Cumulative. Driver engine restarted after a fault.",
-                    ),
-                    (
-                        "gaps",
-                        format!("{} / {}", delta.in_gaps, delta.out_gaps),
-                        delta.in_gaps + delta.out_gaps,
-                        "Cumulative. Missing USB packets (late or absent completions).",
-                    ),
-                    (
-                        "rate mismatch",
-                        delta.rate_mismatch.to_string(),
-                        delta.rate_mismatch,
-                        "Cumulative. Sustained capture cadence disagrees with the set rate.",
-                    ),
-                    (
-                        "pointer",
-                        pointer.to_string(),
-                        pointer,
-                        "Cumulative. Driver buffer pointer diverged from the ALSA core pointer.",
-                    ),
-                    (
-                        "events dropped",
-                        delta.events_dropped.to_string(),
-                        delta.events_dropped,
-                        "Cumulative. Control events discarded (hwdep queue full).",
-                    ),
-                ],
-            ),
-        ];
-        for (header, header_tip, rows) in sections {
-            body = body.push(strip::hint(
-                header3(header, scale),
-                header_tip,
-                scale,
-            ));
-            for (label, value, bad, tip) in rows {
-                let colour = if bad == 0 {
-                    theme::text_sec()
-                } else {
-                    Color::from_rgb8(0xe0, 0x5a, 0x5a)
-                };
-                body = body.push(
-                    row![
-                        strip::hint(
-                            text(label).size(text_size).color(theme::text_sec()),
-                            tip,
-                            scale
-                        ),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text(value).size(text_size).color(colour),
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
-            }
-        }
-    }
-    if let Some((percent, db)) = state.host_volume {
-        let colour = if db < -0.5 {
-            theme::ysim()
-        } else {
-            theme::text_sec()
-        };
-        body = body.push(
-            row![
-                caption("Host volume"),
-                text(format!("{percent}% ({db:.1} dB)"))
-                    .size(text_size)
-                    .color(colour),
-                iced::widget::Space::new().width(Length::Fill),
-                button(strip::centered_label_auto(
-                    "0 dB",
-                    theme::TEXT_DIALOG * scale
-                ))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .style(theme::ghost_button)
-                .on_press(Message::HostVolumeUnity),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    body.spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill)
-        .into()
 }
 
 /// Recompute the displayed DSP load from the live scene.
@@ -23661,17 +23564,6 @@ fn section_header(label: &str, scale: f32) -> Element<'_, Message> {
     .into()
 }
 
-/// A level-2 header inside the Audio Config panel (Diagnostics): small caps
-/// like the level-1 DEVICE / AUDIO ENGINE headers, at normal text size and in
-/// the label colour, with no rule. White is reserved for user-editable values;
-/// headers grow quieter as their level deepens.
-fn header2(label: &str, scale: f32) -> Element<'static, Message> {
-    text(label.to_uppercase())
-        .color(theme::text_sec())
-        .size(theme::TEXT_DIALOG * scale)
-        .into()
-}
-
 /// A level-3 header (Scheduling / This stream / Session): italic, no
 /// underline, in the label colour — quieter than the level-2 small caps.
 fn header3(label: &str, scale: f32) -> Element<'static, Message> {
@@ -23682,7 +23574,7 @@ fn header3(label: &str, scale: f32) -> Element<'static, Message> {
     rich_text([span::<(), iced::Font>(label.to_string())
         .font(italic)
         .color(theme::text_sec())
-        .size(theme::TEXT_DIALOG * scale)])
+        .size((theme::TEXT_DIALOG + 2.0) * scale)])
     .into()
 }
 

@@ -33,7 +33,7 @@ use iced::advanced::text::{self as core_text, Text as CoreText};
 use iced::advanced::widget::tree::Tree;
 use iced::advanced::{Clipboard, Layout, Overlay, Shell, Widget};
 use iced::event::Event;
-use iced::widget::{button, checkbox, column, container, radio, row, scrollable, text};
+use iced::widget::{button, checkbox, column, container, radio, row, scrollable, text, Space};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size,
     Vector,
@@ -204,6 +204,138 @@ pub fn guarded_footer(
         })
         .width(Length::Fill)
         .into()
+}
+
+/// A subsection heading inside a section (GUI-SPEC §16.11 level 3): the
+/// secondary colour, italics, two points over the dialog text size. The
+/// primary (white) colour is reserved for user-editable content and its
+/// labels, so a heading never stands in it.
+pub fn subsection(label: impl Into<String>, text_size: f32) -> Element<'static, Message> {
+    text(label.into())
+        .font(iced::Font {
+            style: iced::font::Style::Italic,
+            ..iced::Font::DEFAULT
+        })
+        .color(theme::text_sec())
+        .size(text_size + 2.0)
+        .into()
+}
+
+/// What a [`Body`] last pushed, so the next item gets the spacing the
+/// §16.11 law measures from the previous one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Last {
+    Empty,
+    SectionHeading,
+    SubsectionHeading,
+    Row,
+}
+
+/// A dialog column under the §16.11 spacing law: the tray settings pages
+/// and the Audio Config panel share it. The gap between two stacked rows
+/// depends only on their kinds: 1.5 line above a section heading (never
+/// above the first), 0.15 below a heading, half a line above a subsection
+/// heading after a row, half a line between rows. The column carries no
+/// spacing; every gap is an explicit space.
+pub struct Body<'a> {
+    column: iced::widget::Column<'a, Message>,
+    scale: f32,
+    size: f32,
+    last: Last,
+}
+
+impl<'a> Body<'a> {
+    pub fn new(scale: f32) -> Self {
+        Self {
+            column: column![].spacing(0),
+            scale,
+            size: theme::TEXT_DIALOG * scale,
+            last: Last::Empty,
+        }
+    }
+
+    pub fn width(mut self, width: Length) -> Self {
+        self.column = self.column.width(width);
+        self
+    }
+
+    fn gap(mut self, em: f32) -> Self {
+        self.column = self.column.push(Space::new().height(em * self.size));
+        self
+    }
+
+    /// A section heading: uppercase, secondary colour, no rule line. The
+    /// first heading in the column carries no space above it.
+    pub fn section(mut self, label: impl Into<String>) -> Self {
+        if self.last != Last::Empty {
+            self = self.gap(theme::DIALOG_SECTION_GAP_EM);
+        }
+        self.column = self.column.push(
+            text(label.into().to_uppercase())
+                .color(theme::text_sec())
+                .size(theme::TEXT_DIALOG * self.scale),
+        );
+        self.last = Last::SectionHeading;
+        self
+    }
+
+    /// A section heading rendered as a custom row, such as a heading with
+    /// an attached action. It takes the same spacing as [`Body::section`].
+    pub fn section_row(mut self, heading: Element<'a, Message>) -> Self {
+        if self.last != Last::Empty {
+            self = self.gap(theme::DIALOG_SECTION_GAP_EM);
+        }
+        self.column = self.column.push(heading);
+        self.last = Last::SectionHeading;
+        self
+    }
+
+    /// A subsection heading inside a section.
+    pub fn subsection(mut self, label: impl Into<String>) -> Self {
+        match self.last {
+            Last::Empty => {}
+            Last::SectionHeading => self = self.gap(theme::DIALOG_SECTION_BELOW_EM),
+            Last::SubsectionHeading | Last::Row => {
+                self = self.gap(theme::DIALOG_SUBSECTION_GAP_EM)
+            }
+        }
+        self.column = self.column.push(subsection(label, self.size));
+        self.last = Last::SubsectionHeading;
+        self
+    }
+
+    /// A subsection heading rendered as a custom row (for example with a
+    /// tooltip). It takes the same spacing as [`Body::subsection`].
+    pub fn subsection_row(mut self, heading: Element<'a, Message>) -> Self {
+        match self.last {
+            Last::Empty => {}
+            Last::SectionHeading => self = self.gap(theme::DIALOG_SECTION_BELOW_EM),
+            Last::SubsectionHeading | Last::Row => {
+                self = self.gap(theme::DIALOG_SUBSECTION_GAP_EM)
+            }
+        }
+        self.column = self.column.push(heading);
+        self.last = Last::SubsectionHeading;
+        self
+    }
+
+    /// A row or help line.
+    pub fn push(mut self, element: Element<'a, Message>) -> Self {
+        match self.last {
+            Last::Empty => {}
+            Last::SectionHeading | Last::SubsectionHeading => {
+                self = self.gap(theme::DIALOG_SECTION_BELOW_EM)
+            }
+            Last::Row => self = self.gap(theme::DIALOG_ROW_GAP_EM),
+        }
+        self.column = self.column.push(element);
+        self.last = Last::Row;
+        self
+    }
+
+    pub fn into_element(self) -> Element<'a, Message> {
+        self.column.into()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -822,20 +954,7 @@ pub fn render_dialog<'a>(
                     if gap > 0.0 {
                         body = body.push(Space_height(gap * text_size));
                     }
-                    body = body.push(
-                        // A subsection heading (GUI-SPEC §16.11 level 3):
-                        // the secondary colour, italics, two points over
-                        // the dialog text size. The primary (white) colour
-                        // is reserved for user-editable content and its
-                        // labels, so a heading never stands in it.
-                        text(title)
-                            .font(iced::Font {
-                                style: iced::font::Style::Italic,
-                                ..iced::Font::DEFAULT
-                            })
-                            .color(theme::text_sec())
-                            .size(text_size + 2.0),
-                    );
+                    body = body.push(subsection(title, text_size));
                     prev = Prev::Subsection;
                     started_items = true;
                 }
