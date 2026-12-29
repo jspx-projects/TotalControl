@@ -1413,7 +1413,7 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
         ))
         .push(
             row![
-                caption("Max sleep time", true, LABEL_W, scale),
+                caption("Max sleep", true, LABEL_W, scale),
                 dialog::radio_choice(
                     "10 µs",
                     max_sleep == 10,

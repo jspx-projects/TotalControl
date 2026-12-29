@@ -3471,6 +3471,12 @@ section heading and no fixed width sets it (§16.11.1).
 A vertical rule separates it from DEVICE INFO and DIAGNOSTICS.
 The right column reports facts: its labels stand in the first stack and its
 values stand in the second stack, right-aligned at the column's right edge.
+The right column is measured the same way as the left: its label stack is as
+wide as its widest determining label across DEVICE INFO and DIAGNOSTICS, and
+the column is that stack plus the spacing plus the widest value shown, or
+the DIAGNOSTICS header row where that is wider. No fixed width and no
+guessed value width sets it, and it never fills the window: no empty gap
+stands between a right-column label and its value.
 DEVICE INFO is
 at the top of the right column and reports the model, serial, firmware, the
 digital-input lock state, and the playback `State`, `Format` and `Channels`.
@@ -3518,7 +3524,7 @@ the ADAT/S/PDIF choice; GLOBAL has no separate S/PDIF opt-out control.
 AUDIO ENGINE also carries the host-performance and virtual-output rows, which
 are host-audio controls rather than device-owned settings and stand whether or
 not the graph runs. The `Keep the audio CPUs awake while streaming` checkbox
-and the `Max sleep time` row with `10 µs` and `0 µs` hold a kernel latency
+and the `Max sleep` row with `10 µs` and `0 µs` hold a kernel latency
 constraint while the card streams and release it when the stream stops; the
 checkbox tooltip reports when `/dev/cpu_dma_latency` is unavailable or denied.
 The `Virtual 5.1 output` checkbox enables the virtual

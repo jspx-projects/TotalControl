@@ -18879,7 +18879,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         "Latency out",
         "Latency in",
         "Host volume",
-        "Max sleep time",
+        "Max sleep",
     ];
     let label_w = left_labels
         .iter()
@@ -18895,13 +18895,44 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             .size(text_size)
             .width(Length::Fixed(label_w))
     };
-    // The right column keeps its own label stack for the DEVICE INFO rows.
-    const LABEL_W: f32 = 140.0;
+    // The right column is measured the same way as the left label stack
+    // (GUI-SPEC §16.11.1): one label stack as wide as its widest
+    // determining label — the longest DEVICE INFO label and the longest
+    // DIAGNOSTICS label, as a superset so the width holds whether or not
+    // the diagnostics rows stand — and a column width of that stack plus
+    // the spacing plus the widest value actually shown (measured where
+    // the values are built, below). No fixed constant and no guessed
+    // value width sets it.
+    let right_labels = [
+        "Model",
+        "Serial",
+        "Firmware",
+        "S/PDIF coax",
+        "Optical",
+        "Word clock",
+        "State",
+        "Format",
+        "Channels",
+        "underrun / overrun",
+        "max stall",
+        "usb",
+        "bad packets",
+        "feedback",
+        "recover",
+        "gaps",
+        "rate mismatch",
+        "pointer",
+        "events dropped",
+    ];
+    let right_label_w = right_labels
+        .iter()
+        .map(|l| crate::widgets::dialog::text_width(l, text_size))
+        .fold(0.0_f32, f32::max);
     let rcaption = |label: &'static str| {
         text(label)
             .color(theme::text_sec())
             .size(text_size)
-            .width(Length::Fixed(LABEL_W * scale))
+            .width(Length::Fixed(right_label_w))
     };
     let right_read_row = |label: &'static str, value: String| {
         row![
@@ -19624,7 +19655,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     );
     left = left.push(
         row![
-            caption("Max sleep time", true),
+            caption("Max sleep", true),
             radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
                 Message::SetAudioPerfMaxSleep(10)
             })
@@ -19671,23 +19702,21 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let mut right = crate::widgets::dialog::Body::new(scale)
         .width(Length::Fill)
         .section("DEVICE INFO");
-    right = right.push(right_read_row("Model", state.device.canonical_model().to_string()));
-    right = right.push(right_read_row(
-        "Serial",
-        state
-            .device
-            .serial()
-            .map(str::to_string)
-            .unwrap_or_else(|| "\u{2014}".into()),
-    ));
-    right = right.push(right_read_row(
-        "Firmware",
-        state
-            .device
-            .firmware()
-            .map(|f| f.to_string())
-            .unwrap_or_else(|| "\u{2014}".into()),
-    ));
+    let model_value = state.device.canonical_model().to_string();
+    let serial_value = state
+        .device
+        .serial()
+        .map(str::to_string)
+        .unwrap_or_else(|| "\u{2014}".into());
+    let firmware_value = state
+        .device
+        .firmware()
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| "\u{2014}".into());
+    right = right.push(right_read_row("Model", model_value.clone()));
+    right = right.push(right_read_row("Serial", serial_value.clone()));
+    right = right.push(right_read_row("Firmware", firmware_value.clone()));
+    let mut sync_values: Vec<String> = Vec::new();
     for sync in state.device.input_sync_status().iter().flatten() {
         let label = match sync.input {
             SyncInput::SpdifCoax => "S/PDIF coax",
@@ -19701,29 +19730,39 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         } else {
             "No lock".into()
         };
+        sync_values.push(value.clone());
         right = right.push(right_read_row(label, value));
     }
     let stream = state.card_stream;
-    right = right.push(right_read_row(
-        "State",
-        if stream.is_some() {
-            "RUNNING".into()
-        } else {
-            "\u{2014}".into()
-        },
-    ));
-    right = right.push(right_read_row(
-        "Format",
-        stream
-            .map(|s| s.format.label().to_string())
-            .unwrap_or_else(|| "\u{2014}".into()),
-    ));
-    right = right.push(right_read_row(
-        "Channels",
-        stream
-            .map(|s| s.channels.to_string())
-            .unwrap_or_else(|| "\u{2014}".into()),
-    ));
+    let state_value = if stream.is_some() {
+        "RUNNING".to_string()
+    } else {
+        "\u{2014}".into()
+    };
+    let format_value = stream
+        .map(|s| s.format.label().to_string())
+        .unwrap_or_else(|| "\u{2014}".into());
+    let channels_value = stream
+        .map(|s| s.channels.to_string())
+        .unwrap_or_else(|| "\u{2014}".into());
+    right = right.push(right_read_row("State", state_value.clone()));
+    right = right.push(right_read_row("Format", format_value.clone()));
+    right = right.push(right_read_row("Channels", channels_value.clone()));
+    // The widest DEVICE INFO value actually shown sets the value stack.
+    let mut right_value_w = [
+        &model_value,
+        &serial_value,
+        &firmware_value,
+        &state_value,
+        &format_value,
+        &channels_value,
+    ]
+    .into_iter()
+    .chain(sync_values.iter())
+    .map(|v| crate::widgets::dialog::text_width(v, text_size))
+    .fold(0.0_f32, f32::max);
+    // Widest DIAGNOSTICS value, filled where its rows are built.
+    let mut diag_value_w = 0.0_f32;
 
     // ── Right column: DIAGNOSTICS ─────────────────────────────────────
     if let (Some(now), Some(base)) = (state.transport_counters, state.transport_baseline) {
@@ -19852,6 +19891,13 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
                 ],
             ),
         ];
+        for (_, _, rows) in &sections {
+            for (_, value, _, _) in rows {
+                diag_value_w =
+                    diag_value_w.max(crate::widgets::dialog::text_width(value, text_size));
+            }
+        }
+        right_value_w = right_value_w.max(diag_value_w);
         for (header, header_tip, rows) in sections {
             right = right.subsection_row(strip::hint(header3(header, scale), header_tip, scale));
             for (label, value, bad, tip) in rows {
@@ -19863,7 +19909,10 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
                 right = right.push(
                     row![
                         strip::hint(
-                            text(label).size(text_size).color(theme::text_sec()),
+                            text(label)
+                                .size(text_size)
+                                .color(theme::text_sec())
+                                .width(Length::Fixed(right_label_w)),
                             tip,
                             scale
                         ),
@@ -19879,6 +19928,17 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     }
 
     let height = left.height().max(right.height());
+    // The right column is exactly its measured stacks: the label stack,
+    // the spacing, and the widest value shown — or the DIAGNOSTICS header
+    // row (stored separately so it reserves its width whether or not the
+    // counters stand), whichever is wider. It never fills its share of
+    // the window, so no empty gap opens between a label and its value.
+    let diag_header_w = crate::widgets::dialog::text_width("DIAGNOSTICS", text_size)
+        + theme::SPACE_MD * scale
+        + crate::widgets::dialog::text_width("reset", text_size)
+        + 2.0 * theme::SPACE_MD * scale;
+    let right_w = (right_label_w + theme::SPACE_MD * scale + right_value_w).max(diag_header_w);
+    right = right.width(Length::Fixed(right_w));
     let columns = row![
         left.into_element(),
         iced::widget::rule::vertical(1),
@@ -19886,9 +19946,6 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     ]
     .spacing(theme::SPACE_XL * scale)
     .width(Length::Fill);
-    // The right column fills its share; its content is the 140 pt
-    // label stack plus the widest readout value (the serial).
-    let right_w = (LABEL_W + 180.0) * scale;
     let width = left_col_w + 2.0 * theme::SPACE_XL * scale + 1.0 + right_w;
     (columns.into(), height, width)
 }
