@@ -229,6 +229,7 @@ pub struct Body<'a> {
     scale: f32,
     size: f32,
     last: Last,
+    height: f32,
 }
 
 impl<'a> Body<'a> {
@@ -238,6 +239,7 @@ impl<'a> Body<'a> {
             scale,
             size: theme::TEXT_DIALOG * scale,
             last: Last::Empty,
+            height: 0.0,
         }
     }
 
@@ -248,7 +250,20 @@ impl<'a> Body<'a> {
 
     fn gap(mut self, em: f32) -> Self {
         self.column = self.column.push(Space::new().height(em * self.size));
+        self.height += em * self.size;
         self
+    }
+
+    /// The estimated rendered height of the body so far: the same gap
+    /// matrix the column applies, with each row counted at the listbox
+    /// height (the tallest common row). Used to size the settings
+    /// window for its tallest tab; it never undershoots a row.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    fn row_height(&self) -> f32 {
+        self.size * 1.3 + 2.0 * theme::SPACE_SM * self.scale
     }
 
     /// A section heading: uppercase, secondary colour, no rule line. The
@@ -262,6 +277,7 @@ impl<'a> Body<'a> {
                 .color(theme::text_sec())
                 .size(theme::TEXT_DIALOG * self.scale),
         );
+        self.height += self.size * 1.3;
         self.last = Last::SectionHeading;
         self
     }
@@ -273,6 +289,7 @@ impl<'a> Body<'a> {
             self = self.gap(theme::DIALOG_SECTION_GAP_EM);
         }
         self.column = self.column.push(heading);
+        self.height += self.size * 1.3;
         self.last = Last::SectionHeading;
         self
     }
@@ -287,6 +304,7 @@ impl<'a> Body<'a> {
             }
         }
         self.column = self.column.push(subsection(label, self.size));
+        self.height += (self.size + 2.0) * 1.3;
         self.last = Last::SubsectionHeading;
         self
     }
@@ -302,12 +320,24 @@ impl<'a> Body<'a> {
             }
         }
         self.column = self.column.push(heading);
+        self.height += (self.size + 2.0) * 1.3;
         self.last = Last::SubsectionHeading;
         self
     }
 
     /// A row or help line.
     pub fn push(mut self, element: Element<'a, Message>) -> Self {
+        let h = self.row_height();
+        self.push_height(element, h)
+    }
+
+    /// A row whose content spans `lines` text lines (a help paragraph).
+    pub fn push_lines(mut self, element: Element<'a, Message>, lines: f32) -> Self {
+        let h = lines * self.size * 1.3;
+        self.push_height(element, h)
+    }
+
+    fn push_height(mut self, element: Element<'a, Message>, h: f32) -> Self {
         match self.last {
             Last::Empty => {}
             Last::SectionHeading | Last::SubsectionHeading => {
@@ -316,6 +346,7 @@ impl<'a> Body<'a> {
             Last::Row => self = self.gap(theme::DIALOG_ROW_GAP_EM),
         }
         self.column = self.column.push(element);
+        self.height += h;
         self.last = Last::Row;
         self
     }
@@ -874,6 +905,80 @@ fn stacks_width(stacks: &Stacks, text_size: f32) -> f32 {
         content_w += gap + stacks.peer_w;
     }
     content_w.max(stacks.full_w)
+}
+
+/// The height one column of a dialog definition renders at: the same
+/// §16.11 gap matrix `render_dialog` applies, with the row heights the
+/// rows render at. A row whose primary carries no height hint takes the
+/// listbox height (the tallest common row), so the estimate never
+/// undershoots a pick or text-input row. Used to size the settings
+/// window for its tallest tab.
+pub fn sections_height(sections: &[DialogSection<'_>], text_size: f32) -> f32 {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Prev {
+        None,
+        Section,
+        Subsection,
+        Row,
+    }
+    let f = text_size / 14.0;
+    let line = text_size * 1.3;
+    let pick_h = text_size * 1.3 + 2.0 * theme::SPACE_SM * f;
+    let mut height = 0.0f32;
+    let mut prev = Prev::None;
+    for section in sections {
+        if let Some(title) = &section.title {
+            if !title.is_empty() {
+                if prev != Prev::None {
+                    height += theme::DIALOG_SECTION_GAP_EM * text_size;
+                }
+                height += line;
+                prev = Prev::Section;
+            }
+        }
+        for item in &section.items {
+            let gap = match prev {
+                Prev::None => 0.0,
+                Prev::Section => theme::DIALOG_SECTION_BELOW_EM * text_size,
+                Prev::Subsection => match item {
+                    DialogItem::Subsection(_) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
+                    _ => theme::DIALOG_SECTION_BELOW_EM * text_size,
+                },
+                Prev::Row => match item {
+                    DialogItem::Subsection(_) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
+                    _ => theme::DIALOG_ROW_GAP_EM * text_size,
+                },
+            };
+            height += gap;
+            match item {
+                DialogItem::Subsection(_) => {
+                    height += (text_size + 2.0) * 1.3;
+                    prev = Prev::Subsection;
+                }
+                DialogItem::Buttons(_) => {
+                    height += pick_h;
+                    prev = Prev::Row;
+                }
+                DialogItem::Row(row) => {
+                    let row_h = match &row.primary {
+                        RowPrimary::Field(primary) => {
+                            let h = primary.height_hint(text_size).unwrap_or(pick_h);
+                            if row.label_above {
+                                h + line + theme::SPACE_SM * f
+                            } else {
+                                h
+                            }
+                        }
+                        RowPrimary::Check(_) => pick_h,
+                        RowPrimary::Full(_) => pick_h,
+                    };
+                    height += row_h;
+                    prev = Prev::Row;
+                }
+            }
+        }
+    }
+    height
 }
 
 /// Render one column of a dialog definition: sections of rows at one

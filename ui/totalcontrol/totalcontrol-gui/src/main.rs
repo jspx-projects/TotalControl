@@ -221,6 +221,7 @@ fn main() -> iced::Result {
             }
             state.fullscreen = start_fullscreen || state.fullscreen;
             state.served_by = served_by;
+            state.start_settings_audio = start_device_panel;
             state.tray_active = tray_active;
             state.window_hidden = start_hidden;
             if start_hidden {
@@ -250,11 +251,6 @@ fn main() -> iced::Result {
                 |_| app::Message::RestoreWorkspaceScroll,
             );
             let mut tasks = vec![task, scroll];
-            if start_device_panel {
-                tasks.push(iced::Task::done(app::Message::OpenSettingsWindow(
-                    app::SettingsTab::Audio,
-                )));
-            }
             (state, iced::Task::batch(tasks))
         },
         app::update,
@@ -310,10 +306,10 @@ pub fn window_settings(
 /// its close is handled by the app (`Message::WindowClosed`): closing it
 /// leaves the mixer running. It opens at a size that fits the two-column
 /// Audio Config page and shrinks freely.
-pub fn settings_window_settings() -> window::Settings {
+pub fn settings_window_settings(size: Size) -> window::Settings {
     window::Settings {
         exit_on_close_request: false,
-        size: Size::new(880.0, 660.0),
+        size,
         min_size: Some(Size::new(560.0, 420.0)),
         icon: window_icon(),
         platform_specific: window::settings::PlatformSpecific {
