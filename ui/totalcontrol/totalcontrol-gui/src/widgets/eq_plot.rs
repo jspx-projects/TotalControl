@@ -30,21 +30,23 @@ use crate::theme;
 /// Plot widget height at scale 1 (`eq_plot`'s fixed canvas height,
 /// margins included). Solved, not hand-set: the EQ panel is exactly
 /// the strip height (`strip::EQ_FLYOUT_H`), and everything else in
-/// it is fixed — the title top inset (`strip::TITLE_TOP`, the strip
-/// name's own y from the card top) and the bottom guard
+/// it is fixed — the header top inset (`strip::EQ_TOP`: the strip
+/// title's y shifted up by half the header overflow, so row 1
+/// stays centred on the title row) and the bottom guard
 /// (`FLYOUT_PAD`), six equal inter-row gaps (`SPACE_SM`; header,
 /// plot, type, gain, freq, Q, low cut), the header row
-/// (`strip::TITLE_H` — the strip nameplate's row height, the one
-/// definition row 1 shares with the channel strip name) and the type row (its own
-/// small text plus tight padding), and the four knob rows
+/// (`strip::EQ_HEADER_H` — the nameplate text at its default
+/// line height, the height row 1's button faces take so their
+/// glyphs centre on the face) and the type row
+/// (`strip::EQ_TYPE_ROW_H`), and the four knob rows
 /// (`EQ_KNOB_BOX`). The plot takes what remains, so the whole panel
 /// fits without scrolling and the bottom guard stays inside the
 /// panel.
 pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
-    - (super::strip::TITLE_TOP + theme::FLYOUT_PAD)
+    - (super::strip::EQ_TOP + theme::FLYOUT_PAD)
     - 6.0 * theme::SPACE_SM
-    - super::strip::TITLE_H
-    - (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT)
+    - super::strip::EQ_HEADER_H
+    - super::strip::EQ_TYPE_ROW_H
     - 4.0 * super::strip::EQ_KNOB_BOX;
 const MARGIN_LEFT: f32 = 0.0;
 const MARGIN_RIGHT: f32 = 0.0;
@@ -451,8 +453,10 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
         // Each band's frequency reads on the graph itself: a thin
         // dotted vertical at its centre frequency — thinner than
-        // the low cut's dashed line — with the band's number at
-        // the plot top. Drawn for every band, Off included: an
+        // the low cut's dashed line — starting under the band's
+        // number at the plot top, in the larger strip-button size.
+        // The number at the top is the one marker: the drag
+        // handles carry none. Drawn for every band, Off included: an
         // Off band's frequency still divides the response segments
         // and is edited by its knob. Colours follow the one muting
         // law (`eq_band_color`), dimmed further for an Off band.
@@ -468,7 +472,10 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             }
             let dash = 2.0 * scale;
             let gap = 2.5 * scale;
-            let mut y = plot.y;
+            // The dotted line stops under the band number: it
+            // starts below the number's glyph box (its top offset
+            // plus its size, plus a small gap).
+            let mut y = plot.y + (3.0 + theme::TEXT_STRIP_BUTTON) * scale;
             while y < plot.y + plot.height {
                 let end = (y + dash).min(plot.y + plot.height);
                 frame.stroke(
@@ -481,7 +488,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 content: (i + 1).to_string(),
                 position: Point::new(x, plot.y + 2.0 * scale),
                 color,
-                size: (theme::TEXT_MICRO * scale).into(),
+                size: (theme::TEXT_STRIP_BUTTON * scale).into(),
                 align_x: advanced_text::Alignment::Center,
                 align_y: iced::alignment::Vertical::Top,
                 ..Text::default()
@@ -545,7 +552,8 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             };
             // No fill: the response line stays visible through the
             // handle circle, so the curve under the grabbed band reads
-            // while dragging.
+            // while dragging. The handle carries no number either:
+            // the band numbers stand at the plot top.
             frame.stroke(
                 &Path::circle(point, radius),
                 Stroke::default()
@@ -560,15 +568,6 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                         .with_width(scale),
                 );
             }
-            frame.fill_text(Text {
-                content: (i + 1).to_string(),
-                position: point,
-                color: handle_color,
-                size: (theme::TEXT_MICRO * scale).into(),
-                align_x: advanced_text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
         }
 
         // The labels borrow the frame mutably; scope them so the frame is

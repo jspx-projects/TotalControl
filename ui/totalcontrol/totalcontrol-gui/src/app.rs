@@ -27236,10 +27236,10 @@ fn eq_guard_row<'a>(el: Element<'a, Message>, pad: f32) -> Element<'a, Message> 
 /// row 1 (the `EQ` button row), at the standard row spacing. The
 /// in-place cards and the row-level overlay anchor from this one
 /// definition, so both land at the same place. Row 1 sits at the
-/// channel title's own top and height (`strip::TITLE_TOP` /
-/// `strip::TITLE_H`, the budget terms in `eq_plot::PLOT_H`).
+/// header row's own top and height (`strip::EQ_TOP` /
+/// `strip::EQ_HEADER_H`, the budget terms in `eq_plot::PLOT_H`).
 fn eq_menu_top(scale: f32) -> f32 {
-    strip::TITLE_TOP * scale + strip::TITLE_H * scale + theme::SPACE_SM * scale
+    (strip::EQ_TOP + strip::EQ_HEADER_H) * scale + theme::SPACE_SM * scale
 }
 
 /// The open EQ hamburger menu's two cards, built once and placed by
@@ -27409,10 +27409,12 @@ fn eq_menu_cards(
 ///   into the second stack, and the hamburger menu button in the
 ///   fourth stack — both at the channel strip nameplate's text
 ///   size (`theme::TEXT_STRIP_NAME`, the one definition the strip
-///   name uses) at the strip title's own top and height
-///   (`strip::TITLE_TOP` / `strip::TITLE_H`), so the EQ title's
-///   baseline sits at the same distance from the panel top as the
-///   channel name's does from the strip top. The button's lit
+///   name uses) in button faces one line-height tall
+///   (`strip::EQ_HEADER_H`), the row centred on the strip title
+///   row by `strip::EQ_TOP`, so the glyphs centre on their faces
+///   and the EQ title's baseline sits at the same distance from
+///   the panel top as the channel name's does from the strip top.
+///   The button's lit
 ///   face alone shows the EQ state; there is no state word. A lit
 ///   button's label takes the dark highlighted-button text colour
 ///   (`theme::ON_ACTIVE`) on its lit face, here and on the slope
@@ -27477,33 +27479,41 @@ fn eq_popover(
     // tight vertical padding). The overlay anchors below derive from
     // these, so a dropdown always lands under its button.
     let row_gap = theme::SPACE_SM * scale;
-    let btn_h = (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale;
-    // Row 1's geometry: the channel title's own top inset and row
-    // height (`strip::TITLE_TOP` / `strip::TITLE_H`, the y and
-    // height of every strip's name rect) — the same law
-    // `eq_menu_top` and `eq_plot::PLOT_H` budget from, so the EQ
-    // title's baseline sits at the same distance from the panel
-    // top as the channel name's does from the strip top.
-    let header_h = strip::TITLE_H * scale;
-    let top_pad = strip::TITLE_TOP * scale;
+    let btn_h = strip::EQ_TYPE_ROW_H * scale;
+    // Row 1's geometry: the header row is the nameplate text at
+    // its default line height (`strip::EQ_HEADER_H` = 1.3 ×
+    // `TITLE_H`), centred on the channel title row by its top
+    // inset (`strip::EQ_TOP` = `TITLE_TOP` shifted up by half the
+    // overflow) — the same law `eq_menu_top` and
+    // `eq_plot::PLOT_H` budget from. The button faces take the
+    // full header height, so their text line box fills the face
+    // and the glyphs centre on it, while the row's centre — and
+    // so the EQ title's baseline — stays at the same distance
+    // from the panel top as the channel name's does from the
+    // strip top.
+    let header_h = strip::EQ_HEADER_H * scale;
+    let top_pad = strip::EQ_TOP * scale;
     let panel_h = strip::EQ_FLYOUT_H * scale;
 
     let mut col = column![].spacing(row_gap);
 
     // Row 1: EQ toggle in stacks 1-2, hamburger in stack 4. Both
     // labels use the strip nameplate's text size at the default
-    // line height, centred in the `header_h` (TITLE_H) row at the
-    // panel's `top_pad` (TITLE_TOP) — the channel title's own
-    // construction, so the baseline matches the strip name's by
-    // construction. A lit button takes the dark
+    // line height in `header_h`-tall button faces (`EQ_HEADER_H`)
+    // at the panel's `top_pad` (`EQ_TOP`) — the face is exactly
+    // the text's line box, so the glyphs centre on the face, and
+    // the row stays centred on the channel title row, so the
+    // baseline matches the strip name's by construction. A lit
+    // button takes the dark
     // highlighted-button text colour on its lit face (`ON_ACTIVE`),
     // as before; only the placement changed.
     let menu_open = matches!(state.eq_menu, Some((c, _)) if c == cid);
     // The strip header's own text construction: the nameplate size
-    // at the default line height, centred in a `TITLE_H` row — so
-    // the baseline matches the channel title's by construction,
-    // whatever the font metrics do. (An absolute line height here
-    // put the EQ baseline measurably below the channel name's.)
+    // at the default line height. The faces are that line box's
+    // height (`EQ_HEADER_H`), centred on the title row by
+    // `EQ_TOP`, so the glyphs centre on their faces and the
+    // baseline matches the channel title's by construction,
+    // whatever the font metrics do.
     let strip_name_text = theme::TEXT_STRIP_NAME * scale;
     let eq_text = text("EQ")
         .size(strip_name_text)
@@ -27815,25 +27825,25 @@ fn eq_popover(
     .align_y(iced::Alignment::Center);
     col = col.push(eq_guard_row(low_cut_row.into(), pad));
 
+    // No scrollable: the grid fits the panel's fixed height
+    // exactly (`PLOT_H` is solved from the remainder, over the
+    // rows' natural heights), so there is nothing to scroll. The
+    // column sits in the panel as built, clipped at its edge.
     let body = container(
-        scrollable(
-            container(col)
-                .padding(iced::Padding {
-                    top: top_pad,
-                    bottom: pad,
-                    left: 0.0,
-                    right: 0.0,
-                })
-                .width(Length::Fill),
-        )
-        .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
-        .style(theme::scrollable)
-        .width(Length::Fill)
-        .height(Length::Fill),
+        container(col)
+            .padding(iced::Padding {
+                top: top_pad,
+                bottom: pad,
+                left: 0.0,
+                right: 0.0,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
     )
     .width(Length::Fixed(width))
     .height(Length::Fixed(panel_h))
-    .style(theme::panel);
+    .style(theme::panel)
+    .clip(true);
 
     // Overlay layers, drawn over the knobs: the hamburger menu under
     // row 1 and the open type dropdown under its band's stack. The
@@ -27842,13 +27852,16 @@ fn eq_popover(
     // the other (the toggle handlers clear both).
     let mut stack = iced::widget::Stack::new().push(body);
 
-    // The hamburger menu cards. In the mixer rows they float as a
-    // row-level overlay anchored at the hamburger (`mixer_row_block`)
-    // and draw_menu is false here. In the Control Room and Quick
-    // views there is no row overlay, so the cards draw in place:
-    // the main card at the panel's left guard, the submenu directly
-    // right of it aligned with its parent item, widening the row
-    // allocation only by what the submenu needs beyond the panel.
+    // The hamburger menu cards. In the mixer rows and the Quick
+    // view they float as overlays anchored at the hamburger
+    // (`mixer_row_block`, `quick_block`) and draw_menu is false
+    // here: the slideout, menu included, is the same in those
+    // views. In the Control Room view there is no overlay host
+    // (the section is pinned to the window's right edge), so the
+    // cards draw in place: the main card at the panel's left
+    // guard, the submenu directly right of it aligned with its
+    // parent item, widening the row allocation only by what the
+    // submenu needs beyond the panel.
     let mut menu_extra_w = 0.0f32;
     if draw_menu {
         if let Some(cards) = eq_menu_cards(state, cid, scale) {
@@ -27900,7 +27913,7 @@ fn eq_popover(
                 .collect();
             let (styled, drop_w) =
                 crate::widgets::menu::menu_card(items, menu_text, font_scale, None);
-            let drop_top = pad
+            let drop_top = top_pad
                 + header_h
                 + row_gap
                 + crate::widgets::eq_plot::PLOT_H * scale
@@ -31009,7 +31022,7 @@ fn quick_block<'a>(
 ) -> Element<'a, Message> {
     use strip::FlyoutKind::{Dynamics, Eq, Route, Settings, Trim};
     let now = Instant::now();
-    let mut panel: Option<(Element<'a, Message>, f32)> = None;
+    let mut panel: Option<(Element<'a, Message>, f32, bool)> = None;
     let candidates = [
         (Settings, strip_w),
         (Eq, strip::EQ_FLYOUT_W * big_scale),
@@ -31030,12 +31043,15 @@ fn quick_block<'a>(
         let panel_w = full_view * ratio;
         let content = match kind {
             Settings => settings_popover(state, cid, panel_w, big_scale),
-            Eq => eq_popover(state, cid, panel_w, big_scale, true),
+            // The exact same EQ slideout as in the mixer rows,
+            // menu included: no in-place menu here, the cards
+            // float over the panel (see the body stack below).
+            Eq => eq_popover(state, cid, panel_w, big_scale, false),
             Dynamics => dynamics_popover(state, cid, panel_w, big_scale),
             Trim => trim_popover(state, cid, panel_w, big_scale),
             Route => route_popover(state, cid, panel_w, big_scale),
         };
-        panel = Some((content, panel_w));
+        panel = Some((content, panel_w, kind == Eq));
         break;
     }
     let gap = theme::SPACE_MD * state.ui_scale;
@@ -31046,14 +31062,88 @@ fn quick_block<'a>(
         // A stack, not a row: the strip alone sets the height, and the
         // panel's layer fills it (a `Fill` panel in a row would take all
         // the room the page offers).
-        Some((panel, panel_w)) => iced::widget::stack![
-            row![
-                strip_widget,
-                iced::widget::Space::new().width(panel_w + gap)
-            ],
-            row![iced::widget::Space::new().width(strip_w + gap), panel].height(Length::Fill),
-        ]
-        .into(),
+        Some((panel, panel_w, is_eq)) => {
+            let mut layers: Vec<Element<'a, Message>> = vec![
+                row![
+                    strip_widget,
+                    iced::widget::Space::new().width(panel_w + gap)
+                ]
+                .into(),
+                row![iced::widget::Space::new().width(strip_w + gap), panel]
+                    .height(Length::Fill)
+                    .into(),
+            ];
+            // The hamburger cards float over the panel anchored at
+            // the hamburger, exactly as in the mixer rows
+            // (`mixer_row_block`): the main card's left edge aligns
+            // with the hamburger's left edge and expands right,
+            // flipping left at the panel's right edge; a press
+            // outside the cards closes the menu (the catcher).
+            if is_eq {
+                if let Some(cards) = eq_menu_cards(state, cid, big_scale) {
+                    layers.push(
+                        mouse_area(
+                            iced::widget::Space::new()
+                                .width(Length::Fill)
+                                .height(Length::Fill),
+                        )
+                        .on_press(Message::ToggleEqMenu(cid))
+                        .into(),
+                    );
+                    // The hamburger sits at the panel's right stack:
+                    // its left edge is the guard plus one knob box
+                    // from the panel's right edge.
+                    let pad = theme::FLYOUT_PAD * big_scale;
+                    let ham_left = strip_w
+                        + gap
+                        + (panel_w - pad - strip::EQ_KNOB_BOX * big_scale);
+                    let y_top = eq_menu_top(big_scale);
+                    let menu_gap = theme::SPACE_TIGHT
+                        * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
+                    let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _)| *w);
+                    let mut main_left = ham_left;
+                    let flipped =
+                        main_left + cards.main_outer_w > strip_w + gap + panel_w;
+                    if flipped {
+                        main_left = ham_left + strip::EQ_KNOB_BOX * big_scale
+                            - cards.main_outer_w;
+                    }
+                    let main_left = main_left.max(0.0);
+                    let sub_left = if flipped {
+                        (main_left - menu_gap - sub_outer_w).max(0.0)
+                    } else {
+                        main_left + cards.main_outer_w + menu_gap
+                    };
+                    layers.push(
+                        container(opaque(cards.main))
+                            .padding(iced::Padding {
+                                left: main_left,
+                                top: y_top,
+                                right: 0.0,
+                                bottom: 0.0,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into(),
+                    );
+                    if let Some((sub, _, dy)) = cards.sub {
+                        layers.push(
+                            container(opaque(sub))
+                                .padding(iced::Padding {
+                                    left: sub_left,
+                                    top: y_top + dy,
+                                    right: 0.0,
+                                    bottom: 0.0,
+                                })
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .into(),
+                        );
+                    }
+                }
+            }
+            iced::widget::Stack::with_children(layers).into()
+        }
         None => strip_widget,
     };
     column![head, body].spacing(gap).into()

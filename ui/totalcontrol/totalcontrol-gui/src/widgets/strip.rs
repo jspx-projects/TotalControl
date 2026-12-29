@@ -225,15 +225,42 @@ pub(crate) const EQ_FLYOUT_W: f32 =
 /// is solved from the remainder.
 pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 
+/// Height of the EQ slideout's row 3 (the band type buttons) at
+/// scale 1: their text at the default line height (`1.3 ×
+/// TEXT_XS`) plus tight vertical padding — the buttons carry no
+/// fixed height, so this is their natural height. Budgeted in
+/// `eq_plot::PLOT_H` and in the type dropdown's anchor, so the
+/// panel fits its fixed height exactly instead of overflowing it
+/// by the line-height excess and scrolling.
+pub(crate) const EQ_TYPE_ROW_H: f32 =
+    1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT;
+
 /// The channel title's geometry, measured from the strip card's top
 /// (`CONTENT_Y` in the layout metrics — the y every strip's name rect
 /// starts at) and its height (`NAME_H`, equal to `TEXT_STRIP_NAME`).
-/// The EQ slideout's first row uses this same top and height, so its
-/// baseline sits at the same distance from the panel top as the
-/// channel title's does from the strip top, by construction.
+/// The EQ slideout's first row (`EQ_TOP` / `EQ_HEADER_H` below) is
+/// centred on this row, so its baseline sits at the same distance
+/// from the panel top as the channel title's does from the strip
+/// top, by construction.
 pub(crate) const TITLE_TOP: f32 = totalcontrol_layout::CONTENT_Y;
 /// Height of the channel title row (`NAME_H` at scale 1).
 pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
+
+/// Height of the EQ slideout's row 1 at scale 1: the strip-name
+/// text (`TEXT_STRIP_NAME`, equal to `TITLE_H`) at the default
+/// line height, `1.3 × TITLE_H`. The EQ and hamburger button
+/// faces are this tall, so their text line box fills the face
+/// exactly and the glyphs sit centred on the face — at
+/// `TITLE_H` the line box overflows the face and the glyphs
+/// ride low, spilling past its bottom edge.
+pub(crate) const EQ_HEADER_H: f32 = 1.3 * TITLE_H;
+/// Top inset of the EQ slideout's row 1 at scale 1: `TITLE_TOP`
+/// shifted up by half the header row's overflow past `TITLE_H`,
+/// so the taller header row's centre is the channel title row's
+/// centre — the EQ title's baseline stays at the same distance
+/// from the panel top as the channel name's does from the strip
+/// top, while the glyphs centre on their taller faces.
+pub(crate) const EQ_TOP: f32 = TITLE_TOP - (EQ_HEADER_H - TITLE_H) / 2.0;
 
 /// Width of the Dynamics flyout — two control columns plus the Auto Level
 /// block, matching the manual's panel grouping.
@@ -2155,6 +2182,43 @@ mod tests {
         close(
             crate::widgets::knob::DIAMETER,
             visual.knob_diameter,
+        );
+    }
+
+    #[test]
+    fn eq_header_row_centres_on_the_title_row_and_the_panel_budget_fits() {
+        let close = |a: f32, b: f32, what: &str| {
+            assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}")
+        };
+        // The header row is the nameplate text at its default line
+        // height, centred on the channel title row: same centre,
+        // so the baseline matches the strip name's while the
+        // glyphs centre on the taller button faces.
+        close(EQ_HEADER_H, 1.3 * TITLE_H, "header height");
+        close(
+            EQ_TOP + EQ_HEADER_H / 2.0,
+            TITLE_TOP + TITLE_H / 2.0,
+            "header centre",
+        );
+        close(
+            EQ_TYPE_ROW_H,
+            1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT,
+            "type row height",
+        );
+        // The whole panel budget: header top + header row + six
+        // gaps + type row + four knob rows + plot + bottom guard
+        // is exactly the strip height — the grid fits its fixed
+        // height with nothing left over to scroll.
+        close(
+            EQ_TOP
+                + EQ_HEADER_H
+                + 6.0 * theme::SPACE_SM
+                + EQ_TYPE_ROW_H
+                + 4.0 * EQ_KNOB_BOX
+                + crate::widgets::eq_plot::PLOT_H
+                + theme::FLYOUT_PAD,
+            STRIP_H,
+            "panel budget",
         );
     }
 

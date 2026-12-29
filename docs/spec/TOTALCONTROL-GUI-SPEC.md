@@ -725,7 +725,10 @@ The tray settings binary's Remote tab is report-only (§16.10).
 Quick view shows one source strip and one destination strip at a larger
 strip scale, with a picker above each.  The strips use the same
 `strip_params`, channel templates and titles as the Mixer, including a
-linked pair's combined name and split meter.
+linked pair's combined name and split meter.  A strip's slideouts in
+Quick view are the same slideouts as in the Mixer, scaled with the
+strips — the EQ slideout included, its hamburger menu floating over
+the panel anchored at the hamburger as in the mixer rows (§4.2).
 
 The source list follows each input and playback pair's link state: a linked
 pair is one entry; a split pair contributes its two mono channels.  The
@@ -2065,7 +2068,8 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The three band frequencies are always present, including when a band is off.
 - Each band's frequency is marked on the plot: a thin dotted vertical
   line at its centre frequency — thinner than the low cut's dashed
-  line — with the band number (`1`, `2`, `3`) at the plot top. Drawn
+  line — starting under the band number (`1`, `2`, `3`) at the plot
+  top, in the strip-button text size (`TEXT_STRIP_BUTTON`). Drawn
   for every band, Off included, in the band colour under the one
   muting law (further dimmed for an Off band). The low-cut dashed
   line carries no marker at its foot.
@@ -2073,7 +2077,8 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
   or `LC  63`) stands at the plot's top-right corner.
 - Every knob in a band's stack carries that stack's band colour on its arc:
   the gain, frequency and Q knobs alike.
-- A band handle is an unfilled circle. The response line stays visible
+- A band handle is an unfilled circle carrying no number: the band
+  numbers stand at the plot top. The response line stays visible
   through the circle while the band is grabbed.
 - One muting law governs the whole panel: while a section is off,
   every control that belongs to that section desaturates, and while
@@ -2152,10 +2157,13 @@ are the TotalMix FX preset menu in order: Recall, Save, Import,
 Export, Factory, Reset, Rename. A press outside the cards closes the
 menu.
 
-In the mixer rows the cards float as a row-level overlay (the same
-mechanism as the Route flyout): no row moves and no slideout row
-moves. In the Control Room and Quick views there is no row overlay;
-the cards draw in place at the panel's left guard, under row 1.
+In the mixer rows and the Quick view the cards float as overlays
+anchored at the hamburger (the same mechanism as the Route
+flyout): no row moves and no slideout row moves, and the EQ
+slideout with its menu is the same in both views. In the Control
+Room there is no overlay host (the section is pinned to the
+window's right edge); the cards draw in place at the panel's left
+guard, under row 1.
 
 A submenu flies out to the right of the main card, aligned with its
 parent item, which stays highlighted; the main menu stays visible and
@@ -2246,16 +2254,17 @@ spans the full panel width edge to edge. Row 1's EQ button sits in
 the label stack and overflows into stack 2; the hamburger button
 sits in stack 4. Row 1's labels use the channel strip nameplate's
 text size — the one definition (`TEXT_STRIP_NAME`) the strip name
-uses — at the strip title's own top inset and row height
-(`TITLE_TOP` / `TITLE_H`: the y and height of the strip name's
-rect in the layout metrics), with the strip header's own text
-construction (default line height, centred in the row), so row
-1's baseline sits at the same distance from the panel top as the
+uses — at the default line height in button faces one line-height
+tall (`EQ_HEADER_H` = 1.3 × `TITLE_H`), the row centred on the
+strip title row by its top inset (`EQ_TOP` = `TITLE_TOP` shifted
+up by half the overflow), with the strip header's own text
+construction, so the glyphs centre on their faces and row 1's
+baseline sits at the same distance from the panel top as the
 channel name's does from the strip top. This title geometry is
 the one definition for the channel strip and every slideout
 beside it (Settings, Trim, Dynamics, EQ): each slideout card's
-top inset is `TITLE_TOP`, and each slideout's first row is a
-`TITLE_H` row or starts at that top, so text labels at row 1 of
+top inset is the title top (EQ: `EQ_TOP`), and each slideout's
+first row is centred on the title row, so text labels at row 1 of
 the strip and of every slideout always align. No
 state word stands beside the EQ button: its lit face shows the
 state. Band rows carry two-line labels in the label
@@ -2263,12 +2272,13 @@ stack (`gain` over `dB`, `freq` over `Hz`). The EQ panel has no
 tooltips.
 
 The panel is exactly the standard strip height (350 px at scale 1,
-`STRIP_H`). The top inset is the title top (`TITLE_TOP`), the
+`STRIP_H`). The top inset is the header top (`EQ_TOP`), the
 bottom guard is `FLYOUT_PAD`, all six inter-row
 gaps (`SPACE_SM`: header, plot, type, gain, freq, Q, low cut), the
-header and type rows, and the four knob rows fit inside it; the plot
-height is solved from the remainder, so the panel fits without
-scrolling and the bottom guard stays inside the panel. Every
+header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
+natural heights), and the four knob rows fit inside it; the plot
+height is solved from the remainder, so the panel fits its fixed
+height exactly and the bottom guard stays inside the panel. Every
 vertical distance is the same law: guard to first row, between
 every pair of rows, and last row to bottom guard.
 
@@ -2276,9 +2286,9 @@ The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
 heights. Opening either moves no row. Opening one closes the other.
 
-A slideout never shows a scrollbar at normal size. The panels are sized to the
-strip height and their contents are compacted to fit. The scrollable wrapper
-stays in the code so content remains reachable at extreme zoom.
+The EQ panel carries no scrollable wrapper at all: its grid fits
+its fixed height exactly, so there is nothing to scroll, at any
+zoom. No slideout shows a scrollbar at normal size.
 
 A slideout has no close button; the strip tab that opened it closes it again.
 When vertical space is tight, a knob label may sit over the unused bottom
