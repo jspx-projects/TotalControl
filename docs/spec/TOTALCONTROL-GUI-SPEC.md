@@ -2063,6 +2063,14 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The boundaries are `sqrt(f1*f2)` and `sqrt(f2*f3)`, where the three band
   frequencies are sorted.
 - The three band frequencies are always present, including when a band is off.
+- Each band's frequency is marked on the plot: a thin dotted vertical
+  line at its centre frequency — thinner than the low cut's dashed
+  line — with the band number (`1`, `2`, `3`) at the plot top. Drawn
+  for every band, Off included, in the band colour under the one
+  muting law (further dimmed for an Off band). The low-cut dashed
+  line carries no marker at its foot.
+- While a handle is dragged, its readout (`2  1k  +6.5 dB  Q 1.00`,
+  or `LC  63`) stands at the plot's top-right corner.
 - Every knob in a band's stack carries that stack's band colour on its arc:
   the gain, frequency and Q knobs alike.
 - A band handle is an unfilled circle. The response line stays visible
@@ -2081,11 +2089,10 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
   buttons. Every band knob readout — gain, frequency and Q alike —
   desaturates with them. Bright while enabled.
 - The low cut's colour is the standard orange (`PHANTOM`): its
-  button lights orange while enabled — its label then takes the
-  dark highlighted-button text colour on the lit face, the same
-  styling as every lit button in the panel — its knob arc carries
-  it, and the graph draws its dashed cutoff line and triangle
-  handle in it. While the low cut itself is off, the same law
+  button lights in the stereo button's manner while enabled: an
+  orange outline and orange label on the dark face, with no filled
+  face — its knob arc carries the orange too, and the graph draws
+  its dashed cutoff line in it. While the low cut itself is off, the same law
   applies to its row: the knob arc and readout desaturate, the
   graph line and handle mute, and the selected slope button grays
   to the muted orange (the unselected slope buttons are unchanged,
@@ -2153,7 +2160,13 @@ the cards draw in place at the panel's left guard, under row 1.
 A submenu flies out to the right of the main card, aligned with its
 parent item, which stays highlighted; the main menu stays visible and
 is never covered. Near the right edge the submenu flies out to the
-main card's left instead. Recall and Save list the sixteen
+main card's left instead. The preset slot lists (Recall, Save,
+Factory, Rename) render compact — absolute line height and tight
+vertical padding — so all sixteen slots fit vertically inside the
+panel height without scrolling: the list top-aligns under row 1
+when parent alignment would run it past the bottom guard, and
+scrolls only at text sizes where even the compact list outgrows
+the panel. Recall and Save list the sixteen
 `EQ Preset N` slots. Factory lists the factory preset names from the
 TotalMix FX factory name table. Rename lists the sixteen served
 preset names — the default `EQ Preset N` label where a slot has
@@ -2233,14 +2246,25 @@ spans the full panel width edge to edge. Row 1's EQ button sits in
 the label stack and overflows into stack 2; the hamburger button
 sits in stack 4. Row 1's labels use the channel strip nameplate's
 text size — the one definition (`TEXT_STRIP_NAME`) the strip name
-uses — so the nameplate's and row 1's baselines cannot diverge. No
+uses — at the strip title's own top inset and row height
+(`TITLE_TOP` / `TITLE_H`: the y and height of the strip name's
+rect in the layout metrics), with the strip header's own text
+construction (default line height, centred in the row), so row
+1's baseline sits at the same distance from the panel top as the
+channel name's does from the strip top. This title geometry is
+the one definition for the channel strip and every slideout
+beside it (Settings, Trim, Dynamics, EQ): each slideout card's
+top inset is `TITLE_TOP`, and each slideout's first row is a
+`TITLE_H` row or starts at that top, so text labels at row 1 of
+the strip and of every slideout always align. No
 state word stands beside the EQ button: its lit face shows the
 state. Band rows carry two-line labels in the label
 stack (`gain` over `dB`, `freq` over `Hz`). The EQ panel has no
 tooltips.
 
 The panel is exactly the standard strip height (350 px at scale 1,
-`STRIP_H`). Top and bottom guards (`FLYOUT_PAD`), all six inter-row
+`STRIP_H`). The top inset is the title top (`TITLE_TOP`), the
+bottom guard is `FLYOUT_PAD`, all six inter-row
 gaps (`SPACE_SM`: header, plot, type, gain, freq, Q, low cut), the
 header and type rows, and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits without

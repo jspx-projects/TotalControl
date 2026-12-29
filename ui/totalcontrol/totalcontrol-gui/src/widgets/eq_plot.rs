@@ -30,19 +30,20 @@ use crate::theme;
 /// Plot widget height at scale 1 (`eq_plot`'s fixed canvas height,
 /// margins included). Solved, not hand-set: the EQ panel is exactly
 /// the strip height (`strip::EQ_FLYOUT_H`), and everything else in
-/// it is fixed — top and bottom guards (`FLYOUT_PAD`), six equal
-/// inter-row gaps (`SPACE_SM`; header, plot, type, gain, freq, Q,
-/// low cut), the header row (the strip nameplate's text size,
-/// `TEXT_STRIP_NAME`, plus tight padding — the one definition row 1
-/// shares with the channel strip name) and the type row (its own
+/// it is fixed — the title top inset (`strip::TITLE_TOP`, the strip
+/// name's own y from the card top) and the bottom guard
+/// (`FLYOUT_PAD`), six equal inter-row gaps (`SPACE_SM`; header,
+/// plot, type, gain, freq, Q, low cut), the header row
+/// (`strip::TITLE_H` — the strip nameplate's row height, the one
+/// definition row 1 shares with the channel strip name) and the type row (its own
 /// small text plus tight padding), and the four knob rows
 /// (`EQ_KNOB_BOX`). The plot takes what remains, so the whole panel
 /// fits without scrolling and the bottom guard stays inside the
 /// panel.
 pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
-    - 2.0 * theme::FLYOUT_PAD
+    - (super::strip::TITLE_TOP + theme::FLYOUT_PAD)
     - 6.0 * theme::SPACE_SM
-    - (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT)
+    - super::strip::TITLE_H
     - (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT)
     - 4.0 * super::strip::EQ_KNOB_BOX;
 const MARGIN_LEFT: f32 = 0.0;
@@ -448,6 +449,45 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
         draw_low_cut(&mut frame, &self.eq, plot, scale, state.drag);
 
+        // Each band's frequency reads on the graph itself: a thin
+        // dotted vertical at its centre frequency — thinner than
+        // the low cut's dashed line — with the band's number at
+        // the plot top. Drawn for every band, Off included: an
+        // Off band's frequency still divides the response segments
+        // and is edited by its knob. Colours follow the one muting
+        // law (`eq_band_color`), dimmed further for an Off band.
+        for (i, band) in self.eq.bands.iter().enumerate() {
+            let x = clamp_handle(
+                freq_to_x(band.freq_hz as f32, plot),
+                plot.x + HANDLE_R * scale,
+                plot.x + plot.width - HANDLE_R * scale,
+            );
+            let mut color = theme::eq_band_color(i, self.eq.enabled);
+            if band.band_type == EqBandType::Off {
+                color = theme::muted(color);
+            }
+            let dash = 2.0 * scale;
+            let gap = 2.5 * scale;
+            let mut y = plot.y;
+            while y < plot.y + plot.height {
+                let end = (y + dash).min(plot.y + plot.height);
+                frame.stroke(
+                    &Path::line(Point::new(x, y), Point::new(x, end)),
+                    Stroke::default().with_color(color).with_width(0.6 * scale),
+                );
+                y += dash + gap;
+            }
+            frame.fill_text(Text {
+                content: (i + 1).to_string(),
+                position: Point::new(x, plot.y + 2.0 * scale),
+                color,
+                size: (theme::TEXT_MICRO * scale).into(),
+                align_x: advanced_text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Top,
+                ..Text::default()
+            });
+        }
+
         // RME TotalMix colours the response line red/green/blue at the
         // logarithmic midpoint between adjacent band centre frequencies.
         // The split is independent of the curve's shape: f1=77 Hz,
@@ -600,13 +640,13 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                                 b.gain_db,
                                 b.q
                             ),
-                            plot.x + 4.0 * scale,
+                            plot.x + plot.width - 4.0 * scale,
                             self.handle_color(state, band),
                         )
                     }
                     Drag::LowCut => (
                         format!("LC  {}", freq_label(self.eq.low_cut_freq_hz as f32)),
-                        plot.x + 4.0 * scale,
+                        plot.x + plot.width - 4.0 * scale,
                         theme::ACCENT,
                     ),
                 };
@@ -615,7 +655,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     position: Point::new(x, plot.y + 3.0 * scale),
                     color,
                     size: (theme::TEXT_MICRO * scale).into(),
-                    align_x: advanced_text::Alignment::Left,
+                    align_x: advanced_text::Alignment::Right,
                     align_y: iced::alignment::Vertical::Top,
                     ..Text::default()
                 });
@@ -842,14 +882,9 @@ fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, _d
         y += dash + gap;
     }
 
-    let radius = LOW_CUT_HANDLE_R * scale;
-    let triangle = Path::new(|p| {
-        p.move_to(Point::new(x, plot.y + plot.height - radius));
-        p.line_to(Point::new(x - radius, plot.y + plot.height));
-        p.line_to(Point::new(x + radius, plot.y + plot.height));
-        p.close();
-    });
-    frame.fill(&triangle, color);
+    // No marker at the foot of the line: the dashed line alone
+    // shows the cutoff, and its hit area stays at the plot's
+    // bottom edge where the line ends.
 }
 
 fn db_to_y(db: f32, plot: Rectangle) -> f32 {

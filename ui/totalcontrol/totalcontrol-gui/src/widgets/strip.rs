@@ -225,6 +225,16 @@ pub(crate) const EQ_FLYOUT_W: f32 =
 /// is solved from the remainder.
 pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 
+/// The channel title's geometry, measured from the strip card's top
+/// (`CONTENT_Y` in the layout metrics — the y every strip's name rect
+/// starts at) and its height (`NAME_H`, equal to `TEXT_STRIP_NAME`).
+/// The EQ slideout's first row uses this same top and height, so its
+/// baseline sits at the same distance from the panel top as the
+/// channel title's does from the strip top, by construction.
+pub(crate) const TITLE_TOP: f32 = totalcontrol_layout::CONTENT_Y;
+/// Height of the channel title row (`NAME_H` at scale 1).
+pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
+
 /// Width of the Dynamics flyout — two control columns plus the Auto Level
 /// block, matching the manual's panel grouping.
 pub(crate) const DYN_FLYOUT_W: f32 = 230.0;
@@ -2120,6 +2130,8 @@ mod tests {
     fn preview_visual_tokens_match_the_gui() {
         let visual = totalcontrol_layout::VISUAL;
         assert_eq!(theme::TEXT_STRIP_NAME, visual.name_size);
+        assert_eq!(TITLE_H, totalcontrol_layout::NAME_H);
+        assert_eq!(TITLE_TOP, totalcontrol_layout::CONTENT_Y);
         assert_eq!(theme::TEXT_STRIP_BUTTON, visual.button_text_size);
         assert_eq!(theme::TEXT_SM, visual.readout_size);
         assert_eq!(theme::TEXT_MICRO, visual.micro_size);

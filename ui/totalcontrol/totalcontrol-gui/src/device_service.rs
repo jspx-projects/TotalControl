@@ -1290,12 +1290,31 @@ impl RmeDevice for Mirror {
     }
 
     fn set_output_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        // Update the local model now, before queueing the write.
+        // `update_output_eq` is a read-modify-write of the whole
+        // block: without this, a second field change in the same
+        // update (the plot drag sends freq and gain together, and
+        // a preset import sends every field) reads the stale
+        // model and its queued block overwrites the first change
+        // — on an output the drag appeared to move nothing. The
+        // direct backends already mutate their model in the call;
+        // the Mirror now does the same, so every backend reads
+        // back what it just wrote.
+        if let Some(out) = self.scene.outputs.get_mut(idx) {
+            out.eq = Some(*eq);
+        }
         let eq = eq.clone();
         self.run_checked(move |d| d.set_output_eq(idx, &eq));
         Ok(())
     }
 
     fn apply_input_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        // Same local-model law as `set_output_eq` above: a whole
+        // EQ block applied now reads back in the next
+        // read-modify-write in the same update.
+        if let Some(input) = self.scene.inputs.get_mut(idx) {
+            input.eq = Some(*eq);
+        }
         let eq = eq.clone();
         self.run_checked(move |d| d.apply_input_eq(idx, &eq));
         Ok(())

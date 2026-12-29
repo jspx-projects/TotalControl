@@ -25803,7 +25803,17 @@ fn flyout_card<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     container(content)
-        .padding(theme::FLYOUT_PAD * scale)
+        // Top inset is the channel title's own (`strip::TITLE_TOP`),
+        // not the side guard: every slideout's first row starts at
+        // the same distance from the panel top as the strip name
+        // does from the strip top, so row-1 labels align across
+        // the strip and all its slideouts by construction.
+        .padding(iced::Padding {
+            top: strip::TITLE_TOP * scale,
+            right: theme::FLYOUT_PAD * scale,
+            bottom: theme::FLYOUT_PAD * scale,
+            left: theme::FLYOUT_PAD * scale,
+        })
         .width(Length::Fixed(width))
         // A fixed full-strip height, not the content's natural height: every
         // slideout must occupy the same row height (Settings is short, Trim
@@ -25932,8 +25942,10 @@ fn settings_card<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     container(content)
+        // Same title-top law as `flyout_card`: the first row starts
+        // at the channel title's y from the panel top.
         .padding(iced::Padding {
-            top: theme::FLYOUT_PAD * scale,
+            top: strip::TITLE_TOP * scale,
             right: (theme::FLYOUT_PAD - 4.0) * scale,
             bottom: theme::FLYOUT_PAD * scale,
             left: theme::FLYOUT_PAD * scale,
@@ -26707,8 +26719,12 @@ fn dynamics_popover(
     let d = dynamics_for(state, cid);
     let modifiers = state.modifiers;
     // Vertical proportions follow the measured TotalMix FX 2.x panel:
-    // header 21, graph 71, gap 3, gain row 60, gap 10, comp/exp 96.4,
+    // graph 71, gap 3, gain row 60, gap 10, comp/exp 96.4,
     // gap 3, auto level 62.  These land on the measured line centres.
+    // The header row is the one exception: it takes the shared
+    // title row (`strip::TITLE_H` at `strip::TITLE_TOP`) so its
+    // label baseline aligns with the channel title's, like every
+    // slideout's row 1.
     let ds = scale * 0.76;
     let mut col = column![].spacing(0.0);
 
@@ -26815,7 +26831,7 @@ fn dynamics_popover(
             .align_y(iced::Alignment::Center)
             .width(Length::Fill),
         )
-        .height(Length::Fixed(21.0 * scale))
+        .height(Length::Fixed(strip::TITLE_H * scale))
         .align_y(iced::Alignment::Center),
     );
 
@@ -27070,10 +27086,17 @@ fn trim_popover(
     let modifiers = state.modifiers;
     let trim = channel_trim(state, cid);
 
+    // Row 1 is a title row: `TITLE_H` tall at the card's title top,
+        // text centred in it — the strip header's construction, so
+        // the label baseline aligns with the channel name's.
     let col = column![
-        text("Trim")
-            .size(theme::TEXT_SM * scale)
-            .color(theme::text_sec()),
+        container(
+            text("Trim")
+                .size(theme::TEXT_SM * scale)
+                .color(theme::text_sec())
+        )
+        .height(Length::Fixed(strip::TITLE_H * scale))
+        .align_y(iced::Alignment::Center),
         container(knob(Knob {
             value: trim,
             range: (-65.0, 0.0),
@@ -27212,13 +27235,11 @@ fn eq_guard_row<'a>(el: Element<'a, Message>, pad: f32) -> Element<'a, Message> 
 /// Panel-relative top of the hamburger menu's main card: under
 /// row 1 (the `EQ` button row), at the standard row spacing. The
 /// in-place cards and the row-level overlay anchor from this one
-/// definition, so both land at the same place. Row 1's height is
-/// the strip nameplate text size plus its tight padding (the
-/// budget term in `eq_plot::PLOT_H`).
+/// definition, so both land at the same place. Row 1 sits at the
+/// channel title's own top and height (`strip::TITLE_TOP` /
+/// `strip::TITLE_H`, the budget terms in `eq_plot::PLOT_H`).
 fn eq_menu_top(scale: f32) -> f32 {
-    theme::FLYOUT_PAD * scale
-        + (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT) * scale
-        + theme::SPACE_SM * scale
+    strip::TITLE_TOP * scale + strip::TITLE_H * scale + theme::SPACE_SM * scale
 }
 
 /// The open EQ hamburger menu's two cards, built once and placed by
@@ -27241,6 +27262,40 @@ struct EqMenuCards<'a> {
     sub: Option<(Element<'a, Message>, f32, f32)>,
 }
 
+/// Where a preset submenu card lands and whether it scrolls.
+/// The sixteen-slot lists render compact (`menu::compact_item_height`)
+/// so the whole list fits the panel height from the menu's top at
+/// ordinary text sizes — no scrolling, nothing clipped (Rename,
+/// whose parent item is last, is the tightest case). Alignment
+/// prefers the parent item when the list fits below it, then the
+/// panel top; scrolling inside the panel height is only the
+/// fallback at text sizes where even the compact list is taller
+/// than the panel. Returns `(dy from the main card's top, height)`.
+fn eq_preset_submenu_layout(
+    parent_index: usize,
+    count: usize,
+    text_size: f32,
+    font_scale: f32,
+    scale: f32,
+) -> (f32, Option<f32>) {
+    let card_pad = crate::widgets::menu::card_padding(font_scale);
+    let parent_dy = card_pad
+        + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
+    let list_outer_h = count as f32 * crate::widgets::menu::compact_item_height(text_size, font_scale)
+        + 2.0 * card_pad;
+    let avail_outer = (strip::EQ_FLYOUT_H * scale
+        - eq_menu_top(scale)
+        - theme::FLYOUT_PAD * scale)
+        .max(0.0);
+    if list_outer_h <= avail_outer {
+        (0.0, None)
+    } else if list_outer_h <= avail_outer - parent_dy {
+        (parent_dy, None)
+    } else {
+        (0.0, Some((avail_outer - 2.0 * card_pad).max(0.0)))
+    }
+}
+
 fn eq_menu_cards(
     state: &TotalControl,
     cid: ChannelId,
@@ -27256,8 +27311,6 @@ fn eq_menu_cards(
     // list inside the panel height.
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
-    let card_pad = crate::widgets::menu::card_padding(font_scale);
-    let item_h = crate::widgets::menu::item_height(text_size, font_scale);
     use crate::widgets::menu::MenuItem;
     let plain_hover = Message::EqMenuHover(cid, None);
     let expandable = |label: &str, sub: EqMenuSub| {
@@ -27326,19 +27379,17 @@ fn eq_menu_cards(
                 } else {
                     Message::EqPresetAction(cid, sub, slot)
                 };
-                MenuItem::new(label, message)
+                MenuItem::new(label, message).compact(true)
             })
             .collect();
-        // The submenu aligns with its parent item and its list
-        // scrolls inside the panel height.
-        let dy = card_pad + parent_index as f32 * item_h;
-        let avail = (strip::EQ_FLYOUT_H * scale
-            - (eq_menu_top(scale) + dy)
-            - 2.0 * card_pad
-            - theme::FLYOUT_PAD * scale)
-            .max(0.0);
+        // Compact preset items, placed by the one layout law
+        // above: the whole list fits the panel without scrolling
+        // at ordinary sizes.
+        let count = sub_items.len();
+        let (dy, height) =
+            eq_preset_submenu_layout(parent_index, count, text_size, font_scale, scale);
         let (elem, outer_w) =
-            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, Some(avail));
+            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, height);
         (elem, outer_w, dy)
     });
 
@@ -27358,11 +27409,15 @@ fn eq_menu_cards(
 ///   into the second stack, and the hamburger menu button in the
 ///   fourth stack — both at the channel strip nameplate's text
 ///   size (`theme::TEXT_STRIP_NAME`, the one definition the strip
-///   name uses), so the two baselines cannot diverge. The button's
-///   lit face alone shows the EQ state; there is no state word.
-///   A lit button's label takes the dark highlighted-button text
-///   colour (`theme::ON_ACTIVE`) on its lit face, here and on the
-///   low-cut button and slope buttons below;
+///   name uses) at the strip title's own top and height
+///   (`strip::TITLE_TOP` / `strip::TITLE_H`), so the EQ title's
+///   baseline sits at the same distance from the panel top as the
+///   channel name's does from the strip top. The button's lit
+///   face alone shows the EQ state; there is no state word. A lit
+///   button's label takes the dark highlighted-button text colour
+///   (`theme::ON_ACTIVE`) on its lit face, here and on the slope
+///   buttons below; the low-cut button instead lights as an
+///   orange outline like the stereo button (see the last row);
 /// - row 2: the response plot, spanning the full panel width edge to
 ///   edge, with the vertical scale drawn inside its left border;
 /// - row 3: the `type` label and one type button per band stack;
@@ -27423,39 +27478,49 @@ fn eq_popover(
     // these, so a dropdown always lands under its button.
     let row_gap = theme::SPACE_SM * scale;
     let btn_h = (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale;
-    // Row 1's height: the strip nameplate text size (`TEXT_STRIP_NAME`,
-    // shared with the channel strip name) plus tight padding — the
-    // same law `eq_menu_top` and `eq_plot::PLOT_H` budget from.
-    let header_h = (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT) * scale;
+    // Row 1's geometry: the channel title's own top inset and row
+    // height (`strip::TITLE_TOP` / `strip::TITLE_H`, the y and
+    // height of every strip's name rect) — the same law
+    // `eq_menu_top` and `eq_plot::PLOT_H` budget from, so the EQ
+    // title's baseline sits at the same distance from the panel
+    // top as the channel name's does from the strip top.
+    let header_h = strip::TITLE_H * scale;
+    let top_pad = strip::TITLE_TOP * scale;
     let panel_h = strip::EQ_FLYOUT_H * scale;
 
     let mut col = column![].spacing(row_gap);
 
     // Row 1: EQ toggle in stacks 1-2, hamburger in stack 4. Both
-    // labels use the strip nameplate's text size and tight padding,
-    // so the row is `header_h` tall by construction and its
-    // baselines match the channel strip name's. A lit button takes
-    // the dark highlighted-button text colour on its lit face
-    // (`ON_ACTIVE`), the law every lit toggle in this panel follows.
+    // labels use the strip nameplate's text size at the default
+    // line height, centred in the `header_h` (TITLE_H) row at the
+    // panel's `top_pad` (TITLE_TOP) — the channel title's own
+    // construction, so the baseline matches the strip name's by
+    // construction. A lit button takes the dark
+    // highlighted-button text colour on its lit face (`ON_ACTIVE`),
+    // as before; only the placement changed.
     let menu_open = matches!(state.eq_menu, Some((c, _)) if c == cid);
+    // The strip header's own text construction: the nameplate size
+    // at the default line height, centred in a `TITLE_H` row — so
+    // the baseline matches the channel title's by construction,
+    // whatever the font metrics do. (An absolute line height here
+    // put the EQ baseline measurably below the channel name's.)
     let strip_name_text = theme::TEXT_STRIP_NAME * scale;
-    let name_line = iced::widget::text::LineHeight::Absolute(iced::Pixels(strip_name_text));
     let eq_text = text("EQ")
         .size(strip_name_text)
-        .line_height(name_line)
         .color(if eq.enabled {
             theme::ON_ACTIVE
         } else {
             theme::text_primary()
         });
-    let mut ham_text = text("☰").size(strip_name_text).line_height(name_line);
+    let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
         ham_text = ham_text.color(theme::ON_ACTIVE);
     }
     let header = row![
         container(
             button(eq_text)
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .padding([0.0, theme::SPACE_MD * scale])
+                .height(Length::Fixed(header_h))
                 .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
                 .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
@@ -27465,9 +27530,12 @@ fn eq_popover(
             button(
                 container(ham_text)
                     .width(Length::Fill)
-                    .center_x(Length::Fill),
+                    .center_x(Length::Fill)
+                    .height(Length::Fill)
+                    .center_y(Length::Fill),
             )
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+            .padding([0.0, theme::SPACE_TIGHT * scale])
+            .height(Length::Fixed(header_h))
             .width(Length::Fill)
             .style(theme::toggle_button(menu_open, theme::ACCENT))
             .on_press(Message::ToggleEqMenu(cid)),
@@ -27647,11 +27715,12 @@ fn eq_popover(
     // device has a low cut, inert label otherwise), the frequency
     // knob (stack 2), and the slope choice across stacks 3-4, two
     // slopes per stack.
-    // The lit low-cut button takes the highlighted-button text
-    // colour on its orange face (`ON_ACTIVE`), like every lit
-    // toggle in the panel; unlit it keeps the secondary text.
+    // The low-cut button lights in the stereo button's manner
+    // (`theme::stereo_button`): an orange outline and orange label
+    // on the dark face while enabled, secondary text unlit — no
+    // filled face. Its state is its own (Manual section 7).
     let lc_text_color = if eq.low_cut_enabled {
-        theme::ON_ACTIVE
+        theme::PHANTOM
     } else {
         theme::text_sec()
     };
@@ -27669,7 +27738,7 @@ fn eq_popover(
         button(low_cut_label)
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
-            .style(theme::toggle_button(eq.low_cut_enabled, theme::PHANTOM))
+            .style(theme::stereo_button(eq.low_cut_enabled))
             .on_press(Message::EqLowCutEnabled(cid, !eq.low_cut_enabled))
             .into()
     } else {
@@ -27750,7 +27819,7 @@ fn eq_popover(
         scrollable(
             container(col)
                 .padding(iced::Padding {
-                    top: pad,
+                    top: top_pad,
                     bottom: pad,
                     left: 0.0,
                     right: 0.0,
@@ -31203,7 +31272,7 @@ mod tests {
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
-        engine_sched_policy, frames_ms, fx_slot, global_feedback, refresh_dsp_load,
+        engine_sched_policy, eq_preset_submenu_layout, frames_ms, fx_slot, global_feedback, refresh_dsp_load,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
         note_observed_rate_switch, track_engine_run, arm_engine_run_reapply,
@@ -35107,6 +35176,42 @@ mod tests {
         let eq = state.device.inputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 2_500);
         assert!((eq.bands[0].gain_db - 6.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn eq_plot_drag_updates_an_output_frequency_and_gain_together() {
+        // The output path is a whole-block read-modify-write: the
+        // freq write must not be overwritten by the gain write
+        // that follows it in the same message.
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::EqBandPoint(ChannelId::Output(0), 0, 2_500, 6.5),
+        );
+        let eq = state.device.outputs()[0].eq.unwrap();
+        assert_eq!(eq.bands[0].freq_hz, 2_500);
+        assert!((eq.bands[0].gain_db - 6.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn sixteen_preset_slots_fit_the_eq_panel_without_scrolling() {
+        // Rename's parent is the last main item (index 6); its
+        // sixteen compact slots fit from the panel top at the
+        // default text size, so no scrolling height is imposed.
+        let (dy, height) = eq_preset_submenu_layout(6, 16, 14.0, 1.0, 1.0);
+        assert_eq!(dy, 0.0);
+        assert_eq!(height, None);
+        // At a text size where even the compact list outgrows the
+        // panel it falls back to a top-aligned scrolling bound.
+        let (dy, height) = eq_preset_submenu_layout(
+            6,
+            16,
+            28.0,
+            28.0 / theme::DIALOG_TEXT_DEFAULT,
+            1.0,
+        );
+        assert_eq!(dy, 0.0);
+        assert!(height.is_some_and(|h| h > 0.0));
     }
 
     #[test]

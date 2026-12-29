@@ -41,6 +41,7 @@ pub struct MenuItem {
     hover_message: Option<Message>,
     active: bool,
     color: Option<Color>,
+    compact: bool,
 }
 
 impl MenuItem {
@@ -51,7 +52,17 @@ impl MenuItem {
             hover_message: None,
             active: false,
             color: None,
+            compact: false,
         }
+    }
+
+    /// Render compact: an absolute (1.0x) line height and tight
+    /// vertical padding (`compact_item_height`), for long lists
+    /// that must fit a bounded panel without scrolling — the EQ
+    /// preset slot lists. The glyph size is unchanged.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     /// Highlight the item as the open submenu's parent.
@@ -100,6 +111,14 @@ pub fn item_height(text_size: f32, scale: f32) -> f32 {
     text_size * 1.3 + 2.0 * theme::SPACE_SM * scale
 }
 
+/// One compact item's height: the text line at an absolute (1.0x)
+/// line height plus tight vertical padding. A caller fitting a
+/// long list into a panel derives the list height from this law
+/// (`count * compact_item_height(..)` plus card padding).
+pub fn compact_item_height(text_size: f32, scale: f32) -> f32 {
+    text_size + 2.0 * theme::SPACE_TIGHT * scale
+}
+
 /// A label's measured width, an expandable item's trailing `▸`
 /// marker included: the marker is measured as its own glyph run
 /// (`" ▸"` after the trimmed label) so the width never depends on
@@ -145,11 +164,21 @@ pub fn menu_card<'a>(
             .size(text_size)
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::None);
+        if item.compact {
+            label = label.line_height(iced::widget::text::LineHeight::Absolute(
+                iced::Pixels(text_size),
+            ));
+        }
         if let Some(color) = item.color {
             label = label.color(color);
         }
+        let vertical_pad = if item.compact {
+            theme::SPACE_TIGHT * scale
+        } else {
+            theme::SPACE_SM * scale
+        };
         let btn = button(label)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .padding([vertical_pad, theme::SPACE_MD * scale])
             .width(Length::Fill);
         let btn = if item.active {
             btn.style(theme::toggle_button(true, theme::ACCENT))
@@ -203,6 +232,17 @@ mod tests {
             + 3.0 * theme::SPACE_MD
             + 2.0 * theme::SPACE_SM;
         assert!((outer - expect).abs() < 0.01, "{outer} != {expect}");
+    }
+
+    #[test]
+    fn compact_items_are_one_line_plus_tight_padding() {
+        assert!((compact_item_height(14.0, 1.0) - 18.0).abs() < 0.01);
+        assert!(compact_item_height(14.0, 1.0) < item_height(14.0, 1.0));
+        // Sixteen preset slots fit a 350px panel from its top at
+        // the default text size (the EQ Rename submenu's law).
+        let list = 16.0 * compact_item_height(14.0, 1.0) + 2.0 * card_padding(1.0);
+        let avail = 350.0 - card_padding(1.0) - 22.0 - theme::FLYOUT_PAD;
+        assert!(list < avail, "list {list} >= avail {avail}");
     }
 
     #[test]

@@ -1610,8 +1610,9 @@ name is kept on the server, so every connected TotalControl sees it.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
 slope buttons (6/12/18/24 dB per octave). The low cut is orange
-throughout: its button lights orange while enabled, and the plot
-draws its cutoff line and handle in orange. Low cut is independent of the main
+throughout: its button lights with an orange outline and orange
+label, like the stereo button, while enabled, and the plot
+draws its cutoff line in orange. Low cut is independent of the main
 EQ; you can edit it while it is off, and it is only heard when enabled.
 
 Double-clicking an EQ handle on the plot resets that handle. The response
