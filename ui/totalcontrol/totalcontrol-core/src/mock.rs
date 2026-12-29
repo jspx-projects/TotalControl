@@ -2151,6 +2151,25 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_output_eq(
+        &mut self,
+        idx: usize,
+        eq: &InputEq,
+    ) -> Result<(), Error> {
+        // The simulation carries output EQ like the Fireface it
+        // stands in for: the whole block lands in the model, so a
+        // read-modify-write reads back what it just wrote.
+        let out = self
+            .outputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
+        if out.eq.is_none() {
+            return Err(Error::InvalidChannel(format!("output {idx} has no EQ")));
+        }
+        out.eq = Some(*eq);
+        Ok(())
+    }
+
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));

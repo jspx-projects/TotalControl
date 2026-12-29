@@ -27,12 +27,29 @@ use totalcontrol_core::channel::{EqBand, EqBandType, InputEq};
 use super::fader::{DOUBLE_CLICK, SCROLL_IDLE};
 use crate::theme;
 
-/// Plot height at scale 1.  Taller than the original 64 so the coloured
-/// low/mid/high curve reads clearly; the flyout scrolls if the window is
-/// short.
-const PLOT_H: f32 = 92.0;
-const MARGIN_LEFT: f32 = 26.0;
-const MARGIN_RIGHT: f32 = 6.0;
+/// Plot widget height at scale 1 (`eq_plot`'s fixed canvas height,
+/// margins included). Solved, not hand-set: the EQ panel is exactly
+/// the strip height (`strip::EQ_FLYOUT_H`), and everything else in
+/// it is fixed — the header top inset (`strip::EQ_TOP`: the strip
+/// title's y shifted up by half the header overflow, so row 1
+/// stays centred on the title row) and the bottom guard
+/// (`FLYOUT_PAD`), six equal inter-row gaps (`SPACE_SM`; header,
+/// plot, type, gain, freq, Q, low cut), the header row
+/// (`strip::EQ_HEADER_H` — the nameplate text at its default
+/// line height, the height row 1's button faces take so their
+/// glyphs centre on the face) and the type row
+/// (`strip::EQ_TYPE_ROW_H`), and the four knob rows
+/// (`EQ_KNOB_BOX`). The plot takes what remains, so the whole panel
+/// fits without scrolling and the bottom guard stays inside the
+/// panel.
+pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
+    - (super::strip::EQ_TOP + theme::FLYOUT_PAD)
+    - 6.0 * theme::SPACE_SM
+    - super::strip::EQ_HEADER_H
+    - super::strip::EQ_TYPE_ROW_H
+    - 4.0 * super::strip::EQ_KNOB_BOX;
+const MARGIN_LEFT: f32 = 0.0;
+const MARGIN_RIGHT: f32 = 0.0;
 const MARGIN_TOP: f32 = 6.0;
 const MARGIN_BOTTOM: f32 = 14.0;
 
@@ -434,33 +451,91 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
         draw_low_cut(&mut frame, &self.eq, plot, scale, state.drag);
 
+        // Each band's frequency reads on the graph itself: a thin
+        // dotted vertical at its centre frequency — thinner than
+        // the low cut's dashed line — starting under the band's
+        // number at the plot top, in the larger strip-button size.
+        // The number at the top is the one marker: the drag
+        // handles carry none. Drawn for every band, Off included: an
+        // Off band's frequency still divides the response segments
+        // and is edited by its knob. Colours follow the one muting
+        // law (`eq_band_color`), dimmed further for an Off band.
+        for (i, band) in self.eq.bands.iter().enumerate() {
+            let x = clamp_handle(
+                freq_to_x(band.freq_hz as f32, plot),
+                plot.x + HANDLE_R * scale,
+                plot.x + plot.width - HANDLE_R * scale,
+            );
+            let mut color = theme::eq_band_color(i, self.eq.enabled);
+            if band.band_type == EqBandType::Off {
+                color = theme::muted(color);
+            }
+            let dash = 2.0 * scale;
+            let gap = 2.5 * scale;
+            // The dotted line stops under the band number: it
+            // starts below the number's glyph box (its top offset
+            // plus its size, plus a small gap).
+            let mut y = plot.y + (3.0 + theme::TEXT_STRIP_BUTTON) * scale;
+            while y < plot.y + plot.height {
+                let end = (y + dash).min(plot.y + plot.height);
+                frame.stroke(
+                    &Path::line(Point::new(x, y), Point::new(x, end)),
+                    Stroke::default().with_color(color).with_width(0.6 * scale),
+                );
+                y += dash + gap;
+            }
+            frame.fill_text(Text {
+                content: (i + 1).to_string(),
+                position: Point::new(x, plot.y + 2.0 * scale),
+                color,
+                size: (theme::TEXT_STRIP_BUTTON * scale).into(),
+                align_x: advanced_text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Top,
+                ..Text::default()
+            });
+        }
+
         // RME TotalMix colours the response line red/green/blue at the
         // logarithmic midpoint between adjacent band centre frequencies.
         // The split is independent of the curve's shape: f1=77 Hz,
         // f2=3 kHz, f3=10 kHz render boundaries at ~481 Hz and ~5.5 kHz,
-        // matching the manual's own EQ screenshot.
+        // matching the manual's own EQ screenshot. The low cut carries
+        // a segment of its own: the part of the curve below its cutoff
+        // frequency is orange (`PHANTOM`, muted while the low cut is
+        // off), independent of the EQ bypass, like its dashed line.
         let (low_mid, mid_high) = eq_band_boundaries(&self.eq);
         let edges = [F_MIN, low_mid, mid_high, F_MAX];
-        for (i, colour) in theme::eq_band().iter().enumerate() {
-            let (start, end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
-            if end <= start {
+        let lc_hz = (self.eq.low_cut_freq_hz as f32).clamp(F_MIN, F_MAX);
+        let lc_color = if self.eq.low_cut_enabled {
+            theme::PHANTOM
+        } else {
+            theme::muted(theme::PHANTOM)
+        };
+        for i in 0..3 {
+            let (seg_start, seg_end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
+            if seg_end <= seg_start {
                 continue;
             }
-            let points = response_points_range(plot, start, end, |f| {
-                response_db(&self.eq, f, rate)
-            });
-            let color = if self.eq.enabled {
-                *colour
+            let band_color = theme::eq_band_color(i, self.eq.enabled);
+            let parts: [(f32, f32, Color); 2] = if lc_hz > seg_start && lc_hz < seg_end {
+                [(seg_start, lc_hz, lc_color), (lc_hz, seg_end, band_color)]
+            } else if seg_end <= lc_hz {
+                [(seg_start, seg_end, lc_color), (seg_start, seg_start, band_color)]
             } else {
-                Color {
-                    a: 0.55,
-                    ..*colour
-                }
+                [(seg_start, seg_end, band_color), (seg_start, seg_start, band_color)]
             };
-            frame.stroke(
-                &path_from(&points),
-                Stroke::default().with_color(color).with_width(1.6 * scale),
-            );
+            for (start, end, color) in parts {
+                if end <= start {
+                    continue;
+                }
+                let points = response_points_range(plot, start, end, |f| {
+                    response_db(&self.eq, f, rate)
+                });
+                frame.stroke(
+                    &path_from(&points),
+                    Stroke::default().with_color(color).with_width(1.6 * scale),
+                );
+            }
         }
 
         for (i, band) in self.eq.bands.iter().enumerate() {
@@ -475,7 +550,10 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             } else {
                 HANDLE_R * scale
             };
-            frame.fill(&Path::circle(point, radius), theme::bg_deep());
+            // No fill: the response line stays visible through the
+            // handle circle, so the curve under the grabbed band reads
+            // while dragging. The handle carries no number either:
+            // the band numbers stand at the plot top.
             frame.stroke(
                 &Path::circle(point, radius),
                 Stroke::default()
@@ -490,15 +568,6 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                         .with_width(scale),
                 );
             }
-            frame.fill_text(Text {
-                content: (i + 1).to_string(),
-                position: point,
-                color: handle_color,
-                size: (theme::TEXT_MICRO * scale).into(),
-                align_x: advanced_text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
         }
 
         // The labels borrow the frame mutably; scope them so the frame is
@@ -515,25 +584,31 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     ..Text::default()
                 });
             };
+            // The vertical scale sits inside the plot's left border:
+            // the plot spans the full panel width, so there is no
+            // margin outside it for the labels.
             label(
                 "+24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, plot.y),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Top,
             );
             label(
                 "0".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, db_to_y(0.0, plot)),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, db_to_y(0.0, plot)),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Center,
             );
             label(
                 "-24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y + plot.height),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, plot.y + plot.height),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Bottom,
             );
-            for f in [20.0, 100.0, 1_000.0, 10_000.0, 20_000.0] {
+            // Only the interior readings: the 20 Hz and 20 kHz
+            // labels sit centred on the plot edges and are cut
+            // off there, so they are not drawn.
+            for f in [100.0, 1_000.0, 10_000.0] {
                 label(
                     freq_label(f).into(),
                     Point::new(freq_to_x(f, plot), plot.y + plot.height + 2.0 * scale),
@@ -564,13 +639,13 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                                 b.gain_db,
                                 b.q
                             ),
-                            plot.x + 4.0 * scale,
-                            theme::eq_band()[band.min(theme::eq_band().len() - 1)],
+                            plot.x + plot.width - 4.0 * scale,
+                            self.handle_color(state, band),
                         )
                     }
                     Drag::LowCut => (
                         format!("LC  {}", freq_label(self.eq.low_cut_freq_hz as f32)),
-                        plot.x + 4.0 * scale,
+                        plot.x + plot.width - 4.0 * scale,
                         theme::ACCENT,
                     ),
                 };
@@ -579,7 +654,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     position: Point::new(x, plot.y + 3.0 * scale),
                     color,
                     size: (theme::TEXT_MICRO * scale).into(),
-                    align_x: advanced_text::Alignment::Left,
+                    align_x: advanced_text::Alignment::Right,
                     align_y: iced::alignment::Vertical::Top,
                     ..Text::default()
                 });
@@ -611,7 +686,10 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
 impl<Message> EqPlot<Message> {
     fn handle_color(&self, _state: &State, band: usize) -> Color {
-        theme::eq_band()[band.min(theme::eq_band().len() - 1)]
+        // The one muting law (`theme::eq_band_color`): handles dim
+        // with the rest of the display while bypassed. The low cut
+        // keeps its own colour: it is independent of the EQ bypass.
+        theme::eq_band_color(band, self.eq.enabled)
     }
 }
 
@@ -647,15 +725,78 @@ fn low_cut_at(plot: Rectangle, pos: Point) -> u16 {
         .clamp(F_MIN, LC_MAX) as u16
 }
 
-fn response_points(plot: Rectangle, db_at: impl Fn(f32) -> f32) -> Vec<Point> {
-    (0..=CURVE_POINTS)
+fn response_points(plot: Rectangle, db_at: impl Fn(f32) -> f32) -> Vec<Vec<Point>> {
+    let samples: Vec<(Point, f32)> = (0..=CURVE_POINTS)
         .map(|i| {
             let t = i as f32 / CURVE_POINTS as f32;
             let f = F_MIN * (F_MAX / F_MIN).powf(t);
-            let db = db_at(f).clamp(DB_MIN, DB_MAX);
-            Point::new(plot.x + plot.width * t, db_to_y(db, plot))
+            let db = db_at(f);
+            (Point::new(plot.x + plot.width * t, db_to_y(db, plot)), db)
         })
-        .collect()
+        .collect();
+    clipped_segments(plot, &samples)
+}
+
+/// Clip a sampled `(point, dB)` curve to the plot's dB range,
+/// returning the visible segments. A curve that crosses a
+/// boundary is cut off there: each segment ends or starts at the
+/// interpolated crossing point on the boundary, and nothing is
+/// drawn outside. Clamping instead would paint the out-of-range
+/// part flat along the edge — a false shape.
+fn clipped_segments(plot: Rectangle, samples: &[(Point, f32)]) -> Vec<Vec<Point>> {
+    fn crossing(plot: Rectangle, a: (Point, f32), b: (Point, f32), bound: f32) -> Point {
+        let t = ((bound - a.1) / (b.1 - a.1)).clamp(0.0, 1.0);
+        Point::new(a.0.x + (b.0.x - a.0.x) * t, db_to_y(bound, plot))
+    }
+    let inside = |db: f32| (DB_MIN..=DB_MAX).contains(&db);
+    let exit_bound = |db: f32| if db > DB_MAX { DB_MAX } else { DB_MIN };
+    let mut segments: Vec<Vec<Point>> = Vec::new();
+    let mut current: Vec<Point> = Vec::new();
+    for pair in samples.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        match (inside(a.1), inside(b.1)) {
+            (true, true) => {
+                if current.is_empty() {
+                    current.push(a.0);
+                }
+                current.push(b.0);
+            }
+            (true, false) => {
+                if current.is_empty() {
+                    current.push(a.0);
+                }
+                current.push(crossing(plot, a, b, exit_bound(b.1)));
+                segments.push(std::mem::take(&mut current));
+            }
+            (false, true) => {
+                current.push(crossing(plot, a, b, exit_bound(a.1)));
+                current.push(b.0);
+            }
+            (false, false) => {
+                // One steep step can cross the whole range between
+                // two samples; that crossing piece stays visible.
+                let crosses_through =
+                    (a.1 < DB_MIN && b.1 > DB_MAX) || (a.1 > DB_MAX && b.1 < DB_MIN);
+                if crosses_through {
+                    segments.push(vec![
+                        crossing(plot, a, b, exit_bound(a.1)),
+                        crossing(plot, a, b, exit_bound(b.1)),
+                    ]);
+                }
+            }
+        }
+    }
+    if current.len() >= 2 {
+        segments.push(current);
+    }
+    // A sample landing exactly on a boundary can duplicate its
+    // crossing point; zero-length steps draw nothing, so drop
+    // consecutive duplicates.
+    for segment in &mut segments {
+        segment.dedup();
+    }
+    segments.retain(|segment| segment.len() >= 2);
+    segments
 }
 
 /// The two colour boundaries on TotalMix's EQ line: the geometric mean
@@ -682,48 +823,51 @@ fn response_points_range(
     f_start: f32,
     f_end: f32,
     db_at: impl Fn(f32) -> f32,
-) -> Vec<Point> {
+) -> Vec<Vec<Point>> {
     let start = f_start.max(F_MIN);
     let end = f_end.min(F_MAX).max(start);
     let span = (end / start).max(1.0);
     let t0 = (start / F_MIN).ln() / (F_MAX / F_MIN).ln();
     let t1 = (end / F_MIN).ln() / (F_MAX / F_MIN).ln();
     let steps = ((t1 - t0) * CURVE_POINTS as f32).ceil().clamp(8.0, 120.0) as usize;
-    (0..=steps)
+    let samples: Vec<(Point, f32)> = (0..=steps)
         .map(|i| {
             let t = i as f32 / steps as f32;
             let f = start * span.powf(t);
-            let db = db_at(f).clamp(DB_MIN, DB_MAX);
+            let db = db_at(f);
             let x = freq_to_x(f, plot);
-            Point::new(x, db_to_y(db, plot))
+            (Point::new(x, db_to_y(db, plot)), db)
         })
-        .collect()
+        .collect();
+    clipped_segments(plot, &samples)
 }
 
-fn path_from(points: &[Point]) -> Path {
+fn path_from(segments: &[Vec<Point>]) -> Path {
     Path::new(|p| {
-        if let Some(first) = points.first() {
-            p.move_to(*first);
-        }
-        for point in points.iter().skip(1) {
-            p.line_to(*point);
+        for segment in segments {
+            if let Some(first) = segment.first() {
+                p.move_to(*first);
+            }
+            for point in segment.iter().skip(1) {
+                p.line_to(*point);
+            }
         }
     })
 }
 
-fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, drag: Option<Drag>) {
+fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, _drag: Option<Drag>) {
     let x = clamp_handle(
         freq_to_x(eq.low_cut_freq_hz as f32, plot),
         plot.x + LOW_CUT_HANDLE_R * scale,
         plot.x + plot.width - LOW_CUT_HANDLE_R * scale,
     );
-    let color = if drag == Some(Drag::LowCut) {
-        theme::ACCENT
+    // The low cut's own colour is the standard orange (PHANTOM),
+    // as on its button and knob: full while enabled, muted while
+    // off, independent of the EQ bypass.
+    let color = if eq.low_cut_enabled {
+        theme::PHANTOM
     } else {
-        Color {
-            a: if eq.low_cut_enabled { 0.55 } else { 0.22 },
-            ..theme::text_sec()
-        }
+        theme::muted(theme::PHANTOM)
     };
     let dash = 3.0 * scale;
     let gap = 2.0 * scale;
@@ -737,14 +881,9 @@ fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, dr
         y += dash + gap;
     }
 
-    let radius = LOW_CUT_HANDLE_R * scale;
-    let triangle = Path::new(|p| {
-        p.move_to(Point::new(x, plot.y + plot.height - radius));
-        p.line_to(Point::new(x - radius, plot.y + plot.height));
-        p.line_to(Point::new(x + radius, plot.y + plot.height));
-        p.close();
-    });
-    frame.fill(&triangle, color);
+    // No marker at the foot of the line: the dashed line alone
+    // shows the cutoff, and its hit area stays at the plot's
+    // bottom edge where the line ends.
 }
 
 fn db_to_y(db: f32, plot: Rectangle) -> f32 {
@@ -870,7 +1009,7 @@ fn low_cut_db(eq: &InputEq, f: f32) -> f32 {
 mod tests {
     use super::{
         band_at, clamp_handle, db_to_y, eq_band_boundaries, freq_to_x, low_cut_at, low_cut_db,
-        response_db, EqPlot, EqPlotActions, DB_MAX, DB_MIN, F_MIN, LC_MAX,
+        response_db, response_points, EqPlot, EqPlotActions, DB_MAX, DB_MIN, F_MAX, F_MIN, LC_MAX,
     };
     use iced::keyboard::Modifiers;
     use iced::{Point, Rectangle, Size};
@@ -1028,6 +1167,62 @@ mod tests {
         assert!(p.x.is_finite() && p.y.is_finite());
         let p = plot.low_cut_handle(rect);
         assert!(p.x.is_finite());
+    }
+
+    #[test]
+    fn curve_is_cut_at_the_boundary_not_flattened_along_it() {
+        let plot = Rectangle::new(Point::new(10.0, 20.0), Size::new(200.0, 100.0));
+        // A ramp from -40 dB to +40 dB across the axis: out of
+        // range at both ends, inside between the crossings.
+        let segments = response_points(plot, |f| {
+            let t = (f / F_MIN).ln() / (F_MAX / F_MIN).ln();
+            t * 80.0 - 40.0
+        });
+        assert_eq!(segments.len(), 1, "one visible piece: {segments:?}");
+        let segment = &segments[0];
+        // Cut off exactly on the boundaries, with no flat run
+        // along either edge and nothing outside the plot.
+        assert!((segment[0].y - (plot.y + plot.height)).abs() < 0.01);
+        assert!((segment.last().unwrap().y - plot.y).abs() < 0.01);
+        for window in segment.windows(2) {
+            assert!(window[0].y >= plot.y && window[1].y >= plot.y);
+            assert!(window[0].y <= plot.y + plot.height);
+            assert!(window[1].y <= plot.y + plot.height);
+            let flat_on_edge = (window[0].y == window[1].y)
+                && (window[0].y == plot.y || window[0].y == plot.y + plot.height);
+            assert!(!flat_on_edge, "flattened along the edge: {window:?}");
+        }
+        // A curve entirely out of range draws nothing.
+        assert!(response_points(plot, |_| -100.0).is_empty());
+    }
+
+    #[test]
+    fn low_cut_curve_is_cut_off_below_the_plot() {
+        // A steep low cut dives far below -24 dB at 20 Hz; the
+        // drawn curve must end at the bottom boundary there,
+        // not run flat along it.
+        let mut eq = InputEq::default();
+        eq.low_cut_enabled = true;
+        eq.low_cut_freq_hz = 100;
+        eq.low_cut_slope_db_oct = 24;
+        let plot = Rectangle::new(Point::new(10.0, 20.0), Size::new(200.0, 100.0));
+        let segments = response_points(plot, |f| response_db(&eq, f, 48_000.0));
+        assert!(!segments.is_empty());
+        let first = segments.first().unwrap();
+        assert!(
+            (first[0].y - (plot.y + plot.height)).abs() < 0.01,
+            "curve starts on the bottom boundary: {:?}",
+            first[0]
+        );
+        assert!(
+            first[1].y < plot.y + plot.height,
+            "curve leaves the boundary immediately: {:?}",
+            first[1]
+        );
+        assert!(
+            first.iter().any(|p| p.y < plot.y + plot.height - 10.0),
+            "curve rises clear of the boundary within a few samples: {first:?}"
+        );
     }
 
     #[test]

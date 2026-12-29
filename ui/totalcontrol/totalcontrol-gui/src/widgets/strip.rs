@@ -193,10 +193,74 @@ const ICON_BTN_H: f32 = 14.0;
 /// reference design), not a fixed constant — see `FlyoutKind`.
 pub(crate) const FLYOUT_W: f32 = 140.0;
 
-/// Width (at `scale == 1.0`) of the EQ flyout — wide enough for the
-/// three-column band matrix (type/gain/freq/Q) plus its row labels, and
-/// the response plot above it.
-pub(crate) const EQ_FLYOUT_W: f32 = 248.0;
+/// The EQ slideout grid (`app.rs::eq_popover`, the one definition used
+/// for every hardware input and output): four stacks — a row-label
+/// stack plus one stack per band. Every dimension derives from the
+/// knob footprint and the flyout guard padding at compile time, so the
+/// slideout width is exactly label + three knobs + guards, with no
+/// hand-set slack.
+pub(crate) const EQ_KNOB_SCALE: f32 = 0.9;
+/// One band stack's width at `scale == 1.0`: the knob box at the EQ
+/// knob scale.
+pub(crate) const EQ_KNOB_BOX: f32 = crate::widgets::knob::BOX_SIZE * EQ_KNOB_SCALE;
+/// The row-label stack's text width at `scale == 1.0` (two-line labels
+/// such as `gain` over `dB`).
+pub(crate) const EQ_LABEL_W: f32 = 32.0;
+/// The label stack's cell width: the text width plus the tight gap
+/// that separates the label column from the first stack.
+pub(crate) const EQ_LABEL_CELL_W: f32 = EQ_LABEL_W + theme::SPACE_TIGHT;
+/// The guard between stacks: the same padding that guards the panel
+/// contents from the panel edge (`theme::FLYOUT_PAD`), and the same
+/// guard the response plot stops at.
+pub(crate) const EQ_GUARD: f32 = theme::FLYOUT_PAD;
+/// Width (at `scale == 1.0`) of the EQ flyout: guard padding, the
+/// label stack, three knob stacks and the guards between them.
+pub(crate) const EQ_FLYOUT_W: f32 =
+    2.0 * theme::FLYOUT_PAD + EQ_LABEL_CELL_W + 3.0 * EQ_KNOB_BOX + 3.0 * EQ_GUARD;
+
+/// Height (at `scale == 1.0`) of the EQ flyout: exactly the standard
+/// strip height. Top and bottom guards, the six equal gaps at
+/// `SPACE_SM`, the header and type rows, and the four knob rows fit
+/// inside it without scrolling; the plot height (`eq_plot::PLOT_H`)
+/// is solved from the remainder.
+pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
+
+/// Height of the EQ slideout's row 3 (the band type buttons) at
+/// scale 1: their text at the default line height (`1.3 ×
+/// TEXT_XS`) plus tight vertical padding — the buttons carry no
+/// fixed height, so this is their natural height. Budgeted in
+/// `eq_plot::PLOT_H` and in the type dropdown's anchor, so the
+/// panel fits its fixed height exactly instead of overflowing it
+/// by the line-height excess and scrolling.
+pub(crate) const EQ_TYPE_ROW_H: f32 =
+    1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT;
+
+/// The channel title's geometry, measured from the strip card's top
+/// (`CONTENT_Y` in the layout metrics — the y every strip's name rect
+/// starts at) and its height (`NAME_H`, equal to `TEXT_STRIP_NAME`).
+/// The EQ slideout's first row (`EQ_TOP` / `EQ_HEADER_H` below) is
+/// centred on this row, so its baseline sits at the same distance
+/// from the panel top as the channel title's does from the strip
+/// top, by construction.
+pub(crate) const TITLE_TOP: f32 = totalcontrol_layout::CONTENT_Y;
+/// Height of the channel title row (`NAME_H` at scale 1).
+pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
+
+/// Height of the EQ slideout's row 1 at scale 1: the strip-name
+/// text (`TEXT_STRIP_NAME`, equal to `TITLE_H`) at the default
+/// line height, `1.3 × TITLE_H`. The EQ and hamburger button
+/// faces are this tall, so their text line box fills the face
+/// exactly and the glyphs sit centred on the face — at
+/// `TITLE_H` the line box overflows the face and the glyphs
+/// ride low, spilling past its bottom edge.
+pub(crate) const EQ_HEADER_H: f32 = 1.3 * TITLE_H;
+/// Top inset of the EQ slideout's row 1 at scale 1: `TITLE_TOP`
+/// shifted up by half the header row's overflow past `TITLE_H`,
+/// so the taller header row's centre is the channel title row's
+/// centre — the EQ title's baseline stays at the same distance
+/// from the panel top as the channel name's does from the strip
+/// top, while the glyphs centre on their taller faces.
+pub(crate) const EQ_TOP: f32 = TITLE_TOP - (EQ_HEADER_H - TITLE_H) / 2.0;
 
 /// Width of the Dynamics flyout — two control columns plus the Auto Level
 /// block, matching the manual's panel grouping.
@@ -582,13 +646,26 @@ pub(crate) fn left_label_wide<'a>(
     s: impl Into<String>,
     size: f32,
 ) -> Element<'a, Message> {
-    text(s.into())
+    left_label_wide_styled(s, size, None)
+}
+
+/// `left_label_wide` with an explicit text colour — the central menu
+/// (`widgets::menu`) colours individual items this way.
+pub(crate) fn left_label_wide_styled<'a>(
+    s: impl Into<String>,
+    size: f32,
+    color: Option<Color>,
+) -> Element<'a, Message> {
+    let mut label = text(s.into())
         .size(size)
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
             size,
         )))
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+    if let Some(color) = color {
+        label = label.color(color);
+    }
+    label.into()
 }
 
 /// `label` with the master's pause mark before or after it, centred in a
@@ -1532,6 +1609,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         on_readout_change: None,
         arc_from_center: true,
         level_arc_color: Some(theme::PHANTOM),
+        label_color: None,
         interactive: balance_available,
         // One wheel notch = one pan/balance unit.
         wheel_step: Some(0.005),
@@ -2079,6 +2157,8 @@ mod tests {
     fn preview_visual_tokens_match_the_gui() {
         let visual = totalcontrol_layout::VISUAL;
         assert_eq!(theme::TEXT_STRIP_NAME, visual.name_size);
+        assert_eq!(TITLE_H, totalcontrol_layout::NAME_H);
+        assert_eq!(TITLE_TOP, totalcontrol_layout::CONTENT_Y);
         assert_eq!(theme::TEXT_STRIP_BUTTON, visual.button_text_size);
         assert_eq!(theme::TEXT_SM, visual.readout_size);
         assert_eq!(theme::TEXT_MICRO, visual.micro_size);
@@ -2102,6 +2182,43 @@ mod tests {
         close(
             crate::widgets::knob::DIAMETER,
             visual.knob_diameter,
+        );
+    }
+
+    #[test]
+    fn eq_header_row_centres_on_the_title_row_and_the_panel_budget_fits() {
+        let close = |a: f32, b: f32, what: &str| {
+            assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}")
+        };
+        // The header row is the nameplate text at its default line
+        // height, centred on the channel title row: same centre,
+        // so the baseline matches the strip name's while the
+        // glyphs centre on the taller button faces.
+        close(EQ_HEADER_H, 1.3 * TITLE_H, "header height");
+        close(
+            EQ_TOP + EQ_HEADER_H / 2.0,
+            TITLE_TOP + TITLE_H / 2.0,
+            "header centre",
+        );
+        close(
+            EQ_TYPE_ROW_H,
+            1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT,
+            "type row height",
+        );
+        // The whole panel budget: header top + header row + six
+        // gaps + type row + four knob rows + plot + bottom guard
+        // is exactly the strip height — the grid fits its fixed
+        // height with nothing left over to scroll.
+        close(
+            EQ_TOP
+                + EQ_HEADER_H
+                + 6.0 * theme::SPACE_SM
+                + EQ_TYPE_ROW_H
+                + 4.0 * EQ_KNOB_BOX
+                + crate::widgets::eq_plot::PLOT_H
+                + theme::FLYOUT_PAD,
+            STRIP_H,
+            "panel budget",
         );
     }
 

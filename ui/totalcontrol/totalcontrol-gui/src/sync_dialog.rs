@@ -25,9 +25,9 @@ fn uses_scroll_list(items: usize) -> bool {
 
 pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    // The menu size: 16 pt at the window-fit menu scale, the same
-    // size the Workspace and Options menus use.
-    let text_size = theme::TEXT_DIALOG * crate::app::menu_scale(state);
+    // The menu size: the font setting, the same size every menu
+    // uses.
+    let text_size = state.dialog_text_size;
     let Some(mismatch) = &state.startup_mismatch else {
         return Space::new().into();
     };

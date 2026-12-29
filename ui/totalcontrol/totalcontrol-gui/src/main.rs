@@ -305,11 +305,20 @@ pub fn window_settings(
 /// The separate settings window (GUI-SPEC §16.10). Like the mixer window
 /// its close is handled by the app (`Message::WindowClosed`): closing it
 /// leaves the mixer running. It opens at a size that fits the two-column
-/// Audio Config page and shrinks freely.
-pub fn settings_window_settings(size: Size) -> window::Settings {
+/// Audio Config page and shrinks freely. `position` is where the previous
+/// settings window stood, when known: a bring-up recreates the window at
+/// the same place (see `app::open_settings_window`).
+pub fn settings_window_settings(size: Size, position: Option<(i32, i32)>) -> window::Settings {
     window::Settings {
         exit_on_close_request: false,
+        // Asks to stand above the other windows (honoured on X11; a
+        // no-op on native Wayland, where the recreate-on-bring-up in
+        // `open_settings_window` carries the front).
+        level: window::Level::AlwaysOnTop,
         size,
+        position: position
+            .map(|(x, y)| window::Position::Specific(iced::Point::new(x as f32, y as f32)))
+            .unwrap_or_default(),
         min_size: Some(Size::new(560.0, 420.0)),
         icon: window_icon(),
         platform_specific: window::settings::PlatformSpecific {

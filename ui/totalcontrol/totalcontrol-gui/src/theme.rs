@@ -209,6 +209,33 @@ pub fn eq_band() -> [Color; 3] {
     [mred(), mgreen(), mute_color()]
 }
 
+/// A band's colour in the EQ slideout, in both states: the band colour
+/// while the EQ is enabled, its muted form while bypassed. This is the
+/// one place the EQ muting law lives; every consumer — the response
+/// plot curve and handles, the knob arcs, the type buttons — takes its
+/// band colour from here, so all of them dim identically.
+pub fn eq_band_color(band: usize, enabled: bool) -> Color {
+    let color = eq_band()[band.min(2)];
+    if enabled {
+        color
+    } else {
+        muted(color)
+    }
+}
+
+/// A band's colour as *text* (the type buttons and their dropdown):
+/// the same muting law, one step gentler, so the words stay readable
+/// while bypassed. Fills and arcs take `eq_band_color`; text takes
+/// this.
+pub fn eq_band_text_color(band: usize, enabled: bool) -> Color {
+    let color = eq_band()[band.min(2)];
+    if enabled {
+        color
+    } else {
+        Color { a: 0.7, ..color }
+    }
+}
+
 pub fn bg_deep() -> Color {
     palette().bg_deep
 }
@@ -1476,7 +1503,16 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
             background: Some(Background::Color(background)),
             text_color: text_primary(),
             border: Border {
-                color: if open || hovered { FADER } else { border() },
+                // Open (the settings window stands on this chip's tab)
+                // lights the border orange, like the Control Room
+                // settings cell; hover alone only brightens it.
+                color: if open {
+                    PHANTOM
+                } else if hovered {
+                    FADER
+                } else {
+                    border()
+                },
                 width: 1.0,
                 radius: RADIUS_MD.into(),
             },

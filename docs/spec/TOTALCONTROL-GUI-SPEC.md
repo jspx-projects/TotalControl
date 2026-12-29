@@ -295,7 +295,9 @@ disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 tab (§1.4.1, §16.10). `Control Room` opens the settings window's Control Room tab when the
 active backend has a mapped Control Room path; it is currently present for the
 UCX and omitted for the UC and Babyface-classic until their monitoring writes
-are mapped. `Reset Mix` is a submenu; choosing an entry closes the menu, rewrites
+are mapped. `Reset Mix` is a submenu that flies out beside its item on
+hover, the main menu staying visible; hovering another item closes it
+again. Choosing an entry closes the menu, rewrites
 the whole mixer and pushes it in a single scene apply:
 
 | Entry | Effect |
@@ -310,11 +312,24 @@ the whole mixer and pushes it in a single scene apply:
 | Set inputs mono, outputs stereo | the ADM layout |
 | Total reset | straight playback to Main, nothing else routed, effects off and output volumes set |
 
-Menu items and dialog body text use the Control Room Settings size: 16 px at
-scale 1.0.  The Scene and Options menus use the same 224 px width at
-scale 1.0; long Reset Mix labels wrap inside the item.  Settings use standard
-controls: independent switches are checkboxes, mutually exclusive choices are
-radio buttons, and buttons are reserved for actions.
+Menu text uses the one font setting (the dialog text size), never the
+GUI scale. This covers every menu: the Options menu, the Workspace
+(Scene) menu, the EQ hamburger menu and its submenus, the EQ type
+dropdown, the Assign menu, the device picker's popup, and the startup
+sync dialog's text (defined by its parity with the menus). The Options
+menu, the Workspace menu, the EQ hamburger menu and its submenus, the
+EQ type dropdown and both levels of the Assign menu are cards from
+the one central menu widget (`widgets::menu`) at that size. Each card
+is only as wide as its widest item's measured text — an expandable
+item's `▸` marker measured as part of its label — plus item and card
+padding and one small slack, so no label wraps. One item's height is
+the dialog line law: 1.3 × the text size plus its vertical padding;
+a submenu aligns with its parent item by that height, and a scrolling
+submenu's height derives from it. A top-bar menu's left edge aligns
+with its button's left edge. Dialog body text uses the same font
+setting. Settings use standard controls:
+independent switches are checkboxes, mutually exclusive choices are radio
+buttons, and buttons are reserved for actions.
 
 A checkbox has one outline rule. An unchecked box draws a 1.5 px outline in
 the disabled text colour, the same outline a grayed-out checkbox uses. A
@@ -431,7 +446,8 @@ slot exposes a name field below its Store action.
 
 `SCENE` shows `*` while the current mix differs from the saved file. Menus
 start below the top bar, so clicking the other top-bar menu switches to it
-immediately on the first press; submenu items open on the first click.
+immediately on the first press; an expandable item's submenu opens on
+hover, beside the item, without covering the main menu.
 
 ### 1.3 App settings
 
@@ -709,7 +725,10 @@ The tray settings binary's Remote tab is report-only (§16.10).
 Quick view shows one source strip and one destination strip at a larger
 strip scale, with a picker above each.  The strips use the same
 `strip_params`, channel templates and titles as the Mixer, including a
-linked pair's combined name and split meter.
+linked pair's combined name and split meter.  A strip's slideouts in
+Quick view are the same slideouts as in the Mixer, scaled with the
+strips — the EQ slideout included, its hamburger menu floating over
+the panel anchored at the hamburger as in the mixer rows (§4.2).
 
 The source list follows each input and playback pair's link state: a linked
 pair is one entry; a split pair contributes its two mono channels.  The
@@ -2035,12 +2054,62 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 
 ### 4.1 Response plot
 
-- The response line is drawn in three segments: red low, green mid, blue high.
+- The plot spans the full panel width, edge to edge. The vertical scale
+  (`+24`, `0`, `-24`) is drawn inside the plot's left border.
+- Frequency readings are drawn only at interior positions (`100`,
+  `1k`, `10k`). The readings at the very edges (20 Hz, 20 kHz) are
+  not drawn: centred on the border they would be cut off.
+- The response line is drawn in segments: red low, green mid, blue
+  high — and the part below the low-cut cutoff frequency is orange
+  (`PHANTOM`, muted while the low cut is off, independent of the EQ
+  bypass), the low cut's own segment, as in TotalMix FX.
 - The boundaries are `sqrt(f1*f2)` and `sqrt(f2*f3)`, where the three band
   frequencies are sorted.
 - The three band frequencies are always present, including when a band is off.
-- The three gain knobs carry their band colour on the arc. Frequency and Q
-  knobs use the white default.
+- Each band's frequency is marked on the plot: a thin dotted vertical
+  line at its centre frequency — thinner than the low cut's dashed
+  line — starting under the band number (`1`, `2`, `3`) at the plot
+  top, in the strip-button text size (`TEXT_STRIP_BUTTON`). Drawn
+  for every band, Off included, in the band colour under the one
+  muting law (further dimmed for an Off band). The low-cut dashed
+  line carries no marker at its foot.
+- While a handle is dragged, its readout (`2  1k  +6.5 dB  Q 1.00`,
+  or `LC  63`) stands at the plot's top-right corner.
+- Every knob in a band's stack carries that stack's band colour on its arc:
+  the gain, frequency and Q knobs alike.
+- A band handle is an unfilled circle carrying no number: the band
+  numbers stand at the plot top. The response line stays visible
+  through the circle while the band is grabbed.
+- One muting law governs the whole panel: while a section is off,
+  every control that belongs to that section desaturates, and while
+  it is on, every one of them is bright — no control of an off
+  section stays lit, and no control of an on section dims. The
+  section's own state governs: the EQ bypass mutes the bands, and
+  the low cut's state mutes the low-cut row, independently of the
+  bypass. The low cut works independently of the EQ: it stays
+  heard and editable while the EQ is bypassed, and its knob ring
+  and readout follow the low cut's own state alone.
+- While the EQ is bypassed, every band colour in the panel is muted: the
+  response line, the band shapes, the handles, the knob arcs and the type
+  buttons. Every band knob readout — gain, frequency and Q alike —
+  desaturates with them. Bright while enabled.
+- The low cut's colour is the standard orange (`PHANTOM`): its
+  button lights in the stereo button's manner while enabled: an
+  orange outline and orange label on the dark face, with no filled
+  face — its knob arc carries the orange too, and the graph draws
+  its dashed cutoff line in it. While the low cut itself is off, the same law
+  applies to its row: the knob arc and readout desaturate, the
+  graph line and handle mute, and the selected slope button grays
+  to the muted orange (the unselected slope buttons are unchanged,
+  as inactive buttons take no colour). The slope buttons' text
+  keeps its unlit styling in every state.
+- One refinement of wording, not of the law: type-button and
+  type-dropdown text mutes one step gentler than fills and arcs, so
+  the words stay readable. Readouts mute fully, like arcs.
+- The plotted response is cut off at the plot's ±24 dB boundaries: a
+  curve crossing a boundary ends at the interpolated crossing point
+  and resumes where it re-enters. It is never drawn flat along the
+  boundary.
 - The plotted response is the sum of the bands' RBJ biquad responses in dB
   at the current sample rate, plus the low cut. Bell and both shelves use
   `alpha = sin(w0) / (2Q)` with the band's own Q, so a shelf reaches its
@@ -2061,16 +2130,111 @@ Low Pass (Hi Cut).
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
+#### Type selection
+
+A type button shows the band number and a short type label (`1 Low`,
+`2 Bell`, `3 High`, `Hi Cut`, `Off`). Pressing it never changes the filter
+immediately. It opens a dropdown under the button listing the band's
+other available types. The dropdown is an overlay layer over the knobs
+below it; it does not push any row down. Selecting one writes that type
+and closes the dropdown. A band with no other available type — band 2
+as Bell — has no dropdown, and pressing its button does nothing.
+
+Dropdown names come from the TotalMix FX type strings: Off, Bell, Low
+Shelf, High Shelf, Low Pass. The shelf is qualified by its band side.
+
+#### Hamburger menu
+
+Stack 4 of row 1 carries a hamburger button. It opens a standard
+anchored menu. The main card's left edge aligns with the hamburger
+button's left edge and the card expands right over the neighbouring
+strips. Near the row's right edge the menu flips: the main card's
+right edge aligns with the hamburger's right edge and expands left.
+The menu follows the Options menu construction: ghost items with left
+labels at zero spacing in a dialog card, at the font setting's size
+(§1.1). Items
+are the TotalMix FX preset menu in order: Recall, Save, Import,
+Export, Factory, Reset, Rename. A press outside the cards closes the
+menu.
+
+In the mixer rows and the Quick view the cards float as overlays
+anchored at the hamburger (the same mechanism as the Route
+flyout): no row moves and no slideout row moves, and the EQ
+slideout with its menu is the same in both views. In the Control
+Room there is no overlay host (the section is pinned to the
+window's right edge); the cards draw in place at the panel's left
+guard, under row 1.
+
+A submenu flies out to the right of the main card, aligned with its
+parent item, which stays highlighted; the main menu stays visible and
+is never covered. Near the right edge the submenu flies out to the
+main card's left instead. The preset slot lists (Recall, Save,
+Factory, Rename) render compact — absolute line height and tight
+vertical padding — so all sixteen slots fit vertically inside the
+panel height without scrolling: the list top-aligns under row 1
+when parent alignment would run it past the bottom guard, and
+scrolls only at text sizes where even the compact list outgrows
+the panel. Recall and Save list the sixteen
+`EQ Preset N` slots. Factory lists the factory preset names from the
+TotalMix FX factory name table. Rename lists the sixteen served
+preset names — the default `EQ Preset N` label where a slot has
+none — and selecting one opens a small rename dialog (one text
+field, OK and Cancel): the trimmed name, empty restoring the
+slot's default label, is written to the server's EQ preset name
+table, so every client renames together. The slot list scrolls
+inside the panel height. Selecting a slot recalls, stores or
+applies that preset through the server's preset actions
+(`preset_recall`, `preset_store`, `preset_factory`, EQ family 0),
+and closes the menu. Hovering a parent item opens its submenu;
+hovering another main item closes it again. Pressing a parent
+item keeps its submenu open.
+
+Reset flattens all three band gains to 0 dB and bypasses the EQ.
+Frequencies, types, Q and the low cut are untouched.
+
+Import and Export use the standard file dialogs and the shared
+effect-preset file format below. Import validates the whole file
+before applying anything; a file with a wrong format tag, version,
+family, an unavailable band type or an invalid low-cut slope changes
+nothing. Applying writes through the same setters and OSC
+notifications as the slideout controls, clamped to the slideout
+ranges, types first and the EQ enable last.
+
+#### Effect-preset file format
+
+One JSON document per preset file, shared by every effect family
+that carries a preset menu. Each preset type has its own standard
+file extension: EQ `.tceq`, Dynamics `.tcdyn`, FX `.tcfx` (the reverb
+and echo families share `.tcfx`; the `family` field inside still
+names the family). The import and export dialogs filter on the
+type's extension.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `format` | string | Always `"totalcontrol.effect-preset"`. |
+| `version` | number | Format version. Currently `1`. |
+| `family` | string | The effect family: `"eq"`, `"dynamics"`, `"reverb"`, `"echo"`. |
+| `name` | string | The preset's name (the export file's stem). |
+| `parameters` | object | The family's own state struct, serialized as-is. |
+
+For `family: "eq"`, `parameters` is the EQ state: `enabled`, three
+`bands` (each `band_type` — `Off`, `Bell`, `LowShelf`, `HighShelf`,
+`LowPass` — `freq_hz`, `q`, `gain_db`), `low_cut_freq_hz`,
+`low_cut_slope_db_oct` and `low_cut_enabled`. The Dynamics and FX
+families carry their own state structs in the same field when their
+menus land (H8); the envelope does not change.
+
 ### 4.3 Low cut
 
-The low-cut row is one centred line:
+The low-cut row follows the same four stacks:
 
-- the Low Cut on/off button on the left;
-- the frequency knob in the middle;
-- the 6/12/18/24 dB/oct buttons on the right.
+- the two-line `low`/`cut` on/off button in the label stack;
+- the frequency knob in stack 2;
+- the slope choice across stacks 3 and 4, two slopes per stack
+  (6 and 12 in stack 3, 18 and 24 in stack 4, in dB/oct).
 
-The full word is used when the panel is wide enough; `LC` is the narrow
-fallback. The dB/oct unit is in the slope tooltips. Low cut is independent of
+On a device without a low cut, the label stack shows the inert two-line
+`low`/`cut` label instead of the button. Low cut is independent of
 the main EQ bypass. Frequency and slope remain editable while it is off, and
 the plotted low-cut response is omitted while off.
 
@@ -2079,9 +2243,52 @@ the plotted low-cut response is omitted while off.
 Inline slideouts keep at least 8 px between the panel edge and content
 (`theme::FLYOUT_PAD`). This applies to Settings, EQ, Dynamics and Trim.
 
-A slideout never shows a scrollbar at normal size. The panels are sized to the
-strip height and their contents are compacted to fit. The scrollable wrapper
-stays in the code so content remains reachable at extreme zoom.
+The EQ slideout is one grid definition, used for every hardware input
+and every hardware output: a label stack plus one stack per band
+(`strip.rs` constants, GUI-SPEC §5). The panel width is derived at
+compile time from the grid — guard padding, the label stack, three knob
+stacks and the guards between them — with no hand-set slack. The guard
+between stacks is the panel guard width (`FLYOUT_PAD`). Every row
+except row 2 sits inside the guard padding. Row 2, the response plot,
+spans the full panel width edge to edge. Row 1's EQ button sits in
+the label stack and overflows into stack 2; the hamburger button
+sits in stack 4. Row 1's labels use the channel strip nameplate's
+text size — the one definition (`TEXT_STRIP_NAME`) the strip name
+uses — at the default line height in button faces one line-height
+tall (`EQ_HEADER_H` = 1.3 × `TITLE_H`), the row centred on the
+strip title row by its top inset (`EQ_TOP` = `TITLE_TOP` shifted
+up by half the overflow), with the strip header's own text
+construction, so the glyphs centre on their faces and row 1's
+baseline sits at the same distance from the panel top as the
+channel name's does from the strip top. This title geometry is
+the one definition for the channel strip and every slideout
+beside it (Settings, Trim, Dynamics, EQ): each slideout card's
+top inset is the title top (EQ: `EQ_TOP`), and each slideout's
+first row is centred on the title row, so text labels at row 1 of
+the strip and of every slideout always align. No
+state word stands beside the EQ button: its lit face shows the
+state. Band rows carry two-line labels in the label
+stack (`gain` over `dB`, `freq` over `Hz`). The EQ panel has no
+tooltips.
+
+The panel is exactly the standard strip height (350 px at scale 1,
+`STRIP_H`). The top inset is the header top (`EQ_TOP`), the
+bottom guard is `FLYOUT_PAD`, all six inter-row
+gaps (`SPACE_SM`: header, plot, type, gain, freq, Q, low cut), the
+header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
+natural heights), and the four knob rows fit inside it; the plot
+height is solved from the remainder, so the panel fits its fixed
+height exactly and the bottom guard stays inside the panel. Every
+vertical distance is the same law: guard to first row, between
+every pair of rows, and last row to bottom guard.
+
+The type dropdown and the hamburger menu are overlay layers over the
+knob rows, anchored under the button that opened them from the row
+heights. Opening either moves no row. Opening one closes the other.
+
+The EQ panel carries no scrollable wrapper at all: its grid fits
+its fixed height exactly, so there is nothing to scroll, at any
+zoom. No slideout shows a scrollbar at normal size.
 
 A slideout has no close button; the strip tab that opened it closes it again.
 When vertical space is tight, a knob label may sit over the unused bottom
@@ -2731,12 +2938,14 @@ or changing the target restores the previous target submix and FX returns.
 
 The second level for an output destination lists hardware channel pair
 names—`None` first, then every hardware output in display order, the
-current output in bold. Pair names follow the View → Names law
-(§15): `orig.` shows factory names. `user` shows a custom label where
-one exists and the device name where none exists. Choosing `None` clears the
-destination. Main Out is the exception: it always holds a pair, defaults to
-AN 1/2 and offers no `None`, so Speaker B can never be the only Control Room
-channel. Both levels use the same button width, and every label is centred.
+current output highlighted as the active item. Pair names follow the
+View → Names law (§15): `orig.` shows factory names. `user` shows a
+custom label where one exists and the device name where none exists.
+Choosing `None` clears the destination. Main Out is the exception: it
+always holds a pair, defaults to AN 1/2 and offers no `None`, so
+Speaker B can never be the only Control Room channel. Both levels are
+cards from the central menu widget (§1.1): each is as wide as its
+widest item, and labels are left-aligned at the font setting's size.
 
 The HARDWARE OUTPUTS indicator spans only the hardware output strips; the
 CONTROL ROOM indicator spans only the Control Room channels and its rule
@@ -2750,7 +2959,7 @@ outside the menu, or `assign` is clicked.
 
 `Cue/PFL to` is the seventh entry and stays in the Assign list. Its sublist is
 `Main`, `Phones 1`, `Phones 2`, `Phones 3`; it has no `None`; the current
-target is bold. Choosing a target changes only where Cue/PFL is monitored; the
+target is highlighted as the active item. Choosing a target changes only where Cue/PFL is monitored; the
 same target controls PFL monitoring. It assigns no hardware output, moves no
 channel and creates no Control Room slot. The target is host-side and stored
 with the GUI preferences.
@@ -3421,8 +3630,16 @@ opens Control Room; each Options menu entry opens its own tab, `Channel
 Layout` and `ARC` included; the tray
 settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
 card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
-toggles: a second press closes the open window. An Options entry or the tray
-entry focuses the open window on its tab instead of closing it. `Escape` closes
+lit doors: each lights orange while the window stands on its tab. The device
+card lights its border and its gear. Pressing a
+lit door closes the window; pressing an unlit door while the window is open
+on another tab brings its own tab up and leaves the window open; pressing
+it while the window is closed opens the window on its tab. Bringing the
+window up recreates it fresh on the door's tab at its previous position
+and size, so it maps above the other windows. The replaced window closes.
+An Options entry or the tray entry brings the open window up on its tab
+instead of closing it.
+`Escape` closes
 the window after the main-window modals, and closing it leaves the mixer
 running. The Audio tab needs a connected unit; the other tabs open
 regardless.

@@ -695,8 +695,11 @@ each row carries its own scrollbar beneath it.
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
 opens the settings window on the **Audio Config** tab, which carries clock
 source, sample rate, pitch, the digital input formats, the word clock options
-and firmware and serial information. A second click on the device card closes
-the settings window.
+and firmware and serial information. The device card's border and gear light
+orange while the settings window shows that tab; a click then closes the
+window. From any
+other tab, a click brings the Audio Config page up, raises the window to
+the front and leaves it open.
 
 `Word clock in 75 Ohm termination` switches the internal 75 Ohm resistor that
 terminates the word-clock input. The option appears only on devices that
@@ -1580,15 +1583,40 @@ Three bands, each with gain, frequency and width:
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
   3 can instead be a low pass (hi cut).
-- The gain knob of each band carries the colour of its segment.
+- The knobs of each band carry the colour of its segment.
 - Every band keeps its frequency even when the band is off, so the plot
   never jumps.
 
+Pressing a band's type button does not change the filter straight away. It
+opens a list of the band's other types over the knobs below, and the change
+happens when you pick one. Band 2 is always a bell, so its button opens no
+list.
+
+While EQ is bypassed, all the band colours in the panel — plot, handles,
+knobs and type buttons — are muted. They are bright while EQ is enabled.
+Where the response runs past the top or bottom of the plot it is cut
+off at the edge rather than flattened along it.
+
+The menu button at the top right of the panel opens the preset menu.
+Hovering **Recall**, **Save** or **Factory** opens its list beside the
+menu: the sixteen EQ preset slots for Recall and Save, the factory
+presets for Factory. **Reset** flattens the gains and bypasses EQ.
+**Export** saves the channel's EQ settings to an EQ preset file
+(`.tceq`), and **Import** loads one back. Clicking elsewhere closes
+the menu. **Rename** lists the sixteen preset names; picking one
+opens a small dialog where you can type a new name for that slot
+(an empty field restores the default `EQ Preset N` name). The new
+name is kept on the server, so every connected TotalControl sees it.
+
 The low-cut row holds the low-cut on/off button, its frequency knob and the
-slope buttons (6/12/18/24 dB per octave). Low cut is independent of the main
+slope buttons (6/12/18/24 dB per octave). The low cut is orange
+throughout: its button lights with an orange outline and orange
+label, like the stereo button, while enabled, and the plot
+draws its cutoff line in orange. Low cut is independent of the main
 EQ; you can edit it while it is off, and it is only heard when enabled.
 
-Double-clicking an EQ handle on the plot resets that handle.
+Double-clicking an EQ handle on the plot resets that handle. The response
+line stays visible through the handle circles while you drag one.
 
 ## 8. Dynamics
 
@@ -1907,7 +1935,9 @@ are stored in TCS-state and restored when that scene is opened.
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
 External Input and Gain, and the Solo/PFL modes are set on the settings
 window's **Control Room** tab. Press `settings`, immediately above `assign`;
-the settings window opens on that tab. A second press closes the window.
+the settings window opens on that tab and the cell lights. A second press
+closes the window. From any other tab, pressing `settings` brings the
+Control Room page up, raises the window to the front and leaves it open.
 
 The tab has four sections:
 
