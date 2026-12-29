@@ -2802,9 +2802,19 @@ pub enum Message {
     EqMenuExport(ChannelId),
     /// Import an EQ preset file via the open dialog and apply it.
     EqMenuImport(ChannelId),
-    /// A hamburger item whose action is not wired yet (Rename —
-    /// open work H8). Pressing it only closes the menu.
-    EqMenuPlain(ChannelId),
+    /// Pick a slot in Rename's list: opens the small rename dialog
+    /// for that EQ preset slot (zero-based), seeded with its
+    /// current name.
+    EqPresetRename(ChannelId, usize),
+    /// The rename dialog's text changed.
+    EqPresetRenameChanged(String),
+    /// Commit the rename dialog (Enter or the OK button): the
+    /// trimmed name, empty restoring the slot's default label,
+    /// goes to the local name list and to the server's EQ preset
+    /// name table.
+    EqPresetRenameCommit,
+    /// Close the rename dialog without renaming.
+    EqPresetRenameCancel,
 
     /// Dynamics panel: the shared on/off button and the complete state
     /// (each knob sends the full struct so the backend writes one block).
@@ -3367,6 +3377,8 @@ pub(crate) const DB_INPUT_ID: &str = "strip-db";
 /// The slot-name field's widget id, for the same reason.  Only one
 /// slot cell edits at a time, so one id serves both grids.
 pub(crate) const SLOT_NAME_INPUT_ID: &str = "slot-name";
+/// The EQ preset rename dialog's text field id.
+pub(crate) const EQ_PRESET_NAME_INPUT_ID: &str = "eq-preset-name";
 
 // ── App state ────────────────────────────────────────────────────
 
@@ -3549,6 +3561,16 @@ pub struct TotalControl {
     /// The EQ slideout's hamburger menu state: the channel it belongs
     /// to and the second-level list currently open under it, if any.
     pub eq_menu: Option<(ChannelId, Option<EqMenuSub>)>,
+    /// The sixteen EQ preset slot names the Rename list shows. In
+    /// TC-client mode these follow the served block-5 buffers
+    /// (base `0x0080`); standalone they are local state, seeded
+    /// with the default labels.
+    pub eq_preset_names: [String; 16],
+    /// The EQ preset slot currently being renamed in the small
+    /// rename dialog (channel, zero-based slot); `eq_rename_buf`
+    /// is the typed text. Enter commits, Escape drops it.
+    pub eq_rename_edit: Option<(ChannelId, usize)>,
+    pub eq_rename_buf: String,
     /// Width tween for the second half of a stereo pair when Stereo is
     /// toggled.  Keyed by the pair's left `ChannelId`; the animated value
     /// is the right strip's width (0 when linked, full when split), so the
@@ -4736,6 +4758,9 @@ fn new_with_device_handle(
         flyout_anim: HashMap::new(),
         eq_type_menu: None,
         eq_menu: None,
+        eq_preset_names: std::array::from_fn(|i| crate::tc_client::default_eq_preset_name(i)),
+        eq_rename_edit: None,
+        eq_rename_buf: String::new(),
         stereo_anim: HashMap::new(),
         pending_flyout: None,
         pending_collapse: None,
@@ -11889,6 +11914,10 @@ fn is_undoable(message: &Message) -> bool {
             | Message::FaderGroupToggle
             | Message::StripHovered(_)
             | Message::EqMenuHover(..)
+            | Message::EqPresetRename(..)
+            | Message::EqPresetRenameChanged(_)
+            | Message::EqPresetRenameCommit
+            | Message::EqPresetRenameCancel
             | Message::WorkspaceHover(_)
             | Message::OptionsHover(_)
             | Message::OscReady(_)
@@ -12650,6 +12679,7 @@ fn apply_tc_client_update(
         apply_engine_status(state, status);
     }
     state.snapshot_names = update.snapshot_names;
+    state.eq_preset_names = update.eq_preset_names;
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
     // recall or store from any origin selected.  Only a served
@@ -13021,6 +13051,29 @@ fn commit_slot_rename(state: &mut TotalControl) {
                 link.rename_layout(slot - 1, &name);
             }
         }
+    }
+}
+
+/// Commit the EQ preset rename dialog: the typed name (trimmed;
+/// empty restores the slot's default label) goes to the local name
+/// list and, in TC-client mode, to the server's EQ preset name
+/// buffer, so every client renames together.
+fn commit_eq_preset_rename(state: &mut TotalControl) {
+    let Some((_cid, slot)) = state.eq_rename_edit.take() else {
+        return;
+    };
+    let name = state.eq_rename_buf.trim().to_string();
+    state.eq_rename_buf.clear();
+    let name = if name.is_empty() {
+        crate::tc_client::default_eq_preset_name(slot)
+    } else {
+        name
+    };
+    if let Some(slot_name) = state.eq_preset_names.get_mut(slot) {
+        *slot_name = name.clone();
+    }
+    if let Some(link) = &state.tc_client {
+        link.rename_eq_preset(slot, &name);
     }
 }
 
@@ -14685,6 +14738,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // The settings window is a peer surface, not a modal:
                 // close it after the main-window modals above.
                 return close_settings_window(state);
+            } else if state.eq_rename_edit.is_some() {
+                state.eq_rename_edit = None;
+                state.eq_rename_buf.clear();
             } else if state.slot_name_edit.is_some() {
                 state.slot_name_edit = None;
                 state.slot_name_buf.clear();
@@ -15243,6 +15299,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 EqMenuSub::Recall => ("preset_recall", slot),
                 EqMenuSub::Save => ("preset_store", slot),
                 EqMenuSub::Factory => ("preset_factory", slot + 1),
+                // Rename's list picks send `EqPresetRename` instead.
+                EqMenuSub::Rename => return Task::none(),
             };
             tc_action(
                 state,
@@ -15339,9 +15397,29 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
-        Message::EqMenuPlain(cid) => {
-            let _ = cid;
+        Message::EqPresetRename(cid, slot) => {
             state.eq_menu = None;
+            state.eq_rename_buf = state
+                .eq_preset_names
+                .get(slot)
+                .cloned()
+                .unwrap_or_else(|| crate::tc_client::default_eq_preset_name(slot));
+            state.eq_rename_edit = Some((cid, slot));
+            state.field_opening = true;
+            return Task::batch([
+                iced::widget::operation::focus(EQ_PRESET_NAME_INPUT_ID),
+                iced::widget::operation::select_all(EQ_PRESET_NAME_INPUT_ID),
+            ]);
+        }
+        Message::EqPresetRenameChanged(text) => {
+            state.eq_rename_buf = text;
+        }
+        Message::EqPresetRenameCommit => {
+            commit_eq_preset_rename(state);
+        }
+        Message::EqPresetRenameCancel => {
+            state.eq_rename_edit = None;
+            state.eq_rename_buf.clear();
         }
         Message::EqBandFreq(cid, band, freq) => {
             if let Err(e) = set_eq_band_freq_for(state, cid, band, freq) {
@@ -19027,6 +19105,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.eq_rename_edit.is_some() {
+        base = stack(vec![base, eq_preset_rename_modal(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.startup_mismatch.is_some() {
         // RME's mismatch prompt is the topmost modal: it must be answered
         // before the mixer is used.
@@ -20744,29 +20828,79 @@ fn menu_below_top_bar<'a>(
     close: Message,
     scale: f32,
 ) -> Element<'a, Message> {
+    // The catcher and the card are sibling layers of one stack,
+    // never ancestor and descendant: a catcher `mouse_area`
+    // wrapping the card starves the cards' own hover areas (the
+    // items' `on_enter` never fires, so no submenu auto-expands),
+    // while as siblings the card's items hover and press normally
+    // and the catcher below takes every press outside the card.
+    // The card layer is `opaque` at its own bounds, so the catcher
+    // does not also close the menu for presses on the card. The
+    // catcher starts below the top bar, so a press on the other
+    // top-bar menu still switches menus on that press.
     let catcher = mouse_area(
-        container(card)
-            .align_x(iced::Alignment::Start)
-            .align_y(iced::Alignment::Start)
-            .padding(iced::Padding {
-                top: theme::SPACE_TIGHT * scale,
-                left: left_px,
-                right: 0.0,
-                bottom: 0.0,
-            })
+        iced::widget::Space::new()
             .width(Length::Fill)
             .height(Length::Fill),
     )
     .on_press(close);
-    column![
-        iced::widget::Space::new()
-            .width(Length::Fill)
-            .height(Length::Fixed(theme::TOP_BAR_H * scale)),
-        catcher,
+    let card_layer = container(opaque(card))
+        .align_x(iced::Alignment::Start)
+        .align_y(iced::Alignment::Start)
+        .padding(iced::Padding {
+            top: theme::TOP_BAR_H * scale + theme::SPACE_TIGHT * scale,
+            left: left_px,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    iced::widget::Stack::new()
+        .push(catcher)
+        .push(card_layer)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// The small EQ preset rename dialog: one text field, OK and Cancel,
+/// opened by picking a slot in the hamburger menu's Rename list. It
+/// is an in-app modal like the workspace confirmation below. Enter
+/// commits, Escape cancels.
+fn eq_preset_rename_modal(state: &TotalControl) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let input = text_input("EQ preset name", &state.eq_rename_buf)
+        .id(EQ_PRESET_NAME_INPUT_ID)
+        .on_input(Message::EqPresetRenameChanged)
+        .on_submit(Message::EqPresetRenameCommit)
+        .size(theme::TEXT_DIALOG * scale)
+        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale]);
+    let body = column![
+        text("Rename EQ preset")
+            .size(theme::TEXT_XL * scale)
+            .color(theme::text_primary()),
+        input,
+        row![
+            iced::widget::button(strip::centered_label_auto(
+                "Cancel",
+                theme::TEXT_DIALOG * scale
+            ))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::EqPresetRenameCancel),
+            iced::widget::button(strip::centered_label_auto(
+                "OK",
+                theme::TEXT_DIALOG * scale
+            ))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::EqPresetRenameCommit),
+        ]
+        .spacing(theme::SPACE_MD * scale),
     ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .spacing(theme::SPACE_LG * scale)
+    .width(Length::Fill);
+    centered_dialog(state, body.into(), Message::EqPresetRenameCancel, 360.0)
 }
 
 /// Unsaved-workspace confirmation.  It is an in-app modal, not a native
@@ -20827,7 +20961,7 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             .on_hover(plain_hover.clone()),
         MenuItem::new("Save Workspace", Message::WorkspaceSave)
             .on_hover(plain_hover.clone()),
-        MenuItem::new("Factory Workspaces  ▸", Message::WorkspaceFactory)
+        MenuItem::new("Factory Workspaces ▸", Message::WorkspaceFactory)
             .on_hover(Message::WorkspaceHover(true))
             .active(state.workspace_menu == WorkspaceMenu::Factory),
         MenuItem::new("Save Workspace As…", Message::WorkspaceSaveAs)
@@ -20928,7 +21062,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
         );
     }
     items.push(
-        MenuItem::new("Reset Mix  ▸", Message::OptionsReset)
+        MenuItem::new("Reset Mix ▸", Message::OptionsReset)
             .on_hover(Message::OptionsHover(true))
             .active(state.options_menu == OptionsMenu::Reset),
     );
@@ -26975,6 +27109,7 @@ pub enum EqMenuSub {
     Recall,
     Save,
     Factory,
+    Rename,
 }
 
 /// Factory EQ preset names, from the TotalMix FX factory name table
@@ -27077,10 +27212,12 @@ fn eq_guard_row<'a>(el: Element<'a, Message>, pad: f32) -> Element<'a, Message> 
 /// Panel-relative top of the hamburger menu's main card: under
 /// row 1 (the `EQ` button row), at the standard row spacing. The
 /// in-place cards and the row-level overlay anchor from this one
-/// definition, so both land at the same place.
+/// definition, so both land at the same place. Row 1's height is
+/// the strip nameplate text size plus its tight padding (the
+/// budget term in `eq_plot::PLOT_H`).
 fn eq_menu_top(scale: f32) -> f32 {
     theme::FLYOUT_PAD * scale
-        + (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale
+        + (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT) * scale
         + theme::SPACE_SM * scale
 }
 
@@ -27091,8 +27228,10 @@ fn eq_menu_top(scale: f32) -> f32 {
 /// the Options menu's construction. Hovering an expandable item
 /// opens its submenu; hovering a plain item closes it. The submenu card, when
 /// one is open, carries its parent item's slot list: the sixteen
-/// `EQ Preset N` slots for Recall and Save, the binary's factory
-/// names for Factory. The caller places the submenu directly right
+/// preset slots for Recall and Save, the binary's factory names
+/// for Factory, and the sixteen served preset names for Rename
+/// (picking one opens the rename dialog). The caller places the
+/// submenu directly right
 /// of the main card, aligned with its parent item (`dy` is that
 /// offset, from the main card's top), with the main card always
 /// visible beside it. Outer widths include card padding.
@@ -27127,16 +27266,16 @@ fn eq_menu_cards(
             .active(open_sub == Some(sub))
     };
     let main_items = vec![
-        expandable("Recall  ▸", EqMenuSub::Recall),
-        expandable("Save  ▸", EqMenuSub::Save),
+        expandable("Recall ▸", EqMenuSub::Recall),
+        expandable("Save ▸", EqMenuSub::Save),
         MenuItem::new("Import", Message::EqMenuImport(cid))
             .on_hover(plain_hover.clone()),
         MenuItem::new("Export", Message::EqMenuExport(cid))
             .on_hover(plain_hover.clone()),
-        expandable("Factory  ▸", EqMenuSub::Factory),
+        expandable("Factory ▸", EqMenuSub::Factory),
         MenuItem::new("Reset", Message::EqMenuReset(cid))
             .on_hover(plain_hover.clone()),
-        MenuItem::new("Rename", Message::EqMenuPlain(cid)).on_hover(plain_hover),
+        expandable("Rename ▸", EqMenuSub::Rename),
     ];
     let (main, main_outer_w) =
         crate::widgets::menu::menu_card(main_items, text_size, font_scale, None);
@@ -27146,6 +27285,7 @@ fn eq_menu_cards(
             EqMenuSub::Recall => 0usize,
             EqMenuSub::Save => 1usize,
             EqMenuSub::Factory => 4usize,
+            EqMenuSub::Rename => 6usize,
         };
         let slots: Vec<String> = match sub {
             EqMenuSub::Factory => EQ_FACTORY_NAMES
@@ -27162,12 +27302,31 @@ fn eq_menu_cards(
             EqMenuSub::Recall | EqMenuSub::Save => {
                 (1..=16).map(|slot| format!("EQ Preset {slot}")).collect()
             }
+            // The standard list Rename shows: the served preset
+            // names, the default label where a slot has none.
+            EqMenuSub::Rename => state
+                .eq_preset_names
+                .iter()
+                .enumerate()
+                .map(|(slot, name)| {
+                    if name.is_empty() {
+                        crate::tc_client::default_eq_preset_name(slot)
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect(),
         };
         let sub_items: Vec<MenuItem> = slots
             .into_iter()
             .enumerate()
             .map(|(slot, label)| {
-                MenuItem::new(label, Message::EqPresetAction(cid, sub, slot))
+                let message = if sub == EqMenuSub::Rename {
+                    Message::EqPresetRename(cid, slot)
+                } else {
+                    Message::EqPresetAction(cid, sub, slot)
+                };
+                MenuItem::new(label, message)
             })
             .collect();
         // The submenu aligns with its parent item and its list
@@ -27195,9 +27354,15 @@ fn eq_menu_cards(
 /// `EQ_FLYOUT_W`, `EQ_FLYOUT_H`) and used for every hardware input
 /// and output:
 ///
-/// - row 1: the EQ on/off button and its state in the label stack,
-///   overflowing into the second stack; the hamburger menu button in
-///   the fourth stack;
+/// - row 1: the EQ on/off button in the label stack, overflowing
+///   into the second stack, and the hamburger menu button in the
+///   fourth stack — both at the channel strip nameplate's text
+///   size (`theme::TEXT_STRIP_NAME`, the one definition the strip
+///   name uses), so the two baselines cannot diverge. The button's
+///   lit face alone shows the EQ state; there is no state word.
+///   A lit button's label takes the dark highlighted-button text
+///   colour (`theme::ON_ACTIVE`) on its lit face, here and on the
+///   low-cut button and slope buttons below;
 /// - row 2: the response plot, spanning the full panel width edge to
 ///   edge, with the vertical scale drawn inside its left border;
 /// - row 3: the `type` label and one type button per band stack;
@@ -27258,31 +27423,47 @@ fn eq_popover(
     // these, so a dropdown always lands under its button.
     let row_gap = theme::SPACE_SM * scale;
     let btn_h = (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale;
+    // Row 1's height: the strip nameplate text size (`TEXT_STRIP_NAME`,
+    // shared with the channel strip name) plus tight padding — the
+    // same law `eq_menu_top` and `eq_plot::PLOT_H` budget from.
+    let header_h = (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT) * scale;
     let panel_h = strip::EQ_FLYOUT_H * scale;
 
     let mut col = column![].spacing(row_gap);
 
-    // Row 1: EQ toggle + state in stacks 1-2, hamburger in stack 4.
+    // Row 1: EQ toggle in stacks 1-2, hamburger in stack 4. Both
+    // labels use the strip nameplate's text size and tight padding,
+    // so the row is `header_h` tall by construction and its
+    // baselines match the channel strip name's. A lit button takes
+    // the dark highlighted-button text colour on its lit face
+    // (`ON_ACTIVE`), the law every lit toggle in this panel follows.
     let menu_open = matches!(state.eq_menu, Some((c, _)) if c == cid);
+    let strip_name_text = theme::TEXT_STRIP_NAME * scale;
+    let name_line = iced::widget::text::LineHeight::Absolute(iced::Pixels(strip_name_text));
+    let eq_text = text("EQ")
+        .size(strip_name_text)
+        .line_height(name_line)
+        .color(if eq.enabled {
+            theme::ON_ACTIVE
+        } else {
+            theme::text_primary()
+        });
+    let mut ham_text = text("☰").size(strip_name_text).line_height(name_line);
+    if menu_open {
+        ham_text = ham_text.color(theme::ON_ACTIVE);
+    }
     let header = row![
         container(
-            row![
-                button(strip::centered_label_auto("EQ", text_xs))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
-                    .on_press(Message::EqEnabled(cid, !eq.enabled)),
-                text(if eq.enabled { "enabled" } else { "bypassed" })
-                    .size(text_xs)
-                    .color(theme::text_sec()),
-            ]
-            .spacing(theme::SPACE_SM * scale)
-            .align_y(iced::Alignment::Center),
+            button(eq_text)
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
+                .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
         .width(Length::Fixed(label_cell_w + guard + knob_w)),
         iced::widget::Space::new().width(Length::Fill),
         container(
             button(
-                container(text("☰").size(text_xs))
+                container(ham_text)
                     .width(Length::Fill)
                     .center_x(Length::Fill),
             )
@@ -27466,10 +27647,21 @@ fn eq_popover(
     // device has a low cut, inert label otherwise), the frequency
     // knob (stack 2), and the slope choice across stacks 3-4, two
     // slopes per stack.
+    // The lit low-cut button takes the highlighted-button text
+    // colour on its orange face (`ON_ACTIVE`), like every lit
+    // toggle in the panel; unlit it keeps the secondary text.
+    let lc_text_color = if eq.low_cut_enabled {
+        theme::ON_ACTIVE
+    } else {
+        theme::text_sec()
+    };
     let low_cut_label = container(
-        column![label_text("low"), label_text("cut")]
-            .spacing(0.0)
-            .align_x(iced::Alignment::Center),
+        column![
+            text("low").size(text_xs).color(lc_text_color),
+            text("cut").size(text_xs).color(lc_text_color),
+        ]
+        .spacing(0.0)
+        .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
     .center_x(Length::Fill);
@@ -27523,6 +27715,9 @@ fn eq_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            // The low cut is independent of the EQ bypass (Manual
+            // §7): its knob's ring and readout follow the low cut's
+            // own state alone.
             level_arc_color: Some(if eq.low_cut_enabled {
                 theme::PHANTOM
             } else {
@@ -27617,40 +27812,27 @@ fn eq_popover(
     if let Some((menu_cid, band)) = state.eq_type_menu {
         if menu_cid == cid && band < 3 {
             let current = eq.bands[band].band_type;
-            let color = theme::eq_band_color(band, eq.enabled);
-            // A menu like every other: text at the font setting,
-            // width measured from its widest option.
+            // A menu like every other: a central menu card
+            // (`widgets::menu`) at the font setting's size, width
+            // measured from its widest option. Items keep the
+            // band's text colour (muted while bypassed).
             let menu_text = state.dialog_text_size;
             let font_scale = menu_text / theme::DIALOG_TEXT_DEFAULT;
-            let menu_pad = theme::SPACE_TIGHT * font_scale;
-            let kinds = eq_other_types(band, current);
-            let widest = kinds
+            use crate::widgets::menu::MenuItem;
+            let items: Vec<MenuItem> = eq_other_types(band, current)
                 .iter()
                 .map(|kind| {
-                    crate::widgets::dialog::text_width(eq_type_name(*kind), menu_text)
-                })
-                .fold(0.0f32, f32::max);
-            let drop_w = (widest + 4.0 * menu_pad).max(knob_w);
-            let mut options = column![].spacing(menu_pad);
-            for kind in kinds {
-                options = options.push(
-                    button(
-                        container(
-                            text(eq_type_name(kind))
-                                .size(menu_text)
-                                .color(theme::eq_band_text_color(band, eq.enabled)),
-                        )
-                            .width(Length::Fill)
-                            .center_x(Length::Fill),
+                    MenuItem::new(
+                        eq_type_name(*kind),
+                        Message::EqBandType(cid, band, *kind),
                     )
-                    .padding([menu_pad, menu_pad])
-                    .width(Length::Fill)
-                    .style(theme::toggle_button(false, color))
-                    .on_press(Message::EqBandType(cid, band, kind)),
-                );
-            }
+                    .color(theme::eq_band_text_color(band, eq.enabled))
+                })
+                .collect();
+            let (styled, drop_w) =
+                crate::widgets::menu::menu_card(items, menu_text, font_scale, None);
             let drop_top = pad
-                + btn_h
+                + header_h
                 + row_gap
                 + crate::widgets::eq_plot::PLOT_H * scale
                 + row_gap
@@ -27666,10 +27848,6 @@ fn eq_popover(
             if drop_left + drop_w > width - pad {
                 drop_left = (width - pad - drop_w).max(pad);
             }
-            let styled = container(options)
-                .padding([menu_pad, menu_pad])
-                .width(Length::Fixed(drop_w))
-                .style(theme::panel);
             stack = stack.push(
                 container(styled).padding(iced::Padding {
                     left: drop_left,
@@ -28941,33 +29119,16 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// output list beside it. Opened by the `assign` button, closed by choosing
 /// an output or a click anywhere else.
 fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, Message> {
-    let scale = menu_scale(state);
-    // Menu text and padding follow the font setting, like every
-    // other menu; the GUI scale only places the cards.
+    // Both levels are central menu cards (`widgets::menu`) at the
+    // font setting's size, like every other menu: each card is as
+    // wide as its widest item, the open destination and the
+    // current output are the active (highlighted) items, and
+    // hovering a destination opens its level. GUI scale only
+    // places the cards.
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     let gap = theme::SPACE_SM * font_scale;
-    let bold = iced::Font {
-        weight: iced::font::Weight::Bold,
-        ..iced::Font::DEFAULT
-    };
-    let entry_w = (ASSIGN_MENU_W - 2.0 * theme::SPACE_SM) * font_scale;
-    let entry = |label: String, strong: bool, message: Message| -> Element<'static, Message> {
-        iced::widget::button(
-            container(
-                text(label)
-                    .size(text_size)
-                    .font(if strong { bold } else { iced::Font::DEFAULT }),
-            )
-            .width(Length::Fill)
-            .align_x(iced::Alignment::Start),
-        )
-        .width(Length::Fixed(entry_w))
-        .padding([theme::SPACE_TIGHT * font_scale, theme::SPACE_MD * font_scale])
-        .style(theme::ghost_button)
-        .on_press(message)
-        .into()
-    };
+    use crate::widgets::menu::MenuItem;
 
     let mut cards = row![].spacing(gap).align_y(iced::Alignment::End);
 
@@ -28977,93 +29138,70 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
             let labels = state.display_pair_labels();
             let order = state.device.output_display_order();
             let current = state.assign.get(dest).copied().flatten();
-            let mut col = column![].spacing(0.0).width(Length::Fill);
+            let mut items: Vec<MenuItem> = Vec::new();
             // Main Out cannot be unassigned (TotalMix), so it has no `None`.
             if dest != 0 {
-                col = col.push(entry(
-                    "None".to_string(),
-                    current.is_none(),
-                    Message::AssignOutput(dest, None),
-                ));
+                items.push(
+                    MenuItem::new("None", Message::AssignOutput(dest, None))
+                        .active(current.is_none()),
+                );
             }
             for (display, label) in labels.iter().enumerate() {
                 let internal = order.get(display).copied().unwrap_or(display);
-                col = col.push(entry(
-                    label.clone(),
-                    current == Some(internal),
-                    Message::AssignOutput(dest, Some(internal)),
-                ));
+                items.push(
+                    MenuItem::new(
+                        label.clone(),
+                        Message::AssignOutput(dest, Some(internal)),
+                    )
+                    .active(current == Some(internal)),
+                );
             }
-            cards = cards.push(opaque(
-                container(col)
-                    .padding(theme::SPACE_SM * font_scale)
-                    .width(Length::Fixed(ASSIGN_MENU_W * font_scale))
-                    .style(theme::dialog),
-            ));
+            let (card, _) =
+                crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+            cards = cards.push(opaque(card));
         }
         AssignMenu::CueTargets => {
             let current = state.cue_target();
-            let mut col = column![].spacing(0.0).width(Length::Fill);
-            for target in CUE_TARGETS {
-                col = col.push(entry(
-                    ASSIGN_DESTS[target].to_string(),
-                    current == target,
-                    Message::AssignCueTarget(target),
-                ));
-            }
-            cards = cards.push(opaque(
-                container(col)
-                    .padding(theme::SPACE_SM * font_scale)
-                    .width(Length::Fixed(ASSIGN_MENU_W * font_scale))
-                    .style(theme::dialog),
-            ));
+            let items: Vec<MenuItem> = CUE_TARGETS
+                .iter()
+                .map(|target| {
+                    MenuItem::new(
+                        ASSIGN_DESTS[*target],
+                        Message::AssignCueTarget(*target),
+                    )
+                    .active(current == *target)
+                })
+                .collect();
+            let (card, _) =
+                crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+            cards = cards.push(opaque(card));
         }
         _ => {}
     }
 
-    // First level: the destinations. Choosing one opens the matching list;
-    // the active destination is highlighted so the second level clearly
-    // belongs to it. The row is a plain button, not a hover area: rebuilding
-    // a hovered row under the pointer used to lose the click.
-    let mut col = column![].spacing(0.0).width(Length::Fill);
+    // First level: the destinations. The active destination is
+    // highlighted so the second level clearly belongs to it.
     let has_main = state.assign.get(MAIN_DEST).copied().flatten().is_some();
-    for (dest, name) in ASSIGN_DESTS.iter().enumerate() {
-        let active = matches!(state.assign_menu, AssignMenu::Outputs(d) if d == dest)
-            || (dest == CUE_DEST && matches!(state.assign_menu, AssignMenu::CueTargets));
-        // Speaker B needs an assigned Main, as in TotalMix. Without one the
-        // row stays visible but grayed and inert.
-        let gated = dest == SPEAKER_B_DEST && !has_main;
-        let mut label = text(*name).size(text_size);
-        if gated {
-            label = label.color(theme::disabled_text());
-        }
-        let btn = iced::widget::button(
-            container(label)
-                .width(Length::Fill)
-                .align_x(iced::Alignment::Start),
-        )
-        .width(Length::Fixed(entry_w))
-        .padding([theme::SPACE_TIGHT * font_scale, theme::SPACE_MD * font_scale])
-        .style(theme::toggle_button(active && !gated, theme::ACCENT));
-        let btn = if gated {
-            btn
-        } else {
-            btn.on_press(Message::AssignDestinations(dest))
-        };
-        let area = iced::widget::mouse_area(btn);
-        let area = if gated {
-            area
-        } else {
-            area.on_enter(Message::AssignHover(dest))
-        };
-        col = col.push(area);
-    }
-    cards = cards.push(opaque(
-        container(col)
-            .padding(theme::SPACE_SM * font_scale)
-            .width(Length::Fixed(ASSIGN_MENU_W * font_scale))
-            .style(theme::dialog),
-    ));
+    let items: Vec<MenuItem> = ASSIGN_DESTS
+        .iter()
+        .enumerate()
+        .map(|(dest, name)| {
+            let active = matches!(state.assign_menu, AssignMenu::Outputs(d) if d == dest)
+                || (dest == CUE_DEST && matches!(state.assign_menu, AssignMenu::CueTargets));
+            // Speaker B needs an assigned Main, as in TotalMix. Without one the
+            // row stays visible but grayed and inert.
+            let gated = dest == SPEAKER_B_DEST && !has_main;
+            let item = MenuItem::new(*name, Message::AssignDestinations(dest))
+                .active(active && !gated);
+            if gated {
+                item.disabled().color(theme::disabled_text())
+            } else {
+                item.on_hover(Message::AssignHover(dest))
+            }
+        })
+        .collect();
+    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+    cards = cards.push(opaque(card));
 
     // The cards open immediately left of the assign button, which sits at
     // the bottom of the Control Room button stack. Each card is opaque on
@@ -29375,9 +29513,6 @@ fn set_output_volumes(
 /// One channel wide: the button stack is exactly a strip wide, and every
 /// Control Room button shares that width.
 const CONTROL_ROOM_W: f32 = strip::STRIP_W;
-
-/// Both Assign menu levels use this width so the cards align.
-const ASSIGN_MENU_W: f32 = 150.0;
 
 /// The name a Control Room strip shows, and whether it counts as a
 /// custom (unshortened) name.  The destination name is a user-type
@@ -32383,6 +32518,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -32432,6 +32568,7 @@ mod tests {
                 logs: Vec::new(),
                 dialog: None,
                 snapshot_names: Default::default(),
+                eq_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,
@@ -32482,6 +32619,7 @@ mod tests {
                 logs: Vec::new(),
                 dialog: None,
                 snapshot_names: Default::default(),
+                eq_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,
@@ -32537,6 +32675,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -32642,6 +32781,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -32690,6 +32830,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -32887,6 +33028,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -35371,6 +35513,7 @@ mod tests {
             logs: Vec::new(),
             dialog: None,
             snapshot_names: Default::default(),
+            eq_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -35419,6 +35562,7 @@ mod tests {
                 logs: Vec::new(),
                 dialog: None,
                 snapshot_names: Default::default(),
+                eq_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,

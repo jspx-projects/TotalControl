@@ -123,6 +123,10 @@ struct Shared {
     logs: Vec<(String, String)>,
     dialog: Option<(u64, String, serde_json::Value)>,
     snapshot_names: [String; 8],
+    /// The sixteen EQ preset names from the served block-5 buffers
+    /// (base `0x0080`); a slot with no served name reads as its
+    /// default label.
+    eq_preset_names: [String; 16],
     /// Present units plus the mock entry, as last reported by TCS.
     units: Vec<totalcontrol_link::payload::DeviceIdentity>,
     served: Option<totalcontrol_link::payload::DeviceIdentity>,
@@ -177,6 +181,7 @@ pub enum Outbound {
     DialogAnswer { id: u64, choice: String },
     RenameSnapshot { slot: usize, name: String },
     RenameLayout { slot: usize, name: String },
+    RenameEqPreset { slot: usize, name: String },
 }
 
 pub struct TcClientUpdate {
@@ -188,6 +193,9 @@ pub struct TcClientUpdate {
     pub logs: Vec<(String, String)>,
     pub dialog: Option<(u64, String, serde_json::Value)>,
     pub snapshot_names: [String; 8],
+    /// The sixteen EQ preset names from the served block-5
+    /// buffers (base `0x0080`).
+    pub eq_preset_names: [String; 16],
     pub units: Vec<totalcontrol_link::payload::DeviceIdentity>,
     pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
     pub info: Option<crate::device_service::DeviceInfo>,
@@ -260,6 +268,12 @@ impl TcClientHandle {
             .send(Outbound::RenameLayout { slot, name: name.to_string() });
     }
 
+    pub fn rename_eq_preset(&self, slot: usize, name: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::RenameEqPreset { slot, name: name.to_string() });
+    }
+
     /// Take a completed scene export document, if one arrived.
     pub fn take_export(&self) -> Option<String> {
         self.shared.lock().unwrap().pending_export.take()
@@ -291,6 +305,7 @@ impl TcClientHandle {
             logs: std::mem::take(&mut shared.logs),
             dialog: shared.dialog.clone(),
             snapshot_names: shared.snapshot_names.clone(),
+            eq_preset_names: shared.eq_preset_names.clone(),
             units: shared.units.clone(),
             served: shared.served.clone(),
             info: shared.info.clone(),
@@ -541,6 +556,7 @@ pub fn client(target: &str) -> TcClientInit {
         logs: Vec::new(),
         dialog: None,
         snapshot_names: Default::default(),
+        eq_preset_names: std::array::from_fn(|i| format!("EQ Preset {}", i + 1)),
         units: vec![totalcontrol_link::payload::DeviceIdentity {
             model: "Fireface UCX".to_string(),
             serial: String::new(),
@@ -784,6 +800,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, profile: Option<ProfileId>,
     shared.snapshot_current = snapshot_current;
     shared.layout_names = layout_names(records);
     shared.snapshot_names = names;
+    shared.eq_preset_names = eq_preset_names(records);
     shared.generation += 1;
     update_notify().notify_one();
     // Connected means a unit is served, not merely that the link is
@@ -819,6 +836,28 @@ fn snapshot_names(
     records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
 ) -> [String; 8] {
     std::array::from_fn(|slot| slot_name(records, 0x0014, slot))
+}
+
+/// The EQ preset label a slot shows while the server serves no
+/// name for it: the default table label (`EQ Preset N`).
+pub(crate) fn default_eq_preset_name(slot: usize) -> String {
+    format!("EQ Preset {}", slot + 1)
+}
+
+/// The sixteen EQ preset names from the served block-5 buffers
+/// (base `0x0080`); an empty served name reads as the slot's
+/// default label.
+fn eq_preset_names(
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+) -> [String; 16] {
+    std::array::from_fn(|slot| {
+        let name = slot_name(records, 0x0080, slot);
+        if name.is_empty() {
+            default_eq_preset_name(slot)
+        } else {
+            name
+        }
+    })
 }
 
 /// The six layout slot names from the served block-5 name buffers.
@@ -1092,6 +1131,11 @@ fn session_loop(
                 Outbound::RenameSnapshot { slot, name } => {
                     if slot < 8 {
                         rename_slot_name_records(&session, &records, 0x0014, slot, &name, &mut writes);
+                    }
+                }
+                Outbound::RenameEqPreset { slot, name } => {
+                    if slot < 16 {
+                        rename_slot_name_records(&session, &records, 0x0080, slot, &name, &mut writes);
                     }
                 }
                 Outbound::RenameLayout { slot, name } => {

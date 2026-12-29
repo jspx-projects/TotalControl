@@ -1,5 +1,7 @@
-//! The one menu card, used by the Options menu, the Workspace
-//! menu and the EQ hamburger menu and its submenus. It is
+//! The one menu card, used by every menu in the app: the Options
+//! menu, the Workspace menu, the EQ hamburger menu and its
+//! submenus, the EQ type dropdown and the Control Room Assign
+//! menu's two levels. It is
 //! configurable enough for those menus without new variants:
 //! items carry their own message, hover message, disabled and
 //! active states and optional text colour, the caller picks the
@@ -16,9 +18,12 @@
 //! items with left labels at zero spacing in a dialog card. A card
 //! is only as wide as its widest item's text — measured with the
 //! rendered font (`dialog::text_width`, the same measuring law the
-//! dialog stacks use) — plus the item and card padding. Callers
-//! place the card; a submenu flies out beside its parent item and
-//! never covers the main card.
+//! dialog stacks use), an expandable item's `▸` marker measured
+//! as part of its label — plus the item and card padding and one
+//! small slack (`SPACE_MD`), so a label measured a hair narrow
+//! against the rendered font still fits on one line instead of
+//! wrapping. Callers place the card; a submenu flies out beside
+//! its parent item and never covers the main card.
 
 use iced::widget::{button, column, container, mouse_area, scrollable};
 use iced::{Color, Element, Length};
@@ -27,7 +32,6 @@ use crate::app::Message;
 use crate::theme;
 
 use super::dialog::text_width;
-use super::strip::left_label_wide_styled;
 
 /// One menu item: a label, the message its press sends, and the
 /// standard decorations. A disabled item sends nothing.
@@ -85,10 +89,28 @@ pub fn card_padding(scale: f32) -> f32 {
 }
 
 /// One item's height at its text size and padding scale: the text
-/// line plus its vertical padding. A caller aligning a submenu
-/// with its parent item derives the offset from this one law.
+/// line plus its vertical padding. The line height is the dialog
+/// law shared with the dialog stacks (`1.3 ×` the text size;
+/// `widgets::dialog`'s row law) — menu items render plain text at
+/// the default line height, so this is their rendered height. A
+/// caller aligning a submenu with its parent item derives the
+/// offset, and a caller bounding a scrolling submenu derives its
+/// height, from this one law.
 pub fn item_height(text_size: f32, scale: f32) -> f32 {
-    text_size + 2.0 * theme::SPACE_SM * scale
+    text_size * 1.3 + 2.0 * theme::SPACE_SM * scale
+}
+
+/// A label's measured width, an expandable item's trailing `▸`
+/// marker included: the marker is measured as its own glyph run
+/// (`" ▸"` after the trimmed label) so the width never depends on
+/// whether the measuring font carries the marker at all.
+fn measured_width(label: &str, text_size: f32) -> f32 {
+    match label.strip_suffix('▸') {
+        Some(base) => {
+            text_width(base.trim_end(), text_size) + text_width(" ▸", text_size)
+        }
+        None => text_width(label, text_size),
+    }
 }
 
 /// Build the menu card for `items` at `text_size` glyphs with
@@ -107,13 +129,26 @@ pub fn menu_card<'a>(
     let card_pad = card_padding(scale);
     let widest = items
         .iter()
-        .map(|item| text_width(&item.label, text_size))
+        .map(|item| measured_width(&item.label, text_size))
         .fold(0.0f32, f32::max);
-    let content_w = widest + 2.0 * theme::SPACE_MD * scale;
+    // Item padding plus one `SPACE_MD` of slack: an exactly
+    // measured label can still wrap against the rendered font.
+    let content_w = widest + 3.0 * theme::SPACE_MD * scale;
 
     let mut col = column![].spacing(0.0).width(Length::Fixed(content_w));
     for item in items {
-        let btn = button(left_label_wide_styled(item.label, text_size, item.color))
+        // Plain text at the default line height (`1.3 ×` size, the
+        // `item_height` law), never wrapping: the measured width
+        // above fits it on one line, and a label that still runs
+        // long clips instead of growing the item's height.
+        let mut label = iced::widget::text(item.label)
+            .size(text_size)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::None);
+        if let Some(color) = item.color {
+            label = label.color(color);
+        }
+        let btn = button(label)
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .width(Length::Fill);
         let btn = if item.active {
@@ -165,7 +200,22 @@ mod tests {
         ];
         let (_, outer) = menu_card(items, 12.0, 1.0, None);
         let expect = text_width("Longer Item", 12.0)
-            + 2.0 * theme::SPACE_MD
+            + 3.0 * theme::SPACE_MD
+            + 2.0 * theme::SPACE_SM;
+        assert!((outer - expect).abs() < 0.01, "{outer} != {expect}");
+    }
+
+    #[test]
+    fn submenu_marker_counts_toward_the_width() {
+        let (_, outer) = menu_card(
+            vec![MenuItem::new("Recall ▸", Message::Tick)],
+            12.0,
+            1.0,
+            None,
+        );
+        let expect = text_width("Recall", 12.0)
+            + text_width(" ▸", 12.0)
+            + 3.0 * theme::SPACE_MD
             + 2.0 * theme::SPACE_SM;
         assert!((outer - expect).abs() < 0.01, "{outer} != {expect}");
     }

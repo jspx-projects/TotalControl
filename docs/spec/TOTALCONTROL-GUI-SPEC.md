@@ -317,11 +317,15 @@ GUI scale. This covers every menu: the Options menu, the Workspace
 (Scene) menu, the EQ hamburger menu and its submenus, the EQ type
 dropdown, the Assign menu, the device picker's popup, and the startup
 sync dialog's text (defined by its parity with the menus). The Options
-menu, the Workspace menu and the EQ hamburger menu and its submenus
-are cards from the central menu widget (`widgets::menu`) at that size;
-the type dropdown measures its width from its widest option the same
-way. Each card is only as wide as its widest
-item's measured text plus padding. A top-bar menu's left edge aligns
+menu, the Workspace menu, the EQ hamburger menu and its submenus, the
+EQ type dropdown and both levels of the Assign menu are cards from
+the one central menu widget (`widgets::menu`) at that size. Each card
+is only as wide as its widest item's measured text — an expandable
+item's `▸` marker measured as part of its label — plus item and card
+padding and one small slack, so no label wraps. One item's height is
+the dialog line law: 1.3 × the text size plus its vertical padding;
+a submenu aligns with its parent item by that height, and a scrolling
+submenu's height derives from it. A top-bar menu's left edge aligns
 with its button's left edge. Dialog body text uses the same font
 setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
@@ -2052,7 +2056,10 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - Frequency readings are drawn only at interior positions (`100`,
   `1k`, `10k`). The readings at the very edges (20 Hz, 20 kHz) are
   not drawn: centred on the border they would be cut off.
-- The response line is drawn in three segments: red low, green mid, blue high.
+- The response line is drawn in segments: red low, green mid, blue
+  high — and the part below the low-cut cutoff frequency is orange
+  (`PHANTOM`, muted while the low cut is off, independent of the EQ
+  bypass), the low cut's own segment, as in TotalMix FX.
 - The boundaries are `sqrt(f1*f2)` and `sqrt(f2*f3)`, where the three band
   frequencies are sorted.
 - The three band frequencies are always present, including when a band is off.
@@ -2066,19 +2073,24 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
   section stays lit, and no control of an on section dims. The
   section's own state governs: the EQ bypass mutes the bands, and
   the low cut's state mutes the low-cut row, independently of the
-  bypass.
+  bypass. The low cut works independently of the EQ: it stays
+  heard and editable while the EQ is bypassed, and its knob ring
+  and readout follow the low cut's own state alone.
 - While the EQ is bypassed, every band colour in the panel is muted: the
   response line, the band shapes, the handles, the knob arcs and the type
   buttons. Every band knob readout — gain, frequency and Q alike —
   desaturates with them. Bright while enabled.
-- The low cut's colour is the standard orange (`PHANTOM`) in both EQ
-  states: its button lights orange while enabled, its knob arc
-  carries it, and the graph draws its dashed cutoff line and
-  triangle handle in it. While the low cut itself is off, the same
-  law applies to its row: the knob arc and readout desaturate, the
+- The low cut's colour is the standard orange (`PHANTOM`): its
+  button lights orange while enabled — its label then takes the
+  dark highlighted-button text colour on the lit face, the same
+  styling as every lit button in the panel — its knob arc carries
+  it, and the graph draws its dashed cutoff line and triangle
+  handle in it. While the low cut itself is off, the same law
+  applies to its row: the knob arc and readout desaturate, the
   graph line and handle mute, and the selected slope button grays
   to the muted orange (the unselected slope buttons are unchanged,
-  as inactive buttons take no colour).
+  as inactive buttons take no colour). The slope buttons' text
+  keeps its unlit styling in every state.
 - One refinement of wording, not of the law: type-button and
   type-dropdown text mutes one step gentler than fills and arcs, so
   the words stay readable. Readouts mute fully, like arcs.
@@ -2143,12 +2155,18 @@ parent item, which stays highlighted; the main menu stays visible and
 is never covered. Near the right edge the submenu flies out to the
 main card's left instead. Recall and Save list the sixteen
 `EQ Preset N` slots. Factory lists the factory preset names from the
-TotalMix FX factory name table. The slot list scrolls inside the
-panel height. Selecting a slot recalls, stores or applies that preset
-through the server's preset actions (`preset_recall`, `preset_store`,
-`preset_factory`, EQ family 0), and closes the menu. Hovering a parent
-item opens its submenu; hovering another main item closes it again.
-Pressing a parent item keeps its submenu open.
+TotalMix FX factory name table. Rename lists the sixteen served
+preset names — the default `EQ Preset N` label where a slot has
+none — and selecting one opens a small rename dialog (one text
+field, OK and Cancel): the trimmed name, empty restoring the
+slot's default label, is written to the server's EQ preset name
+table, so every client renames together. The slot list scrolls
+inside the panel height. Selecting a slot recalls, stores or
+applies that preset through the server's preset actions
+(`preset_recall`, `preset_store`, `preset_factory`, EQ family 0),
+and closes the menu. Hovering a parent item opens its submenu;
+hovering another main item closes it again. Pressing a parent
+item keeps its submenu open.
 
 Reset flattens all three band gains to 0 dB and bypasses the EQ.
 Frequencies, types, Q and the low cut are untouched.
@@ -2160,9 +2178,6 @@ family, an unavailable band type or an invalid low-cut slope changes
 nothing. Applying writes through the same setters and OSC
 notifications as the slideout controls, clamped to the slideout
 ranges, types first and the EQ enable last.
-
-Rename is present in the menu and is not wired yet (open work H8).
-Pressing it closes the menu without an effect.
 
 #### Effect-preset file format
 
@@ -2214,9 +2229,13 @@ compile time from the grid — guard padding, the label stack, three knob
 stacks and the guards between them — with no hand-set slack. The guard
 between stacks is the panel guard width (`FLYOUT_PAD`). Every row
 except row 2 sits inside the guard padding. Row 2, the response plot,
-spans the full panel width edge to edge. Row 1's EQ button and state
-text sit in the label stack and overflow into stack 2; the hamburger
-button sits in stack 4. Band rows carry two-line labels in the label
+spans the full panel width edge to edge. Row 1's EQ button sits in
+the label stack and overflows into stack 2; the hamburger button
+sits in stack 4. Row 1's labels use the channel strip nameplate's
+text size — the one definition (`TEXT_STRIP_NAME`) the strip name
+uses — so the nameplate's and row 1's baselines cannot diverge. No
+state word stands beside the EQ button: its lit face shows the
+state. Band rows carry two-line labels in the label
 stack (`gain` over `dB`, `freq` over `Hz`). The EQ panel has no
 tooltips.
 
@@ -2885,12 +2904,14 @@ or changing the target restores the previous target submix and FX returns.
 
 The second level for an output destination lists hardware channel pair
 names—`None` first, then every hardware output in display order, the
-current output in bold. Pair names follow the View → Names law
-(§15): `orig.` shows factory names. `user` shows a custom label where
-one exists and the device name where none exists. Choosing `None` clears the
-destination. Main Out is the exception: it always holds a pair, defaults to
-AN 1/2 and offers no `None`, so Speaker B can never be the only Control Room
-channel. Both levels use the same button width, and every label is centred.
+current output highlighted as the active item. Pair names follow the
+View → Names law (§15): `orig.` shows factory names. `user` shows a
+custom label where one exists and the device name where none exists.
+Choosing `None` clears the destination. Main Out is the exception: it
+always holds a pair, defaults to AN 1/2 and offers no `None`, so
+Speaker B can never be the only Control Room channel. Both levels are
+cards from the central menu widget (§1.1): each is as wide as its
+widest item, and labels are left-aligned at the font setting's size.
 
 The HARDWARE OUTPUTS indicator spans only the hardware output strips; the
 CONTROL ROOM indicator spans only the Control Room channels and its rule
@@ -2904,7 +2925,7 @@ outside the menu, or `assign` is clicked.
 
 `Cue/PFL to` is the seventh entry and stays in the Assign list. Its sublist is
 `Main`, `Phones 1`, `Phones 2`, `Phones 3`; it has no `None`; the current
-target is bold. Choosing a target changes only where Cue/PFL is monitored; the
+target is highlighted as the active item. Choosing a target changes only where Cue/PFL is monitored; the
 same target controls PFL monitoring. It assigns no hardware output, moves no
 channel and creates no Control Room slot. The target is host-side and stored
 with the GUI preferences.

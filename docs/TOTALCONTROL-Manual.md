@@ -1603,7 +1603,10 @@ menu: the sixteen EQ preset slots for Recall and Save, the factory
 presets for Factory. **Reset** flattens the gains and bypasses EQ.
 **Export** saves the channel's EQ settings to an EQ preset file
 (`.tceq`), and **Import** loads one back. Clicking elsewhere closes
-the menu. Rename is shown but not wired yet.
+the menu. **Rename** lists the sixteen preset names; picking one
+opens a small dialog where you can type a new name for that slot
+(an empty field restores the default `EQ Preset N` name). The new
+name is kept on the server, so every connected TotalControl sees it.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
 slope buttons (6/12/18/24 dB per octave). The low cut is orange

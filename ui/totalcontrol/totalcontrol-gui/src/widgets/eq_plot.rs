@@ -32,14 +32,18 @@ use crate::theme;
 /// the strip height (`strip::EQ_FLYOUT_H`), and everything else in
 /// it is fixed — top and bottom guards (`FLYOUT_PAD`), six equal
 /// inter-row gaps (`SPACE_SM`; header, plot, type, gain, freq, Q,
-/// low cut), the header and type rows (text plus tight padding),
-/// and the four knob rows (`EQ_KNOB_BOX`). The plot takes what
-/// remains, so the whole panel fits without scrolling and the
-/// bottom guard stays inside the panel.
+/// low cut), the header row (the strip nameplate's text size,
+/// `TEXT_STRIP_NAME`, plus tight padding — the one definition row 1
+/// shares with the channel strip name) and the type row (its own
+/// small text plus tight padding), and the four knob rows
+/// (`EQ_KNOB_BOX`). The plot takes what remains, so the whole panel
+/// fits without scrolling and the bottom guard stays inside the
+/// panel.
 pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
     - 2.0 * theme::FLYOUT_PAD
     - 6.0 * theme::SPACE_SM
-    - 2.0 * (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT)
+    - (theme::TEXT_STRIP_NAME + 2.0 * theme::SPACE_TIGHT)
+    - (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT)
     - 4.0 * super::strip::EQ_KNOB_BOX;
 const MARGIN_LEFT: f32 = 0.0;
 const MARGIN_RIGHT: f32 = 0.0;
@@ -448,22 +452,43 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
         // logarithmic midpoint between adjacent band centre frequencies.
         // The split is independent of the curve's shape: f1=77 Hz,
         // f2=3 kHz, f3=10 kHz render boundaries at ~481 Hz and ~5.5 kHz,
-        // matching the manual's own EQ screenshot.
+        // matching the manual's own EQ screenshot. The low cut carries
+        // a segment of its own: the part of the curve below its cutoff
+        // frequency is orange (`PHANTOM`, muted while the low cut is
+        // off), independent of the EQ bypass, like its dashed line.
         let (low_mid, mid_high) = eq_band_boundaries(&self.eq);
         let edges = [F_MIN, low_mid, mid_high, F_MAX];
+        let lc_hz = (self.eq.low_cut_freq_hz as f32).clamp(F_MIN, F_MAX);
+        let lc_color = if self.eq.low_cut_enabled {
+            theme::PHANTOM
+        } else {
+            theme::muted(theme::PHANTOM)
+        };
         for i in 0..3 {
-            let (start, end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
-            if end <= start {
+            let (seg_start, seg_end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
+            if seg_end <= seg_start {
                 continue;
             }
-            let points = response_points_range(plot, start, end, |f| {
-                response_db(&self.eq, f, rate)
-            });
-            let color = theme::eq_band_color(i, self.eq.enabled);
-            frame.stroke(
-                &path_from(&points),
-                Stroke::default().with_color(color).with_width(1.6 * scale),
-            );
+            let band_color = theme::eq_band_color(i, self.eq.enabled);
+            let parts: [(f32, f32, Color); 2] = if lc_hz > seg_start && lc_hz < seg_end {
+                [(seg_start, lc_hz, lc_color), (lc_hz, seg_end, band_color)]
+            } else if seg_end <= lc_hz {
+                [(seg_start, seg_end, lc_color), (seg_start, seg_start, band_color)]
+            } else {
+                [(seg_start, seg_end, band_color), (seg_start, seg_start, band_color)]
+            };
+            for (start, end, color) in parts {
+                if end <= start {
+                    continue;
+                }
+                let points = response_points_range(plot, start, end, |f| {
+                    response_db(&self.eq, f, rate)
+                });
+                frame.stroke(
+                    &path_from(&points),
+                    Stroke::default().with_color(color).with_width(1.6 * scale),
+                );
+            }
         }
 
         for (i, band) in self.eq.bands.iter().enumerate() {

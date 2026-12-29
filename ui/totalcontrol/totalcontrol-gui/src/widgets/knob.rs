@@ -697,7 +697,12 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                             })
                         }),
                         Stroke::default()
-                            .with_color(Color { a: dim, ..color })
+                            // The colour's own alpha carries the
+                            // desaturation (`theme::muted`): multiply
+                            // it in, never overwrite it, or a muted
+                            // arc (a bypassed EQ band, an off low cut)
+                            // renders at full saturation.
+                            .with_color(Color { a: dim * color.a, ..color })
                             .with_width(ARC_WIDTH * self.scale),
                     );
                 }
@@ -727,7 +732,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                         })
                     }),
                     Stroke::default()
-                        .with_color(self.level_arc_color.unwrap_or(theme::ACCENT))
+                        .with_color({
+                            let c = self.level_arc_color.unwrap_or(theme::ACCENT);
+                            Color { a: dim * c.a, ..c }
+                        })
                         .with_width(ARC_WIDTH * self.scale),
                 );
             }
@@ -785,7 +793,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     content: line.to_owned(),
                     position: iced::Point::new(center.x, cell.y + cell.height / 2.0),
                     color: Color {
-                        a: dim * alpha(is_secondary),
+                        // As on the value arc: a muted label colour's
+                        // alpha is the desaturation, multiplied in.
+                        a: dim * alpha(is_secondary) * base.a,
                         ..base
                     },
                     size: layout.font_size.into(),
