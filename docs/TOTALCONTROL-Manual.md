@@ -1335,7 +1335,7 @@ of consecutive full-scale samples, three by default.
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
 interface that much lower and the playback meter reads correspondingly
-low. The Audio Config tab shows the host volume and has a `0 dB`
+low. The Audio tab shows the host volume and has a `0 dB`
 button; set it
 to unity and use the interface's own faders for monitoring. A linked pair
 shows one meter bar per channel; each bar shows that channel's own signal,
@@ -2011,12 +2011,13 @@ Scenes` layouts.
 
 The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
 `Remote`, `Channel Layout`, `ARC & Function Keys`, `Control Room` and
-`Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote` and
-`Control Room` open their tab in the settings window — a separate window with
+`Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`,
+`Control Room`, `Channel Layout` and `ARC & Function Keys` open their tab in the settings window — a separate window with
 one tab per settings area. The mixer window stays usable while it is open.
 `Control Room` is shown for models whose Control Room path is implemented; the
 UC and Babyface-classic currently omit it until their monitoring writes are
-mapped. `Channel Layout` and `ARC & Function Keys` open their own dialogs.
+mapped. `Channel Layout` and `ARC & Function Keys` carry their own
+second row of tabs directly under the settings window's tab row.
 
 The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
@@ -2090,8 +2091,8 @@ presentation state. “Scene” is the user name for a saved mixer state.
 - `Factory Scenes  ▸`
 - `Save Scene As…`
 
-The Factory Scenes child menu contains `5.1 Direct`, `7.1 Direct`,
-`5.1 → 4.0` and `7.1 → 4.0`.
+The Factory Scenes child menu contains `5.1 Direct`, `5.1 → 4.0` and
+`5.1 Surround` (in this order, `5.1 Surround` last).
 
 The file dialogs start in the last folder you used, or in your `Documents`
 folder when there is no remembered folder. A scene is one JSON file with the
@@ -2120,23 +2121,23 @@ first available hardware-output pairs. On the Fireface UC/UCX that is:
 | `5.1 Direct` | Front L/R | AN1/2 |
 | | Center/LFE, split mono | AN3/4 |
 | | Side L/R | AN5/6 |
-| `7.1 Direct` | Front L/R | AN1/2 |
-| | Center/LFE, split mono | AN3/4 |
-| | Rear L/R | AN5/6 |
-| | Side L/R | Phones 7/8 |
 
-The 4.0 layouts do not create a new sink. They downmix the 5.1 or 7.1 sink
+The 4.0 layout does not create a new sink. It downmixes the 5.1 sink
 into two full-range pairs, named Front and Rear on AN1/2 and AN3/4:
 
 | Scene | Downmix |
 |---|---|
 | `5.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Side L/R to rear L/R at unity |
-| `7.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Rear L/R and Side L/R both to rear L/R at unity |
 
 Only the front pair is treated as full range, so LFE goes to the front pair
-only. The 7.1 rear sum keeps both physical surround feeds at unity, matching
-the loudness of having both rear and side speakers. The downmix layouts do
+only. The downmix layout does
 not add bass management or a sub output.
+
+`5.1 Surround` routes like `5.1 Direct`. It additionally shows only the
+surround view: every hardware input is hidden, only the six surround
+playback channels and the three configured output pairs are shown, and the
+mixer uses the two-row view. Enabling `Virtual 5.1 output` never loads it
+implicitly; load it yourself when you want that view.
 
 Front L/Front R, Rear L/R and Side L/R remain linked stereo pairs; Center,
 LFE and other mono channels are split mono. Linked user labels drop the L/R
@@ -2225,11 +2226,11 @@ unit is lost or units are switched. Nothing here is saved by hand.
 Storing captures the hidden set. Recalling brings it back in the window
 that asked. A layout never changes how anything sounds: no fader moves.
 
-The Channel Layout dialog (Options → Channel Layout) edits channel by
+The Channel Layout tab in the settings window (Options → Channel Layout) edits channel by
 channel: the `Hide` column for the main screen, and the controller
 columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
-4 — may see the channel). Close keeps the edits. Escape closes the
-dialog keeping the edits, just like Close.
+4 — may see the channel). Edits apply at once; closing the settings
+window keeps them.
 
 Controller visibility belongs to the window that sets it. It is saved
 with that window's own settings on its own computer, whether or not it
@@ -2353,7 +2354,7 @@ with the stored ones.
 
 ## 14. Latency
 
-The Audio Config tab shows `Latency in` and `Latency out`.
+The Audio tab shows `Latency in` and `Latency out`.
 `Latency out` (hover: "Latency out (host to analog output)") is the
 host-to-analog-output latency. `Latency in` (hover: "Latency in (analog input
 to host)") is the analog-input-to-host latency. Both show the value as `x.x ms`
@@ -2957,15 +2958,13 @@ stream cannot map those speaker positions onto AUX channels, so PipeWire
 keeps only the front pair.
 
 For surround media, open `Options → Audio Config` and, under **AUDIO ENGINE**,
-enable `Virtual 5.1 output`, `Virtual 7.1 output`, or both. The sinks exist while TCS runs and
-follow the selected Fireface/MR18 device:
+enable `Virtual 5.1 output`. The sink exists while TCS runs and
+follows the selected Fireface/MR18 device:
 
 - `TotalControl Surround 5.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 SL/SR
-- `TotalControl Surround 7.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 RL/RR,
-  7/8 SL/SR
 
-The factory scenes in section 13 use these same orders. The 4.0 factory
-layouts are downmixes of these sinks; they do not create another sink.
+The factory scenes in section 13 use this same order. The 4.0 factory
+layout is a downmix of this sink; it does not create another sink.
 
 Select the matching sink in KDE or in the player.  An already-playing stream
 keeps its old device; stop and restart it, or move it to the new sink.  The
@@ -3057,8 +3056,9 @@ own USB socket the same way while TotalControl is connected. An ARC USB
 plugged into a host USB port follows the `ARC USB Settings` assignments
 too, including its usage setting.
 
-`Options > ARC & Function Keys` opens the assignment dialog. It has two
-tabs, styled like the settings window tabs: `ARC and Function Keys` for
+`Options > ARC & Function Keys` opens the ARC & Function Keys tab in the
+settings window. The tab carries its own second row of tabs directly under
+the settings window's tab row: `ARC and Function Keys` for
 the keys arriving through the served unit, and `ARC USB Settings` for an
 ARC USB. The `ARC USB Settings` tab carries `Enable ARC` and the
 `Device key` field at its top. Each key row picks a command and a mode. Beside the

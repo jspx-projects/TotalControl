@@ -39,6 +39,13 @@ authoritative model lives in `docs/spec/`.
   instead, for example: "update device profiles" or
   "finalize device profiles".
 
+## Communication style (local note, 2026-12-29)
+
+- Discuss design decisions and open questions in plain conversation text.
+- Do not use the interactive question tool or popup choice dialogs; the
+  user finds them pestering. Propose an approach in prose, let the user
+  react, and proceed.
+
 ## Scratch decode filing
 
 - The scratch decode directory is `<scratch-decodes>`: the directory

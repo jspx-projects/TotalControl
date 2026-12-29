@@ -286,12 +286,13 @@ that same height. The standard height is 350 px at scale 1.0.
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
 `ARC & Function Keys`, `Control Room` and `Reset Mix`.
-`Audio Config` opens the settings window's Audio Config tab (§16.10) and is
+`Audio Config` opens the settings window's Audio tab (§16.10) and is
 disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 `Remote` open their tabs in the settings window (§16.10).
-`Channel Layout` opens the Channel Layout dialog (§1.4.2).
-`ARC & Function Keys` opens the ARC assignment dialog
-(§1.4.1). `Control Room` opens the settings window's Control Room tab when the
+`Channel Layout` opens the settings window on the Channel Layout tab
+(§1.4.2, §16.10).
+`ARC & Function Keys` opens the settings window on the ARC & Function Keys
+tab (§1.4.1, §16.10). `Control Room` opens the settings window's Control Room tab when the
 active backend has a mapped Control Room path; it is currently present for the
 UCX and omitted for the UC and Babyface-classic until their monitoring writes
 are mapped. `Reset Mix` is a submenu; choosing an entry closes the menu, rewrites
@@ -388,21 +389,28 @@ The GUI config is saved automatically and is not part of the Scene menu. The
 GUI config holds only presentation state. It does not contain a copy of
 TCS-state.
 
-The Factory Scenes submenu lists `5.1 Direct`, `7.1 Direct`, `5.1 → 4.0`
-and `7.1 → 4.0`. A factory scene starts from a clean mixer rather than
+The Factory Scenes submenu lists `5.1 Direct`, `5.1 → 4.0`
+and `5.1 Surround`, in this order. A factory scene starts from a clean mixer rather than
 the current one: routing, FX sends and returns, Reverb/Echo, EQ, dynamics,
 mutes, solos and labels are initialised. Device clock, sample rate, references
 and device-owned preamps are retained. Snapshots, layouts and groups are
 TCS-state libraries and are not part of a scene; they are left unchanged.
 TODO: whether a factory scene also resets those libraries is a TCS operation
 to define. The 4.0
-layouts downmix into the existing 5.1/7.1 sink rather than creating a new
+layout downmixes into the existing 5.1 sink rather than creating a new
 sink.
 
 Direct layouts map one source channel to the first available hardware-output
 pairs. 4.0 maps Center and LFE to both front channels at 0.707, and maps the
-surround pair to the rear pair. In 7.1 → 4.0 both Rear and Side feed the rear
-pair at unity, preserving the sum of the original four surround speakers.
+surround pair to the rear pair.
+
+`5.1 Surround` routes like `5.1 Direct` and additionally carries its view:
+it hides every hardware input, every software playback except the six
+surround playback channels, and every hardware output except the configured
+surround output pairs, and it selects the two-row view. The user loads it
+himself; enabling the virtual 5.1 output never loads it implicitly. A saved
+workspace carries its hidden-strip set and row mode and restores both on
+load; a workspace file without them keeps the current view.
 
 Front L/Front R and Side L/Side R stay linked pairs; Center, LFE and Rear/Back
 channels are mono where applicable. Linked user labels drop the L/R suffix
@@ -434,7 +442,7 @@ BACKGROUND, DEVICE HANDLING, VU METERS and SNAPSHOTS sections, in that order.
 BACKGROUND, VU METERS and SNAPSHOTS are settings specific to the TotalControl
 GUI itself. DEVICE HANDLING and the OVR full-scale sample count are TCS
 settings. The audio-performance rows and the virtual-surround outputs stand in
-the Audio Config tab's AUDIO ENGINE section (§3.3), not here. Remote control
+the Audio tab's AUDIO ENGINE section (§3.3), not here. Remote control
 has its own tab (§1.4.3). Independent options are checkboxes, one-of-many
 options are radio buttons.
 Settings text does not scale with the mixer scale (§16.11.1). A page taller
@@ -515,7 +523,7 @@ The best candidates come first: devices whose name matches a definition, then th
 Nothing is hidden, so an unknown controller stays selectable.
 The RME ARC USB never appears in the list.
 The MIDI page carries no ARC controls.
-The ARC USB surface has its own assignment dialog (§1.4.1).
+The ARC USB surface has its own assignment tab (§1.4.1).
 The protocol listbox carries only the Mackie Control definition for now.
 The ARC definition never appears in the protocol listbox.
 TCS serves the served unit's ALSA card id on the `midi` settings page ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9).
@@ -574,41 +582,35 @@ The ARC USB surface is configured separately from the generic MIDI controllers.
 Its enablement and device choice are the `arc` settings page in TCS, not entries in the controller listbox.
 A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and stored in that GUI's GUI config ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
 `Enable ARC` and `Device key` stand at the top of the `ARC USB Settings` tab (§1.4.1).
-The ARC key and encoder assignments are edited in the same dialog (§1.4.1).
+The ARC key and encoder assignments are edited in the same tab (§1.4.1).
 
-#### 1.4.1 ARC & Function Keys dialog
+#### 1.4.1 ARC & Function Keys tab
 
-`Options > ARC & Function Keys` opens the ARC assignment dialog, with the
-same scrim, anchoring and blocking behaviour as the app settings (§1.3).
+`Options > ARC & Function Keys` opens the settings window on the
+ARC & Function Keys tab (§16.10). The tab is not modal and carries no
+Close action of its own; closing the settings window closes it.
 Changes apply as they are made.
-The `Close` action stands at the bottom right inside the page.
-The `Close` action stands the standard dialog edge distance from the right edge.
-The `Close` action stands the standard dialog edge distance from the bottom edge.
 
-The dialog carries two tabs, in this order:
+The tab carries two inner tabs directly under the top settings strip
+(§16.10), in this order:
 
 | Tab | Contents |
 |---|---|
 | ARC and Function Keys | The device bank: the keys arriving through the served unit. |
 | ARC USB Settings | The PC bank: an ARC USB forwarded by the unit, and an ARC USB on the host USB port. |
 
-The dialog name stands centred above the tab strip.
-A thin outline stands around the whole dialog.
-The outline is 2 px wide.
-The outline is visible on all four sides and around all four corners.
-The tab strip is the tray settings tab strip (§16.10, §16.11).
-The tab strip and the page stand on the dark backing (§16.11).
-The selected tab shares the page surface and sits directly on the page below it.
-The dialog width is the widest tab's width.
-Switching tabs never resizes the dialog.
-The dialog opens on the tab it was last closed on.
-No tab is gated on a remote being present.
-Both tabs are always offered.
-The dialog is available with no unit served.
+The inner tab strip is the tray settings tab strip (§16.10, §16.11).
+The selected inner tab shares the page surface and sits directly on
+the page below it.
+Switching inner tabs never resizes the settings window.
+The tab opens on the inner tab it was last shown on.
+No inner tab is gated on a remote being present.
+Both inner tabs are always offered.
+The tab is available with no unit served.
 Offline, it renders the ungated menu definition.
 Offline assignments store in TCS and restore on the next serve.
 
-The dialog renders from the `arc` settings page's menu definition
+The tab renders from the `arc` settings page's menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
 Element look and grey-out follow §16.11.
 The `SysEx only` checkbox is greyed.
@@ -616,13 +618,14 @@ The `ARC USB Settings` tab carries `Enable ARC` and `Device key` above its assig
 `Enable ARC` is the switch of the host-USB ARC surface.
 `Device key` names the ARC device for that surface.
 The `Device key` field is editable only while `Enable ARC` is on.
-The MIDI part's `Enable MIDI` switch does not gate this dialog.
+The MIDI part's `Enable MIDI` switch does not gate this tab.
 That switch gates only the generic controller instances of §1.4.
 Keys arriving through the served unit execute regardless of both switches.
 
-#### 1.4.2 Channel Layout dialog
+#### 1.4.2 Channel Layout tab
 
-`Options > Channel Layout` opens the channel-layout dialog.
+`Options > Channel Layout` opens the settings window on the
+Channel Layout tab (§16.10).
 It shows and hides channels per family and per controller slot.
 The model, the columns and the storage laws are in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §9.1.
@@ -633,11 +636,9 @@ The model, the columns and the storage laws are in
 | List columns | Channel; Name (User); Remote Controller; Hide; Color |
 | Right panel | `Hide Channel in` checkboxes: Mixer/Matrix, MIDI Controller 1..4, OSC Controller 1..4 |
 | Colour control | `Color (Name Field)` listbox: `white (default)`, `grey`, `orange`, `red`, `blue`, `green`, `yellow`, `pink` |
-| Actions | Close |
 
-Edits apply at once to the selected channel while the dialog is open.
-Close closes the dialog and keeps the edits.
-Escape closes the dialog and keeps the edits.
+Edits apply at once to the selected channel.
+Closing the settings window keeps the edits.
 The assigned colour renders the whole strip in that colour: the card
 takes the colour as its background tint and the channel name (T1, §2.8.2)
 takes the colour.
@@ -1715,7 +1716,7 @@ page presents that model; where the two differ, the audio-path specification
 wins.
 
 The device card at the top of the sidebar (or the gear on the folded rail)
-opens the settings window (§16.10) on the Audio Config tab; the Options menu's
+opens the settings window (§16.10) on the Audio tab; the Options menu's
 Audio Config entry opens the same tab. The device card's tooltip is `Audio
 Config` while a device is connected and `Audio Config (only while a device is
 connected)` otherwise. The tab needs a connected unit. The page is scrollable,
@@ -2899,7 +2900,7 @@ applied to the running device as they change.
 
 ## 13. Latency display
 
-The Audio Config tab's AUDIO ENGINE group (§16.10)
+The Audio tab's AUDIO ENGINE group (§16.10)
 has a `Latency in` row and a `Latency out` row. `Latency out` carries the
 tooltip "Latency out (host to analog output)"; `Latency in` carries "Latency
 in (analog input to host)". Both are
@@ -3392,25 +3393,47 @@ and exits. The single-instance socket is
 
 The GUI owns one settings window, a second window of the mixer process. It is
 the single settings surface inside the GUI. It has
-six tabs in this order: Audio Config, OSC, MIDI, TotalControl, Remote and
-Control Room. The tabs sit at the top. The selected tab shares the page surface
+eight tabs in this order: Audio, OSC, MIDI, TotalControl, Remote,
+Control Room, Channel Layout and ARC & Function Keys. The tabs sit at the top. The selected tab shares the page surface
 and joins the page below it; an unselected tab is a darker face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
 edits the live GUI state and writes each change over the TCS link immediately.
+The window is sized for its tallest tab: at the dialog text size it is as
+high as the ARC & Function Keys tab with its inner tabs, and as wide as its
+widest tab and its tab strip, so no page scrolls in normal use. The window
+scrolls only when the user shrinks it below that size.
 The window is not modal: the mixer stays usable while it is open. The window
 has an empty gray header band; the OS window title names it `TotalControl
-Settings`, so the band repeats no title.
+Settings`, so the band repeats no title. The window's tab strip, band and
+page padding follow the dialog text size, never the mixer zoom. The window's
+resize, move, focus and close events belong to that window alone: they never
+change the mixer window's size, position, focus or lifetime, and the mixer's
+width and zoom laws read only the mixer window's size.
 
 The settings doors open the window on their tab. The sidebar device card and
 the folded-rail gear open Audio Config; the Control Room strip's settings cell
-opens Control Room; each Options menu entry opens its own tab; the tray
+opens Control Room; each Options menu entry opens its own tab, `Channel
+Layout` and `ARC & Function Keys` included; the tray
 settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
 card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
 toggles: a second press closes the open window. An Options entry or the tray
 entry focuses the open window on its tab instead of closing it. `Escape` closes
 the window after the main-window modals, and closing it leaves the mixer
-running. The Audio Config tab needs a connected unit; the other tabs open
+running. The Audio tab needs a connected unit; the other tabs open
 regardless.
+
+Two tabs carry their own inner tab strip directly under the top strip, with
+a slight spacer between the two rows: Channel Layout carries Inputs,
+Playbacks and Outputs (§1.4.2), and ARC & Function Keys carries the served
+menu definition's tabs (§1.4.1). Selecting another top tab replaces the
+whole page, inner strip included.
+
+The Channel Layout tab shows the channel list beside the hide and colour
+sections for the selected channel, separated by a thin vertical rule (§1.4.2).
+The ARC & Function Keys tab renders the served menu definition generically:
+the active inner tab's columns stand side by side, separated by thin
+vertical rules, with the ARC USB bank rows above the columns on its tab
+(§1.4.1).
 
 The tray settings binary is a separate tabbed settings window launched by the
 daemon popup. It edits TCS settings from the tray with no mixer window open.
@@ -3441,8 +3464,10 @@ from the definition alone.
 The client holds no per-page control layout for such a page.
 §16.11 owns the look of every element a definition can name.
 
-The Audio Config tab carries the Audio Configuration page (§3.3). The left
-column is 360 px at scale 1 and holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE.
+The Audio tab carries the Audio Configuration page (§3.3). The left
+column holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE. Its label stack is as
+wide as its widest determining label, measured at the dialog text size; no
+section heading and no fixed width sets it (§16.11.1).
 A vertical rule separates it from DEVICE INFO and DIAGNOSTICS.
 The right column reports facts: its labels stand in the first stack and its
 values stand in the second stack, right-aligned at the column's right edge.
@@ -3496,8 +3521,8 @@ not the graph runs. The `Keep the audio CPUs awake while streaming` checkbox
 and the `Max sleep time` row with `10 µs` and `0 µs` hold a kernel latency
 constraint while the card streams and release it when the stream stops; the
 checkbox tooltip reports when `/dev/cpu_dma_latency` is unavailable or denied.
-The `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes enable the virtual
-surround playback outputs.
+The `Virtual 5.1 output` checkbox enables the virtual
+surround playback output.
 
 The settings window's Remote tab is the Remote settings editor (§1.4.3):
 the Config rows and the user management rows. The tray settings binary's
@@ -3510,7 +3535,7 @@ sample count. The VU release is GUI config and is edited by the GUI. The OVR
 full-scale sample count is a TCS setting and is exposed in the settings
 window because every client must observe the same OVR rule. The
 audio-performance rows and the virtual-surround outputs are host-audio
-options and stand in the Audio Config tab's AUDIO ENGINE section, not here.
+options and stand in the Audio tab's AUDIO ENGINE section, not here.
 The tray settings binary's TotalControl tab carries the TCS startup sync
 rows instead.
 
@@ -3530,7 +3555,7 @@ A menu definition renders in five levels
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.1).
 Every menu dialog follows this section.
 The tray settings window is the reference for the tab strip.
-The ARC & Function Keys dialog (§1.4.1) defines the standard settings style.
+The ARC & Function Keys tab (§1.4.1) defines the standard settings style.
 
 The standard settings style is one template.
 Every settings page composes the template parts.
