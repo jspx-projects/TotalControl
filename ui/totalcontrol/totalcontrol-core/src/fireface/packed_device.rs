@@ -771,6 +771,9 @@ struct CaptureState {
     stream: Vec<u32>,
     words: HashMap<u16, u16>,
     pending: bool,
+    /// Consecutive drained batches with no new distinct address,
+    /// counted once the completion words are present.
+    stable_batches: u32,
 }
 
 impl<T: PackedTransport> PackedFireface<T> {
@@ -2355,6 +2358,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             stream: Vec::new(),
             words: HashMap::new(),
             pending: true,
+            stable_batches: 0,
         });
         Ok(true)
     }
@@ -2412,13 +2416,22 @@ impl<T: PackedTransport> PackedFireface<T> {
                 capture.words.insert(address, value);
             }
         }
-        // Completion truth: the sentinel word is present and a
-        // drained batch brought no new distinct address.
+        // Completion truth: the class completion words are present
+        // and two consecutive drained batches brought no new
+        // distinct address (TOTALCONTROL-DEVICE-PROFILE-SPEC §4.1).
+        // One quiet batch can fall in a gap between device bursts.
         if let Some(capture) = self.capture.as_mut() {
-            if new_addresses == 0
-                && capture.words.contains_key(&spec.completion_sentinel)
-            {
-                capture.pending = false;
+            let complete_words = capture.words.len() >= spec.minimum_words
+                && capture.words.contains_key(&spec.completion_sentinel);
+            if complete_words {
+                if new_addresses == 0 {
+                    capture.stable_batches += 1;
+                } else {
+                    capture.stable_batches = 0;
+                }
+                if capture.stable_batches >= 2 {
+                    capture.pending = false;
+                }
             }
         }
         Ok(())
@@ -2810,6 +2823,176 @@ mod tests {
         // level -6.02 dB -> -60 tenths in 13 bits.
         let expected = ((((0u32 | 0x100) << 7) | 0) << 15) | ((-60i32 as u32) & 0x1fff);
         assert!(words.contains(&expected), "got {words:04x?}");
+    }
+
+    fn ufx_iii() -> PackedFireface<FakePackedTransport> {
+        PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::UfxIii,
+            0x28,
+            0x12,
+        )
+        .unwrap()
+    }
+
+    /// Pack one UfxP stream word: address in bits 16..30, value in
+    /// the low 16 bits, bit 31 chosen for an odd set-bit count
+    /// (FIREFFACE-UFX-II-PROTOCOL-SPEC §9).
+    fn ufxp_word(address: u16, value: u16) -> u32 {
+        let raw = (u32::from(address) << 16) | u32::from(value);
+        if raw.count_ones() % 2 == 0 {
+            raw | 0x8000_0000
+        } else {
+            raw
+        }
+    }
+
+    /// One UfxP matrix word (UFX II §9): source in address bits
+    /// 6..13, destination base from address bits 0..5 and value
+    /// bit 15, row in value bits 13..14, signed 13-bit payload.
+    /// The base is even; rows 2 and 3 address the next destination.
+    fn ufxp_matrix_word(source: u16, dest_base: u16, row: u16, payload: i16) -> u32 {
+        let address = 0x4000 | (source << 6) | (dest_base >> 1);
+        let value = (row << 13) | ((payload as u16) & 0x1fff);
+        ufxp_word(address, value)
+    }
+
+    /// A plausible UFX III stored-state dump, constructed from the
+    /// UfxP receive laws (UFX II §9) with the product-`0x28`
+    /// register increments (UFX III §6). Synthetic values: no unit
+    /// dump has been measured for this class yet. Channel words
+    /// address element × `0x30` + register; inputs are elements
+    /// 0..93, outputs 94..187.
+    fn ufx_iii_dump() -> Vec<u32> {
+        let mut words = vec![
+            // Version word: version byte 0x12 (above the gate 9).
+            ufxp_word(0x3200, 0x1200),
+            // Input 0: mute on (field 0x02, register 0), gain 12
+            // steps of 0.5 dB (field 0x05, register 9, factor 10).
+            ufxp_word(0x0000, 1),
+            ufxp_word(0x0009, 120),
+            // Input 1: mute off.
+            ufxp_word(0x0030, 0),
+            // Input pair 1 (inputs 2/3) unlinked (field 0x00,
+            // register 2, even member).
+            ufxp_word(0x0062, 0),
+            // Input 8 (Mic 9): phantom on. Register 0x0a selects
+            // field 0x04 first; at elements 8 and above the UfxP
+            // receiver retargets it to field 0x0d.
+            ufxp_word(0x018a, 1),
+            // Output 0 (element 94): volume -6.0 dB (register 0,
+            // ×0.1), balance +50 (register 1, ×0.01), mute off
+            // (register 2).
+            ufxp_word(0x11a0, (-60i16) as u16),
+            ufxp_word(0x11a1, 50),
+            ufxp_word(0x11a2, 0),
+            // Output pair 1 (outputs 2/3, element 96) split
+            // (field 0x00, register 4); output 2 muted.
+            ufxp_word(0x1204, 0),
+            ufxp_word(0x1202, 1),
+            // Settings: output-mute enable (0x3052), dim on
+            // (0x3054, float law), recall -12.0 dB (0x3055, ×10).
+            ufxp_word(0x3052, 1),
+            ufxp_word(0x3054, 1),
+            ufxp_word(0x3055, (-120i16) as u16),
+        ];
+        // Matrix cells. Level and pan of one cell share the stream
+        // address and differ only in the row bits.
+        words.extend([
+            // Input 0 -> AN 1/2: -6.0 dB, pan +0.25. Linked input 1
+            // follows the even member's cell.
+            ufxp_matrix_word(0, 0, 0, -60),
+            ufxp_matrix_word(0, 0, 1, 25),
+            // Unlinked input 2 -> AN 1/2: -12.0 dB, pan -0.5.
+            ufxp_matrix_word(2, 0, 0, -120),
+            ufxp_matrix_word(2, 0, 1, -50),
+            // Unlinked input 3 -> AN 1/2: -65 dB is off.
+            ufxp_matrix_word(3, 0, 0, -650),
+            // Input 0 -> split pair 1: even destination -3.0 dB
+            // (row 0), odd destination -9.0 dB and pan +0.75
+            // (rows 2 and 3).
+            ufxp_matrix_word(0, 2, 0, -30),
+            ufxp_matrix_word(0, 2, 2, -90),
+            ufxp_matrix_word(0, 2, 3, 75),
+            // Playback 0 (source 94 = input count + 0) -> AN 1/2:
+            // 0 dB.
+            ufxp_matrix_word(94, 0, 0, 0),
+        ]);
+        words
+    }
+
+    #[test]
+    fn a_ufx_iii_dump_seeds_the_mixer_state() {
+        let mut device = ufx_iii();
+        // Feed the dump as the driver's live-word path does.
+        device.transport.feed_words(&ufx_iii_dump());
+        device.poll_events().unwrap();
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let linear = |db: f32| 10f32.powf(db / 20.0);
+        // Strip fields.
+        assert!(device.mute(ChannelId::Input(0)).unwrap());
+        assert!(!device.mute(ChannelId::Input(1)).unwrap());
+        assert!(device.mute(ChannelId::Output(2)).unwrap());
+        assert!(device.inner().inputs()[8].phantom);
+        assert_eq!(device.inner().inputs()[0].gain, Some(12));
+        // Matrix cells seed the per-pair volumes and pans.
+        assert!(close(device.volume(ChannelId::Input(0), 0).unwrap(), linear(-6.0)));
+        assert_eq!(device.pan(ChannelId::Input(0), 0).unwrap(), 25);
+        // A linked source pair collapses to the even member's cell.
+        assert!(close(device.volume(ChannelId::Input(1), 0).unwrap(), linear(-6.0)));
+        // The unlinked even source keeps its own cell.
+        assert!(close(device.volume(ChannelId::Input(2), 0).unwrap(), linear(-12.0)));
+        assert_eq!(device.pan(ChannelId::Input(2), 0).unwrap(), -50);
+        // A level at or below -65 dB is off.
+        assert_eq!(device.volume(ChannelId::Input(3), 0).unwrap(), 0.0);
+        // The split output pair: even slot from row 0, odd slots
+        // from rows 2 and 3.
+        assert!(close(device.volume(ChannelId::Input(0), 1).unwrap(), linear(-3.0)));
+        assert!(close(
+            device.inner().inputs()[0].odd_volumes[1].unwrap(),
+            linear(-9.0)
+        ));
+        assert_eq!(device.inner().inputs()[0].odd_pans[1], Some(75));
+        // A playback source seeds the playback strip.
+        assert!(close(device.volume(ChannelId::Playback(0), 0).unwrap(), 1.0));
+        // Output strip volume and balance.
+        assert!(close(device.volume(ChannelId::Output(0), 0).unwrap(), linear(-6.0)));
+        assert_eq!(device.inner().outputs()[0].balance, 50);
+        // Settings.
+        assert!(device.inner().settings().output_mute_enable);
+        assert!(device.inner().settings().dim);
+        assert!(close(device.inner().settings().recall_db, -12.0));
+        // Seeded cells are flushed: the next poll resends nothing.
+        device.transport.clear_writes();
+        device.poll_events().unwrap();
+        assert!(device.transport.writes.is_empty());
+        assert!(device.transport.index_bools.is_empty());
+    }
+
+    #[test]
+    fn a_ufx_iii_connect_capture_completes_on_two_quiet_batches() {
+        let mut device = ufx_iii();
+        assert!(device.begin_connect_capture().unwrap());
+        assert!(device.transport.written_words().contains(&0x3e04_67cd));
+        device.transport.feed_words(&ufx_iii_dump());
+        // The first drain brings new addresses: the capture stays
+        // pending. One quiet batch is not completion — it can fall
+        // in a gap between device bursts. Two consecutive quiet
+        // batches confirm it.
+        device.wait_for_connect_capture().unwrap();
+        assert!(device.connect_capture_pending());
+        device.wait_for_connect_capture().unwrap();
+        assert!(device.connect_capture_pending());
+        device.wait_for_connect_capture().unwrap();
+        assert!(!device.connect_capture_pending());
+        let dump = device.decoded_connect_dump().unwrap();
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x12));
+        // Both halves of one cell survive their shared address:
+        // the stream replay carries them, not the word map.
+        let (level, pan) = dump.matrix_level_pan(0, 0);
+        assert!((level.unwrap() - -6.0).abs() < 1e-4);
+        assert!((pan.unwrap() - 0.25).abs() < 1e-4);
     }
 
     #[test]
