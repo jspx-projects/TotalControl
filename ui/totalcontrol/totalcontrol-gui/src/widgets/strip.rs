@@ -193,10 +193,35 @@ const ICON_BTN_H: f32 = 14.0;
 /// reference design), not a fixed constant — see `FlyoutKind`.
 pub(crate) const FLYOUT_W: f32 = 140.0;
 
-/// Width (at `scale == 1.0`) of the EQ flyout — wide enough for the
-/// three-column band matrix (type/gain/freq/Q) plus its row labels, and
-/// the response plot above it.
-pub(crate) const EQ_FLYOUT_W: f32 = 248.0;
+/// The EQ slideout grid (`app.rs::eq_popover`, the one definition used
+/// for every hardware input and output): four stacks — a row-label
+/// stack plus one stack per band. Every dimension derives from the
+/// knob footprint and the flyout guard padding at compile time, so the
+/// slideout width is exactly label + three knobs + guards, with no
+/// hand-set slack.
+pub(crate) const EQ_KNOB_SCALE: f32 = 0.9;
+/// One band stack's width at `scale == 1.0`: the knob box at the EQ
+/// knob scale.
+pub(crate) const EQ_KNOB_BOX: f32 = crate::widgets::knob::BOX_SIZE * EQ_KNOB_SCALE;
+/// The row-label stack's text width at `scale == 1.0` (two-line labels
+/// such as `gain` over `dB`).
+pub(crate) const EQ_LABEL_W: f32 = 32.0;
+/// The label stack's cell width: the text width plus the tight gap
+/// that separates the label column from the first stack.
+pub(crate) const EQ_LABEL_CELL_W: f32 = EQ_LABEL_W + theme::SPACE_TIGHT;
+/// The guard between stacks: the same padding that guards the panel
+/// contents from the panel edge (`theme::FLYOUT_PAD`), and the same
+/// guard the response plot stops at.
+pub(crate) const EQ_GUARD: f32 = theme::FLYOUT_PAD;
+/// Width (at `scale == 1.0`) of the EQ flyout: guard padding, the
+/// label stack, three knob stacks and the guards between them.
+pub(crate) const EQ_FLYOUT_W: f32 =
+    2.0 * theme::FLYOUT_PAD + EQ_LABEL_CELL_W + 3.0 * EQ_KNOB_BOX + 3.0 * EQ_GUARD;
+
+/// Height (at `scale == 1.0`) of the EQ flyout: the strip height plus
+/// a slight increase, so the evenly spaced rows have air without
+/// scrolling at normal size.
+pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H + 16.0;
 
 /// Width of the Dynamics flyout — two control columns plus the Auto Level
 /// block, matching the manual's panel grouping.
@@ -582,13 +607,26 @@ pub(crate) fn left_label_wide<'a>(
     s: impl Into<String>,
     size: f32,
 ) -> Element<'a, Message> {
-    text(s.into())
+    left_label_wide_styled(s, size, None)
+}
+
+/// `left_label_wide` with an explicit text colour — the central menu
+/// (`widgets::menu`) colours individual items this way.
+pub(crate) fn left_label_wide_styled<'a>(
+    s: impl Into<String>,
+    size: f32,
+    color: Option<Color>,
+) -> Element<'a, Message> {
+    let mut label = text(s.into())
         .size(size)
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
             size,
         )))
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+    if let Some(color) = color {
+        label = label.color(color);
+    }
+    label.into()
 }
 
 /// `label` with the master's pause mark before or after it, centred in a
@@ -1532,6 +1570,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         on_readout_change: None,
         arc_from_center: true,
         level_arc_color: Some(theme::PHANTOM),
+        label_color: None,
         interactive: balance_available,
         // One wheel notch = one pan/balance unit.
         wheel_step: Some(0.005),

@@ -30,9 +30,9 @@ use crate::theme;
 /// Plot height at scale 1.  Taller than the original 64 so the coloured
 /// low/mid/high curve reads clearly; the flyout scrolls if the window is
 /// short.
-const PLOT_H: f32 = 92.0;
-const MARGIN_LEFT: f32 = 26.0;
-const MARGIN_RIGHT: f32 = 6.0;
+pub(crate) const PLOT_H: f32 = 102.0;
+const MARGIN_LEFT: f32 = 0.0;
+const MARGIN_RIGHT: f32 = 0.0;
 const MARGIN_TOP: f32 = 6.0;
 const MARGIN_BOTTOM: f32 = 14.0;
 
@@ -441,7 +441,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
         // matching the manual's own EQ screenshot.
         let (low_mid, mid_high) = eq_band_boundaries(&self.eq);
         let edges = [F_MIN, low_mid, mid_high, F_MAX];
-        for (i, colour) in theme::eq_band().iter().enumerate() {
+        for i in 0..3 {
             let (start, end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
             if end <= start {
                 continue;
@@ -449,14 +449,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             let points = response_points_range(plot, start, end, |f| {
                 response_db(&self.eq, f, rate)
             });
-            let color = if self.eq.enabled {
-                *colour
-            } else {
-                Color {
-                    a: 0.55,
-                    ..*colour
-                }
-            };
+            let color = theme::eq_band_color(i, self.eq.enabled);
             frame.stroke(
                 &path_from(&points),
                 Stroke::default().with_color(color).with_width(1.6 * scale),
@@ -475,7 +468,9 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             } else {
                 HANDLE_R * scale
             };
-            frame.fill(&Path::circle(point, radius), theme::bg_deep());
+            // No fill: the response line stays visible through the
+            // handle circle, so the curve under the grabbed band reads
+            // while dragging.
             frame.stroke(
                 &Path::circle(point, radius),
                 Stroke::default()
@@ -515,22 +510,25 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     ..Text::default()
                 });
             };
+            // The vertical scale sits inside the plot's left border:
+            // the plot spans the full panel width, so there is no
+            // margin outside it for the labels.
             label(
                 "+24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, plot.y),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Top,
             );
             label(
                 "0".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, db_to_y(0.0, plot)),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, db_to_y(0.0, plot)),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Center,
             );
             label(
                 "-24".into(),
-                Point::new(MARGIN_LEFT * scale - 3.0 * scale, plot.y + plot.height),
-                advanced_text::Alignment::Right,
+                Point::new(plot.x + 3.0 * scale, plot.y + plot.height),
+                advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Bottom,
             );
             for f in [20.0, 100.0, 1_000.0, 10_000.0, 20_000.0] {
@@ -565,7 +563,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                                 b.q
                             ),
                             plot.x + 4.0 * scale,
-                            theme::eq_band()[band.min(theme::eq_band().len() - 1)],
+                            self.handle_color(state, band),
                         )
                     }
                     Drag::LowCut => (
@@ -611,7 +609,10 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
 impl<Message> EqPlot<Message> {
     fn handle_color(&self, _state: &State, band: usize) -> Color {
-        theme::eq_band()[band.min(theme::eq_band().len() - 1)]
+        // The one muting law (`theme::eq_band_color`): handles dim
+        // with the rest of the display while bypassed. The low cut
+        // keeps its own colour: it is independent of the EQ bypass.
+        theme::eq_band_color(band, self.eq.enabled)
     }
 }
 

@@ -83,6 +83,10 @@ pub struct Knob<Message> {
     /// knob uses the 48 V orange so its position reads at a glance without
     /// tinting the text or filling the face.
     pub level_arc_color: Option<Color>,
+    /// Overrides the readout text colour at rest; the hover-lit
+    /// white still wins while its line is hovered. `None` leaves
+    /// the secondary text colour every other knob uses.
+    pub label_color: Option<Color>,
     /// `false` renders a dimmed, inert knob that ignores all mouse
     /// input — for a slot the reference visually has a knob in, but
     /// `totalcontrol-core` has no real control backing yet (e.g.
@@ -775,7 +779,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 let base = if lit(is_secondary) {
                     Color::WHITE
                 } else {
-                    theme::text_sec()
+                    self.label_color.unwrap_or_else(theme::text_sec)
                 };
                 frame.fill_text(canvas::Text {
                     content: line.to_owned(),
@@ -837,6 +841,7 @@ mod tests {
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: false,
@@ -859,6 +864,7 @@ mod tests {
             })),
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: false,
@@ -939,6 +945,7 @@ mod tests {
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: false,
@@ -968,6 +975,7 @@ mod tests {
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: true,

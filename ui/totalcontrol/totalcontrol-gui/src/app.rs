@@ -2783,6 +2783,25 @@ pub enum Message {
     EqLowCutEnabled(ChannelId, bool),
     EqLowCutFreq(ChannelId, u16),
     EqLowCutSlope(ChannelId, u8),
+    /// Open/close the in-place type dropdown for one band. A band with
+    /// no other available type never opens one.
+    ToggleEqTypeMenu(ChannelId, usize),
+    /// Open/close the EQ slideout's hamburger menu (stack 4, row 1).
+    ToggleEqMenu(ChannelId),
+    /// Open/close a second-level list inside the hamburger menu.
+    EqMenuSub(ChannelId, EqMenuSub),
+    /// Pick a slot in a second-level preset list. The slot is
+    /// zero-based into the list the menu showed.
+    EqPresetAction(ChannelId, EqMenuSub, usize),
+    /// Reset the channel's EQ: flat gains, bypassed.
+    EqMenuReset(ChannelId),
+    /// Export the channel's EQ to a preset file via the save dialog.
+    EqMenuExport(ChannelId),
+    /// Import an EQ preset file via the open dialog and apply it.
+    EqMenuImport(ChannelId),
+    /// A hamburger item whose action is not wired yet (Rename —
+    /// open work H8). Pressing it only closes the menu.
+    EqMenuPlain(ChannelId),
 
     /// Dynamics panel: the shared on/off button and the complete state
     /// (each knob sends the full struct so the backend writes one block).
@@ -3515,6 +3534,12 @@ pub struct TotalControl {
     /// animation is kept after `flyout_open` is cleared so the shrink can
     /// finish, then pruned by `CollapseTick`.
     pub flyout_anim: HashMap<(ChannelId, strip::FlyoutKind), strip::CollapseAnim>,
+    /// The band whose type dropdown is open inside an EQ slideout
+    /// (`Message::ToggleEqTypeMenu`). At most one, panel-wide.
+    pub eq_type_menu: Option<(ChannelId, usize)>,
+    /// The EQ slideout's hamburger menu state: the channel it belongs
+    /// to and the second-level list currently open under it, if any.
+    pub eq_menu: Option<(ChannelId, Option<EqMenuSub>)>,
     /// Width tween for the second half of a stereo pair when Stereo is
     /// toggled.  Keyed by the pair's left `ChannelId`; the animated value
     /// is the right strip's width (0 when linked, full when split), so the
@@ -4700,6 +4725,8 @@ fn new_with_device_handle(
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         flyout_anim: HashMap::new(),
+        eq_type_menu: None,
+        eq_menu: None,
         stereo_anim: HashMap::new(),
         pending_flyout: None,
         pending_collapse: None,
@@ -9014,6 +9041,28 @@ fn set_eq_band_gain_for(
     }
 }
 
+/// Reset one channel's EQ from the slideout's hamburger menu: every
+/// band gain to flat, then the EQ bypassed. Frequencies, types, Q and
+/// the low cut are untouched — reset is the audible flat state, not a
+/// factory preset.
+fn reset_eq_for(state: &mut TotalControl, cid: ChannelId) {
+    let mut failed: Option<totalcontrol_core::Error> = None;
+    for band in 0..3 {
+        if let Err(e) = set_eq_band_gain_for(state, cid, band, 0.0) {
+            failed = Some(e);
+            break;
+        }
+    }
+    if failed.is_none() {
+        if let Err(e) = set_eq_enabled_for(state, cid, false) {
+            failed = Some(e);
+        }
+    }
+    if let Some(e) = failed {
+        fail(state, "reset_eq", &e);
+    }
+}
+
 fn set_low_cut_enabled_for(
     state: &mut TotalControl,
     cid: ChannelId,
@@ -9048,6 +9097,190 @@ fn set_low_cut_slope_for(
         ChannelId::Output(idx) => update_output_eq(state, idx, |e| e.low_cut_slope_db_oct = slope),
         ChannelId::Playback(_) => Ok(()),
     }
+}
+
+/// The shared effect-preset file format (GUI-SPEC §5): one JSON
+/// document per preset, for every effect family that carries a
+/// preset menu — EQ (`family: "eq"`), Dynamics (`"dynamics"`), the
+/// FX bus (`"reverb"`, `"echo"`). `parameters` is the family's own
+/// state struct serialized as-is, so importing a file applies the
+/// same values the GUI shows for that family.
+const EFFECT_PRESET_FORMAT: &str = "totalcontrol.effect-preset";
+const EFFECT_PRESET_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct EffectPresetDocument {
+    format: String,
+    version: u32,
+    family: String,
+    name: String,
+    parameters: serde_json::Value,
+}
+
+/// The EQ preset document for one channel's current EQ, named as the
+/// export dialog's default file stem.
+fn eq_preset_document(
+    name: &str,
+    eq: &totalcontrol_core::channel::InputEq,
+) -> EffectPresetDocument {
+    EffectPresetDocument {
+        format: EFFECT_PRESET_FORMAT.to_string(),
+        version: EFFECT_PRESET_VERSION,
+        family: "eq".to_string(),
+        name: name.to_string(),
+        parameters: serde_json::to_value(eq).unwrap_or(serde_json::Value::Null),
+    }
+}
+
+/// Parse and validate one preset file's text as an EQ preset.
+/// Nothing is applied on error: the format tag, version and family
+/// must match, the parameters must deserialize as an EQ, every band
+/// type must be one its band supports (the same law as
+/// `set_eq_band_type`), and the low-cut slope must be a choice the
+/// slideout offers. Ranges are clamped on apply, like knob moves.
+fn parse_eq_preset(text: &str) -> Result<totalcontrol_core::channel::InputEq, String> {
+    let document: EffectPresetDocument =
+        serde_json::from_str(text).map_err(|e| format!("not an effect preset file: {e}"))?;
+    if document.format != EFFECT_PRESET_FORMAT {
+        return Err(format!(
+            "not a TotalControl effect preset file (format {:?})",
+            document.format
+        ));
+    }
+    if document.version != EFFECT_PRESET_VERSION {
+        return Err(format!(
+            "unsupported effect preset version {}",
+            document.version
+        ));
+    }
+    if document.family != "eq" {
+        return Err(format!(
+            "preset family {:?} is not an EQ preset",
+            document.family
+        ));
+    }
+    let eq: totalcontrol_core::channel::InputEq = serde_json::from_value(document.parameters)
+        .map_err(|e| format!("invalid EQ parameters: {e}"))?;
+    for (band, b) in eq.bands.iter().enumerate() {
+        let supported = match band {
+            0 => matches!(
+                b.band_type,
+                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
+            ),
+            1 => matches!(b.band_type, EqBandType::Off | EqBandType::Bell),
+            _ => matches!(
+                b.band_type,
+                EqBandType::Off
+                    | EqBandType::Bell
+                    | EqBandType::HighShelf
+                    | EqBandType::LowPass
+            ),
+        };
+        if !supported {
+            return Err(format!(
+                "band {} type {:?} is not available for that band",
+                band + 1,
+                b.band_type
+            ));
+        }
+    }
+    if !matches!(eq.low_cut_slope_db_oct, 6 | 12 | 18 | 24) {
+        return Err(format!(
+            "low-cut slope {} is not 6, 12, 18 or 24",
+            eq.low_cut_slope_db_oct
+        ));
+    }
+    Ok(eq)
+}
+
+/// Apply one imported EQ to one channel through the same setters as
+/// the slideout's controls, clamped to the slideout's ranges, with
+/// the same OSC notifications a manual change sends. Types go first
+/// (a band's other parameters belong to its new type), the EQ enable
+/// last. Stops at the first device error and reports it.
+fn apply_eq_preset(
+    state: &mut TotalControl,
+    cid: ChannelId,
+    eq: totalcontrol_core::channel::InputEq,
+) {
+    let (kind, id) = channel_slug(cid);
+    let type_code = |t: EqBandType| match t {
+        EqBandType::Off => 0,
+        EqBandType::Bell => 1,
+        EqBandType::LowShelf => 2,
+        EqBandType::HighShelf => 3,
+        EqBandType::LowPass => 4,
+    };
+    for (band, b) in eq.bands.iter().enumerate() {
+        if let Err(e) = set_eq_band_type_for(state, cid, band, b.band_type) {
+            fail(state, "import_eq_preset", &e);
+            return;
+        }
+        notify_osc_raw(
+            state,
+            format!("/{kind}/{id}/eq/{band}/type"),
+            vec![OscType::Int(type_code(b.band_type))],
+        );
+        let freq = b.freq_hz.clamp(20, 20_000);
+        if let Err(e) = set_eq_band_freq_for(state, cid, band, freq) {
+            fail(state, "import_eq_preset", &e);
+            return;
+        }
+        notify_osc_raw(
+            state,
+            format!("/{kind}/{id}/eq/{band}/freq"),
+            vec![OscType::Float(freq as f32)],
+        );
+        let q = b.q.clamp(0.7, 5.0);
+        if let Err(e) = set_eq_band_q_for(state, cid, band, q) {
+            fail(state, "import_eq_preset", &e);
+            return;
+        }
+        notify_osc_raw(
+            state,
+            format!("/{kind}/{id}/eq/{band}/q"),
+            vec![OscType::Float(q)],
+        );
+        let gain = b.gain_db.clamp(-20.0, 20.0);
+        if let Err(e) = set_eq_band_gain_for(state, cid, band, gain) {
+            fail(state, "import_eq_preset", &e);
+            return;
+        }
+        notify_osc_raw(
+            state,
+            format!("/{kind}/{id}/eq/{band}/gain"),
+            vec![OscType::Float(gain)],
+        );
+    }
+    let lc_freq = eq.low_cut_freq_hz.clamp(20, 500);
+    if let Err(e) = set_low_cut_freq_for(state, cid, lc_freq) {
+        fail(state, "import_eq_preset", &e);
+        return;
+    }
+    notify_osc_raw(
+        state,
+        format!("/{kind}/{id}/lowcut/freq"),
+        vec![OscType::Float(lc_freq as f32)],
+    );
+    if let Err(e) = set_low_cut_slope_for(state, cid, eq.low_cut_slope_db_oct) {
+        fail(state, "import_eq_preset", &e);
+        return;
+    }
+    notify_osc_raw(
+        state,
+        format!("/{kind}/{id}/lowcut/slope"),
+        vec![OscType::Int(eq.low_cut_slope_db_oct as i32)],
+    );
+    if let Err(e) = set_low_cut_enabled_for(state, cid, eq.low_cut_enabled) {
+        fail(state, "import_eq_preset", &e);
+        return;
+    }
+    notify_osc_bool(state, format!("/{kind}/{id}/lowcut"), eq.low_cut_enabled);
+    if let Err(e) = set_eq_enabled_for(state, cid, eq.enabled) {
+        fail(state, "import_eq_preset", &e);
+        return;
+    }
+    notify_osc_bool(state, format!("/{kind}/{id}/eq"), eq.enabled);
 }
 
 /// Current dynamics of one hardware input/output, or the defaults if the
@@ -14921,6 +15154,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc_bool(state, format!("/{kind}/{id}/eq"), on);
         }
         Message::EqBandType(cid, band, t) => {
+            state.eq_type_menu = None;
             if let Err(e) = set_eq_band_type_for(state, cid, band, t) {
                 fail(state, "set_eq_band_type", &e);
             }
@@ -14937,6 +15171,145 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 format!("/{kind}/{id}/eq/{band}/type"),
                 vec![OscType::Int(code)],
             );
+        }
+        Message::ToggleEqTypeMenu(cid, band) => {
+            state.eq_type_menu = if state.eq_type_menu == Some((cid, band)) {
+                None
+            } else {
+                Some((cid, band))
+            };
+            state.eq_menu = None;
+        }
+        Message::ToggleEqMenu(cid) => {
+            state.eq_menu = if matches!(state.eq_menu, Some((c, _)) if c == cid) {
+                None
+            } else {
+                Some((cid, None))
+            };
+            state.eq_type_menu = None;
+        }
+        Message::EqMenuSub(cid, sub) => {
+            state.eq_menu = Some((
+                cid,
+                match state.eq_menu {
+                    Some((c, Some(open))) if c == cid && open == sub => None,
+                    _ => Some(sub),
+                },
+            ));
+        }
+        Message::EqPresetAction(cid, sub, slot) => {
+            state.eq_menu = None;
+            let (group, channel) = match cid {
+                ChannelId::Input(idx) => (0, idx),
+                ChannelId::Output(idx) => (2, idx),
+                ChannelId::Playback(_) => return Task::none(),
+            };
+            // Family 0 is the EQ preset family. Recall and store take
+            // the zero-based slot; factory takes the one-based slot
+            // (the server's static factory table order).
+            let (op, slot) = match sub {
+                EqMenuSub::Recall => ("preset_recall", slot),
+                EqMenuSub::Save => ("preset_store", slot),
+                EqMenuSub::Factory => ("preset_factory", slot + 1),
+            };
+            tc_action(
+                state,
+                op,
+                serde_json::json!({
+                    "group": group,
+                    "channel": channel,
+                    "family": 0,
+                    "slot": slot,
+                }),
+            );
+        }
+        Message::EqMenuReset(cid) => {
+            state.eq_menu = None;
+            reset_eq_for(state, cid);
+        }
+        Message::EqMenuExport(cid) => {
+            state.eq_menu = None;
+            let eq = match cid {
+                ChannelId::Input(idx) => {
+                    state.device.inputs().get(idx).and_then(|c| c.eq)
+                }
+                ChannelId::Output(idx) => {
+                    state.device.outputs().get(idx).and_then(|c| c.eq)
+                }
+                ChannelId::Playback(_) => None,
+            };
+            let Some(eq) = eq else {
+                return Task::none();
+            };
+            if let Some(path) = FileDialog::new()
+                .add_filter("TotalControl Effect Preset", &["json"])
+                .set_directory(workspace_dialog_dir(state))
+                .set_file_name("eq-preset.json")
+                .save_file()
+                .map(json_path)
+            {
+                let name = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("eq-preset")
+                    .to_string();
+                let document = eq_preset_document(&name, &eq);
+                match serde_json::to_string_pretty(&document)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        std::fs::write(&path, text).map_err(|e| e.to_string())
+                    }) {
+                    Ok(()) => {
+                        state.notice = Some((
+                            format!("Saved EQ preset to {}", path.display()),
+                            Instant::now(),
+                        ));
+                    }
+                    Err(e) => {
+                        state.notice = Some((
+                            format!("Could not save EQ preset: {e}"),
+                            Instant::now(),
+                        ));
+                    }
+                }
+            }
+        }
+        Message::EqMenuImport(cid) => {
+            state.eq_menu = None;
+            if let Some(path) = FileDialog::new()
+                .add_filter("TotalControl Effect Preset", &["json"])
+                .set_directory(workspace_dialog_dir(state))
+                .pick_file()
+            {
+                match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| parse_eq_preset(&text))
+                {
+                    Ok(eq) => {
+                        apply_eq_preset(state, cid, eq);
+                        if state
+                            .notice
+                            .as_ref()
+                            .is_none_or(|(text, _)| !text.contains("Could not apply"))
+                        {
+                            state.notice = Some((
+                                format!("Loaded EQ preset from {}", path.display()),
+                                Instant::now(),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        state.notice = Some((
+                            format!("Could not load EQ preset: {e}"),
+                            Instant::now(),
+                        ));
+                    }
+                }
+            }
+        }
+        Message::EqMenuPlain(cid) => {
+            let _ = cid;
+            state.eq_menu = None;
         }
         Message::EqBandFreq(cid, band, freq) => {
             if let Err(e) = set_eq_band_freq_for(state, cid, band, freq) {
@@ -15642,6 +16015,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             select_strip(state, cid);
             let now = Instant::now();
             if state.flyout_open.contains(&(cid, kind)) {
+                if kind == strip::FlyoutKind::Eq {
+                    if matches!(state.eq_type_menu, Some((c, _)) if c == cid) {
+                        state.eq_type_menu = None;
+                    }
+                    if matches!(state.eq_menu, Some((c, _)) if c == cid) {
+                        state.eq_menu = None;
+                    }
+                }
                 begin_flyout_close(state, cid, kind, now);
                 state.pending_flyout = None;
             } else {
@@ -16137,7 +16518,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .set_directory(workspace_dialog_dir(state))
                     .set_file_name("arc-assignments.json")
                     .save_file()
-                    .map(arc_json_path)
+                    .map(json_path)
                 {
                     let document = arc_export_document(&state.arc_page);
                     match serde_json::to_string_pretty(&document)
@@ -20259,9 +20640,57 @@ fn suspend_mixer_input(state: &mut TotalControl) {
 /// Place a menu card at `left` below the top bar.  The click catcher starts
 /// below the bar, so clicking another top-bar menu switches to it on the
 /// first press instead of being consumed by the open menu.
+/// The left edge, in window pixels, of the WORKSPACE (`options =
+/// false`) or OPTIONS button in the top bar — the anchor the menus
+/// below the bar align to, the standard menu convention (a menu's
+/// left edge is its button's left edge).
+///
+/// Mirrors `top_bar`'s own layout law, measured with the rendered
+/// font: the bar container's left padding, the brand lockup button,
+/// the QUICK/MIXER/MATRIX tab row and the WORKSPACE button, with
+/// the bar row's `SPACE_XXL` gaps between them. Keep in sync with
+/// `top_bar` when its left-hand items change.
+fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
+    let scale = state.ui_scale;
+    let text_width = crate::widgets::dialog::text_width;
+    // Brand lockup button: horizontal padding around the mark (when
+    // the asset loads) plus the wordmark.
+    let mark_w = match crate::icon::mark() {
+        Some((_, ratio)) => 20.0 * scale * ratio + theme::SPACE_SM * scale,
+        None => 0.0,
+    };
+    let brand_w = 2.0 * theme::SPACE_SM * scale
+        + mark_w
+        + text_width("TotalControl", theme::TEXT_XL * scale);
+    // QUICK / MIXER / MATRIX segmented toggle.
+    let tab_w = ["QUICK", "MIXER", "MATRIX"]
+        .iter()
+        .map(|label| text_width(label, theme::TEXT_MD * scale) + 2.0 * theme::SPACE_XL * scale)
+        .sum::<f32>()
+        + 2.0 * theme::SPACE_TIGHT;
+    let workspace_w = text_width(
+        if state.workspace_menu != WorkspaceMenu::Closed {
+            "WORKSPACE ▴"
+        } else if state.workspace_dirty {
+            "WORKSPACE *"
+        } else {
+            "WORKSPACE"
+        },
+        theme::TEXT_MD * scale,
+    ) + 2.0 * theme::SPACE_XL * scale;
+    let gap = theme::SPACE_XXL;
+    let workspace_left =
+        theme::SPACE_XXL * scale + brand_w + gap + tab_w + gap;
+    if options {
+        workspace_left + workspace_w + gap
+    } else {
+        workspace_left
+    }
+}
+
 fn menu_below_top_bar<'a>(
     card: Element<'a, Message>,
-    left: f32,
+    left_px: f32,
     close: Message,
     scale: f32,
 ) -> Element<'a, Message> {
@@ -20271,7 +20700,7 @@ fn menu_below_top_bar<'a>(
             .align_y(iced::Alignment::Start)
             .padding(iced::Padding {
                 top: theme::SPACE_TIGHT * scale,
-                left: left * scale,
+                left: left_px,
                 right: 0.0,
                 bottom: 0.0,
             })
@@ -20366,7 +20795,7 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             .style(theme::dialog)
             .padding(theme::SPACE_SM * scale),
     );
-    menu_below_top_bar(card.into(), 390.0, Message::CloseWorkspace, scale)
+    menu_below_top_bar(card.into(), top_bar_button_left(state, false), Message::CloseWorkspace, scale)
 }
 
 /// Whether the Control Room menu and settings are meaningful for the active
@@ -20382,63 +20811,45 @@ fn control_room_available(state: &TotalControl) -> bool {
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
-    let item = |label: String, message: Message, enabled: bool| {
-        let button = iced::widget::button(strip::left_label_wide(label, text_size))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .width(Length::Fill)
-            .style(theme::ghost_button);
-        if enabled {
-            button.on_press(message)
-        } else {
-            button
-        }
-    };
-    let mut card = column![].spacing(0.0).width(Length::Fixed(224.0 * scale));
+    use crate::widgets::menu::MenuItem;
+    let mut items: Vec<MenuItem> = Vec::new();
     match state.options_menu {
         OptionsMenu::Root => {
-            card = card
-                .push(item(
-                    "Audio Config".into(),
-                    Message::OptionsAudio,
-                    state.connected && !state.device.is_mock(),
-                ))
-                .push(item("TotalControl".into(), Message::OptionsSettings, true))
-                .push(item("MIDI".into(), Message::OptionsMidi, true))
-                .push(item("OSC".into(), Message::OptionsOsc, true))
-                .push(item("Remote".into(), Message::OptionsRemote, true))
-                .push(item(
-                    "Channel Layout".into(),
-                    Message::OptionsChannelLayout,
-                    true,
-                ))
-                .push(item(
-                    "ARC".into(),
-                    Message::OptionsArcFunctionKeys,
-                    true,
-                ));
+            let audio = MenuItem::new("Audio Config", Message::OptionsAudio);
+            items.push(if state.connected && !state.device.is_mock() {
+                audio
+            } else {
+                audio.disabled()
+            });
+            items.push(MenuItem::new("TotalControl", Message::OptionsSettings));
+            items.push(MenuItem::new("MIDI", Message::OptionsMidi));
+            items.push(MenuItem::new("OSC", Message::OptionsOsc));
+            items.push(MenuItem::new("Remote", Message::OptionsRemote));
+            items.push(MenuItem::new(
+                "Channel Layout",
+                Message::OptionsChannelLayout,
+            ));
+            items.push(MenuItem::new("ARC", Message::OptionsArcFunctionKeys));
             if control_room_available(state) {
-                card = card.push(item(
-                    "Control Room".into(),
+                items.push(MenuItem::new(
+                    "Control Room",
                     Message::OpenControlRoomSettings,
-                    true,
                 ));
             }
-            card = card.push(item("Reset Mix  ▸".into(), Message::OptionsReset, true));
+            items.push(MenuItem::new("Reset Mix  ▸", Message::OptionsReset));
         }
         OptionsMenu::Reset => {
-            card = card.push(item("‹  Reset Mix".into(), Message::OptionsBack, true));
+            items.push(MenuItem::new("‹  Reset Mix", Message::OptionsBack));
             for (name, kind) in RESET_MIX {
-                card = card.push(item(name.to_string(), Message::ResetMix(kind), true));
+                items.push(MenuItem::new(name.to_string(), Message::ResetMix(kind)));
             }
         }
         OptionsMenu::Closed => {}
     }
-    let card = opaque(
-        container(card)
-            .style(theme::dialog)
-            .padding(theme::SPACE_SM * scale),
-    );
-    menu_below_top_bar(card.into(), 500.0, Message::CloseOptions, scale)
+    // The central menu card (`widgets::menu`), sized to its widest
+    // item; this menu is its first user.
+    let (card, _) = crate::widgets::menu::menu_card(items, text_size, scale, None);
+    menu_below_top_bar(opaque(card).into(), top_bar_button_left(state, true), Message::CloseOptions, scale)
 }
 
 /// Sections of a settings page column, separated by
@@ -21348,7 +21759,7 @@ fn arc_import_change(document: &serde_json::Value) -> Option<serde_json::Value> 
     }
 }
 
-fn arc_json_path(path: std::path::PathBuf) -> std::path::PathBuf {
+fn json_path(path: std::path::PathBuf) -> std::path::PathBuf {
     if path.extension().is_some_and(|ext| ext == "json") {
         path
     } else {
@@ -25414,6 +25825,7 @@ fn settings_popover(
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: Some(theme::PHANTOM),
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: true,
@@ -25610,6 +26022,7 @@ fn settings_popover(
                     }),
                     arc_from_center: false,
                     level_arc_color: Some(theme::PHANTOM),
+                    label_color: None,
                     interactive: true,
                     wheel_step: None,
                     db_curve: false,
@@ -25656,6 +26069,7 @@ fn settings_popover(
                     on_readout_change: None,
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
+                    label_color: None,
                     interactive: true,
                     wheel_step: None,
                     db_curve: false,
@@ -25767,6 +26181,7 @@ fn settings_popover(
                     on_readout_change: None,
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
+                    label_color: None,
                     interactive: true,
                     wheel_step: None,
                     db_curve: false,
@@ -25901,6 +26316,7 @@ fn settings_popover(
                 on_readout_change: None,
                 arc_from_center: false,
                 level_arc_color: Some(theme::PHANTOM),
+                label_color: None,
                 interactive: true,
                 wheel_step: None,
                 db_curve: true,
@@ -26061,6 +26477,7 @@ fn dynamics_popover(
             on_readout_change: None,
             arc_from_center: range.0 < 0.0,
             level_arc_color: Some(colour),
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: false,
@@ -26407,6 +26824,7 @@ fn trim_popover(
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: true,
@@ -26424,21 +26842,296 @@ fn trim_popover(
     settings_card(col, width, scale)
 }
 
-/// The EQ flyout's content: the interactive response plot, then a
-/// three-column band matrix (one column per band) with type, gain,
-/// frequency and Q rows, and the low-cut slope/frequency row below.
-/// Laid out like TotalMix's own EQ panel, with TotalControl's knobs and
-/// palette. Analog inputs only (`ch.eq: Some(_)`).
+/// A second-level list in the EQ slideout's hamburger menu: the
+/// preset lists. Names come from the TotalMix FX string tables
+/// (`Recall`/`Import`/`Export`/`Reset`/`Rename`, the `EQ Preset %i`
+/// slot format, and the factory name table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqMenuSub {
+    Recall,
+    Save,
+    Factory,
+}
+
+/// Factory EQ preset names, from the TotalMix FX factory name table
+/// (fixed-stride entries). Slot 10 is empty in the table; the menu
+/// falls back to the slot label there.
+const EQ_FACTORY_NAMES: [&str; 15] = [
+    "Modern Bass Treble",
+    "Classic Bass Treble",
+    "Cheap Phones Compensation",
+    "Glitter",
+    "Deep Bass Boost",
+    "Telephone (LC+EQ)",
+    "Low Frequency Effects",
+    "Bass Drum",
+    "Cymbals (LC+EQ)",
+    "",
+    "Live Vocal Mic (LC+EQ)",
+    "Peak",
+    "Notch",
+    "High Frequency Cut",
+    "Vocal Heaven (R+E)",
+];
+
+/// The short type label a band button shows: number and side, as in
+/// `1 Low`, `2 Bell`, `3 High`.
+fn eq_type_short(kind: EqBandType) -> &'static str {
+    match kind {
+        EqBandType::Off => "Off",
+        EqBandType::Bell => "Bell",
+        EqBandType::LowShelf => "Low",
+        EqBandType::HighShelf => "High",
+        EqBandType::LowPass => "Hi Cut",
+    }
+}
+
+/// The full type name in the type dropdown, from the TotalMix FX type
+/// strings (Off, Bell, Shelf, Low Pass, High Pass), with the shelf
+/// qualified by its band side.
+fn eq_type_name(kind: EqBandType) -> &'static str {
+    match kind {
+        EqBandType::Off => "Off",
+        EqBandType::Bell => "Bell",
+        EqBandType::LowShelf => "Low Shelf",
+        EqBandType::HighShelf => "High Shelf",
+        EqBandType::LowPass => "Low Pass",
+    }
+}
+
+/// The types a type dropdown can offer for `band`: every type the
+/// device has for the band except the current one. Band 2 (index 1)
+/// is fixed Bell, so a Bell band 2 offers nothing; an Off band 2
+/// offers only Bell.
+fn eq_other_types(band: usize, current: EqBandType) -> Vec<EqBandType> {
+    let available: &[EqBandType] = match band {
+        0 => &[EqBandType::Off, EqBandType::Bell, EqBandType::LowShelf],
+        1 => {
+            if current == EqBandType::Off {
+                &[EqBandType::Bell]
+            } else {
+                &[]
+            }
+        }
+        _ => &[
+            EqBandType::Off,
+            EqBandType::Bell,
+            EqBandType::HighShelf,
+            EqBandType::LowPass,
+        ],
+    };
+    available
+        .iter()
+        .copied()
+        .filter(|kind| *kind != current)
+        .collect()
+}
+
+/// One knob stack cell: the knob centred in its fixed stack width.
+fn eq_knob_cell<'a>(el: Element<'a, Message>, knob_w: f32) -> Element<'a, Message> {
+    container(el)
+        .width(Length::Fixed(knob_w))
+        .center_x(Length::Fixed(knob_w))
+        .into()
+}
+
+/// One grid row inside its guard padding: the horizontal guard the
+/// channel strip keeps, applied to every row except the plot, which
+/// spans the full panel width.
+fn eq_guard_row<'a>(el: Element<'a, Message>, pad: f32) -> Element<'a, Message> {
+    container(el)
+        .padding(iced::Padding {
+            left: pad,
+            right: pad,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .into()
+}
+
+/// Panel-relative top of the hamburger menu's main card: under
+/// row 1 (the `EQ` button row), at the standard row spacing. The
+/// in-place cards and the row-level overlay anchor from this one
+/// definition, so both land at the same place.
+fn eq_menu_top(scale: f32) -> f32 {
+    theme::FLYOUT_PAD * scale
+        + (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale
+        + theme::SPACE_SM * scale
+}
+
+/// The open EQ hamburger menu's two cards, built once and placed by
+/// the caller. The main card carries the TotalMix FX preset menu in
+/// order (Recall, Save, Import, Export, Factory, Reset, Rename) as
+/// ghost items with left labels at zero spacing in a dialog card —
+/// the Options menu's construction, smaller. The submenu card, when
+/// one is open, carries its parent item's slot list: the sixteen
+/// `EQ Preset N` slots for Recall and Save, the binary's factory
+/// names for Factory. The caller places the submenu directly right
+/// of the main card, aligned with its parent item (`dy` is that
+/// offset, from the main card's top), with the main card always
+/// visible beside it. Outer widths include card padding.
+struct EqMenuCards<'a> {
+    main: Element<'a, Message>,
+    main_outer_w: f32,
+    sub: Option<(Element<'a, Message>, f32, f32)>,
+}
+
+fn eq_menu_cards(
+    state: &TotalControl,
+    cid: ChannelId,
+    scale: f32,
+    main_w_units: f32,
+) -> Option<EqMenuCards<'_>> {
+    let open_sub = match state.eq_menu {
+        Some((c, sub)) if c == cid => sub,
+        _ => return None,
+    };
+    let menu_text = theme::TEXT_STRIP_BUTTON * scale;
+    let sub_text = theme::TEXT_SM * scale;
+    let item_h = menu_text + 2.0 * theme::SPACE_SM * scale;
+    let card_pad = theme::SPACE_SM * scale;
+    let make_item = |label: String, msg: Message, active: bool, size: f32| {
+        let btn = button(strip::left_label_wide(label, size))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .width(Length::Fill)
+            .on_press(msg);
+        if active {
+            btn.style(theme::toggle_button(true, theme::ACCENT))
+        } else {
+            btn.style(theme::ghost_button)
+        }
+    };
+    let main_item = |label: &str, msg: Message, active: bool| {
+        make_item(label.to_string(), msg, active, menu_text)
+    };
+
+    let main_w = main_w_units * scale;
+    let mut main_card = column![].spacing(0.0).width(Length::Fixed(main_w));
+    main_card = main_card
+        .push(main_item(
+            "Recall  ▸",
+            Message::EqMenuSub(cid, EqMenuSub::Recall),
+            open_sub == Some(EqMenuSub::Recall),
+        ))
+        .push(main_item(
+            "Save  ▸",
+            Message::EqMenuSub(cid, EqMenuSub::Save),
+            open_sub == Some(EqMenuSub::Save),
+        ))
+        .push(main_item("Import", Message::EqMenuImport(cid), false))
+        .push(main_item("Export", Message::EqMenuExport(cid), false))
+        .push(main_item(
+            "Factory  ▸",
+            Message::EqMenuSub(cid, EqMenuSub::Factory),
+            open_sub == Some(EqMenuSub::Factory),
+        ))
+        .push(main_item("Reset", Message::EqMenuReset(cid), false))
+        .push(main_item("Rename", Message::EqMenuPlain(cid), false));
+    let main_outer_w = main_w + 2.0 * card_pad;
+    let main = container(main_card)
+        .style(theme::dialog)
+        .padding(card_pad)
+        .into();
+
+    let sub = open_sub.map(|sub| {
+        let (parent_index, sub_w) = match sub {
+            EqMenuSub::Recall => (0usize, 100.0 * scale),
+            EqMenuSub::Save => (1usize, 100.0 * scale),
+            EqMenuSub::Factory => (4usize, 184.0 * scale),
+        };
+        let slots: Vec<String> = match sub {
+            EqMenuSub::Factory => EQ_FACTORY_NAMES
+                .iter()
+                .enumerate()
+                .map(|(slot, name)| {
+                    if name.is_empty() {
+                        format!("EQ Preset {}", slot + 1)
+                    } else {
+                        (*name).to_string()
+                    }
+                })
+                .collect(),
+            EqMenuSub::Recall | EqMenuSub::Save => {
+                (1..=16).map(|slot| format!("EQ Preset {slot}")).collect()
+            }
+        };
+        let mut list = column![].spacing(0.0).width(Length::Fixed(sub_w));
+        for (slot, label) in slots.into_iter().enumerate() {
+            list = list.push(make_item(
+                label,
+                Message::EqPresetAction(cid, sub, slot),
+                false,
+                sub_text,
+            ));
+        }
+        // The submenu aligns with its parent item and its list
+        // scrolls inside the panel height.
+        let dy = card_pad + parent_index as f32 * item_h;
+        let avail = (strip::EQ_FLYOUT_H * scale
+            - (eq_menu_top(scale) + dy)
+            - 2.0 * card_pad
+            - theme::FLYOUT_PAD * scale)
+            .max(0.0);
+        let sub_list = scrollable(list)
+            .direction(scrollable::Direction::Vertical(
+                theme::hidden_scrollbar(),
+            ))
+            .style(theme::scrollable)
+            .width(Length::Fixed(sub_w))
+            .height(Length::Fixed(avail));
+        let elem = container(sub_list)
+            .style(theme::dialog)
+            .padding(card_pad)
+            .width(Length::Fixed(sub_w + 2.0 * card_pad))
+            .into();
+        (elem, sub_w + 2.0 * card_pad, dy)
+    });
+
+    Some(EqMenuCards {
+        main,
+        main_outer_w,
+        sub,
+    })
+}
+
+/// The EQ flyout's content, defined once on the four-stack grid in
+/// `strip.rs` (`EQ_LABEL_CELL_W`, `EQ_KNOB_BOX`, `EQ_GUARD`,
+/// `EQ_FLYOUT_W`, `EQ_FLYOUT_H`) and used for every hardware input
+/// and output:
 ///
-/// The panel is height-constrained to the strip so opening it does not
-/// stretch the row; its controls scroll when the window is too short to
-/// show them all. The frequency knobs are log-scaled, matching the plot's
-/// axis.
+/// - row 1: the EQ on/off button and its state in the label stack,
+///   overflowing into the second stack; the hamburger menu button in
+///   the fourth stack;
+/// - row 2: the response plot, spanning the full panel width edge to
+///   edge, with the vertical scale drawn inside its left border;
+/// - row 3: the `type` label and one type button per band stack;
+/// - rows 4-6: two-line row labels (`gain`/`dB`, `freq`/`Hz`, `Q`)
+///   and the three band knobs, one per stack, arcs in the stack
+///   colour;
+/// - last row: the `low`/`cut` button, the low-cut frequency knob and
+///   the slope choice across the last two stacks.
+///
+/// Rows distribute evenly down the panel at the standard row spacing.
+/// A type button never changes the filter on press: it opens an
+/// in-place dropdown of the band's other types, layered over the
+/// knobs below it, and a band with no other type (band 2 Bell) does
+/// not respond. The hamburger menu is likewise an overlay layer, not
+/// a row that pushes the knobs down. The slideout carries no
+/// tooltips. While the EQ is bypassed, every band colour — plot,
+/// handles, arcs, type buttons — is muted by the one law in
+/// `theme::eq_band_color`; bright while enabled. The low cut is
+/// independent of the bypass and keeps its own colour.
+///
+/// The panel is slightly taller than the strip and its controls
+/// scroll when the window is too short to show them all. The
+/// frequency knobs are log-scaled, matching the plot's axis.
 fn eq_popover(
     state: &TotalControl,
     cid: ChannelId,
     width: f32,
     scale: f32,
+    draw_menu: bool,
 ) -> Element<'_, Message> {
     let eq = match cid {
         ChannelId::Input(idx) => state.device.inputs().get(idx).and_then(|c| c.eq),
@@ -26450,29 +27143,61 @@ fn eq_popover(
     };
     let low_cut_supported = state.device.capabilities().low_cut;
     let modifiers = state.modifiers;
-    let label_w = 42.0 * scale;
-    let gap = theme::SPACE_TIGHT;
-    // The EQ matrix has to fit inside one strip's height. Smaller knobs
-    // here (the strip's own gain/pan knobs keep their full size) are what
-    // makes the three control rows and the low cut fit without scrolling.
-    let eq_scale = scale * 0.9;
+    // The grid (strip.rs): label stack, one knob stack per band,
+    // guard-width gaps. The panel width and height are this grid at
+    // compile time; `width` is the animated flyout width, which the
+    // grid fills.
+    let pad = theme::FLYOUT_PAD * scale;
+    let label_cell_w = strip::EQ_LABEL_CELL_W * scale;
+    let knob_w = strip::EQ_KNOB_BOX * scale;
+    let guard = strip::EQ_GUARD * scale;
+    let eq_scale = scale * strip::EQ_KNOB_SCALE;
+    let text_xs = theme::TEXT_XS * scale;
+    // The standard spacing between rows, and the height of a
+    // single-line row (header and type buttons: text line plus its
+    // tight vertical padding). The overlay anchors below derive from
+    // these, so a dropdown always lands under its button.
+    let row_gap = theme::SPACE_SM * scale;
+    let btn_h = (theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT) * scale;
+    let panel_h = strip::EQ_FLYOUT_H * scale;
 
-    let mut col = column![].spacing(gap);
+    let mut col = column![].spacing(row_gap);
 
-    col = col.push(
-        row![
-            button(strip::centered_label_auto("EQ", theme::TEXT_XS * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
-                .on_press(Message::EqEnabled(cid, !eq.enabled)),
-            text(if eq.enabled { "enabled" } else { "bypassed" })
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec()),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    );
+    // Row 1: EQ toggle + state in stacks 1-2, hamburger in stack 4.
+    let menu_open = matches!(state.eq_menu, Some((c, _)) if c == cid);
+    let header = row![
+        container(
+            row![
+                button(strip::centered_label_auto("EQ", text_xs))
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                    .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
+                    .on_press(Message::EqEnabled(cid, !eq.enabled)),
+                text(if eq.enabled { "enabled" } else { "bypassed" })
+                    .size(text_xs)
+                    .color(theme::text_sec()),
+            ]
+            .spacing(theme::SPACE_SM * scale)
+            .align_y(iced::Alignment::Center),
+        )
+        .width(Length::Fixed(label_cell_w + guard + knob_w)),
+        iced::widget::Space::new().width(Length::Fill),
+        container(
+            button(
+                container(text("☰").size(text_xs))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+            .width(Length::Fill)
+            .style(theme::toggle_button(menu_open, theme::ACCENT))
+            .on_press(Message::ToggleEqMenu(cid)),
+        )
+        .width(Length::Fixed(knob_w)),
+    ]
+    .align_y(iced::Alignment::Center);
+    col = col.push(eq_guard_row(header.into(), pad));
 
+    // Row 2: the response plot, full panel width, edge to edge.
     col = col.push(eq_plot(
         eq,
         state.device.settings().sample_rate,
@@ -26486,211 +27211,189 @@ fn eq_popover(
         },
     ));
 
-    let label = |content: &'static str| {
+    let label_text = |content: &'static str| text(content).size(text_xs).color(theme::text_sec());
+    let label1 = |content: &'static str| {
+        container(label_text(content))
+            .width(Length::Fixed(label_cell_w))
+            .center_x(Length::Fixed(label_cell_w))
+    };
+    let label2 = |top: &'static str, bottom: &'static str| {
         container(
-            text(content)
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec()),
+            column![label_text(top), label_text(bottom)]
+                .spacing(0.0)
+                .align_x(iced::Alignment::Center),
         )
-        .width(Length::Fixed(label_w))
+        .width(Length::Fixed(label_cell_w))
+        .center_x(Length::Fixed(label_cell_w))
     };
 
-    let mut type_row = row![label("type")]
-        .spacing(gap)
+    // Row 3: type label + one type button per band stack. Pressing a
+    // button opens its overlay dropdown of the other types; a band
+    // with none (band 2 Bell) does not respond at all.
+    let mut type_row = row![label1("type")]
+        .spacing(guard)
         .align_y(iced::Alignment::Center);
     for band in 0..3 {
         let b = eq.bands[band];
-        // UCX band 2 is fixed to Bell (manual §25.3.2).  Band 1 is
-        // Bell/Low Shelf and band 3 is Bell/High Shelf/Hi Cut.  The cycle
-        // never offers a type the unit does not have.
-        let (short, full, next_type) = match (band, b.band_type) {
-            (_, EqBandType::Off) => ("Off", "Off (click for Bell)", EqBandType::Bell),
-            (1, EqBandType::Bell) => ("Bell", "Bell (click for Off)", EqBandType::Off),
-            (1, _) => ("Bell", "Bell (fixed for band 2)", EqBandType::Bell),
-            (0, EqBandType::Bell) => ("Bell", "Bell (click for Low Shelf)", EqBandType::LowShelf),
-            (0, EqBandType::LowShelf) => ("Low", "Low Shelf (click for Off)", EqBandType::Off),
-            (0, _) => (
-                "Bell",
-                "Bell (band 1 has no shelf on this side)",
-                EqBandType::Bell,
-            ),
-            (2, EqBandType::Bell) => ("Bell", "Bell (click for High Shelf)", EqBandType::HighShelf),
-            (2, EqBandType::HighShelf) => {
-                ("High", "High Shelf (click for Hi Cut)", EqBandType::LowPass)
-            }
-            (2, EqBandType::LowPass) => (
-                "Hi Cut",
-                "Hi Cut, low pass (click for Off)",
-                EqBandType::Off,
-            ),
-            (2, _) => ("Bell", "Bell (band 3 has no low shelf)", EqBandType::Bell),
-            _ => ("Off", "Off", EqBandType::Bell),
-        };
-        let number_color = if b.band_type == EqBandType::Off {
-            theme::eq_band()[band]
-        } else {
+        let color = theme::eq_band_color(band, eq.enabled);
+        let others = eq_other_types(band, b.band_type);
+        let active = eq.enabled && b.band_type != EqBandType::Off;
+        let btn_text_color = if active {
             theme::ON_ACTIVE
+        } else {
+            theme::eq_band_text_color(band, eq.enabled)
         };
-        type_row = type_row.push(
-            container(hint(
-                button(
-                    row![
-                        text(format!("{}", band + 1))
-                            .size(theme::TEXT_XS * scale)
-                            .color(number_color),
-                        text(short).size(theme::TEXT_XS * scale),
-                    ]
-                    .spacing(theme::SPACE_TIGHT)
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
-                .width(Length::Fill)
-                .style(theme::toggle_button(
-                    b.band_type != EqBandType::Off,
-                    theme::eq_band()[band],
-                ))
-                .on_press(Message::EqBandType(cid, band, next_type)),
-                full,
-                scale,
-            ))
+        let mut btn = button(
+            container(
+                row![
+                    text(format!("{}", band + 1))
+                        .size(text_xs)
+                        .color(btn_text_color),
+                    text(eq_type_short(b.band_type))
+                        .size(text_xs)
+                        .color(btn_text_color),
+                ]
+                .spacing(theme::SPACE_TIGHT)
+                .align_y(iced::Alignment::Center),
+            )
             .width(Length::Fill)
             .center_x(Length::Fill),
-        );
-    }
-    col = col.push(type_row);
-
-    let mut gain_row = row![label("gain dB")]
-        .spacing(gap)
-        .align_y(iced::Alignment::Center);
-    for band in 0..3 {
-        let b = eq.bands[band];
-        gain_row = gain_row.push(
-            container(hint(
-                knob(Knob {
-                    value: b.gain_db,
-                    range: (-20.0, 20.0),
-                    label: format!("{:+.1}", b.gain_db),
-                    secondary_value: None,
-                    on_readout_change: None,
-                    arc_from_center: true,
-                    level_arc_color: Some(theme::eq_band()[band]),
-                    interactive: true,
-                    wheel_step: None,
-                    db_curve: false,
-                    log_scale: false,
-                    modifiers,
-                    scale: eq_scale,
-                    on_change: Box::new(move |v| {
-                        Message::EqBandGain(cid, band, v.clamp(-20.0, 20.0))
-                    }),
-                    on_reset: Box::new(move || Message::EqBandGain(cid, band, 0.0)),
-                }),
-                "Band gain",
-                scale,
-            ))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        );
-    }
-    col = col.push(gain_row);
-
-    let mut freq_row = row![label("freq Hz")]
-        .spacing(gap)
-        .align_y(iced::Alignment::Center);
-    for band in 0..3 {
-        let b = eq.bands[band];
-        freq_row = freq_row.push(
-            container(hint(
-                knob(Knob {
-                    value: b.freq_hz as f32,
-                    range: (20.0, 20_000.0),
-                    label: freq_text(b.freq_hz),
-                    secondary_value: None,
-                    on_readout_change: None,
-                    arc_from_center: false,
-                    level_arc_color: Some(theme::text_primary()),
-                    interactive: true,
-                    wheel_step: None,
-                    db_curve: false,
-                    log_scale: true,
-                    modifiers,
-                    scale: eq_scale,
-                    on_change: Box::new(move |v| {
-                        Message::EqBandFreq(cid, band, v.round().clamp(20.0, 20_000.0) as u16)
-                    }),
-                    on_reset: Box::new(move || Message::EqBandFreq(cid, band, 1000)),
-                }),
-                "Band frequency",
-                scale,
-            ))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        );
-    }
-    col = col.push(freq_row);
-
-    let mut q_row = row![label("Q")]
-        .spacing(gap)
-        .align_y(iced::Alignment::Center);
-    for band in 0..3 {
-        let b = eq.bands[band];
-        q_row = q_row.push(
-            container(hint(
-                knob(Knob {
-                    value: b.q,
-                    range: (0.7, 5.0),
-                    label: format!("{:.2}", b.q),
-                    secondary_value: None,
-                    on_readout_change: None,
-                    arc_from_center: false,
-                    level_arc_color: Some(theme::text_primary()),
-                    interactive: true,
-                    wheel_step: None,
-                    db_curve: false,
-                    log_scale: false,
-                    modifiers,
-                    scale: eq_scale,
-                    on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(0.7, 5.0))),
-                    on_reset: Box::new(move || Message::EqBandQ(cid, band, 0.7)),
-                }),
-                "Band Q",
-                scale,
-            ))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        );
-    }
-    col = col.push(q_row);
-
-    let lc_label = if width / scale >= 230.0 {
-        "Low Cut"
-    } else {
-        "LC"
-    };
-    let lc_button: Option<Element<'_, Message>> = if low_cut_supported {
-        Some(
-            container(hint(
-                button(strip::centered_label_wide(lc_label, theme::TEXT_XS * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
-                    .width(Length::Fill)
-                    .style(theme::toggle_button(eq.low_cut_enabled, theme::ACCENT))
-                    .on_press(Message::EqLowCutEnabled(cid, !eq.low_cut_enabled)),
-                "Low cut on/off (independent of the main EQ bypass)",
-                scale,
-            ))
-            .width(Length::Fixed(58.0 * scale))
-            .into(),
         )
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+        .width(Length::Fill)
+        .style(theme::toggle_button(active, color));
+        if !others.is_empty() {
+            btn = btn.on_press(Message::ToggleEqTypeMenu(cid, band));
+        }
+        type_row = type_row.push(container(btn).width(Length::Fixed(knob_w)));
+    }
+    col = col.push(eq_guard_row(type_row.into(), pad));
+
+    // Row 4: gain (two-line label) + the three gain knobs, arcs in
+    // the stack colours.
+    let mut gain_row = row![label2("gain", "dB")]
+        .spacing(guard)
+        .align_y(iced::Alignment::Center);
+    for band in 0..3 {
+        let b = eq.bands[band];
+        gain_row = gain_row.push(eq_knob_cell(knob(Knob {
+            value: b.gain_db,
+            range: (-20.0, 20.0),
+            label: format!("{:+.1}", b.gain_db),
+            secondary_value: None,
+            on_readout_change: None,
+            arc_from_center: true,
+            level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
+            label_color: None,
+            interactive: true,
+            wheel_step: None,
+            db_curve: false,
+            log_scale: false,
+            modifiers,
+            scale: eq_scale,
+            on_change: Box::new(move |v| Message::EqBandGain(cid, band, v.clamp(-20.0, 20.0))),
+            on_reset: Box::new(move || Message::EqBandGain(cid, band, 0.0)),
+        }), knob_w));
+    }
+    col = col.push(eq_guard_row(gain_row.into(), pad));
+
+    // Row 5: frequency (two-line label) + the three frequency knobs.
+    let mut freq_row = row![label2("freq", "Hz")]
+        .spacing(guard)
+        .align_y(iced::Alignment::Center);
+    for band in 0..3 {
+        let b = eq.bands[band];
+        freq_row = freq_row.push(eq_knob_cell(knob(Knob {
+            value: b.freq_hz as f32,
+            range: (20.0, 20_000.0),
+            label: freq_text(b.freq_hz),
+            secondary_value: None,
+            on_readout_change: None,
+            arc_from_center: false,
+            level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
+            label_color: if eq.enabled {
+                        None
+                    } else {
+                        Some(theme::muted(theme::text_sec()))
+                    },
+            interactive: true,
+            wheel_step: None,
+            db_curve: false,
+            log_scale: true,
+            modifiers,
+            scale: eq_scale,
+            on_change: Box::new(move |v| {
+                Message::EqBandFreq(cid, band, v.round().clamp(20.0, 20_000.0) as u16)
+            }),
+            on_reset: Box::new(move || Message::EqBandFreq(cid, band, 1000)),
+        }), knob_w));
+    }
+    col = col.push(eq_guard_row(freq_row.into(), pad));
+
+    // Row 6: Q + the three Q knobs.
+    let mut q_row = row![label1("Q")].spacing(guard).align_y(iced::Alignment::Center);
+    for band in 0..3 {
+        let b = eq.bands[band];
+        q_row = q_row.push(eq_knob_cell(knob(Knob {
+            value: b.q,
+            range: (0.7, 5.0),
+            label: format!("{:.2}", b.q),
+            secondary_value: None,
+            on_readout_change: None,
+            arc_from_center: false,
+            level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
+            label_color: if eq.enabled {
+                        None
+                    } else {
+                        Some(theme::muted(theme::text_sec()))
+                    },
+            interactive: true,
+            wheel_step: None,
+            db_curve: false,
+            log_scale: false,
+            modifiers,
+            scale: eq_scale,
+            on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(0.7, 5.0))),
+            on_reset: Box::new(move || Message::EqBandQ(cid, band, 0.7)),
+        }), knob_w));
+    }
+    col = col.push(eq_guard_row(q_row.into(), pad));
+
+    // Last row: the low/cut button (label stack, toggle when the
+    // device has a low cut, inert label otherwise), the frequency
+    // knob (stack 2), and the slope choice across stacks 3-4, two
+    // slopes per stack.
+    let low_cut_label = container(
+        column![label_text("low"), label_text("cut")]
+            .spacing(0.0)
+            .align_x(iced::Alignment::Center),
+    )
+    .width(Length::Fill)
+    .center_x(Length::Fill);
+    let lc_cell: Element<'_, Message> = if low_cut_supported {
+        button(low_cut_label)
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+            .width(Length::Fill)
+            .style(theme::toggle_button(eq.low_cut_enabled, theme::ACCENT))
+            .on_press(Message::EqLowCutEnabled(cid, !eq.low_cut_enabled))
+            .into()
     } else {
-        None
+        container(
+            column![label_text("low"), label_text("cut")]
+                .spacing(0.0)
+                .align_x(iced::Alignment::Center),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .into()
     };
-    let mut slope_row = row![].spacing(gap).width(Length::Fill);
-    for slope in [6u8, 12, 18, 24] {
-        slope_row = slope_row.push(
-            container(hint(
+    let slope_cell = |slopes: [u8; 2]| {
+        let mut cell = row![].spacing(theme::SPACE_TIGHT * scale);
+        for slope in slopes {
+            cell = cell.push(
                 button(strip::centered_label_wide(
                     format!("{slope}"),
-                    theme::TEXT_XS * scale,
+                    text_xs,
                 ))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                 .width(Length::Fill)
@@ -26699,22 +27402,22 @@ fn eq_popover(
                     theme::ACCENT,
                 ))
                 .on_press(Message::EqLowCutSlope(cid, slope)),
-                "Low-cut slope (dB/oct)",
-                scale,
-            ))
-            .width(Length::Fill),
-        );
-    }
+            );
+        }
+        container(cell).width(Length::Fixed(knob_w))
+    };
 
-    let freq_col = container(hint(
-        knob(Knob {
+    let low_cut_row = row![
+        container(lc_cell).width(Length::Fixed(label_cell_w)),
+        eq_knob_cell(knob(Knob {
             value: eq.low_cut_freq_hz as f32,
             range: (20.0, 500.0),
             label: freq_text(eq.low_cut_freq_hz),
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
-            level_arc_color: Some(theme::text_primary()),
+            level_arc_color: Some(theme::ACCENT),
+            label_color: None,
             interactive: true,
             wheel_step: None,
             db_curve: false,
@@ -26725,32 +27428,132 @@ fn eq_popover(
                 Message::EqLowCutFreq(cid, v.round().clamp(20.0, 500.0) as u16)
             }),
             on_reset: Box::new(move || Message::EqLowCutFreq(cid, 20)),
-        }),
-        "Low-cut frequency",
-        scale,
-    ))
-    .width(Length::Fill)
-    .center_x(Length::Fill);
+        }), knob_w),
+        slope_cell([6, 12]),
+        slope_cell([18, 24]),
+    ]
+    .spacing(guard)
+    .align_y(iced::Alignment::Center);
+    col = col.push(eq_guard_row(low_cut_row.into(), pad));
 
-    let mut low_cut_row = row![].spacing(gap).align_y(iced::Alignment::Center);
-    if let Some(lc) = lc_button {
-        low_cut_row = low_cut_row.push(lc);
-    }
-    col = col.push(low_cut_row.push(freq_col).push(slope_row));
-
-    container(
-        scrollable(col)
-            .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
-            .style(theme::scrollable)
-            .width(Length::Fill)
-            .height(Length::Fill),
+    let body = container(
+        scrollable(
+            container(col)
+                .padding(iced::Padding {
+                    top: pad,
+                    bottom: pad,
+                    left: 0.0,
+                    right: 0.0,
+                })
+                .width(Length::Fill),
+        )
+        .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
+        .style(theme::scrollable)
+        .width(Length::Fill)
+        .height(Length::Fill),
     )
-    .padding(theme::FLYOUT_PAD * scale)
     .width(Length::Fixed(width))
-    .height(Length::Fill)
-    .style(theme::panel)
-    .clip(true)
-    .into()
+    .height(Length::Fixed(panel_h))
+    .style(theme::panel);
+
+    // Overlay layers, drawn over the knobs: the hamburger menu under
+    // row 1 and the open type dropdown under its band's stack. The
+    // anchors derive from the row heights above, so each layer lands
+    // directly under the button that opened it. Opening one closes
+    // the other (the toggle handlers clear both).
+    let mut stack = iced::widget::Stack::new().push(body);
+
+    // The hamburger menu cards. In the mixer rows they float as a
+    // row-level overlay anchored at the hamburger (`mixer_row_block`)
+    // and draw_menu is false here. In the Control Room and Quick
+    // views there is no row overlay, so the cards draw in place:
+    // the main card at the panel's left guard, the submenu directly
+    // right of it aligned with its parent item, widening the row
+    // allocation only by what the submenu needs beyond the panel.
+    let mut menu_extra_w = 0.0f32;
+    if draw_menu {
+        if let Some(cards) = eq_menu_cards(state, cid, scale, 80.0) {
+            let menu_top = eq_menu_top(scale);
+            let gap = theme::SPACE_TIGHT * scale;
+            if let Some((_, sub_outer_w, _)) = &cards.sub {
+                menu_extra_w = (pad + cards.main_outer_w + gap + sub_outer_w
+                    - strip::EQ_FLYOUT_W * scale)
+                    .max(0.0);
+            }
+            let sub_left = pad + cards.main_outer_w + gap;
+            stack = stack.push(container(cards.main).padding(iced::Padding {
+                left: pad,
+                top: menu_top,
+                right: 0.0,
+                bottom: 0.0,
+            }));
+            if let Some((sub, _, dy)) = cards.sub {
+                stack = stack.push(container(sub).padding(iced::Padding {
+                    left: sub_left,
+                    top: menu_top + dy,
+                    right: 0.0,
+                    bottom: 0.0,
+                }));
+            }
+        }
+    }
+
+    if let Some((menu_cid, band)) = state.eq_type_menu {
+        if menu_cid == cid && band < 3 {
+            let current = eq.bands[band].band_type;
+            let color = theme::eq_band_color(band, eq.enabled);
+            let mut options = column![].spacing(theme::SPACE_TIGHT * scale);
+            for kind in eq_other_types(band, current) {
+                options = options.push(
+                    button(
+                        container(
+                            text(eq_type_name(kind))
+                                .size(text_xs)
+                                .color(theme::eq_band_text_color(band, eq.enabled)),
+                        )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill),
+                    )
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+                    .width(Length::Fill)
+                    .style(theme::toggle_button(false, color))
+                    .on_press(Message::EqBandType(cid, band, kind)),
+                );
+            }
+            let drop_top = pad
+                + btn_h
+                + row_gap
+                + crate::widgets::eq_plot::PLOT_H * scale
+                + row_gap
+                + btn_h
+                + row_gap;
+            let drop_left = pad
+                + (strip::EQ_LABEL_CELL_W
+                    + strip::EQ_GUARD
+                    + band as f32 * (strip::EQ_KNOB_BOX + strip::EQ_GUARD))
+                    * scale;
+            let styled = container(options)
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+                .width(Length::Fixed(knob_w))
+                .style(theme::panel);
+            stack = stack.push(
+                container(styled).padding(iced::Padding {
+                    left: drop_left,
+                    top: drop_top,
+                    right: 0.0,
+                    bottom: 0.0,
+                }),
+            );
+        }
+    }
+
+    // The panel background stays on the body (`width`); the outer
+    // container only allocates the submenu's flyout width beyond it.
+    container(stack)
+        .width(Length::Fixed(width + menu_extra_w))
+        .height(Length::Fixed(panel_h))
+        .clip(true)
+        .into()
 }
 
 /// Layers the open route flyout on top of a strip row, positioned by
@@ -26815,6 +27618,7 @@ fn mixer_row_block<'a>(
     strips: Element<'a, Message>,
     content_w: f32,
     route: Option<(ChannelId, f32)>,
+    eq_menu: Option<(ChannelId, f32)>,
     view_w: f32,
 ) -> Element<'a, Message> {
     let scale = state.ui_scale;
@@ -26880,6 +27684,69 @@ fn mixer_row_block<'a>(
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .align_bottom(Length::Fill)
+                        .into(),
+                );
+            }
+        }
+    }
+    if let Some((cid, ham_x)) = eq_menu {
+        if let Some(cards) = eq_menu_cards(state, cid, scale, 160.0) {
+            // Standard menu behaviour: a press anywhere outside the
+            // cards closes the menu (the catcher below them), and
+            // the cards capture their own presses (`opaque` bounds).
+            layers.push(
+                mouse_area(
+                    iced::widget::Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::ToggleEqMenu(cid))
+                .into(),
+            );
+            let scroll_x = state.row_scroll[row.index()].x;
+            let y_top =
+                SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale);
+            // The main card is left-aligned with the hamburger's
+            // left edge and expands right. Near the row's right
+            // edge it flips: right-aligned with the hamburger's
+            // right edge, expanding left, submenu to its left.
+            let gap = theme::SPACE_TIGHT * scale;
+            let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _)| *w);
+            let mut main_left = ham_x - scroll_x;
+            let flipped = main_left + cards.main_outer_w > view_w;
+            if flipped {
+                main_left = ham_x - scroll_x + strip::EQ_KNOB_BOX * scale
+                    - cards.main_outer_w;
+            }
+            let main_left = main_left.max(0.0);
+            let sub_left = if flipped {
+                (main_left - gap - sub_outer_w).max(0.0)
+            } else {
+                main_left + cards.main_outer_w + gap
+            };
+            layers.push(
+                container(opaque(cards.main))
+                    .padding(iced::Padding {
+                        left: main_left,
+                        top: y_top,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+            if let Some((sub, _, dy)) = cards.sub {
+                layers.push(
+                    container(opaque(sub))
+                        .padding(iced::Padding {
+                            left: sub_left,
+                            top: y_top + dy,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fill)
                         .into(),
                 );
             }
@@ -27167,6 +28034,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         on_readout_change: None,
         arc_from_center: range.0 < 0.0,
         level_arc_color: Some(colour),
+        label_color: None,
         interactive: true,
         wheel_step: None,
         db_curve: false,
@@ -28443,7 +29311,7 @@ fn control_room_panel(
             };
             let panel = match kind {
                 strip::FlyoutKind::Settings => settings_popover(state, cid, panel_w, scale),
-                strip::FlyoutKind::Eq => eq_popover(state, cid, panel_w, scale),
+                strip::FlyoutKind::Eq => eq_popover(state, cid, panel_w, scale, true),
                 strip::FlyoutKind::Dynamics => dynamics_popover(state, cid, panel_w, scale),
                 _ => continue,
             };
@@ -28941,6 +29809,7 @@ fn mixer_view(
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
     let mut input_open_x: Option<(ChannelId, f32)> = None;
+    let mut input_eq_menu_x: Option<(ChannelId, f32)> = None;
     let n_input_pairs = state.device.inputs().len() / 2;
     for pair in 0..n_input_pairs {
         let l = pair * 2;
@@ -28984,6 +29853,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
+            let mut eq_panel_here = false;
             // Settings/EQ push the row instead of overlaying it — done
             // here, by widening this loop iteration's own item, since
             // ordinary `row!` layout already pushes every later sibling
@@ -29018,11 +29888,12 @@ fn mixer_view(
                 input_strips = input_strips.push(
                     row![
                         strip_widget,
-                        eq_popover(state, cid, panel_w, state.ui_scale)
+                        eq_popover(state, cid, panel_w, state.ui_scale, false)
                     ]
                     .spacing(0.0),
                 );
                 item_width += panel_w;
+                eq_panel_here = true;
             } else if let Some(panel_w) = flyout_slot(
                 state,
                 cid,
@@ -29058,6 +29929,19 @@ fn mixer_view(
             }
             input_width += item_width;
             input_item_count += 1;
+            if eq_panel_here && matches!(state.eq_menu, Some((c, _)) if c == cid) {
+                // The hamburger's left edge in row content
+                // coordinates: the panel's right edge (the same
+                // accumulation the Route anchor uses) less the
+                // panel guard and the hamburger's own stack.
+                input_eq_menu_x = Some((
+                    cid,
+                    input_width
+                        + (input_item_count - 1) as f32 * strip_gap
+                        - theme::FLYOUT_PAD * state.ui_scale
+                        - strip::EQ_KNOB_BOX * state.ui_scale,
+                ));
+            }
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
                 || route_visible(state, cid, anim_now)
             {
@@ -29167,6 +30051,7 @@ fn mixer_view(
     let mut out_strips = row![].spacing(strip_gap);
     let mut out_width = 0.0f32;
     let mut out_item_count = 0usize;
+    let mut out_eq_menu_x: Option<(ChannelId, f32)> = None;
     for pair in state.device.output_display_order() {
         // Add/clear: the moving pair leaves a gap in this row that shrinks or
         // grows at the existing 1 px/ms speed. The moving strip itself is in
@@ -29238,6 +30123,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
+            let mut eq_panel_here = false;
             if right_anim {
                 out_strips = out_strips.push(strip_widget);
             } else if let Some(panel_w) = flyout_slot(
@@ -29265,11 +30151,12 @@ fn mixer_view(
                 out_strips = out_strips.push(
                     row![
                         strip_widget,
-                        eq_popover(state, cid, panel_w, state.ui_scale)
+                        eq_popover(state, cid, panel_w, state.ui_scale, false)
                     ]
                     .spacing(0.0),
                 );
                 item_width += panel_w;
+                eq_panel_here = true;
             } else if let Some(panel_w) = flyout_slot(
                 state,
                 cid,
@@ -29290,6 +30177,15 @@ fn mixer_view(
             }
             out_width += item_width;
             out_item_count += 1;
+            if eq_panel_here && matches!(state.eq_menu, Some((c, _)) if c == cid) {
+                out_eq_menu_x = Some((
+                    cid,
+                    out_width
+                        + (out_item_count - 1) as f32 * strip_gap
+                        - theme::FLYOUT_PAD * state.ui_scale
+                        - strip::EQ_KNOB_BOX * state.ui_scale,
+                ));
+            }
         }
     }
     out_width += out_item_count.saturating_sub(1) as f32 * strip_gap;
@@ -29385,6 +30281,7 @@ fn mixer_view(
         input_strips.into(),
         input_width,
         input_open_x,
+        input_eq_menu_x,
         inputs_view_w,
     );
     let pb_block = mixer_row_block(
@@ -29393,6 +30290,7 @@ fn mixer_view(
         pb_strips.into(),
         pb_width,
         pb_open_x,
+        None,
         pb_view_w,
     );
     let out_block = mixer_row_block(
@@ -29401,6 +30299,7 @@ fn mixer_view(
         out_strips.into(),
         out_width,
         None,
+        out_eq_menu_x,
         out_view_w,
     );
     let sources: Element<'_, Message> = if two_rows {
@@ -29788,7 +30687,7 @@ fn quick_block<'a>(
         let panel_w = full_view * ratio;
         let content = match kind {
             Settings => settings_popover(state, cid, panel_w, big_scale),
-            Eq => eq_popover(state, cid, panel_w, big_scale),
+            Eq => eq_popover(state, cid, panel_w, big_scale, true),
             Dynamics => dynamics_popover(state, cid, panel_w, big_scale),
             Trim => trim_popover(state, cid, panel_w, big_scale),
             Route => route_popover(state, cid, panel_w, big_scale),
@@ -30041,7 +30940,7 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle,
+        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle, eq_other_types, EqMenuSub,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         SettingsTab,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
@@ -33743,6 +34642,145 @@ mod tests {
         let mut state = new(true, None, None);
         apply_gui_config(&mut state, &crate::gui_config::GuiConfig::default());
         assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn eq_type_dropdown_offers_only_the_bands_other_types() {
+        use totalcontrol_core::channel::EqBandType as T;
+        // Band 2 Bell is fixed: no dropdown, a press does nothing.
+        assert!(eq_other_types(1, T::Bell).is_empty());
+        assert_eq!(eq_other_types(1, T::Off), vec![T::Bell]);
+        assert_eq!(
+            eq_other_types(0, T::Bell),
+            vec![T::Off, T::LowShelf]
+        );
+        assert_eq!(
+            eq_other_types(2, T::Bell),
+            vec![T::Off, T::HighShelf, T::LowPass]
+        );
+        assert_eq!(eq_other_types(2, T::LowPass), {
+            vec![T::Off, T::Bell, T::HighShelf]
+        });
+    }
+
+    #[test]
+    fn eq_type_menu_toggles_and_selection_closes_it() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::ToggleEqTypeMenu(cid, 0));
+        assert_eq!(state.eq_type_menu, Some((cid, 0)));
+        let _ = update(&mut state, Message::ToggleEqTypeMenu(cid, 0));
+        assert_eq!(state.eq_type_menu, None);
+        let _ = update(&mut state, Message::ToggleEqTypeMenu(cid, 2));
+        assert_eq!(state.eq_type_menu, Some((cid, 2)));
+        let _ = update(
+            &mut state,
+            Message::EqBandType(cid, 2, totalcontrol_core::channel::EqBandType::HighShelf),
+        );
+        assert_eq!(state.eq_type_menu, None);
+        let eq = state.device.inputs()[0].eq.unwrap();
+        assert_eq!(
+            eq.bands[2].band_type,
+            totalcontrol_core::channel::EqBandType::HighShelf
+        );
+    }
+
+    #[test]
+    fn eq_hamburger_menu_toggles_its_second_level_lists() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::ToggleEqMenu(cid));
+        assert_eq!(state.eq_menu, Some((cid, None)));
+        let _ = update(&mut state, Message::EqMenuSub(cid, EqMenuSub::Recall));
+        assert_eq!(state.eq_menu, Some((cid, Some(EqMenuSub::Recall))));
+        let _ = update(&mut state, Message::EqMenuSub(cid, EqMenuSub::Save));
+        assert_eq!(state.eq_menu, Some((cid, Some(EqMenuSub::Save))));
+        let _ = update(&mut state, Message::EqMenuSub(cid, EqMenuSub::Save));
+        assert_eq!(state.eq_menu, Some((cid, None)));
+        let _ = update(&mut state, Message::ToggleEqMenu(cid));
+        assert_eq!(state.eq_menu, None);
+    }
+
+    #[test]
+    fn eq_hamburger_reset_flattens_and_bypasses() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::EqBandGain(cid, 0, 9.0));
+        let _ = update(&mut state, Message::EqBandGain(cid, 1, -6.0));
+        let _ = update(&mut state, Message::EqBandGain(cid, 2, 4.0));
+        let _ = update(&mut state, Message::EqMenuReset(cid));
+        let eq = state.device.inputs()[0].eq.unwrap();
+        assert!(!eq.enabled);
+        assert!(eq.bands.iter().all(|b| b.gain_db.abs() < 0.01));
+    }
+
+    #[test]
+    fn eq_preset_document_round_trips_through_json() {
+        use totalcontrol_core::channel::EqBandType as T;
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::EqEnabled(cid, true));
+        let _ = update(&mut state, Message::EqBandType(cid, 0, T::LowShelf));
+        let _ = update(&mut state, Message::EqBandGain(cid, 0, 5.5));
+        let _ = update(&mut state, Message::EqBandFreq(cid, 0, 250));
+        let _ = update(&mut state, Message::EqBandQ(cid, 0, 2.0));
+        let _ = update(&mut state, Message::EqLowCutFreq(cid, 80));
+        let _ = update(&mut state, Message::EqLowCutSlope(cid, 12));
+        let _ = update(&mut state, Message::EqLowCutEnabled(cid, true));
+        let eq = state.device.inputs()[0].eq.unwrap();
+        let text =
+            serde_json::to_string_pretty(&super::eq_preset_document("round-trip", &eq))
+                .unwrap();
+        let parsed = super::parse_eq_preset(&text).unwrap();
+        assert_eq!(parsed, eq);
+    }
+
+    #[test]
+    fn eq_preset_rejects_wrong_family_bad_band_type_and_bad_slope() {
+        use totalcontrol_core::channel::{EqBandType as T, InputEq};
+        let good = InputEq::default();
+        let doc = |family: &str, eq: &InputEq| {
+            let mut value =
+                serde_json::to_value(super::eq_preset_document("x", eq)).unwrap();
+            value["family"] = serde_json::json!(family);
+            serde_json::to_string(&value).unwrap()
+        };
+        assert!(super::parse_eq_preset(&doc("dynamics", &good)).is_err());
+        let mut bad_band = good;
+        bad_band.bands[1].band_type = T::LowShelf;
+        assert!(super::parse_eq_preset(&doc("eq", &bad_band)).is_err());
+        let mut bad_slope = good;
+        bad_slope.low_cut_slope_db_oct = 7;
+        assert!(super::parse_eq_preset(&doc("eq", &bad_slope)).is_err());
+        assert!(super::parse_eq_preset("not json").is_err());
+    }
+
+    #[test]
+    fn eq_preset_apply_sets_the_channel_eq_with_clamps() {
+        use totalcontrol_core::channel::{EqBandType as T, InputEq};
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let mut imported = InputEq::default();
+        imported.enabled = true;
+        imported.bands[0].band_type = T::Bell;
+        imported.bands[0].freq_hz = 100;
+        imported.bands[0].q = 9.0;
+        imported.bands[0].gain_db = 30.0;
+        imported.bands[2].band_type = T::LowPass;
+        imported.low_cut_freq_hz = 60;
+        imported.low_cut_slope_db_oct = 18;
+        imported.low_cut_enabled = true;
+        super::apply_eq_preset(&mut state, cid, imported);
+        let eq = state.device.inputs()[0].eq.unwrap();
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[0].band_type, T::Bell);
+        assert_eq!(eq.bands[0].freq_hz, 100);
+        assert!((eq.bands[0].q - 5.0).abs() < 0.01, "Q clamped to the slideout range");
+        assert!((eq.bands[0].gain_db - 20.0).abs() < 0.01, "gain clamped");
+        assert_eq!(eq.bands[2].band_type, T::LowPass);
+        assert_eq!(eq.low_cut_freq_hz, 60);
+        assert_eq!(eq.low_cut_slope_db_oct, 18);
+        assert!(eq.low_cut_enabled);
     }
 
     #[test]

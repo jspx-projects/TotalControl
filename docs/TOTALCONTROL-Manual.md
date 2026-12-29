@@ -1583,15 +1583,31 @@ Three bands, each with gain, frequency and width:
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
   3 can instead be a low pass (hi cut).
-- The gain knob of each band carries the colour of its segment.
+- The knobs of each band carry the colour of its segment.
 - Every band keeps its frequency even when the band is off, so the plot
   never jumps.
+
+Pressing a band's type button does not change the filter straight away. It
+opens a list of the band's other types over the knobs below, and the change
+happens when you pick one. Band 2 is always a bell, so its button opens no
+list.
+
+While EQ is bypassed, all the band colours in the panel — plot, handles,
+knobs and type buttons — are muted. They are bright while EQ is enabled.
+
+The menu button at the top right of the panel opens the preset menu:
+**Recall** and **Save** list the sixteen EQ preset slots, **Factory** lists
+the factory presets, and **Reset** flattens the gains and bypasses EQ.
+**Export** saves the channel's EQ settings to a preset file, and **Import**
+loads one back. Clicking elsewhere closes the menu.
+Import, Export and Rename are shown but not wired yet.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
 slope buttons (6/12/18/24 dB per octave). Low cut is independent of the main
 EQ; you can edit it while it is off, and it is only heard when enabled.
 
-Double-clicking an EQ handle on the plot resets that handle.
+Double-clicking an EQ handle on the plot resets that handle. The response
+line stays visible through the handle circles while you drag one.
 
 ## 8. Dynamics
 
