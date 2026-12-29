@@ -55,7 +55,7 @@ impl Page {
             "audio" => Some(Self::Audio),
             "osc" | "osc-classic" | "osc-global" => Some(Self::Osc),
             "midi" => Some(Self::Midi),
-            "totalcontrol" | "tc" => Some(Self::TotalControl),
+            "totalcontrol" | "tc" | "startup" => Some(Self::TotalControl),
             "remote" => Some(Self::Remote),
             _ => None,
         }
@@ -504,7 +504,7 @@ fn read_mixer_prefs(settings: &Settings, unit: Option<&str>) -> Option<MixerPref
 /// The label column used by the settings cards.  It matches the Audio Config
 /// inspector in TotalControl, so controls start at the same place in every
 /// row.
-const LABEL_W: f32 = 110.0;
+const LABEL_W: f32 = 140.0;
 
 fn caption(
     label: impl Into<String>,
@@ -523,28 +523,20 @@ fn caption(
         .into()
 }
 
-fn pick_field<'a>(
+/// A pick list at the shared listbox width of its stack (GUI-SPEC
+/// §16.11.1): every listbox in one stack takes that width — the widest
+/// entry among the stack's listboxes plus the chrome constant. A
+/// listbox never fills the stack beyond that width.
+fn pick_field_sized<'a>(
     p: iced::widget::PickList<'a, String, Vec<String>, String, Message>,
+    width: f32,
     scale: f32,
 ) -> Element<'a, Message> {
     p.style(theme::pick_list)
         .menu_style(theme::menu)
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .text_size(theme::TEXT_DIALOG * scale)
-        .into()
-}
-
-/// A pick list that fills the control column.  The Audio Config rows use it;
-/// the MIDI rows keep the picker's natural width like the TC dialog.
-fn pick_field_fill<'a>(
-    p: iced::widget::PickList<'a, String, Vec<String>, String, Message>,
-    scale: f32,
-) -> Element<'a, Message> {
-    p.style(theme::pick_list)
-        .menu_style(theme::menu)
-        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-        .text_size(theme::TEXT_DIALOG * scale)
-        .width(Length::Fill)
+        .width(Length::Fixed(width))
         .into()
 }
 
@@ -571,21 +563,6 @@ fn right_read_row(
     .into()
 }
 
-fn check_control(
-    on: bool,
-    message: Message,
-    editable: bool,
-    scale: f32,
-) -> Element<'static, Message> {
-    let mut check = checkbox(on)
-        .text_size(theme::TEXT_DIALOG * scale)
-        .style(theme::checkbox);
-    if editable {
-        check = check.on_toggle(move |_| message.clone());
-    }
-    check.into()
-}
-
 /// The Audio Config inspector's square check button: a 24 px toggle with a
 /// checked glyph, matching the device panel.
 fn device_check_control(
@@ -606,38 +583,42 @@ fn device_check_control(
     check.into()
 }
 
+/// A device checkbox row (GUI-SPEC §16.11 level 4): the box and its label
+/// stand together in the first stack.
 fn device_check_row(
     label: impl Into<String>,
     on: bool,
     message: Message,
     editable: bool,
-    label_w: f32,
     scale: f32,
 ) -> Element<'static, Message> {
-    row![
-        caption(label, editable, label_w, scale),
-        device_check_control(on, message, editable, scale)
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Start)
-    .into()
+    let mut check = checkbox(on)
+        .label(label.into())
+        .text_size(theme::TEXT_DIALOG * scale)
+        .style(theme::checkbox);
+    if editable {
+        check = check.on_toggle(move |_| message.clone());
+    }
+    check.into()
 }
 
+/// A checkbox row (GUI-SPEC §16.11 level 4): the box and its label stand
+/// together in the first stack. A checkbox row determines no stack width.
 fn check_row(
     label: impl Into<String>,
     on: bool,
     message: Message,
     editable: bool,
-    label_w: f32,
     scale: f32,
 ) -> Element<'static, Message> {
-    row![
-        caption(label, editable, label_w, scale),
-        check_control(on, message, editable, scale)
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .align_y(iced::Alignment::Start)
-    .into()
+    let mut check = checkbox(on)
+        .label(label.into())
+        .text_size(theme::TEXT_DIALOG * scale)
+        .style(theme::checkbox);
+    if editable {
+        check = check.on_toggle(move |_| message.clone());
+    }
+    check.into()
 }
 
 /// The device's actual clock: the open PCM's rate when a stream runs (the
@@ -1176,63 +1157,80 @@ fn page_body(state: &State, page: Page) -> Element<'_, Message> {
     }
 }
 
-fn single_view(state: &State, window: window::Id, page: Page) -> Element<'_, Message> {
+/// The page inside a settings window: the scrollable page body, one
+/// dialog-text line of space, then the Close footer. The page padding is
+/// the standard dialog edge distance, so Close stands that distance from
+/// the page's right and bottom edges (GUI-SPEC §16.11). The page surface
+/// joins the selected tab.
+fn settings_page(state: &State, window: window::Id, page: Page) -> Element<'_, Message> {
     let scale = state.scale;
-    let content = column![
-        scrollable(page_body(state, page))
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
-            .style(theme::scrollable)
-            .height(Length::Fill),
-        dialog::footer(
-            vec![dialog::action_button("Close", Message::Close(window), scale)],
-            scale,
-        ),
-    ]
-    .spacing(theme::SPACE_XL * scale)
-    .padding(theme::SPACE_XL * scale)
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    container(content)
-        .style(theme::dialog)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-}
-
-fn tabbed_view(state: &State, window: window::Id, tab: Page) -> Element<'_, Message> {
-    let scale = state.scale;
-    let page = container(
+    container(
         column![
-            scrollable(page_body(state, tab))
+            scrollable(page_body(state, page))
                 .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
                 .style(theme::scrollable)
                 .height(Length::Fill),
+            dialog::footer_space(scale),
             dialog::footer(
                 vec![dialog::action_button("Close", Message::Close(window), scale)],
                 scale,
             ),
         ]
-        .spacing(theme::SPACE_XL * scale)
-        .padding(theme::SPACE_XL * scale)
+        .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill),
     )
     .style(theme::tabbed_page)
+    .padding(theme::DIALOG_EDGE_PAD * scale)
     .width(Length::Fill)
-    .height(Length::Fill);
+    .height(Length::Fill)
+    .into()
+}
 
-    container(column![tab_strip(window, tab, scale), page].spacing(0))
-        .style(theme::root)
-        .padding(iced::Padding {
-            top: theme::SPACE_XL * scale,
-            right: theme::SPACE_XL * scale,
-            bottom: theme::SPACE_XL * scale,
-            left: theme::SPACE_XL * scale,
-        })
+/// Compose a settings window from the template parts (GUI-SPEC §16.11):
+/// the gray header band on top, the tabbed area on the dark backing, the
+/// thin settings window outline around the whole tabbed area, all on the
+/// dark window root. The body insets by the outline width so the outline
+/// stands clear on all four sides and corners.
+fn settings_window<'a>(tabbed: Element<'a, Message>, scale: f32) -> Element<'a, Message> {
+    let body = column![dialog::header_band(scale), tabbed]
+        .spacing(0)
+        .width(Length::Fill);
+    let card = container(body)
+        .style(theme::settings_card)
+        .padding(theme::SETTINGS_OUTLINE * scale)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(card)
+        .style(theme::settings_root)
+        .padding(theme::SPACE_XL * scale)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn single_view(state: &State, window: window::Id, page: Page) -> Element<'_, Message> {
+    let scale = state.scale;
+    // A single-page window shows no tab strip; the page rests directly on
+    // the backing under the header band.
+    let tabbed = container(settings_page(state, window, page))
+        .style(theme::tabbed_backing)
+        .padding(theme::SPACE_XL * scale)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    settings_window(tabbed.into(), scale)
+}
+
+fn tabbed_view(state: &State, window: window::Id, tab: Page) -> Element<'_, Message> {
+    let scale = state.scale;
+    let tabbed = container(
+        column![tab_strip(window, tab, scale), settings_page(state, window, tab)].spacing(0),
+    )
+    .style(theme::tabbed_backing)
+    .padding(theme::SPACE_XL * scale)
+    .width(Length::Fill)
+    .height(Length::Fill);
+    settings_window(tabbed.into(), scale)
 }
 
 /// The tab strip.  The selected tab shares the page colour and sits directly
@@ -1276,18 +1274,19 @@ fn remote_page(state: &State) -> Element<'_, Message> {
         Some((host, port)) if port.parse::<u16>().is_ok() => host.to_string(),
         _ => endpoint,
     };
-    let mut body = column![
-        right_read_row("Our IP", endpoint, LABEL_W, scale),
-        row![
-            caption("Port", true, LABEL_W, scale),
-            Space::new().width(Length::Fill),
-            port_control,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fixed(360.0 * scale));
+    let mut body = dialog::Body::new(scale)
+        .width(Length::Fixed(360.0 * scale))
+        .push(right_read_row("Our IP", endpoint, LABEL_W, scale))
+        .push(
+            row![
+                caption("Port", true, LABEL_W, scale),
+                Space::new().width(Length::Fill),
+                port_control,
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        );
     if let Some(remote) = state.remote.as_ref() {
         body = body.push(right_read_row(
             "Clients",
@@ -1297,7 +1296,7 @@ fn remote_page(state: &State) -> Element<'_, Message> {
         ));
     }
     // Users: report only.  The GUI Remote section edits this list.
-    body = body.push(dialog::section("USERS", scale));
+    body = body.section("USERS");
     for user in state.users.iter() {
         let name = user.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let rights_label = match user.get("rights") {
@@ -1312,15 +1311,15 @@ fn remote_page(state: &State) -> Element<'_, Message> {
                 text(rights_label).size(size),
             ]
             .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
+            .align_y(iced::Alignment::Center)
+            .into(),
         );
     }
-    body.into()
+    body.into_element()
 }
 
 fn totalcontrol_page(state: &State) -> Element<'_, Message> {
     let scale = state.scale;
-    let label_w = 180.0;
     let key = state.unit_key();
     let direction = key
         .as_deref()
@@ -1355,130 +1354,129 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center);
 
-    let mut sync = column![
-        dialog::section("STARTUP SYNC", scale),
-        row![
-            caption("On first connect", sync_enabled, label_w, scale),
-            sync_choices,
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-        dialog::check(
+    let mut body = dialog::Body::new(scale).width(Length::Fixed(560.0 * scale));
+    body = body
+        .section("STARTUP SYNC")
+        .push(
+            row![
+                caption("On first connect", sync_enabled, LABEL_W, scale),
+                sync_choices,
+            ]
+            .spacing(theme::SPACE_SM * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        )
+        .push(dialog::check(
             "Always init the device with TotalControl settings",
             always,
             Message::SetAlwaysInit(!always),
             sync_enabled,
             scale,
-        ),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
+        ));
     if uc {
-        sync = sync.push(dialog::help(
+        body = body.push(dialog::help(
             "Startup sync follows the unit's own settings.",
             scale,
         ));
     } else if key.is_none() {
-        sync = sync.push(dialog::help(
+        body = body.push(dialog::help(
             "Connect a unit or run TotalControl once to choose startup sync.",
             scale,
         ));
     }
 
-    let surround = match &state.mixer {
-        Some(mixer) => column![
-            dialog::section("SURROUND", scale),
-            dialog::check(
-                "Virtual 5.1 output",
-                mixer.surround_51,
-                Message::Noop,
-                false,
-                scale,
-            ),
-            dialog::check(
-                "Virtual 7.1 output",
-                mixer.surround_71,
-                Message::Noop,
-                false,
-                scale,
-            ),
-            dialog::help("Read-only until TotalControl owns the mixer.", scale),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill),
-        None => column![
-            dialog::section("SURROUND", scale),
-            dialog::help("No readable TotalControl workspace.", scale),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill),
-    };
+    body = body.section("SURROUND");
+    match &state.mixer {
+        Some(mixer) => {
+            body = body
+                .push(dialog::check(
+                    "Virtual 5.1 output",
+                    mixer.surround_51,
+                    Message::Noop,
+                    false,
+                    scale,
+                ))
+                .push(dialog::check(
+                    "Virtual 7.1 output",
+                    mixer.surround_71,
+                    Message::Noop,
+                    false,
+                    scale,
+                ))
+                .push(dialog::help(
+                    "Read-only until TotalControl owns the mixer.",
+                    scale,
+                ));
+        }
+        None => {
+            body = body.push(dialog::help("No readable TotalControl workspace.", scale));
+        }
+    }
 
     let max_sleep = state.settings.audio_perf_max_sleep_us;
-    let audio = column![
-        dialog::section("AUDIO PERFORMANCE", scale),
-        dialog::check(
+    body = body
+        .section("AUDIO PERFORMANCE")
+        .push(dialog::check(
             "Keep the audio CPUs awake while streaming",
             state.settings.audio_performance,
             Message::SetAudioPerformance(!state.settings.audio_performance),
             true,
             scale,
-        ),
-        row![
-            caption("Max sleep time", true, label_w, scale),
-            dialog::radio_choice(
-                "10 µs",
-                max_sleep == 10,
-                Message::SetAudioPerfMaxSleep(10),
-                true,
-                scale,
-            ),
-            dialog::radio_choice(
-                "0 µs",
-                max_sleep != 10,
-                Message::SetAudioPerfMaxSleep(0),
-                true,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .width(Length::Fill);
-
-    let vu = match &state.mixer {
-        Some(mixer) => column![
-            dialog::section("VU METERS", scale),
+        ))
+        .push(
             row![
-                caption("RMS bar release", false, label_w, scale),
-                Space::new().width(Length::Fill),
-                readout(
-                    mixer
-                        .vu_release_db_s
-                        .map(|rate| format!("{rate} dB/s"))
-                        .unwrap_or_else(|| "Default".into()),
+                caption("Max sleep time", true, LABEL_W, scale),
+                dialog::radio_choice(
+                    "10 µs",
+                    max_sleep == 10,
+                    Message::SetAudioPerfMaxSleep(10),
+                    true,
+                    scale,
+                ),
+                dialog::radio_choice(
+                    "0 µs",
+                    max_sleep != 10,
+                    Message::SetAudioPerfMaxSleep(0),
+                    true,
                     scale,
                 ),
             ]
             .spacing(theme::SPACE_SM * scale)
-            .align_y(iced::Alignment::Center),
-            dialog::help("Read-only until TotalControl owns the mixer.", scale),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill),
-        None => column![
-            dialog::section("VU METERS", scale),
-            dialog::help("No readable TotalControl workspace.", scale),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .width(Length::Fill),
-    };
+            .align_y(iced::Alignment::Center)
+            .into(),
+        );
 
-    column![sync, surround, audio, vu]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fixed(560.0 * scale))
-        .into()
+    body = body.section("VU METERS");
+    match &state.mixer {
+        Some(mixer) => {
+            body = body
+                .push(
+                    row![
+                        caption("RMS bar release", false, LABEL_W, scale),
+                        Space::new().width(Length::Fill),
+                        readout(
+                            mixer
+                                .vu_release_db_s
+                                .map(|rate| format!("{rate} dB/s"))
+                                .unwrap_or_else(|| "Default".into()),
+                            scale,
+                        ),
+                    ]
+                    .spacing(theme::SPACE_SM * scale)
+                    .align_y(iced::Alignment::Center)
+                    .into(),
+                )
+                .push(dialog::help(
+                    "Read-only until TotalControl owns the mixer.",
+                    scale,
+                ));
+        }
+        None => {
+            body = body.push(dialog::help("No readable TotalControl workspace.", scale));
+        }
+    }
+
+    body.into_element()
 }
 
 fn audio_page(state: &State) -> Element<'_, Message> {
@@ -1489,15 +1487,13 @@ fn audio_page(state: &State) -> Element<'_, Message> {
 
     let Some(audio) = state.audio.as_ref() else {
         if let Some(mismatch) = state.mismatch.as_ref() {
-            let mut panel = column![
-                dialog::section("STARTUP MISMATCH", scale),
-                dialog::help(
+            let mut panel = dialog::Body::new(scale)
+                .width(Length::Fill)
+                .section("STARTUP MISMATCH")
+                .push(dialog::help(
                     format!("{} differs from TotalControl.", mismatch.model),
                     scale,
-                ),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .width(Length::Fill);
+                ));
             for group in &mismatch.groups {
                 panel = panel.push(dialog::help(group.label.clone(), scale));
                 for item in &group.items {
@@ -1528,57 +1524,76 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                             scale,
                         ),
                     ]
-                    .spacing(theme::SPACE_MD * scale),
+                    .spacing(theme::SPACE_MD * scale)
+                    .into(),
                 );
             }
             if let Some(error) = state.audio_error.as_ref() {
                 panel = panel.push(dialog::help(error.clone(), scale));
             }
-            return panel.into();
+            return panel.into_element();
         }
-        return column![
-            dialog::section("DEVICE SETTINGS", scale),
-            dialog::help(
+        return dialog::Body::new(scale)
+            .section("DEVICE SETTINGS")
+            .push(dialog::help(
                 state
                     .audio_error
                     .clone()
                     .unwrap_or_else(|| "TotalControl is not running.".into()),
                 scale,
-            ),
-            row![dialog::action_button("Retry", Message::AudioRetry, scale)],
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .into();
+            ))
+            .push(row![dialog::action_button("Retry", Message::AudioRetry, scale)].into())
+            .into_element();
     };
 
     let internal = audio.clock_source == "Internal";
 
     // DEVICE: the unit's own rows, copied from the TotalControl Audio Config
     // inspector.
-    let mut device = column![dialog::section("DEVICE SETTINGS", scale)]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill);
+    let mut device = dialog::Body::new(scale).section("DEVICE SETTINGS");
 
-    let clock_control: Element<'_, Message> = if audio_running {
-        readout(audio.clock_source.clone(), scale)
-    } else {
-        pick_field_fill(
-            pick_list(
-                audio.clock_sources.clone(),
-                Some(audio.clock_source.clone()),
-                Message::AudioClock,
-            ),
-            scale,
-        )
-    };
-    device = device.push(
-        row![
-            caption("Clock source", !audio_running, LABEL_W, scale),
-            clock_control,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    );
+    // Every listbox in the left column's second stack shares one width:
+    // the widest entry among them plus the chrome (GUI-SPEC §16.11.1).
+    let text_size = theme::TEXT_DIALOG * scale;
+    let mut stack_pick_w = 0.0f32;
+    {
+        let mut widen = |choices: &[String]| {
+            let w = dialog::pick_width(choices, text_size);
+            if w > stack_pick_w {
+                stack_pick_w = w;
+            }
+        };
+        if !audio_running {
+            widen(&audio.clock_sources);
+        }
+        if audio.model == "Fireface UC" || audio.model == "Fireface UCX" {
+            if audio.caps.optical_out {
+                widen(&[String::from("ADAT"), String::from("SPDIF")]);
+            }
+            widen(&[String::from("Consumer"), String::from("Professional")]);
+            if audio.model == "Fireface UC" {
+                widen(&[
+                    String::from("Lo Gain"),
+                    String::from("+4 dBu"),
+                    String::from("-10 dBV"),
+                ]);
+            }
+        }
+        if let Some(engine) = engine {
+            if engine.quantum_editable() {
+                let values = buffer_picker_values(
+                    engine,
+                    actual_rate(audio, Some(engine)),
+                    audio.source_rate_lock,
+                );
+                if !values.is_empty() {
+                    let labels: Vec<String> =
+                        values.iter().map(|q| format!("{q} samples")).collect();
+                    widen(&labels);
+                }
+            }
+        }
+    }
 
     // The sample-rate row is the desired/default rate. It is editable while
     // TCS can apply an idle default; a running source or an external owner
@@ -1591,11 +1606,42 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         .or_else(|| engine.map(|engine| engine.graph_rate()).filter(|rate| *rate > 0))
         .or(Some(audio.sample_rate).filter(|rate| *rate > 0))
         .unwrap_or(0);
+    if rate_editable {
+        let labels: Vec<String> = audio.sample_rates.iter().map(|r| hz_label(*r)).collect();
+        let w = dialog::pick_width(&labels, text_size);
+        if w > stack_pick_w {
+            stack_pick_w = w;
+        }
+    }
+
+    let clock_control: Element<'_, Message> = if audio_running {
+        readout(audio.clock_source.clone(), scale)
+    } else {
+        pick_field_sized(
+            pick_list(
+                audio.clock_sources.clone(),
+                Some(audio.clock_source.clone()),
+                Message::AudioClock,
+            ),
+            stack_pick_w,
+            scale,
+        )
+    };
+    device = device.push(
+        row![
+            caption("Clock source", !audio_running, LABEL_W, scale),
+            clock_control,
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into(),
+    );
+
     let rate_control: Element<'_, Message> = if rate_editable {
         let values = audio.sample_rates.clone();
         let labels: Vec<String> = values.iter().map(|rate| hz_label(*rate)).collect();
         let selected_label = hz_label(selected_rate);
-        pick_field_fill(
+        pick_field_sized(
             pick_list(labels, Some(selected_label), move |label: String| {
                 let rate = values
                     .iter()
@@ -1604,6 +1650,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                     .unwrap_or(selected_rate);
                 Message::AudioRate(rate)
             }),
+            stack_pick_w,
             scale,
         )
     } else {
@@ -1615,7 +1662,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             rate_control,
         ]
         .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
+        .align_y(iced::Alignment::Center)
+        .into(),
     );
 
     device = device.push(
@@ -1624,7 +1672,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             readout(hz_label(actual_rate(audio, engine)), scale),
         ]
         .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
+        .align_y(iced::Alignment::Center)
+        .into(),
     );
 
     let uc_family = audio.model == "Fireface UC" || audio.model == "Fireface UCX";
@@ -1637,7 +1686,6 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                 !audio.word_clock_single_speed,
             ),
             true,
-            LABEL_W,
             scale,
         ));
         if audio.caps.optical_out {
@@ -1647,14 +1695,12 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                 "ADAT"
             }
             .to_string();
-            let pick = pick_field_fill(
-                pick_list(
-                    vec!["ADAT".to_string(), "SPDIF".to_string()],
-                    Some(selected),
-                    |choice: String| {
-                        Message::AudioToggle("optical_out_spdif", choice == "SPDIF")
-                    },
-                ),
+            let choices = vec!["ADAT".to_string(), "SPDIF".to_string()];
+            let pick = pick_field_sized(
+                pick_list(choices, Some(selected), |choice: String| {
+                    Message::AudioToggle("optical_out_spdif", choice == "SPDIF")
+                }),
+                stack_pick_w,
                 scale,
             );
             device = device.push(
@@ -1663,7 +1709,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                     pick,
                 ]
                 .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
+                .align_y(iced::Alignment::Center)
+                .into(),
             );
         }
         let selected = if audio.spdif_professional {
@@ -1672,14 +1719,12 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             "Consumer"
         }
         .to_string();
-        let pick = pick_field_fill(
-            pick_list(
-                vec!["Consumer".to_string(), "Professional".to_string()],
-                Some(selected),
-                |choice: String| {
-                    Message::AudioToggle("spdif_professional", choice == "Professional")
-                },
-            ),
+        let choices = vec!["Consumer".to_string(), "Professional".to_string()];
+        let pick = pick_field_sized(
+            pick_list(choices, Some(selected), |choice: String| {
+                Message::AudioToggle("spdif_professional", choice == "Professional")
+            }),
+            stack_pick_w,
             scale,
         );
         device = device.push(
@@ -1688,7 +1733,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                 pick,
             ]
             .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
+            .align_y(iced::Alignment::Center)
+            .into(),
         );
     }
 
@@ -1710,7 +1756,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                     .size(size),
             ]
             .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
+            .align_y(iced::Alignment::Center)
+            .into(),
         );
     }
 
@@ -1747,7 +1794,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                         .width(Length::Fixed(58.0 * scale)),
                 ]
                 .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
+                .align_y(iced::Alignment::Center)
+                .into(),
             );
         } else {
             device = device.push(
@@ -1756,7 +1804,8 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                     readout("0.0 % \u{00b7} external clock", scale),
                 ]
                 .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
+                .align_y(iced::Alignment::Center)
+                .into(),
             );
         }
     }
@@ -1775,7 +1824,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             .map(|(option, _)| option.to_string())
             .unwrap_or_else(|| options[0].to_string());
         let opts_for_pick = opts.clone();
-        let pick = pick_field_fill(
+        let pick = pick_field_sized(
             pick_list(opts, Some(selected), move |label: String| {
                 let index = opts_for_pick
                     .iter()
@@ -1783,6 +1832,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                     .unwrap_or(0);
                 Message::AudioLineRef(key, codes[index])
             }),
+            stack_pick_w,
             scale,
         );
         row![caption(label, true, LABEL_W, scale), pick]
@@ -1819,10 +1869,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
     // GLOBAL: the host-side controls the Audio Config inspector shows below
     // the device group.
     if audio.caps.protocol_features {
-        let mut global = column![dialog::section("GLOBAL", scale)]
-            .spacing(theme::SPACE_SM * scale)
-            .width(Length::Fill);
-        let mut rows = 0;
+        let mut global_rows: Vec<Element<'_, Message>> = Vec::new();
         if audio.caps.width {
             let slider = slider(-1.0..=1.0, audio.width, move |value| {
                 Message::AudioField("width", value as f64)
@@ -1830,7 +1877,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             .step(0.01)
             .on_release(Message::AudioApply("width"))
             .style(theme::db_slider);
-            global = global.push(
+            global_rows.push(
                 row![
                     caption("Width", true, LABEL_W, scale),
                     slider,
@@ -1840,9 +1887,9 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                         .width(Length::Fixed(58.0 * scale)),
                 ]
                 .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
+                .align_y(iced::Alignment::Center)
+                .into(),
             );
-            rows += 1;
         }
         let mut flags: Vec<(&'static str, bool, &'static str)> = Vec::new();
         if audio.caps.an12 {
@@ -1865,21 +1912,22 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             if pair.len() == 1 {
                 line = line.push(Space::new().width(Length::Fill));
             }
-            global = global.push(line);
-            rows += 1;
+            global_rows.push(line.into());
         }
         if audio.caps.eq_for_record {
-            global = global.push(dialog::check(
+            global_rows.push(dialog::check(
                 "EQ + D for record",
                 audio.eq_for_record,
                 Message::AudioToggle("eq_for_record", !audio.eq_for_record),
                 true,
                 scale,
             ));
-            rows += 1;
         }
-        if rows > 0 {
-            device = device.push(global);
+        if !global_rows.is_empty() {
+            device = device.section("GLOBAL");
+            for element in global_rows {
+                device = device.push(element);
+            }
         }
     }
 
@@ -1888,24 +1936,25 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         audio.personality.as_deref(),
         engine.map(|engine| engine.caps.is_iso()).unwrap_or(false),
     );
-    let left = column![
+    let left = engine_panel(
         device,
-        engine_panel(
-            engine,
-            audio.desired_quantum,
-            audio.source_rate_lock,
-            audio.pitch_percent,
-            actual_rate(audio, engine),
-            personality,
-            mean_latency_delay(&state.latency_playback_samples),
-            mean_latency_delay(&state.latency_capture_samples),
-            scale
-        )
-    ]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fixed(360.0 * scale));
+        engine,
+        audio.desired_quantum,
+        audio.source_rate_lock,
+        audio.pitch_percent,
+        actual_rate(audio, engine),
+        personality,
+        mean_latency_delay(&state.latency_playback_samples),
+        mean_latency_delay(&state.latency_capture_samples),
+        stack_pick_w,
+        scale,
+    )
+    .width(Length::Fixed(360.0 * scale))
+    .into_element();
 
-    let right = diagnostics_panel(state, audio, engine, scale);
+    let right = diagnostics_panel(dialog::Body::new(scale), state, audio, engine, scale)
+        .width(Length::Fill)
+        .into_element();
 
     row![left, rule::vertical(1), right]
         .spacing(theme::SPACE_XL * scale)
@@ -1913,9 +1962,34 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         .into()
 }
 
+/// The buffer values the Buffer picker offers at a rate. With the
+/// source-rate lock on, rate following is automatic and the picker floor
+/// rises to the pitch-safe minimum; with the lock off, an explicit choice
+/// may go down to the stability minimum.
+fn buffer_picker_values(
+    engine: &EngineSnapshot,
+    rate: u32,
+    source_rate_lock: bool,
+) -> Vec<u32> {
+    let rate = rate.max(engine.graph_rate()).max(1);
+    let policy = engine
+        .clock
+        .map(|clock| (clock.min_quantum, clock.max_quantum))
+        .unwrap_or((0, 0));
+    let pitch_safe = engine.caps.pitch_safe_quantum(rate);
+    let policy_min = if source_rate_lock {
+        policy.0.max(pitch_safe)
+    } else {
+        policy.0
+    };
+    engine.quantum_values(rate, policy_min, policy.1)
+}
+
 /// The live host audio engine, in the same shape as the Audio Config
-/// inspector's AUDIO ENGINE group.
+/// inspector's AUDIO ENGINE group. It appends its section to the given
+/// settings column under the §16.11 spacing law.
 fn engine_panel(
+    body: dialog::Body<'static>,
     engine: Option<&EngineSnapshot>,
     desired_quantum: Option<u32>,
     source_rate_lock: bool,
@@ -1924,17 +1998,9 @@ fn engine_panel(
     personality: Option<Personality>,
     averaged_playback_delay: Option<u32>,
     averaged_capture_delay: Option<u32>,
+    stack_pick_w: f32,
     scale: f32,
-) -> Element<'static, Message> {
-    let size = theme::TEXT_DIALOG * scale;
-    let heading = |label: String| {
-        row![
-            text(label).color(theme::text_sec()).size(size),
-            rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-    };
+) -> dialog::Body<'static> {
     let row_for = |label: &'static str, value: String| {
         row![
             caption(label, false, LABEL_W, scale),
@@ -1942,48 +2008,30 @@ fn engine_panel(
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center)
+        .into()
     };
 
     let Some(engine) = engine else {
-        return column![
-            heading("AUDIO ENGINE".into()),
-            dialog::help("The host audio engine is not readable.", scale),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill)
-        .into();
+        return body
+            .section("AUDIO ENGINE")
+            .push(dialog::help("The host audio engine is not readable.", scale));
     };
 
-    let mut body = column![heading(engine.name())]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill);
+    let mut body = body.section(engine.name());
     if engine.pipewire_missing() {
         body = body.push(dialog::help(
             "PipeWire is not running: the sample rate and buffer size are set by \
              whatever opens the card.",
             scale,
         ));
-        return body.into();
+        return body;
     }
 
     let graph_rate = engine.graph_rate();
     body = body.push(row_for("Graph rate", hz_label(graph_rate)));
     let rate = rate.max(engine.graph_rate()).max(1);
-    let policy = engine
-        .clock
-        .map(|clock| (clock.min_quantum, clock.max_quantum))
-        .unwrap_or((0, 0));
     let pitch_safe = engine.caps.pitch_safe_quantum(rate);
-    // With the source-rate lock on, rate following is automatic. The
-    // picker floor rises to the pitch-safe minimum: the system that
-    // follows the rate also guarantees the safe buffer. With the lock
-    // off, an explicit choice may go down to the stability minimum.
-    let policy_min = if source_rate_lock {
-        policy.0.max(pitch_safe)
-    } else {
-        policy.0
-    };
-    let values = engine.quantum_values(rate, policy_min, policy.1);
+    let values = buffer_picker_values(engine, rate, source_rate_lock);
     let stability = engine.stability_minimum(rate);
     let desired = desired_quantum.filter(|q| *q > 0).unwrap_or_else(|| {
         // Nothing stored: the 512-frame default when the picker offers it,
@@ -2018,7 +2066,7 @@ fn engine_panel(
         let labels: Vec<String> = values.iter().map(|q| format!("{q} samples")).collect();
         let choice_values = values.clone();
         let selected_label = format!("{selected} samples");
-        let pick = pick_field_fill(
+        let pick = pick_field_sized(
             pick_list(labels, Some(selected_label), move |label: String| {
                 let q = choice_values
                     .iter()
@@ -2027,12 +2075,14 @@ fn engine_panel(
                     .unwrap_or(selected);
                 Message::EngineQuantum(q)
             }),
+            stack_pick_w,
             scale,
         );
         body = body.push(
             row![caption("Buffer", true, LABEL_W, scale), pick]
                 .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
+                .align_y(iced::Alignment::Center)
+                .into(),
         );
         if pitch_percent != 0.0 && selected < pitch_safe {
             body = body.push(dialog::help(
@@ -2083,7 +2133,7 @@ fn engine_panel(
     if let Some(status) = &engine.status {
         body = body.push(row_for("State", status.state.clone()));
     }
-    body.into()
+    body
 }
 
 /// Record one delay sample, resetting the window when rate or period
@@ -2199,17 +2249,18 @@ fn source_lock_row(
     .into()
 }
 
-/// The read-only device and stream facts beside the device controls.
+/// The read-only device and stream facts beside the device controls. It
+/// appends DEVICE INFO and DIAGNOSTICS to the given settings column under
+/// the §16.11 spacing law.
 fn diagnostics_panel(
+    body: dialog::Body<'static>,
     state: &State,
     audio: &AudioSnapshot,
     engine: Option<&EngineSnapshot>,
     scale: f32,
-) -> Element<'static, Message> {
+) -> dialog::Body<'static> {
     let size = theme::TEXT_DIALOG * scale;
-    let mut info = column![dialog::section("DEVICE INFO", scale)]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fill);
+    let mut info = body.section("DEVICE INFO");
     info = info.push(right_read_row(
         "Model",
         audio.model.clone(),
@@ -2279,10 +2330,10 @@ fn diagnostics_panel(
         scale,
     ));
 
-    let mut diagnostics = column![
+    let mut diagnostics = info.section_row(
         row![
             text("DIAGNOSTICS").color(theme::text_sec()).size(size),
-            rule::horizontal(1),
+            Space::new().width(Length::Fill),
             button(text("reset").size(size))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .style(theme::ghost_button)
@@ -2290,9 +2341,8 @@ fn diagnostics_panel(
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center)
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fill);
+        .into(),
+    );
 
     diagnostics = diagnostics.push(right_read_row(
         "Delay",
@@ -2317,10 +2367,7 @@ fn diagnostics_panel(
     let base = state.diagnostics_base.as_ref();
     let perrun = state.diagnostics_perrun_base.as_ref();
     if now.is_some() {
-        let subheading = |label: &'static str| {
-            text(label).color(theme::text_sec()).size(size)
-        };
-        diagnostics = diagnostics.push(subheading("Scheduling"));
+        diagnostics = diagnostics.subsection("Scheduling");
         let underruns = counter_delta(now, base, "out_underruns");
         let overruns = counter_delta(now, base, "in_overruns");
         diagnostics = diagnostics.push(right_counter_row(
@@ -2330,7 +2377,7 @@ fn diagnostics_panel(
             scale,
         ));
 
-        diagnostics = diagnostics.push(subheading("This stream"));
+        diagnostics = diagnostics.subsection("This stream");
         let max_stall_ns = counter_value(now, "ring_max_stall_ns");
         let stall = stream
             .map(|_| format!("{:.1} ms", max_stall_ns as f64 / 1_000_000.0))
@@ -2371,7 +2418,7 @@ fn diagnostics_panel(
             scale,
         ));
 
-        diagnostics = diagnostics.push(subheading("Session"));
+        diagnostics = diagnostics.subsection("Session");
         let recoveries = counter_delta(now, base, "recoveries");
         diagnostics = diagnostics.push(right_counter_row(
             "recover",
@@ -2416,10 +2463,7 @@ fn diagnostics_panel(
         ));
     }
 
-    column![info, diagnostics]
-        .spacing(theme::SPACE_XL * scale)
-        .width(Length::Fill)
-        .into()
+    diagnostics
 }
 
 fn counter_value(diagnostics: Option<&serde_json::Value>, key: &str) -> u64 {
@@ -2493,7 +2537,60 @@ fn midi_page(state: &State) -> Element<'_, Message> {
             .unwrap_or_else(|| "None".to_string())
     };
     let devices = state.controllers.clone();
-    let device_pick = pick_field(
+    let selected_protocol_id: Option<String> =
+        if none_selected || state.controllers.is_empty() {
+            None
+        } else {
+            let idx = state.selected_device.min(state.controllers.len() - 1);
+            let dev = &state.controllers[idx];
+            let ch = settings.device(&state.controller_key(dev));
+            Some(if ch.protocol.is_empty() {
+                preselect_protocol(state, dev)
+            } else {
+                ch.protocol.clone()
+            })
+        };
+    // Every listbox in this page's second stack shares one width
+    // (§16.11.1): the widest entry among the device, protocol, option
+    // and assignment listboxes, plus the chrome.
+    let mut stack_pick_w = dialog::pick_width(&options, size);
+    {
+        let protocol_names: Vec<String> = state
+            .protocols
+            .iter()
+            .filter(|p| p.map.is_some() && p.id() != "rme_arc_usb")
+            .map(|p| p.name().to_string())
+            .collect();
+        stack_pick_w = stack_pick_w.max(dialog::pick_width(&protocol_names, size));
+        for loaded in &state.protocols {
+            if selected_protocol_id.as_deref() != Some(loaded.id()) {
+                continue;
+            }
+            let Some(map) = &loaded.map else { continue };
+            for opt in &map.options {
+                if matches!(opt.form, crate::controllers::map::Form::Listbox) {
+                    let labels: Vec<String> =
+                        opt.choices.iter().map(|c| c.label.clone()).collect();
+                    stack_pick_w = stack_pick_w.max(dialog::pick_width(&labels, size));
+                }
+            }
+            if let Some(assignment) = &map.assignment {
+                let labels: Vec<String> = assignment
+                    .choices
+                    .iter()
+                    .map(|action| {
+                        if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&action.as_str()) {
+                            format!("{action} (unavailable)")
+                        } else {
+                            action.clone()
+                        }
+                    })
+                    .collect();
+                stack_pick_w = stack_pick_w.max(dialog::pick_width(&labels, size));
+            }
+        }
+    }
+    let device_pick = pick_field_sized(
         pick_list(options, Some(selected), move |display: String| {
             if display == "None" {
                 Message::SelectControllerDevice(usize::MAX)
@@ -2505,30 +2602,33 @@ fn midi_page(state: &State) -> Element<'_, Message> {
                 Message::SelectControllerDevice(index)
             }
         }),
+        stack_pick_w,
         scale,
     );
 
-    let mut body = column![
-        check_row(
+    let mut body = dialog::Body::new(scale)
+        .width(Length::Fixed(560.0 * scale))
+        .push(check_row(
             "Enable MIDI",
             on,
             Message::ControllersEnabled(!on),
             true,
-            LABEL_W,
             scale,
-        ),
-        row![label("Controller"), device_pick]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fixed(560.0 * scale));
+        ))
+        .push(
+            row![label("Controller"), device_pick]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center)
+                .into(),
+        );
 
     if none_selected {
-        return body.into();
+        return body.into_element();
     }
     if state.controllers.is_empty() {
-        return body.push(dialog::help("No MIDI ports found.", scale)).into();
+        return body
+            .push(dialog::help("No MIDI ports found.", scale))
+            .into_element();
     }
     let index = state.selected_device.min(state.controllers.len() - 1);
     let device = &state.controllers[index];
@@ -2554,7 +2654,8 @@ fn midi_page(state: &State) -> Element<'_, Message> {
     body = body.push(
         row![input, output]
             .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
+            .align_y(iced::Alignment::Center)
+            .into(),
     );
 
     let protocol_id = if choice.protocol.is_empty() {
@@ -2574,7 +2675,7 @@ fn midi_page(state: &State) -> Element<'_, Message> {
         .iter()
         .find(|p| p.id() == protocol_id)
         .map(|p| p.name().to_string());
-    let protocol_pick = pick_field(
+    let protocol_pick = pick_field_sized(
         pick_list(protocol_options, selected_name, {
             let protocols = protocols.clone();
             move |name: String| {
@@ -2586,37 +2687,31 @@ fn midi_page(state: &State) -> Element<'_, Message> {
                 Message::ControllerProtocol(index, id)
             }
         }),
+        stack_pick_w,
         scale,
     );
     body = body.push(
         row![label("Protocol"), protocol_pick]
             .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
+            .align_y(iced::Alignment::Center)
+            .into(),
     );
 
     let loaded = protocols.iter().find(|p| p.id() == protocol_id);
     match loaded.filter(|p| p.map.is_some()) {
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
-            body = body.push(
-                text("Controller options")
-                    .color(theme::text_sec())
-                    .size(size),
-            );
-            body = body.push(controller_options(state, map, &protocol_id, on));
+            body = body.section("CONTROLLER OPTIONS");
+            body = controller_options(body, state, map, &protocol_id, on, stack_pick_w);
         }
         None => {
             let reason = loaded
                 .and_then(|p| p.error.as_deref())
                 .unwrap_or("The definition file is missing.");
-            body = body.push(
-                text(format!("Unavailable: {reason}"))
-                    .color(theme::text_sec())
-                    .size(size),
-            );
+            body = body.push(dialog::help(format!("Unavailable: {reason}"), scale));
         }
     }
-    body.into()
+    body.into_element()
 }
 
 fn preselect_protocol(state: &State, device: &MidiDevice) -> String {
@@ -2638,17 +2733,21 @@ fn preselect_protocol(state: &State, device: &MidiDevice) -> String {
         .unwrap_or_default()
 }
 
+/// The protocol's option rows and key assignments. They append to the
+/// given settings column under the §16.11 spacing law; each option group
+/// is a subsection.
 fn controller_options(
+    mut body: dialog::Body<'static>,
     state: &State,
     map: &ControllerMap,
     protocol_id: &str,
     midi_on: bool,
-) -> Element<'static, Message> {
+    stack_pick_w: f32,
+) -> dialog::Body<'static> {
     use crate::controllers::map::Form;
     let scale = state.scale;
     let size = theme::TEXT_DIALOG * scale;
     let values = state.settings.controllers.values_for(protocol_id);
-    let mut area = column![].spacing(theme::SPACE_SM * scale).width(Length::Fill);
     let mut last_group: Option<String> = None;
     for opt in &map.options {
         if let Some(group) = &opt.group {
@@ -2661,7 +2760,7 @@ fn controller_options(
                     "feedback" => "Feedback",
                     other => other,
                 };
-                area = area.push(text(title.to_string()).color(theme::text_sec()).size(size));
+                body = body.subsection(title.to_string());
                 last_group = Some(group.clone());
             }
         }
@@ -2675,7 +2774,12 @@ fn controller_options(
         let key = opt.key.clone();
         match opt.form {
             Form::Text => {
-                area = area.push(text(opt.label.clone()).color(theme::text_primary()).size(size));
+                body = body.push(
+                    text(opt.label.clone())
+                        .color(theme::text_primary())
+                        .size(size)
+                        .into(),
+                );
             }
             Form::Checkbox => {
                 let current = map.option_bool(&values, &opt.key);
@@ -2691,14 +2795,14 @@ fn controller_options(
                     };
                     cb = cb.on_toggle(move |_| msg.clone());
                 }
-                area = area.push(cb);
+                body = body.push(cb.into());
             }
             Form::Radio => {
                 let current = map.option_choice(&values, &opt.key);
                 let mut r = row![text(opt.label.clone())
                     .color(theme::text_primary())
                     .size(size)
-                    .width(Length::Fixed(140.0 * scale))]
+                    .width(Length::Fixed(LABEL_W * scale))]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center);
                 for choice in &opt.choices {
@@ -2729,7 +2833,7 @@ fn controller_options(
                         );
                     }
                 }
-                area = area.push(r);
+                body = body.push(r.into());
             }
             Form::Listbox => {
                 let current = map.option_choice(&values, &opt.key);
@@ -2759,17 +2863,19 @@ fn controller_options(
                     },
                 )
                 .style(theme::pick_list)
-                .text_size(size);
-                area = area.push(
+                .text_size(size)
+                .width(Length::Fixed(stack_pick_w));
+                body = body.push(
                     row![
                         text(opt.label.clone())
                             .color(theme::text_primary())
                             .size(size)
-                            .width(Length::Fixed(140.0 * scale)),
+                            .width(Length::Fixed(LABEL_W * scale)),
                         pick,
                     ]
                     .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
+                    .align_y(iced::Alignment::Center)
+                    .into(),
                 );
             }
             Form::Button => {
@@ -2780,7 +2886,7 @@ fn controller_options(
                     let protocol = protocol_id.to_string();
                     b = b.on_press(Message::ResetControllerKeys(protocol));
                 }
-                area = area.push(b);
+                body = body.push(b.into());
             }
         }
     }
@@ -2793,7 +2899,7 @@ fn controller_options(
             .unwrap_or(true);
         if table_on && midi_on {
             let assignments = state.settings.controllers.assignments_for(protocol_id);
-            area = area.push(text("Key assignment").color(theme::text_sec()).size(size));
+            body = body.subsection("Key assignment");
             for control_id in &assignment.controls {
                 let Some(control) = map.control_by_id(control_id) else {
                     continue;
@@ -2833,28 +2939,29 @@ fn controller_options(
                     }
                 })
                 .style(theme::pick_list)
-                .text_size(size);
-                area = area.push(
+                .text_size(size)
+                .width(Length::Fixed(stack_pick_w));
+                body = body.push(
                     row![
                         text(control.label.clone())
                             .color(theme::text_primary())
                             .size(size)
-                            .width(Length::Fixed(180.0 * scale)),
+                            .width(Length::Fixed(LABEL_W * scale)),
                         pick,
                     ]
                     .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
+                    .align_y(iced::Alignment::Center)
+                    .into(),
                 );
             }
         }
     }
-    area.into()
+    body
 }
 
 fn osc_page(state: &State) -> Element<'_, Message> {
     let scale = state.scale;
     let size = theme::TEXT_DIALOG * scale;
-    let label_w = 180.0;
     let settings = &state.settings;
     let on = settings.osc_enabled;
     let protocol = settings.osc_mode;
@@ -2890,61 +2997,70 @@ fn osc_page(state: &State) -> Element<'_, Message> {
         host = host.on_input(Message::OscHost);
     }
 
-    column![
-        check_row(
+    dialog::Body::new(scale)
+        .width(Length::Fixed(520.0 * scale))
+        .push(check_row(
             "Enable OSC",
             on,
             Message::OscEnabled(!on),
             true,
-            label_w,
             scale,
-        ),
-        row![
-            caption("Protocol", on, label_w, scale),
-            dialog::radio_choice(
-                "RME 1.96",
-                protocol == OscDialect::Classic,
-                Message::OscMode(OscDialect::Classic),
-                on,
-                scale,
-            ),
-            dialog::radio_choice(
-                "RME Global",
-                protocol == OscDialect::Global,
-                Message::OscMode(OscDialect::Global),
-                on,
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            Space::new().width(Length::Fixed(label_w * scale)),
-            text(format!("Our IP: {host_ip} ({host_name})"))
-                .color(theme::text_sec())
-                .size(size),
-        ]
-        .spacing(theme::SPACE_MD * scale),
-        row![
-            caption("Input port", on, label_w, scale),
-            recv,
-            text("Output port")
-                .color(if on { theme::text_primary() } else { theme::text_sec() })
-                .size(size),
-            send,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-        row![
-            caption("Remote IP", on, label_w, scale),
-            host,
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center),
-    ]
-    .spacing(theme::SPACE_MD * scale)
-    .width(Length::Fixed(520.0 * scale))
-    .into()
+        ))
+        .push(
+            row![
+                caption("Protocol", on, LABEL_W, scale),
+                dialog::radio_choice(
+                    "RME 1.96",
+                    protocol == OscDialect::Classic,
+                    Message::OscMode(OscDialect::Classic),
+                    on,
+                    scale,
+                ),
+                dialog::radio_choice(
+                    "RME Global",
+                    protocol == OscDialect::Global,
+                    Message::OscMode(OscDialect::Global),
+                    on,
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        )
+        .push(
+            row![
+                Space::new().width(Length::Fixed(LABEL_W * scale)),
+                text(format!("Our IP: {host_ip} ({host_name})"))
+                    .color(theme::text_sec())
+                    .size(size),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .into(),
+        )
+        .push(
+            row![
+                caption("Input port", on, LABEL_W, scale),
+                recv,
+                text("Output port")
+                    .color(if on { theme::text_primary() } else { theme::text_sec() })
+                    .size(size),
+                send,
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        )
+        .push(
+            row![
+                caption("Remote IP", on, LABEL_W, scale),
+                host,
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        )
+        .into_element()
 }
 
 #[cfg(test)]

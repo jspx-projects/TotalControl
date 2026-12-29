@@ -3981,6 +3981,7 @@ version = "0.1.0"
 name = "totalcontrol-settings"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text",
  "iced",
  "log",
  "serde",
