@@ -1,11 +1,16 @@
-//! The one menu card. The Options menu is its first user; the
-//! other menus (the EQ hamburger menu and its submenus, the EQ
-//! type dropdown, the Workspace menu) migrate to it one at a time.
-//! It is configurable enough for those migrations without new
-//! variants: items carry their own message, disabled and active
-//! states and optional text colour, the caller picks the text
-//! size and an optional scrolling height, and the width always
-//! derives from the widest item.
+//! The one menu card, used by the Options menu, the Workspace
+//! menu and the EQ hamburger menu and its submenus. It is
+//! configurable enough for those menus without new variants:
+//! items carry their own message, hover message, disabled and
+//! active states and optional text colour, the caller picks the
+//! text size and an optional scrolling height, and the width
+//! always derives from the widest item.
+//!
+//! Menu text does not scale with the GUI. Every caller passes the
+//! one font setting (`dialog_text_size`) as the text size and its
+//! own padding scale derived from that size (`text_size / 14.0`),
+//! so a menu's glyphs and padding follow the font setting at
+//! every window size. GUI scale only places the card.
 //!
 //! The construction is the Options menu's, in one place: ghost
 //! items with left labels at zero spacing in a dialog card. A card
@@ -15,7 +20,7 @@
 //! place the card; a submenu flies out beside its parent item and
 //! never covers the main card.
 
-use iced::widget::{button, column, container, scrollable};
+use iced::widget::{button, column, container, mouse_area, scrollable};
 use iced::{Color, Element, Length};
 
 use crate::app::Message;
@@ -29,6 +34,7 @@ use super::strip::left_label_wide_styled;
 pub struct MenuItem {
     label: String,
     message: Option<Message>,
+    hover_message: Option<Message>,
     active: bool,
     color: Option<Color>,
 }
@@ -38,6 +44,7 @@ impl MenuItem {
         Self {
             label: label.into(),
             message: Some(message),
+            hover_message: None,
             active: false,
             color: None,
         }
@@ -61,20 +68,43 @@ impl MenuItem {
         self.color = Some(color);
         self
     }
+
+    /// Send this message when the pointer enters the item — the
+    /// standard hover that opens an expandable item's submenu
+    /// (and, on a plain item, closes another item's submenu).
+    pub fn on_hover(mut self, message: Message) -> Self {
+        self.hover_message = Some(message);
+        self
+    }
 }
 
-/// Build the menu card for `items` at `text_size * scale` glyphs.
-/// Returns the card element and its outer width (content plus card
-/// padding), so a caller placing a submenu beside the card can
-/// anchor from it. With `height`, the item list scrolls inside the
-/// card at that height (the EQ submenu's panel-height bound).
+/// The card padding at a menu's padding scale: the small standard
+/// spacing, in the font setting's units.
+pub fn card_padding(scale: f32) -> f32 {
+    theme::SPACE_SM * scale
+}
+
+/// One item's height at its text size and padding scale: the text
+/// line plus its vertical padding. A caller aligning a submenu
+/// with its parent item derives the offset from this one law.
+pub fn item_height(text_size: f32, scale: f32) -> f32 {
+    text_size + 2.0 * theme::SPACE_SM * scale
+}
+
+/// Build the menu card for `items` at `text_size` glyphs with
+/// padding at `scale` (the font setting's own scale — see the
+/// module doc). Returns the card element and its outer width
+/// (content plus card padding), so a caller placing a submenu
+/// beside the card can anchor from it. With `height`, the item
+/// list scrolls inside the card at that height (the EQ submenu's
+/// panel-height bound).
 pub fn menu_card<'a>(
     items: Vec<MenuItem>,
     text_size: f32,
     scale: f32,
     height: Option<f32>,
 ) -> (Element<'a, Message>, f32) {
-    let card_pad = theme::SPACE_SM * scale;
+    let card_pad = card_padding(scale);
     let widest = items
         .iter()
         .map(|item| text_width(&item.label, text_size))
@@ -94,6 +124,13 @@ pub fn menu_card<'a>(
         let btn = match item.message {
             Some(message) => btn.on_press(message),
             None => btn,
+        };
+        // Hover rides on a mouse area around the button, the
+        // Assign menu's pattern: entering the item sends the
+        // hover message while the button keeps its own press.
+        let btn: Element<'a, Message> = match item.hover_message {
+            Some(message) => mouse_area(btn).on_enter(message).into(),
+            None => btn.into(),
         };
         col = col.push(btn);
     }

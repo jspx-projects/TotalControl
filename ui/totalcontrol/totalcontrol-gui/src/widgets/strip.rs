@@ -218,10 +218,12 @@ pub(crate) const EQ_GUARD: f32 = theme::FLYOUT_PAD;
 pub(crate) const EQ_FLYOUT_W: f32 =
     2.0 * theme::FLYOUT_PAD + EQ_LABEL_CELL_W + 3.0 * EQ_KNOB_BOX + 3.0 * EQ_GUARD;
 
-/// Height (at `scale == 1.0`) of the EQ flyout: the strip height plus
-/// a slight increase, so the evenly spaced rows have air without
-/// scrolling at normal size.
-pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H + 16.0;
+/// Height (at `scale == 1.0`) of the EQ flyout: exactly the standard
+/// strip height. Top and bottom guards, the six equal gaps at
+/// `SPACE_SM`, the header and type rows, and the four knob rows fit
+/// inside it without scrolling; the plot height (`eq_plot::PLOT_H`)
+/// is solved from the remainder.
+pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 
 /// Width of the Dynamics flyout — two control columns plus the Auto Level
 /// block, matching the manual's panel grouping.

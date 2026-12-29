@@ -1594,16 +1594,21 @@ list.
 
 While EQ is bypassed, all the band colours in the panel — plot, handles,
 knobs and type buttons — are muted. They are bright while EQ is enabled.
+Where the response runs past the top or bottom of the plot it is cut
+off at the edge rather than flattened along it.
 
-The menu button at the top right of the panel opens the preset menu:
-**Recall** and **Save** list the sixteen EQ preset slots, **Factory** lists
-the factory presets, and **Reset** flattens the gains and bypasses EQ.
-**Export** saves the channel's EQ settings to a preset file, and **Import**
-loads one back. Clicking elsewhere closes the menu.
-Import, Export and Rename are shown but not wired yet.
+The menu button at the top right of the panel opens the preset menu.
+Hovering **Recall**, **Save** or **Factory** opens its list beside the
+menu: the sixteen EQ preset slots for Recall and Save, the factory
+presets for Factory. **Reset** flattens the gains and bypasses EQ.
+**Export** saves the channel's EQ settings to an EQ preset file
+(`.tceq`), and **Import** loads one back. Clicking elsewhere closes
+the menu. Rename is shown but not wired yet.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
-slope buttons (6/12/18/24 dB per octave). Low cut is independent of the main
+slope buttons (6/12/18/24 dB per octave). The low cut is orange
+throughout: its button lights orange while enabled, and the plot
+draws its cutoff line and handle in orange. Low cut is independent of the main
 EQ; you can edit it while it is off, and it is only heard when enabled.
 
 Double-clicking an EQ handle on the plot resets that handle. The response
