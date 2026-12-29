@@ -695,8 +695,11 @@ each row carries its own scrollbar beneath it.
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
 opens the settings window on the **Audio Config** tab, which carries clock
 source, sample rate, pitch, the digital input formats, the word clock options
-and firmware and serial information. A second click on the device card closes
-the settings window.
+and firmware and serial information. The device card's border and gear light
+orange while the settings window shows that tab; a click then closes the
+window. From any
+other tab, a click brings the Audio Config page up, raises the window to
+the front and leaves it open.
 
 `Word clock in 75 Ohm termination` switches the internal 75 Ohm resistor that
 terminates the word-clock input. The option appears only on devices that
@@ -1907,7 +1910,9 @@ are stored in TCS-state and restored when that scene is opened.
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
 External Input and Gain, and the Solo/PFL modes are set on the settings
 window's **Control Room** tab. Press `settings`, immediately above `assign`;
-the settings window opens on that tab. A second press closes the window.
+the settings window opens on that tab and the cell lights. A second press
+closes the window. From any other tab, pressing `settings` brings the
+Control Room page up, raises the window to the front and leaves it open.
 
 The tab has four sections:
 

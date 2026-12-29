@@ -293,7 +293,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
-                    .style(theme::ghost_button)
+                    .style(theme::phantom_button(state.settings_on(SettingsTab::Audio)))
                     .on_press(Message::ToggleSettingsWindow(SettingsTab::Audio)),
                 "Settings",
                 scale,
@@ -552,9 +552,15 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                         .color(theme::text_primary())
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
+                    // The gear itself lights orange while the settings
+                    // window stands on the Audio tab, with the card's
+                    // border (GUI-SPEC §16.10). It is set here, not by
+                    // the chip button: this label pins its own colour.
                     text("\u{2699}")
                         .size(15.0 * scale)
-                        .color(if state.connected {
+                        .color(if state.settings_on(SettingsTab::Audio) {
+                            theme::PHANTOM
+                        } else if state.connected {
                             theme::text_sec()
                         } else {
                             iced::Color {

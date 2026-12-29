@@ -3647,6 +3647,12 @@ pub struct TotalControl {
     /// The separate settings window, if open (GUI-SPEC §16.10). The GUI
     /// owns it; the tray gear and the device/CR/Options doors open it.
     pub settings_window: Option<window::Id>,
+    /// The settings window's last reported position and size. A bring-up
+    /// recreates the window fresh (see `open_settings_window`), so the
+    /// new window reopens exactly where the old one stood, at the size
+    /// the user left it.
+    pub settings_geometry_position: Option<(i32, i32)>,
+    pub settings_geometry_size: Option<(f32, f32)>,
     /// The settings window's selected tab.
     pub settings_tab: SettingsTab,
     /// `--device-panel` launch aid: open the settings window's Audio
@@ -4789,6 +4795,8 @@ fn new_with_device_handle(
         channel_layout_selected: None,
         window_focused: true,
         settings_window: None,
+        settings_geometry_position: None,
+        settings_geometry_size: None,
         settings_tab: SettingsTab::Audio,
         start_settings_audio: false,
         talkback_on: false,
@@ -14220,6 +14228,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // window is a separate surface; its resizes never rescale or
             // clip the mixer (GUI-SPEC §16.10).
             if Some(id) == state.settings_window {
+                // Remembered, not applied: a bring-up recreates the
+                // window at this size (see `open_settings_window`). The
+                // mixer layout never reads it.
+                state.settings_geometry_size = Some((w, h));
                 return Task::none();
             }
             // The right-hand control strip is never folded by the window
@@ -14241,7 +14253,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(id, x, y) => {
-            if Some(id) != state.settings_window {
+            if Some(id) == state.settings_window {
+                state.settings_geometry_position = Some((x, y));
+            } else {
                 state.window_position = Some((x, y));
             }
         }
@@ -16248,7 +16262,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return open_settings_window(state, tab);
         }
         Message::ToggleSettingsWindow(tab) => {
-            if state.settings_window.is_some() {
+            // A door closes the window only from its own lit page: while
+            // the window shows another tab, the door brings its own page
+            // up instead (GUI-SPEC §16.10). The door's light
+            // (`settings_on`) already says which case holds.
+            if state.settings_on(tab) {
                 return close_settings_window(state);
             }
             return open_settings_window(state, tab);
@@ -20072,8 +20090,9 @@ fn dialog_content<'a>(
         .into()
 }
 
-/// Open the settings window on a tab, or focus the open one there. The
-/// Audio Config tab needs a connected unit; the other tabs open regardless.
+/// Open the settings window on a tab, or bring the open one to the front
+/// on that tab. The Audio Config tab needs a connected unit; the other
+/// tabs open regardless.
 fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Message> {
     if tab == SettingsTab::Audio && (!state.connected || state.device.is_mock()) {
         state.notice = Some((
@@ -20084,12 +20103,42 @@ fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Mess
     }
     state.settings_tab = tab;
     prepare_settings_tab(state, tab);
-    if let Some(id) = state.settings_window {
-        return window::gain_focus(id);
-    }
-    let (id, open) = window::open(crate::settings_window_settings(settings_window_size(state)));
-    state.settings_window = Some(id);
-    open.discard()
+    // Always open a fresh window, at the geometry the previous settings
+    // window had (the size calculated at first open, then whatever the
+    // user left it at). When one is already open this is a bring-up by
+    // recreation (GUI-SPEC §16.10): the press that asks for it lands on
+    // the mixer window, so the compositor has just raised the mixer, and
+    // no mechanism winit exposes raises the existing settings window
+    // back over it on native Wayland (focus, level and un-minimize are
+    // no-ops there; the activation token alone did not hold). A window
+    // created by the focused app from that same press maps on top on
+    // every backend, which is how a first open already behaves. The
+    // replaced window is closed once the fresh one is mapped; its
+    // close events carry the old id, which no longer matches
+    // `settings_window`, so they are ignored.
+    let size = state
+        .settings_geometry_size
+        .map(|(w, h)| iced::Size::new(w, h))
+        .unwrap_or_else(|| settings_window_size(state));
+    let (id, open) = window::open(crate::settings_window_settings(
+        size,
+        state.settings_geometry_position,
+    ));
+    let replaced = state.settings_window.replace(id);
+    open.then(move |_| {
+        let mut batch = vec![
+            window::minimize(id, false),
+            window::set_level(id, window::Level::AlwaysOnTop),
+            window::request_user_attention(id, Some(window::UserAttention::Critical)),
+            window::gain_focus(id),
+        ];
+        if let Some(old) = replaced {
+            if old != id {
+                batch.push(window::close(old));
+            }
+        }
+        Task::batch(batch)
+    })
 }
 
 /// Seed a tab's draft fields from the live state when it is shown. The
@@ -28628,8 +28677,10 @@ fn control_room_panel(
                 "settings",
                 theme::TEXT_MD,
                 state.settings_on(SettingsTab::ControlRoom),
-                // The button toggles the settings window: pressing it again
-                // closes it. It opens on the Control Room tab.
+                // The button is the Control Room door: it lights while the
+                // settings window shows the Control Room tab, pressing it
+                // then closes the window, and pressing it from any other
+                // tab brings the Control Room page up (§16.10).
                 Some(Message::ToggleSettingsWindow(SettingsTab::ControlRoom)),
             ),
             assign.into(),
@@ -31968,16 +32019,51 @@ mod tests {
     }
 
     #[test]
-    fn opening_another_tab_focuses_the_open_window_and_switches_to_it() {
+    fn a_settings_door_on_another_tab_brings_its_page_up_instead_of_closing() {
+        // GUI-SPEC §16.10: a door closes the window only while the window
+        // stands on the door's own tab (its light is on). From any other
+        // tab the door switches to its page and the window stays open.
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::ControlRoom));
+        let id = state.settings_window.expect("window opens");
+        assert!(state.settings_on(SettingsTab::ControlRoom));
+        // The user moves to another tab inside the window: the Control
+        // Room door's light goes off.
+        let _ = update(&mut state, Message::SettingsWindowTab(SettingsTab::Osc));
+        assert!(!state.settings_on(SettingsTab::ControlRoom));
+        // Pressing the Control Room door now brings its page up; the
+        // window does not close. The bring-up recreates the window
+        // fresh (a new id at the same geometry), which is what puts it
+        // on top on native Wayland: the old window's id is replaced,
+        // not kept.
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::ControlRoom));
+        assert!(state.settings_window.is_some());
+        assert_ne!(state.settings_window, Some(id));
+        assert_eq!(state.settings_tab, SettingsTab::ControlRoom);
+        assert!(state.settings_on(SettingsTab::ControlRoom));
+        // Pressing it again, lit, closes the window.
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::ControlRoom));
+        assert!(state.settings_window.is_none());
+    }
+
+    #[test]
+    fn opening_another_tab_recreates_the_window_on_that_tab() {
+        // GUI-SPEC §16.10: bringing the open window up on another tab
+        // recreates it fresh on that tab (new id, same geometry), so it
+        // maps on top even though the press raised the mixer. Switching
+        // tabs inside the window keeps the same window.
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
         let id = state.settings_window.expect("window opens");
         let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Remote));
-        assert_eq!(state.settings_window, Some(id));
+        assert!(state.settings_window.is_some());
+        assert_ne!(state.settings_window, Some(id));
         assert_eq!(state.settings_tab, SettingsTab::Remote);
-        // The tab strip selects a page without closing the window.
+        // The tab strip selects a page without closing or recreating
+        // the window.
+        let recreated = state.settings_window;
         let _ = update(&mut state, Message::SettingsWindowTab(SettingsTab::ControlRoom));
-        assert_eq!(state.settings_window, Some(id));
+        assert_eq!(state.settings_window, recreated);
         assert_eq!(state.settings_tab, SettingsTab::ControlRoom);
     }
 
@@ -32041,8 +32127,12 @@ mod tests {
         // focus, so zooming the mixer never adopts the settings window.
         let _ = update(&mut state, Message::WindowSize(id, 880.0, 660.0));
         assert_eq!(state.window_size, Some((1600.0, 1000.0)));
+        // The settings geometry is remembered for the recreate-on-
+        // bring-up, so the fresh window reopens where this one stood.
+        assert_eq!(state.settings_geometry_size, Some((880.0, 660.0)));
         let _ = update(&mut state, Message::WindowMoved(id, 900, 900));
         assert_eq!(state.window_position, Some((40, 40)));
+        assert_eq!(state.settings_geometry_position, Some((900, 900)));
         let _ = update(&mut state, Message::WindowFocus(id, false));
         assert!(state.window_focused);
         // The settings window's close button closes only that window.

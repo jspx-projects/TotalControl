@@ -1476,7 +1476,16 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
             background: Some(Background::Color(background)),
             text_color: text_primary(),
             border: Border {
-                color: if open || hovered { FADER } else { border() },
+                // Open (the settings window stands on this chip's tab)
+                // lights the border orange, like the Control Room
+                // settings cell; hover alone only brightens it.
+                color: if open {
+                    PHANTOM
+                } else if hovered {
+                    FADER
+                } else {
+                    border()
+                },
                 width: 1.0,
                 radius: RADIUS_MD.into(),
             },

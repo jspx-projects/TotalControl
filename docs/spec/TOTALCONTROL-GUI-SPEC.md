@@ -3421,8 +3421,16 @@ opens Control Room; each Options menu entry opens its own tab, `Channel
 Layout` and `ARC` included; the tray
 settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
 card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
-toggles: a second press closes the open window. An Options entry or the tray
-entry focuses the open window on its tab instead of closing it. `Escape` closes
+lit doors: each lights orange while the window stands on its tab. The device
+card lights its border and its gear. Pressing a
+lit door closes the window; pressing an unlit door while the window is open
+on another tab brings its own tab up and leaves the window open; pressing
+it while the window is closed opens the window on its tab. Bringing the
+window up recreates it fresh on the door's tab at its previous position
+and size, so it maps above the other windows. The replaced window closes.
+An Options entry or the tray entry brings the open window up on its tab
+instead of closing it.
+`Escape` closes
 the window after the main-window modals, and closing it leaves the mixer
 running. The Audio tab needs a connected unit; the other tabs open
 regardless.
