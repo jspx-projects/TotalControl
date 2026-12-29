@@ -1206,7 +1206,7 @@ pub fn dialog_text_size(value: f32) -> f32 {
 /// A section heading renders at the dialog text size, so these
 /// multiples are with respect to the heading's point size.
 pub const DIALOG_SECTION_GAP_EM: f32 = 1.5;
-pub const DIALOG_SECTION_BELOW_EM: f32 = 0.1;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.15;
 pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
 pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
 

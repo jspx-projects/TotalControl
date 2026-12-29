@@ -278,6 +278,7 @@ pub fn mock_identity() -> totalcontrol_link::payload::DeviceIdentity {
                 .label()
                 .to_string(),
         ),
+        firmware: None,
     }
 }
 
@@ -505,12 +506,13 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
     match guard.audio_snapshot() {
         Some(snap) => {
             let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let firmware = snap.get("firmware").and_then(|v| v.as_u64()).map(|v| v as u32);
             (
-                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false, incompatible: false, profile_id },
+                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false, incompatible: false, profile_id, firmware },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
             )
         }
-        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false, incompatible: false, profile_id }, serde_json::json!({})),
+        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false, incompatible: false, profile_id, firmware: None }, serde_json::json!({})),
     }
 }
 
@@ -1910,12 +1912,11 @@ pub(crate) fn dispatch_action(
             (AckOutcome::Applied, None, None, None, None)
         }
         "set_surround" => {
-            let which = num("which").unwrap_or(0) as u8;
             let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut guard = backend.lock().unwrap();
             let before: BTreeMap<Key, crate::record::Value> =
                 decode_records(&guard.blob()).into_iter().collect();
-            guard.set_surround(which, on);
+            guard.set_surround_51(on);
             let after: BTreeMap<Key, crate::record::Value> =
                 decode_records(&guard.blob()).into_iter().collect();
             let changed: Vec<Record> = after

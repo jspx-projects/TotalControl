@@ -37,7 +37,7 @@ use iced::{Color, Element, Length};
 
 use totalcontrol_core::{ChannelId, RmeDevice};
 
-use crate::app::{Message, TotalControl};
+use crate::app::{Message, SettingsTab, TotalControl};
 use crate::theme;
 use crate::widgets::strip::{
     centered_label_auto, centered_label_fixed, centered_label_wide, centered_master_label,
@@ -294,7 +294,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
                     .style(theme::ghost_button)
-                    .on_press(Message::ToggleDevicePanel),
+                    .on_press(Message::ToggleSettingsWindow(SettingsTab::Audio)),
                 "Settings",
                 scale,
             ),
@@ -577,8 +577,10 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         )
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
-        .style(theme::chip_button(state.show_device_panel))
-        .on_press(Message::ToggleDevicePanel)
+        .style(theme::chip_button(
+            state.settings_on(SettingsTab::Audio),
+        ))
+        .on_press(Message::ToggleSettingsWindow(SettingsTab::Audio))
         // A narrow sidebar clips a long model name instead of letting it
         // run past the card's border.
         .clip(true),

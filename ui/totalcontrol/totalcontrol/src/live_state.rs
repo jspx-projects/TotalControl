@@ -111,11 +111,9 @@ pub struct RuntimeDocument {
     pub pfl_mode: bool,
     #[serde(default)]
     pub pfl_exclusive: bool,
-    /// Virtual 5.1/7.1 PipeWire sink requests (bridge owned by TCS).
+    /// Virtual 5.1 PipeWire sink request (bridge owned by TCS).
     #[serde(default)]
     pub surround_51: bool,
-    #[serde(default)]
-    pub surround_71: bool,
 }
 
 /// Serde default for a flag that is on unless a document says otherwise.

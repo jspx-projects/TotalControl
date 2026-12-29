@@ -321,12 +321,12 @@ pub trait Backend: Send {
     ) {
     }
 
-    /// Virtual surround sink requests (51, 71).
-    fn surround_flags(&self) -> (bool, bool) {
-        (false, false)
+    /// Virtual 5.1 surround sink request.
+    fn surround_51(&self) -> bool {
+        false
     }
 
-    fn set_surround(&mut self, _which: u8, _on: bool) {}
+    fn set_surround_51(&mut self, _on: bool) {}
 
     /// Group link flags per slot: (mute, solo, fader) linked.
     fn group_flags(&self) -> [(bool, bool, bool); 4] {

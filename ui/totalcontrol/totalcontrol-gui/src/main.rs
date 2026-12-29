@@ -155,7 +155,8 @@ fn main() -> iced::Result {
     // layout, so one launch can open exactly the panels a check needs.
     let start_out = arg_value(&args, "--select-out").and_then(|v| v.parse::<usize>().ok());
     let start_flyouts = arg_value(&args, "--flyouts");
-    // Open the device sheet before the first frame, for screenshots.
+    // Open the settings window's Audio Config tab before the first frame,
+    // for screenshots (the successor of the retired device sheet).
     let start_device_panel = args.iter().any(|a| a == "--device-panel");
     let saved_size = Size::new(1280.0, 800.0);
     let start_fullscreen = args.iter().any(|a| a == "--fullscreen");
@@ -218,12 +219,9 @@ fn main() -> iced::Result {
             if let Some(spec) = start_flyouts.as_deref() {
                 app::open_startup_flyouts(&mut state, spec);
             }
-            if start_device_panel {
-                state.show_device_panel = true;
-                state.show_settings = false;
-            }
             state.fullscreen = start_fullscreen || state.fullscreen;
             state.served_by = served_by;
+            state.start_settings_audio = start_device_panel;
             state.tray_active = tray_active;
             state.window_hidden = start_hidden;
             if start_hidden {
@@ -252,7 +250,8 @@ fn main() -> iced::Result {
                 },
                 |_| app::Message::RestoreWorkspaceScroll,
             );
-            (state, iced::Task::batch([task, scroll]))
+            let mut tasks = vec![task, scroll];
+            (state, iced::Task::batch(tasks))
         },
         app::update,
         app::view,
@@ -299,6 +298,24 @@ pub fn window_settings(
         // plus per-row horizontal scroll and the page's vertical scroll
         // handle small windows fine now, so a fixed 960×600 floor is just
         // an outdated restriction on shrinking.
+        ..window::Settings::default()
+    }
+}
+
+/// The separate settings window (GUI-SPEC §16.10). Like the mixer window
+/// its close is handled by the app (`Message::WindowClosed`): closing it
+/// leaves the mixer running. It opens at a size that fits the two-column
+/// Audio Config page and shrinks freely.
+pub fn settings_window_settings(size: Size) -> window::Settings {
+    window::Settings {
+        exit_on_close_request: false,
+        size,
+        min_size: Some(Size::new(560.0, 420.0)),
+        icon: window_icon(),
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APP_ID.to_owned(),
+            ..Default::default()
+        },
         ..window::Settings::default()
     }
 }

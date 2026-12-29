@@ -2003,28 +2003,25 @@ fn spawn_engine_housekeeping(
             }
         });
     }
-    // Virtual surround bridge: spawn/stop on flag edges.
+    // Virtual surround bridge: spawn/stop on the 5.1 flag edge.
     {
         let backend = Arc::clone(&backend);
         thread::spawn(move || {
-            let (mut run51, mut run71) = (false, false);
+            let mut running = false;
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     return;
                 }
-                let (want51, want71) = backend.lock().unwrap().surround_flags();
-                for (want, running, kind) in [(want51, &mut run51, "51"), (want71, &mut run71, "71")] {
-                    if want == *running {
-                        continue;
-                    }
-                    let command = if want { format!("start{kind}") } else { format!("stop{kind}") };
+                let want = backend.lock().unwrap().surround_51();
+                if want != running {
+                    let command = if want { "start51" } else { "stop51" };
                     let target = if want {
                         totalcontrol_core::pw_clock::fireface_sink_name()
                     } else {
                         None
                     };
-                    match surround_run(&command, target.as_deref()) {
-                        Ok(()) => *running = want,
+                    match surround_run(command, target.as_deref()) {
+                        Ok(()) => running = want,
                         Err(e) => {
                             log::warn!("surround {command}: {e}");
                             thread::sleep(Duration::from_secs(5));
@@ -2960,6 +2957,7 @@ fn spawn_supervisor(
                             mock: false,
                             incompatible: false,
                             profile_id: Some(unit.identity.profile_label().to_string()),
+                            firmware: None,
                         }
                     })
                 };
@@ -2972,6 +2970,7 @@ fn spawn_supervisor(
                             mock: false,
                             incompatible: !info.abi_compatible(),
                             profile_id: Some(info.model.profile_id().label().to_string()),
+                            firmware: None,
                         })
                         .collect();
                 #[cfg(feature = "alsa")]
@@ -2986,6 +2985,7 @@ fn spawn_supervisor(
                         mock: false,
                         incompatible: false,
                         profile_id: Some(profile.label().to_string()),
+                        firmware: None,
                     },
                 ));
                 #[cfg(feature = "alsa")]
@@ -3006,6 +3006,7 @@ fn spawn_supervisor(
                                         .label()
                                         .to_string(),
                                 ),
+                                firmware: None,
                             }
                         }),
                 );
@@ -3027,6 +3028,7 @@ fn spawn_supervisor(
                                         .label()
                                         .to_string(),
                                 ),
+                                firmware: None,
                             }
                         }),
                 );

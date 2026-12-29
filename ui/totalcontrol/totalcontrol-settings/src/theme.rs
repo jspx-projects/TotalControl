@@ -267,9 +267,10 @@ pub const TEXT_SM: f32 = 13.0;
 /// sized a tier up for emphasis, but that read as too big for the
 /// sidebar's dense 210px column — dropped back down to this tier).
 pub const TEXT_MD: f32 = 15.0;
-/// One size for menu items and dialog text, matching the Control Room
-/// Settings dialog.
-pub const TEXT_DIALOG: f32 = 18.0;
+/// One size for menu items and dialog text: the 16 pt dialog tier the
+/// settings windows use at scale 1 (GUI-SPEC §16.10), matching the
+/// mixer GUI's dialog tier.
+pub const TEXT_DIALOG: f32 = 16.0;
 /// The "TotalControl" wordmark.
 pub const TEXT_XL: f32 = 25.0;
 
@@ -337,6 +338,44 @@ pub const SPACE_XXL: f32 = 16.0;
 /// The top bar's height at scale 1. The sidebar's title row is laid out
 /// against it (`sidebar::title_row`), so the two read as one header line.
 pub const TOP_BAR_H: f32 = 48.0;
+
+// ── Settings-dialog template (GUI-SPEC §16.11) ─────────────────────────
+// One template composes every settings window. No dialog copies a
+// template value locally; a change here changes every settings window.
+
+/// The very thin gray outline around the whole tabbed area of a settings
+/// window — the settings window outline (GUI-SPEC §16.11). The body is
+/// inset by this width so the outline stands clear on all four sides and
+/// around all four corners.
+pub const SETTINGS_OUTLINE: f32 = 1.0;
+
+/// The standard distance a dialog's footer actions stand from the right
+/// and bottom edges (GUI-SPEC §16.11).
+pub const DIALOG_EDGE_PAD: f32 = SPACE_XL;
+
+/// Settings-dialog spacing as multiples of the dialog text size
+/// (GUI-SPEC §16.11, levels 3-4). 1.5 lines above a section heading
+/// (never above the first), 0.1 lines below it measured to the next row
+/// label, half a line above a subsection heading (never above the first
+/// in a section), and half a line between rows. The larger space sits
+/// above the heading so the heading reads as part of its section.
+pub const DIALOG_SECTION_GAP_EM: f32 = 1.5;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.15;
+pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
+pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
+
+/// The listbox chrome beyond the longest entry, as multiples of the
+/// dialog text size (GUI-SPEC §16.11.1): left padding, the handle zone
+/// and right padding. A listbox is as wide as its longest entry plus
+/// this chrome; it never fills the width of its stack.
+pub const DIALOG_PICK_PAD_EM: f32 = 0.5;
+pub const DIALOG_PICK_HANDLE_EM: f32 = 1.0;
+pub const DIALOG_PICK_CHROME_EM: f32 = 2.0 * DIALOG_PICK_PAD_EM + DIALOG_PICK_HANDLE_EM;
+
+/// The listbox chrome width in px at dialog text size `ts`.
+pub fn dialog_pick_chrome(text_size: f32) -> f32 {
+    DIALOG_PICK_CHROME_EM * text_size
+}
 
 /// A slideout card that visually merges with the active tab on its left.
 /// No border: the tab background and the panel background are the same
@@ -415,6 +454,79 @@ pub fn tabbed_page(_theme: &iced::Theme) -> container::Style {
         text_color: Some(text_primary()),
         shadow: Shadow::default(),
         snap: false,
+    }
+}
+
+/// The gray header band on top of a settings window: the page surface
+/// with the top corners rounded concentric with the window outline. The
+/// dialog name stands centred in it (GUI-SPEC §16.11). The gray surface
+/// stands only in this band.
+pub fn menu_header(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: RADIUS_MD - SETTINGS_OUTLINE,
+                top_right: RADIUS_MD - SETTINGS_OUTLINE,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+            ..Border::default()
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The dark backing a settings tab strip and page rest on: the deep
+/// background forming the black border around the page. The border
+/// reaches the window outline at the sides and the bottom. The bottom
+/// corners round concentric with the outline so a square backing corner
+/// cannot paint over the outline arc (GUI-SPEC §16.11).
+pub fn tabbed_backing(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD - SETTINGS_OUTLINE,
+                bottom_right: RADIUS_MD - SETTINGS_OUTLINE,
+            },
+            ..Border::default()
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The settings window card: the dark backing with the very thin gray
+/// settings window outline around the whole tabbed area. The body insets
+/// by `SETTINGS_OUTLINE` so the outline stands clear on all four sides
+/// and corners (GUI-SPEC §16.11).
+pub fn settings_card(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        border: Border {
+            color: border(),
+            width: SETTINGS_OUTLINE,
+            radius: RADIUS_MD.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The dark window root of a settings window: the backing the tabbed
+/// area stands on (GUI-SPEC §16.11). A flat deep background, no gradient.
+pub fn settings_root(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        text_color: Some(text_primary()),
+        ..container::Style::default()
     }
 }
 

@@ -483,6 +483,9 @@ fn served_info(
         let serial = (!hello_ack.device.serial.is_empty())
             .then(|| hello_ack.device.serial.clone());
         info.serial = serial.clone();
+        // The served firmware rides the handshake identity like the
+        // serial; the mock topology source has none.
+        info.firmware = hello_ack.device.firmware;
         info.target = crate::app::DeviceTarget {
             kind: info.kind,
             serial,
@@ -544,6 +547,7 @@ pub fn client(target: &str) -> TcClientInit {
             mock: true,
             incompatible: false,
             profile_id: Some(ProfileId::UcxIf0.label().to_string()),
+            firmware: None,
         }],
         served: None,
         info: None,
@@ -2108,6 +2112,7 @@ mod tests {
                 mock: false,
                 incompatible: false,
                 profile_id: Some(ProfileId::UcxIf0.label().to_string()),
+                firmware: None,
             });
         }
         publish(&shared, "Fireface UCX", Some(ProfileId::UcxIf0), &records);

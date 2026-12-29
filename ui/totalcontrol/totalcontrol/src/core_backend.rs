@@ -600,7 +600,6 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     pfl_mode: bool,
     pfl_exclusive: bool,
     surround_51: bool,
-    surround_71: bool,
     /// The authoritative cell store.  A key is
     /// `(source block, source channel, wire destination)`.  Destination 0 is
     /// the Main display row; hardware destinations start at 2.  The host
@@ -1487,7 +1486,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             pfl_mode: false,
             pfl_exclusive: false,
             surround_51: false,
-            surround_71: false,
             cells: std::collections::BTreeMap::new(),
             cell_undo: None,
             link_leaves: std::collections::BTreeMap::new(),
@@ -1876,7 +1874,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 pfl_mode: self.pfl_mode,
                 pfl_exclusive: self.pfl_exclusive,
                 surround_51: self.surround_51,
-                surround_71: self.surround_71,
             },
             groups: self.groups.to_documents(),
             layouts: self
@@ -9373,16 +9370,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
     }
 
-    fn surround_flags(&self) -> (bool, bool) {
-        (self.surround_51, self.surround_71)
+    fn surround_51(&self) -> bool {
+        self.surround_51
     }
 
-    fn set_surround(&mut self, which: u8, on: bool) {
-        match which {
-            51 => self.surround_51 = on,
-            71 => self.surround_71 = on,
-            _ => {}
-        }
+    fn set_surround_51(&mut self, on: bool) {
+        self.surround_51 = on;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -10507,7 +10500,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.pfl_mode = host.runtime.pfl_mode;
         self.pfl_exclusive = host.runtime.pfl_exclusive;
         self.surround_51 = host.runtime.surround_51;
-        self.surround_71 = host.runtime.surround_71;
         self.groups = crate::groups::Groups::from_documents(&host.groups);
         let decode_members = |docs: &[crate::live_state::GroupMemberDocument]| {
             docs.iter()

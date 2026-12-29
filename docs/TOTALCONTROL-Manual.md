@@ -302,7 +302,8 @@ unit is present, and as soon as a unit is served it opens the mixer window as
 its own child window. With no unit connected no mixer opens on its own; tick
 the mixer's checkbox in the tray popup to open one anyway. Closing the mixer
 window leaves the tray and the engine running, and the window stays closed
-until you tick the checkbox again. Minimizing the mixer keeps it checked.
+until you tick the checkbox again. Remote, OSC and MIDI control keep working
+while the mixer window is closed. Minimizing the mixer keeps it checked.
 
 Quitting the tray stops everything: the engine shuts down cleanly and the
 mixer window closes with it. Killing the engine by hand also closes the
@@ -404,8 +405,9 @@ host `192.168.56.101` shows `@101`. It is not a TCS or device value. The
 `disconnected` in the TotalMix FX window title is the host audio device, not
 the Remote link. The clock source is not part of the Remote state.
 
-The Settings entry opens one settings window with five tabs: **Audio Config**,
-**OSC**, **MIDI**, **Startup** and **Remote**. The selected tab shares the
+The Settings entry opens the tray's own settings window, separate from the
+mixer GUI's settings window. It has five tabs: **Audio Config**,
+**OSC**, **MIDI**, **TotalControl** and **Remote**. The selected tab shares the
 page colour and joins the page below it; the other tabs are darker. Every
 change is stored immediately and the Close action closes the window.
 
@@ -439,14 +441,14 @@ and a Close action. The page body does not repeat the name.
   or the Global OSC address space.
 - **MIDI** selects the controller port, its input and output, the protocol
   definition and the assignments.
-- **Startup** holds startup sync and audio performance. Both are TCS settings
+- **TotalControl** holds startup sync and audio performance. Both are TCS settings
   and take effect at the next connect or engine start. The OVR full-scale
   sample count is also a TCS setting because every client must observe the same
   OVR rule. Virtual surround is part of the current mix and is edited in the
   mixer GUI. The VU release is a GUI preference and is not a TCS setting.
 - **Remote** shows the endpoint TotalMix Remote connects to, the port and the
   number of connected clients. It is report-only. Edit the port and the users
-  on the mixer GUI's Remote settings page (**Options > Remote**). The next TCS
+  in the mixer GUI's settings window, on the **Remote** tab (**Options > Remote**). The next TCS
   start binds the chosen port.
 
 The settings process is one instance. A second launch brings the requested
@@ -608,7 +610,8 @@ why the mixer may occasionally show a simulation instead of your hardware.
 ### Low-latency host tuning
 
 TCS can hold the latency constraint for you: enable `Keep the audio
-CPUs awake while streaming` in the TCS settings Startup tab, and choose the `Max
+CPUs awake while streaming` in the settings window's **Audio Config** tab under
+**AUDIO ENGINE**, and choose the `Max
 sleep time`: `0 µs` forbids every sleep state (the strongest protection, the
 highest idle power), `10 µs` allows the shallowest sleep states (most of the
 protection, less power). The setting is off by default, takes effect while the
@@ -690,9 +693,10 @@ When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
-opens the Audio Configuration panel immediately left of the CONTROLS sidebar,
-which carries clock source, sample rate, pitch, the digital input formats, the
-word clock options and firmware and serial information.
+opens the settings window on the **Audio Config** tab, which carries clock
+source, sample rate, pitch, the digital input formats, the word clock options
+and firmware and serial information. A second click on the device card closes
+the settings window.
 
 `Word clock in 75 Ohm termination` switches the internal 75 Ohm resistor that
 terminates the word-clock input. The option appears only on devices that
@@ -1331,7 +1335,7 @@ of consecutive full-scale samples, three by default.
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
 interface that much lower and the playback meter reads correspondingly
-low. The Audio Configuration panel shows the host volume and has a `0 dB`
+low. The Audio tab shows the host volume and has a `0 dB`
 button; set it
 to unity and use the interface's own faders for monitoring. A linked pair
 shows one meter bar per channel; each bar shows that channel's own signal,
@@ -1901,11 +1905,11 @@ are stored in TCS-state and restored when that scene is opened.
 ### Control Room Settings
 
 The Talkback source and Dim, Listenback source and Dim, Recall level, Main Dim,
-External Input and Gain, and the Solo/PFL modes are set in the Control Room
-Settings panel. Press `settings`, immediately above `assign`; the dialog
-opens centered over the window like the other settings dialogs.
+External Input and Gain, and the Solo/PFL modes are set on the settings
+window's **Control Room** tab. Press `settings`, immediately above `assign`;
+the settings window opens on that tab. A second press closes the window.
 
-The panel has four sections:
+The tab has four sections:
 
 - **Talkback**: source and Dim.
 - **Listenback**: source and Dim.
@@ -2005,15 +2009,20 @@ The top bar has a `SCENE` menu before `OPTIONS`. `SCENE` opens and saves the
 mixer scene described in section 13, and contains the built-in `Factory
 Scenes` layouts.
 
-The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `Control Room`
-and `Reset Mix`, in that order. `Control Room` is shown for models whose
-Control Room path is implemented; the UC and Babyface-classic currently omit it
-until their monitoring writes are mapped.
+The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
+`Remote`, `Channel Layout`, `ARC`, `Control Room` and
+`Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`,
+`Control Room`, `Channel Layout` and `ARC` open their tab in the settings window — a separate window with
+one tab per settings area. The mixer window stays usable while it is open.
+`Control Room` is shown for models whose Control Room path is implemented; the
+UC and Babyface-classic currently omit it until their monitoring writes are
+mapped. `Channel Layout` and `ARC` carry their own
+second row of tabs directly under the settings window's tab row.
 
-`TotalControl` opens the app settings dialog. Its **BACKGROUND** section
-has a **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
-default. The choice sets the text size in every settings dialog — MIDI,
-OSC, Remote, ARC & Function Keys, Channel Layout and this dialog — and
+The settings window's **TotalControl** tab has a **BACKGROUND** section with a
+**Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
+default. The choice sets the text size in every settings page — the
+settings window's tabs, ARC and Channel Layout — and
 takes effect at once. It does not change the mixer zoom. The choice is
 saved in the GUI config, so each window keeps its own size.
 
@@ -2041,12 +2050,14 @@ is linked. A pair you split before the reset is linked again. The reset then
 clears the matrix and rebuilds the factory routing, so the split/link state
 from the previous mix does not survive.
 
-`TotalControl` opens the centered GUI preferences dialog: background
-behaviour, the VU display and the virtual surround outputs described in
-Appendix B. MIDI, OSC and the startup policy are TCS settings and are edited
-in the TCS settings window described under TCS tray and settings. The mixer is dimmed and
-cannot be used with the mouse or keyboard until the dialog closes. Independent
-options are checkboxes; one-of-many choices are radio buttons.
+The settings window's **TotalControl** tab holds the GUI preferences:
+background behaviour, the VU display and the snapshots. The virtual surround
+outputs and the CPU-awake option are in the **Audio Config** tab's **AUDIO
+ENGINE** section. MIDI, OSC, Remote and Control Room each have their own
+tab in the settings window. The startup policy stands in the tray settings
+window's **TotalControl** tab. The settings window is a separate window, so the
+mixer stays usable while it is open. Independent options are checkboxes;
+one-of-many choices are radio buttons.
 
 ## 13. Scenes, snapshots, layouts, undo and redo
 
@@ -2080,8 +2091,8 @@ presentation state. “Scene” is the user name for a saved mixer state.
 - `Factory Scenes  ▸`
 - `Save Scene As…`
 
-The Factory Scenes child menu contains `5.1 Direct`, `7.1 Direct`,
-`5.1 → 4.0` and `7.1 → 4.0`.
+The Factory Scenes child menu contains `5.1 Direct`, `5.1 → 4.0` and
+`5.1 Surround` (in this order, `5.1 Surround` last).
 
 The file dialogs start in the last folder you used, or in your `Documents`
 folder when there is no remembered folder. A scene is one JSON file with the
@@ -2110,23 +2121,23 @@ first available hardware-output pairs. On the Fireface UC/UCX that is:
 | `5.1 Direct` | Front L/R | AN1/2 |
 | | Center/LFE, split mono | AN3/4 |
 | | Side L/R | AN5/6 |
-| `7.1 Direct` | Front L/R | AN1/2 |
-| | Center/LFE, split mono | AN3/4 |
-| | Rear L/R | AN5/6 |
-| | Side L/R | Phones 7/8 |
 
-The 4.0 layouts do not create a new sink. They downmix the 5.1 or 7.1 sink
+The 4.0 layout does not create a new sink. It downmixes the 5.1 sink
 into two full-range pairs, named Front and Rear on AN1/2 and AN3/4:
 
 | Scene | Downmix |
 |---|---|
 | `5.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Side L/R to rear L/R at unity |
-| `7.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Rear L/R and Side L/R both to rear L/R at unity |
 
 Only the front pair is treated as full range, so LFE goes to the front pair
-only. The 7.1 rear sum keeps both physical surround feeds at unity, matching
-the loudness of having both rear and side speakers. The downmix layouts do
+only. The downmix layout does
 not add bass management or a sub output.
+
+`5.1 Surround` routes like `5.1 Direct`. It additionally shows only the
+surround view: every hardware input is hidden, only the six surround
+playback channels and the three configured output pairs are shown, and the
+mixer uses the two-row view. Enabling `Virtual 5.1 output` never loads it
+implicitly; load it yourself when you want that view.
 
 Front L/Front R, Rear L/R and Side L/R remain linked stereo pairs; Center,
 LFE and other mono channels are split mono. Linked user labels drop the L/R
@@ -2215,11 +2226,11 @@ unit is lost or units are switched. Nothing here is saved by hand.
 Storing captures the hidden set. Recalling brings it back in the window
 that asked. A layout never changes how anything sounds: no fader moves.
 
-The Channel Layout dialog (Options → Channel Layout) edits channel by
+The Channel Layout tab in the settings window (Options → Channel Layout) edits channel by
 channel: the `Hide` column for the main screen, and the controller
 columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
-4 — may see the channel). Close keeps the edits. Escape closes the
-dialog keeping the edits, just like Close.
+4 — may see the channel). Edits apply at once; closing the settings
+window keeps them.
 
 Controller visibility belongs to the window that sets it. It is saved
 with that window's own settings on its own computer, whether or not it
@@ -2343,7 +2354,7 @@ with the stored ones.
 
 ## 14. Latency
 
-The Audio Configuration panel shows `Latency in` and `Latency out`.
+The Audio tab shows `Latency in` and `Latency out`.
 `Latency out` (hover: "Latency out (host to analog output)") is the
 host-to-analog-output latency. `Latency in` (hover: "Latency in (analog input
 to host)") is the analog-input-to-host latency. Both show the value as `x.x ms`
@@ -2946,16 +2957,14 @@ channels are presented as `AUX0…AUX17`.  Desktop players that send a surround
 stream cannot map those speaker positions onto AUX channels, so PipeWire
 keeps only the front pair.
 
-For surround media, open `Options → TotalControl` and enable `Virtual 5.1 output`,
-`Virtual 7.1 output`, or both. The sinks exist while TCS runs and
-follow the selected Fireface/MR18 device:
+For surround media, open `Options → Audio Config` and, under **AUDIO ENGINE**,
+enable `Virtual 5.1 output`. The sink exists while TCS runs and
+follows the selected Fireface/MR18 device:
 
 - `TotalControl Surround 5.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 SL/SR
-- `TotalControl Surround 7.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 RL/RR,
-  7/8 SL/SR
 
-The factory scenes in section 13 use these same orders. The 4.0 factory
-layouts are downmixes of these sinks; they do not create another sink.
+The factory scenes in section 13 use this same order. The 4.0 factory
+layout is a downmix of this sink; it does not create another sink.
 
 Select the matching sink in KDE or in the player.  An already-playing stream
 keeps its old device; stop and restart it, or move it to the new sink.  The
@@ -2969,12 +2978,13 @@ Both surfaces work on every supported device and
 personality — they drive the same mixer model as the GUI; the device only
 supplies the writes.
 
-**What to expect from the settings dialogs.** Changes apply as you make
-them, and the dialog stays open so you can see or hear the effect while you
+**What to expect from the settings pages.** Changes apply as you make
+them, and the page stays open so you can see or hear the effect while you
 adjust — handy for trying a controller port or a monitoring level live.
-There is no `OK` or `Apply` to remember and no `Cancel`: a single `Close`
-(or `Escape`) dismisses the dialog, and everything you changed is already
-saved. A section that is switched off is grayed out; only its `Enable MIDI`
+There is no `OK` or `Apply` to remember and no `Cancel`: everything you
+changed is already saved. `Escape`, the window's close control or a second
+press of the settings door closes the settings window. A section that is
+switched off is grayed out; only its `Enable MIDI`
 or `Enable OSC` switch stays active until you turn it on. Scrolling over a
 closed listbox changes its option without opening it.
 
@@ -3028,7 +3038,7 @@ and `Peak hold`. Leave `MIDI Out` unchecked when no feedback is needed.
 `Show MIDI debug log` opens the traffic panel.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
-the `ARC USB Settings` tab of `Options > ARC & Function Keys`, not in the
+the `ARC USB Settings` tab of `Options > ARC`, not in the
 `Controller` list of the MIDI page.
 Its 15 keys
 and the footswitch trigger Control Room actions, the encoder adjusts the
@@ -3046,8 +3056,9 @@ own USB socket the same way while TotalControl is connected. An ARC USB
 plugged into a host USB port follows the `ARC USB Settings` assignments
 too, including its usage setting.
 
-`Options > ARC & Function Keys` opens the assignment dialog. It has two
-tabs, styled like the settings window tabs: `ARC and Function Keys` for
+`Options > ARC` opens the ARC tab in the
+settings window. The tab carries its own second row of tabs directly under
+the settings window's tab row: `ARC and Function Keys` for
 the keys arriving through the served unit, and `ARC USB Settings` for an
 ARC USB. The `ARC USB Settings` tab carries `Enable ARC` and the
 `Device key` field at its top. Each key row picks a command and a mode. Beside the
