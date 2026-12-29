@@ -3398,14 +3398,15 @@ Control Room, Channel Layout and ARC. The tabs sit at the top. The selected tab 
 and joins the page below it; an unselected tab is a darker face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
 edits the live GUI state and writes each change over the TCS link immediately.
-The window is sized for the tab it shows: at the dialog text size it is as
-high as that tab's measured content (its tallest inner tab where it carries
-inner tabs) plus its chrome, and as wide as that tab's measured content or
-the tab strip's measured width, whichever is wider, so no wider tab's size
-trails after a narrower tab's content and no page scrolls in normal use. The
-window takes that size on open, on every top-tab switch and on a dialog text
-size change. Switching an inner tab never resizes the window. The window scrolls only when the user shrinks it below that
-size.
+The window has one size, calculated when it opens from every tab's measured
+size at the dialog text size: as high as the tallest tab's measured content
+(its tallest inner tab where it carries inner tabs) plus its chrome, and as
+wide as the widest tab's measured content or the measured tab-strip width,
+whichever is wider, so no page scrolls in normal use. The window is never
+resized by the app afterwards: switching a tab, switching an inner tab and
+changing the dialog text size leave its size untouched. The window
+scrolls only when the user shrinks it below that size, or grows the dialog
+text size past it.
 The window is not modal: the mixer stays usable while it is open. The window
 has an empty gray header band; the OS window title names it `TotalControl
 Settings`, so the band repeats no title. The window's tab strip, band and
