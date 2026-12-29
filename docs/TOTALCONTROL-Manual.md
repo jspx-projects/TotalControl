@@ -2010,19 +2010,19 @@ mixer scene described in section 13, and contains the built-in `Factory
 Scenes` layouts.
 
 The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
-`Remote`, `Channel Layout`, `ARC & Function Keys`, `Control Room` and
+`Remote`, `Channel Layout`, `ARC`, `Control Room` and
 `Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`,
-`Control Room`, `Channel Layout` and `ARC & Function Keys` open their tab in the settings window — a separate window with
+`Control Room`, `Channel Layout` and `ARC` open their tab in the settings window — a separate window with
 one tab per settings area. The mixer window stays usable while it is open.
 `Control Room` is shown for models whose Control Room path is implemented; the
 UC and Babyface-classic currently omit it until their monitoring writes are
-mapped. `Channel Layout` and `ARC & Function Keys` carry their own
+mapped. `Channel Layout` and `ARC` carry their own
 second row of tabs directly under the settings window's tab row.
 
 The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
 default. The choice sets the text size in every settings page — the
-settings window's tabs, ARC & Function Keys and Channel Layout — and
+settings window's tabs, ARC and Channel Layout — and
 takes effect at once. It does not change the mixer zoom. The choice is
 saved in the GUI config, so each window keeps its own size.
 
@@ -3038,7 +3038,7 @@ and `Peak hold`. Leave `MIDI Out` unchecked when no feedback is needed.
 `Show MIDI debug log` opens the traffic panel.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
-the `ARC USB Settings` tab of `Options > ARC & Function Keys`, not in the
+the `ARC USB Settings` tab of `Options > ARC`, not in the
 `Controller` list of the MIDI page.
 Its 15 keys
 and the footswitch trigger Control Room actions, the encoder adjusts the
@@ -3056,7 +3056,7 @@ own USB socket the same way while TotalControl is connected. An ARC USB
 plugged into a host USB port follows the `ARC USB Settings` assignments
 too, including its usage setting.
 
-`Options > ARC & Function Keys` opens the ARC & Function Keys tab in the
+`Options > ARC` opens the ARC tab in the
 settings window. The tab carries its own second row of tabs directly under
 the settings window's tab row: `ARC and Function Keys` for
 the keys arriving through the served unit, and `ARC USB Settings` for an

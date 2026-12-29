@@ -285,13 +285,13 @@ that same height. The standard height is 350 px at scale 1.0.
 
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
-`ARC & Function Keys`, `Control Room` and `Reset Mix`.
+`ARC`, `Control Room` and `Reset Mix`.
 `Audio Config` opens the settings window's Audio tab (§16.10) and is
 disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 `Remote` open their tabs in the settings window (§16.10).
 `Channel Layout` opens the settings window on the Channel Layout tab
 (§1.4.2, §16.10).
-`ARC & Function Keys` opens the settings window on the ARC & Function Keys
+`ARC` opens the settings window on the ARC
 tab (§1.4.1, §16.10). `Control Room` opens the settings window's Control Room tab when the
 active backend has a mapped Control Room path; it is currently present for the
 UCX and omitted for the UC and Babyface-classic until their monitoring writes
@@ -584,10 +584,10 @@ A GUI-owned ARC USB (a remote or standalone GUI's own host) is enabled and store
 `Enable ARC` and `Device key` stand at the top of the `ARC USB Settings` tab (§1.4.1).
 The ARC key and encoder assignments are edited in the same tab (§1.4.1).
 
-#### 1.4.1 ARC & Function Keys tab
+#### 1.4.1 ARC tab
 
-`Options > ARC & Function Keys` opens the settings window on the
-ARC & Function Keys tab (§16.10). The tab is not modal and carries no
+`Options > ARC` opens the settings window on the
+ARC tab (§16.10). The tab is not modal and carries no
 Close action of its own; closing the settings window closes it.
 Changes apply as they are made.
 
@@ -3394,14 +3394,18 @@ and exits. The single-instance socket is
 The GUI owns one settings window, a second window of the mixer process. It is
 the single settings surface inside the GUI. It has
 eight tabs in this order: Audio, OSC, MIDI, TotalControl, Remote,
-Control Room, Channel Layout and ARC & Function Keys. The tabs sit at the top. The selected tab shares the page surface
+Control Room, Channel Layout and ARC. The tabs sit at the top. The selected tab shares the page surface
 and joins the page below it; an unselected tab is a darker face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
 edits the live GUI state and writes each change over the TCS link immediately.
-The window is sized for its tallest tab: at the dialog text size it is as
-high as the ARC & Function Keys tab with its inner tabs, and as wide as its
-widest tab and its tab strip, so no page scrolls in normal use. The window
-scrolls only when the user shrinks it below that size.
+The window is sized for the tab it shows: at the dialog text size it is as
+high as that tab's measured content (its tallest inner tab where it carries
+inner tabs) plus its chrome, and as wide as that tab's measured content or
+the tab strip's measured width, whichever is wider, so no wider tab's size
+trails after a narrower tab's content and no page scrolls in normal use. The
+window takes that size on open, on every top-tab switch and on a dialog text
+size change. Switching an inner tab never resizes the window. The window scrolls only when the user shrinks it below that
+size.
 The window is not modal: the mixer stays usable while it is open. The window
 has an empty gray header band; the OS window title names it `TotalControl
 Settings`, so the band repeats no title. The window's tab strip, band and
@@ -3413,7 +3417,7 @@ width and zoom laws read only the mixer window's size.
 The settings doors open the window on their tab. The sidebar device card and
 the folded-rail gear open Audio Config; the Control Room strip's settings cell
 opens Control Room; each Options menu entry opens its own tab, `Channel
-Layout` and `ARC & Function Keys` included; the tray
+Layout` and `ARC` included; the tray
 settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
 card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
 toggles: a second press closes the open window. An Options entry or the tray
@@ -3424,13 +3428,13 @@ regardless.
 
 Two tabs carry their own inner tab strip directly under the top strip, with
 a slight spacer between the two rows: Channel Layout carries Inputs,
-Playbacks and Outputs (§1.4.2), and ARC & Function Keys carries the served
+Playbacks and Outputs (§1.4.2), and ARC carries the served
 menu definition's tabs (§1.4.1). Selecting another top tab replaces the
 whole page, inner strip included.
 
 The Channel Layout tab shows the channel list beside the hide and colour
 sections for the selected channel, separated by a thin vertical rule (§1.4.2).
-The ARC & Function Keys tab renders the served menu definition generically:
+The ARC tab renders the served menu definition generically:
 the active inner tab's columns stand side by side, separated by thin
 vertical rules, with the ARC USB bank rows above the columns on its tab
 (§1.4.1).
@@ -3561,7 +3565,7 @@ A menu definition renders in five levels
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.1).
 Every menu dialog follows this section.
 The tray settings window is the reference for the tab strip.
-The ARC & Function Keys tab (§1.4.1) defines the standard settings style.
+The ARC tab (§1.4.1) defines the standard settings style.
 
 The standard settings style is one template.
 Every settings page composes the template parts.

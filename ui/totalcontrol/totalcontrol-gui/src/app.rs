@@ -2484,7 +2484,7 @@ impl SettingsTab {
             SettingsTab::Remote => "Remote",
             SettingsTab::ControlRoom => "Control Room",
             SettingsTab::ChannelLayout => "Channel Layout",
-            SettingsTab::Arc => "ARC & Function Keys",
+            SettingsTab::Arc => "ARC",
         }
     }
 
@@ -3000,14 +3000,14 @@ pub enum Message {
     OptionsOsc,
     /// Options menu: open the Remote settings page.
     OptionsRemote,
-    /// Options menu: open the settings window on the ARC & Function Keys tab.
+    /// Options menu: open the settings window on the ARC tab.
     OptionsArcFunctionKeys,
-    /// The ARC & Function Keys tab: select an inner tab by index.
+    /// The ARC tab: select an inner tab by index.
     ArcTabSelected(usize),
-    /// The ARC & Function Keys tab: set one menu value at a dotted
+    /// The ARC tab: set one menu value at a dotted
     /// page path (`assignments_device.0.command`).
     ArcMenuValueSet { path: String, value: serde_json::Value },
-    /// The ARC & Function Keys tab: press a menu button by its
+    /// The ARC tab: press a menu button by its
     /// value key (`arc_all_off_device` and the like).
     ArcMenuButtonPressed { value_key: String },
     /// Options menu: open the settings window on the Channel Layout tab.
@@ -3774,11 +3774,11 @@ pub struct TotalControl {
     pub controller_instances: Vec<ControllerInstance>,
     pub controller_log: VecDeque<String>,
     pub show_controller_log: bool,
-    /// The inner tab the ARC & Function Keys tab opens on, by index
+    /// The inner tab the ARC tab opens on, by index
     /// into the menu definition's tabs. Kept across closes this session.
     pub arc_tab: usize,
     /// The last `arc` settings page as served (menu definition and
-    /// values), rendered by the ARC & Function Keys tab.
+    /// values), rendered by the ARC tab.
     pub arc_page: serde_json::Value,
     /// The next menu change to write to the settings plane, built by
     /// the change handler and sent after the update match.
@@ -16256,6 +16256,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SettingsWindowTab(tab) => {
             state.settings_tab = tab;
             prepare_settings_tab(state, tab);
+            // The window takes the size of the tab it now shows (§16.10).
+            if let Some(id) = state.settings_window {
+                return window::resize(id, settings_window_size(state, tab));
+            }
         }
         Message::CloseSettingsWindow => {
             return close_settings_window(state);
@@ -16534,6 +16538,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetDialogTextSize(size) => {
             state.dialog_text_size = theme::dialog_text_size(size);
             state.open_pick = None;
+            // Every measured size follows the dialog text size (§16.10).
+            if let Some(id) = state.settings_window {
+                let tab = state.settings_tab;
+                return window::resize(id, settings_window_size(state, tab));
+            }
         }
         Message::DialogPickToggle(id) => {
             if state.open_pick == Some(id) {
@@ -20085,9 +20094,14 @@ fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Mess
     state.settings_tab = tab;
     prepare_settings_tab(state, tab);
     if let Some(id) = state.settings_window {
-        return window::gain_focus(id);
+        // The window takes the size of the tab it now shows (§16.10).
+        return Task::batch([
+            window::gain_focus(id),
+            window::resize(id, settings_window_size(state, tab)),
+        ]);
     }
-    let (id, open) = window::open(crate::settings_window_settings(settings_window_size(state)));
+    let (id, open) =
+        window::open(crate::settings_window_settings(settings_window_size(state, tab)));
     state.settings_window = Some(id);
     open.discard()
 }
@@ -20363,7 +20377,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                     true,
                 ))
                 .push(item(
-                    "ARC & Function Keys".into(),
+                    "ARC".into(),
                     Message::OptionsArcFunctionKeys,
                     true,
                 ));
@@ -22187,7 +22201,7 @@ fn arc_strip(state: &TotalControl) -> Option<Element<'_, Message>> {
     )
 }
 
-/// The ARC & Function Keys page body: the served unit's ARC menu
+/// The ARC page body: the served unit's ARC menu
 /// definition rendered generically (§16.11), the active inner tab's
 /// columns separated by thin vertical rules.
 fn arc_body(state: &TotalControl) -> Element<'_, Message> {
@@ -22341,32 +22355,40 @@ fn settings_tab_width(state: &TotalControl, tab: SettingsTab) -> f32 {
     }
 }
 
-/// The settings window size: tall enough for the tallest tab (ARC &
-/// Function Keys) with its inner tab strip, wide enough for the
-/// widest tab and the top strip, so no page scrolls in normal use
-/// (GUI-SPEC §16.10). Every size follows the dialog text size.
-fn settings_window_size(state: &TotalControl) -> iced::Size {
+/// The settings window size for one tab (GUI-SPEC §16.10): the tab's own
+/// measured content width and height — the widest inner tab where the tab
+/// carries inner tabs — plus the chrome (header band, top strip, the
+/// inner strip with its spacer where the tab carries one, and the backing
+/// and page padding), floored by the top tab strip's own measured width
+/// so every tab button always fits. The window takes this size on open,
+/// on every tab switch and on a dialog-text-size change, so no page
+/// scrolls in normal use and no wider tab's slack trails after a narrower
+/// tab's content. Every size follows the dialog text size.
+fn settings_window_size(state: &TotalControl, tab: SettingsTab) -> iced::Size {
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
     let strip_h = text_size * 1.3 + 2.0 * theme::SPACE_LG * f;
     let band_h = theme::SPACE_MD * f + 2.0 * theme::SPACE_LG * f;
-    let mut content_h = 0.0f32;
-    let mut content_w = 0.0f32;
+    let content_h = settings_tab_height(state, tab);
+    let content_w = settings_tab_width(state, tab);
     let mut strip_w = 0.0f32;
-    for tab in SettingsTab::ALL {
-        content_h = content_h.max(settings_tab_height(state, tab));
-        content_w = content_w.max(settings_tab_width(state, tab));
-        strip_w += crate::widgets::dialog::text_width(tab.title(), text_size)
+    for t in SettingsTab::ALL {
+        strip_w += crate::widgets::dialog::text_width(t.title(), text_size)
             + 2.0 * theme::SPACE_XL * f
             + 2.0;
     }
     // Backing and page padding, the header band, the top strip, the
-    // inner strip with its spacer, and two text lines of margin for
-    // the estimate.
-    let chrome = band_h + 2.0 * strip_h + theme::SPACE_MD * f + 4.0 * theme::SPACE_XL * f;
-    let height = content_h + chrome + 2.0 * text_size;
+    // inner strip with its spacer where the tab carries one, and two
+    // text lines of margin for the estimate.
+    let inner_h = if tab.has_inner_tabs() {
+        strip_h + theme::SPACE_MD * f
+    } else {
+        0.0
+    };
+    let chrome_h = band_h + strip_h + inner_h + 4.0 * theme::SPACE_XL * f;
+    let height = content_h + chrome_h + 2.0 * text_size;
     let width = content_w.max(strip_w) + 4.0 * theme::SPACE_XL * f;
-    iced::Size::new(width.max(720.0), height.max(560.0))
+    iced::Size::new(width.max(560.0), height.max(420.0))
 }
 /// The app's own settings (as opposed to the device's): how TotalControl behaves
 /// around its window, not what the card does. One definition
@@ -31975,6 +31997,35 @@ mod tests {
         let _ = update(&mut state, Message::SettingsWindowTab(SettingsTab::ControlRoom));
         assert_eq!(state.settings_window, Some(id));
         assert_eq!(state.settings_tab, SettingsTab::ControlRoom);
+    }
+
+    #[test]
+    fn each_settings_tab_sizes_the_window_for_itself() {
+        // GUI-SPEC §16.10: the window takes the shown tab's measured size
+        // (floored by the measured tab-strip width), so a narrower tab
+        // does not trail a wider tab's slack and no tab's strip clips.
+        let state = new(true, None, None);
+        let text_size = state.dialog_text_size;
+        let f = text_size / 14.0;
+        let mut strip_w = 0.0f32;
+        for tab in SettingsTab::ALL {
+            strip_w += crate::widgets::dialog::text_width(tab.title(), text_size)
+                + 2.0 * crate::theme::SPACE_XL * f
+                + 2.0;
+        }
+        let mut sizes = Vec::new();
+        for tab in SettingsTab::ALL {
+            let size = super::settings_window_size(&state, tab);
+            assert!(size.width >= strip_w + 4.0 * crate::theme::SPACE_XL * f, "{tab:?}");
+            assert!(size.height >= 420.0, "{tab:?}");
+            sizes.push((size.width, size.height));
+        }
+        assert!(
+            sizes.windows(2).any(|w| w[0] != w[1]),
+            "tabs of different content must not all share one window size: {sizes:?}"
+        );
+        // The ARC tab title stays short: the strip sum sets the width floor.
+        assert_eq!(SettingsTab::Arc.title(), "ARC");
     }
 
     #[test]
