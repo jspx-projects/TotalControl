@@ -19619,6 +19619,68 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         }
     }
 
+    // AUDIO ENGINE · host performance and virtual outputs. These are
+    // host-audio controls, not device-owned settings: the CPU-awake option
+    // tunes the host latency reported above, and the virtual surround
+    // outputs are host playback endpoints (GUI-SPEC §3.3). They stand in
+    // the AUDIO ENGINE section whether or not the graph is running.
+    let audio_tip = match state.audio_perf_status {
+        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
+        crate::audio_perf::Status::Unavailable => {
+            "This kernel does not expose /dev/cpu_dma_latency."
+        }
+        _ => "Better audio performance, increases power usage.",
+    };
+    left = left.push(
+        strip::hint(
+            check_toggle(
+                "Keep the audio CPUs awake while streaming",
+                state.audio_performance,
+                Message::SetAudioPerformance(!state.audio_performance),
+            ),
+            audio_tip,
+            scale,
+        )
+        .into(),
+    );
+    left = left.push(
+        row![
+            caption("Max sleep time", true),
+            radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
+                Message::SetAudioPerfMaxSleep(10)
+            })
+            .size(16.0 * scale)
+            .text_size(text_size)
+            .style(theme::radio),
+            radio("0 \u{b5}s", true, Some(state.audio_perf_us == 0), |_| {
+                Message::SetAudioPerfMaxSleep(0)
+            })
+            .size(16.0 * scale)
+            .text_size(text_size)
+            .style(theme::radio),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into(),
+    );
+    left = left
+        .push(
+            check_toggle(
+                "Virtual 5.1 output",
+                state.surround_51,
+                Message::SetSurround51(!state.surround_51),
+            )
+            .into(),
+        )
+        .push(
+            check_toggle(
+                "Virtual 7.1 output",
+                state.surround_71,
+                Message::SetSurround71(!state.surround_71),
+            )
+            .into(),
+        );
+
     if !caps.protocol_features && !(caps.word_clock_termination && !caps.eq_for_record) {
         left = left.push(
             text(
@@ -22356,53 +22418,6 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         ));
     }
 
-    // SURROUND
-    let surround_items = vec![
-        check_row("Virtual 5.1 output", state.surround_51, Message::SetSurround51(!state.surround_51)),
-        check_row("Virtual 7.1 output", state.surround_71, Message::SetSurround71(!state.surround_71)),
-    ];
-
-    // AUDIO PERFORMANCE
-    let audio_tip = match state.audio_perf_status {
-        crate::audio_perf::Status::Denied => "No access to /dev/cpu_dma_latency.",
-        crate::audio_perf::Status::Unavailable => {
-            "This kernel does not expose /dev/cpu_dma_latency."
-        }
-        _ => "Better audio performance, increases power usage.",
-    };
-    let audio_check = check_row_tip(
-        "Keep the audio CPUs awake while streaming",
-        state.audio_performance,
-        Message::SetAudioPerformance(!state.audio_performance),
-        audio_tip,
-    );
-    let sleep_row = row![
-        radio("10 \u{b5}s", true, Some(state.audio_perf_us == 10), |_| {
-            Message::SetAudioPerfMaxSleep(10)
-        })
-        .size(16.0 * f)
-        .text_size(text_size)
-        .style(theme::radio),
-        radio("0 \u{b5}s", true, Some(state.audio_perf_us == 0), |_| {
-            Message::SetAudioPerfMaxSleep(0)
-        })
-        .size(16.0 * f)
-        .text_size(text_size)
-        .style(theme::radio),
-    ]
-    .spacing(theme::SPACE_MD * f)
-    .align_y(iced::Alignment::Center);
-    let audio_items = vec![
-        audio_check,
-        DialogItem::Row(RowDef::labelled(
-            "Max sleep time",
-            PrimaryDef::Elem {
-                elem: sleep_row.into(),
-                width: 170.0 * f,
-            },
-        )),
-    ];
-
     // VU METERS
     let device_rate = state.device.meter_ballistics().bar_release_db_s.round() as u32;
     let mut vu_rates: Vec<u32> = workspaces::VU_RELEASE_CHOICES.to_vec();
@@ -22545,9 +22560,6 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         DialogSection::new("BACKGROUND", background_items),
         DialogSection::new("DEVICE HANDLING", device_items)
             .tip("What TotalControl writes to the device on connect."),
-        DialogSection::new("SURROUND", surround_items)
-            .tip("Virtual 5.1/7.1 outputs while TotalControl runs."),
-        DialogSection::new("AUDIO PERFORMANCE", audio_items),
         DialogSection::new("VU METERS", vu_items),
         DialogSection::new("SNAPSHOTS", snapshots_items),
     ];
