@@ -578,7 +578,7 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .width(Length::Fill)
         .style(theme::chip_button(
-            state.settings_window.is_some() && state.settings_tab == SettingsTab::Audio,
+            state.settings_on(SettingsTab::Audio),
         ))
         .on_press(Message::ToggleSettingsWindow(SettingsTab::Audio))
         // A narrow sidebar clips a long model name instead of letting it

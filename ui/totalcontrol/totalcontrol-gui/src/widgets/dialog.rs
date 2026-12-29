@@ -138,19 +138,6 @@ pub fn radio_choice(
     }
 }
 
-/// A ghost action button (`Close`, `Cancel`, `Apply`, …).
-pub fn action_button(
-    label: &'static str,
-    message: Message,
-    scale: f32,
-) -> Element<'static, Message> {
-    button(strip::centered_label_auto(label, theme::TEXT_DIALOG * scale))
-        .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
-        .style(theme::ghost_button)
-        .on_press(message)
-        .into()
-}
-
 /// The dialog footer: action buttons right-aligned, in the given order.
 /// A settings dialog passes one `Close`; a confirmation pair passes
 /// `Cancel` then `OK`.

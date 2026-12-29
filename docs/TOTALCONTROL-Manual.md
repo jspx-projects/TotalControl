@@ -302,7 +302,8 @@ unit is present, and as soon as a unit is served it opens the mixer window as
 its own child window. With no unit connected no mixer opens on its own; tick
 the mixer's checkbox in the tray popup to open one anyway. Closing the mixer
 window leaves the tray and the engine running, and the window stays closed
-until you tick the checkbox again. Minimizing the mixer keeps it checked.
+until you tick the checkbox again. Remote, OSC and MIDI control keep working
+while the mixer window is closed. Minimizing the mixer keeps it checked.
 
 Quitting the tray stops everything: the engine shuts down cleanly and the
 mixer window closes with it. Killing the engine by hand also closes the
@@ -404,7 +405,8 @@ host `192.168.56.101` shows `@101`. It is not a TCS or device value. The
 `disconnected` in the TotalMix FX window title is the host audio device, not
 the Remote link. The clock source is not part of the Remote state.
 
-The Settings entry opens one settings window with five tabs: **Audio Config**,
+The Settings entry opens the tray's own settings window, separate from the
+mixer GUI's settings window. It has five tabs: **Audio Config**,
 **OSC**, **MIDI**, **TotalControl** and **Remote**. The selected tab shares the
 page colour and joins the page below it; the other tabs are darker. Every
 change is stored immediately and the Close action closes the window.
@@ -446,7 +448,7 @@ and a Close action. The page body does not repeat the name.
   mixer GUI. The VU release is a GUI preference and is not a TCS setting.
 - **Remote** shows the endpoint TotalMix Remote connects to, the port and the
   number of connected clients. It is report-only. Edit the port and the users
-  on the mixer GUI's Remote settings page (**Options > Remote**). The next TCS
+  in the mixer GUI's settings window, on the **Remote** tab (**Options > Remote**). The next TCS
   start binds the chosen port.
 
 The settings process is one instance. A second launch brings the requested
@@ -2018,8 +2020,8 @@ mapped. `Channel Layout` and `ARC & Function Keys` open their own dialogs.
 
 The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
-default. The choice sets the text size in every settings dialog — MIDI,
-OSC, Remote, ARC & Function Keys, Channel Layout and this dialog — and
+default. The choice sets the text size in every settings page — the
+settings window's tabs, ARC & Function Keys and Channel Layout — and
 takes effect at once. It does not change the mixer zoom. The choice is
 saved in the GUI config, so each window keeps its own size.
 
@@ -2050,8 +2052,9 @@ from the previous mix does not survive.
 The settings window's **TotalControl** tab holds the GUI preferences:
 background behaviour, the VU display and the snapshots. The virtual surround
 outputs and the CPU-awake option are in the **Audio Config** tab's **AUDIO
-ENGINE** section. MIDI, OSC, Remote and the startup policy each have their own
-tab in the settings window. The settings window is a separate window, so the
+ENGINE** section. MIDI, OSC, Remote and Control Room each have their own
+tab in the settings window. The startup policy stands in the tray settings
+window's **TotalControl** tab. The settings window is a separate window, so the
 mixer stays usable while it is open. Independent options are checkboxes;
 one-of-many choices are radio buttons.
 
@@ -2976,12 +2979,13 @@ Both surfaces work on every supported device and
 personality — they drive the same mixer model as the GUI; the device only
 supplies the writes.
 
-**What to expect from the settings dialogs.** Changes apply as you make
-them, and the dialog stays open so you can see or hear the effect while you
+**What to expect from the settings pages.** Changes apply as you make
+them, and the page stays open so you can see or hear the effect while you
 adjust — handy for trying a controller port or a monitoring level live.
-There is no `OK` or `Apply` to remember and no `Cancel`: a single `Close`
-(or `Escape`) dismisses the dialog, and everything you changed is already
-saved. A section that is switched off is grayed out; only its `Enable MIDI`
+There is no `OK` or `Apply` to remember and no `Cancel`: everything you
+changed is already saved. `Escape`, the window's close control or a second
+press of the settings door closes the settings window. A section that is
+switched off is grayed out; only its `Enable MIDI`
 or `Enable OSC` switch stays active until you turn it on. Scrolling over a
 closed listbox changes its option without opening it.
 

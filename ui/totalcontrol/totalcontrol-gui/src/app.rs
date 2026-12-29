@@ -2982,16 +2982,10 @@ pub enum Message {
     ResetControllerKeys(String),
     /// Options menu: open the MIDI settings page.
     OptionsMidi,
-    /// Close the MIDI settings page.
-    ToggleMidi,
     /// Options menu: open the OSC settings page.
     OptionsOsc,
-    /// Close the OSC settings page.
-    ToggleOsc,
     /// Options menu: open the Remote settings page.
     OptionsRemote,
-    /// Close the Remote settings page.
-    ToggleRemoteSettings,
     /// Options menu: open the ARC & Function Keys dialog.
     OptionsArcFunctionKeys,
     /// Close the ARC & Function Keys dialog.
@@ -3025,9 +3019,6 @@ pub enum Message {
     /// The Channel Layout dialog: close, keeping the edits. Escape
     /// closes the same way.
     ChannelLayoutClose,
-    /// Toggles the Audio Configuration panel (clock source, SPDIF,
-    /// sample rate).
-    ToggleDevicePanel,
     /// Open the separate settings window on a tab, or focus it there.
     OpenSettingsWindow(SettingsTab),
     /// A settings door: close the window when open, else open it on the tab.
@@ -3096,8 +3087,6 @@ pub enum Message {
     AssignCueTarget(usize),
     /// Toggles the About modal (version, icon, links; see `about`).
     ToggleAbout,
-    /// The TotalControl settings popover (the app's own, not the device's).
-    ToggleSettings,
     /// Opens the repository in the desktop's browser, from the About
     /// drawer's own link.
     OpenRepoUrl,
@@ -3145,9 +3134,8 @@ pub enum Message {
     ExternalInput(bool),
     /// Control-room Talkback on/off.
     TalkbackChanged(bool),
-    /// Control Room Settings dialog.
+    /// Options menu: open the settings window on the Control Room tab.
     OpenControlRoomSettings,
-    CloseControlRoomSettings,
     /// Restore the draft dialog values to their defaults without closing it.
     ResetControlRoomSettings,
     ControlRoomTalkbackInput(Option<usize>),
@@ -3776,11 +3764,6 @@ pub struct TotalControl {
     pub controller_instances: Vec<ControllerInstance>,
     pub controller_log: VecDeque<String>,
     pub show_controller_log: bool,
-    /// The MIDI settings page (Options menu) is open.
-    pub show_midi_settings: bool,
-    /// The OSC settings page (Options menu) is open.
-    pub show_osc_settings: bool,
-    pub show_remote_settings: bool,
     /// The ARC & Function Keys dialog (Options menu) is open.
     pub show_arc_function_keys: bool,
     /// The tab the ARC & Function Keys dialog opens on, by index into
@@ -3802,18 +3785,15 @@ pub struct TotalControl {
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
-    /// Docked Audio Configuration panel (device group, clock source, SPDIF
-    /// flags) — same pattern as `show_osc_log`, see `device_panel`.
-    pub show_device_panel: bool,
     /// Talkback is engaged.  Performance state, not part of the scene.
     pub talkback_on: bool,
     /// Persisted Control Room monitoring settings.
     pub control_room: ControlRoomSettings,
-    pub control_room_settings_open: bool,
     /// The last Control Room edit sent toward the served state, with
-    /// its instant. While the settings dialog is open and the edit is
-    /// fresh, a publication carrying older served values does not
-    /// overwrite the local fields (the pending-echo guard, as for
+    /// its instant. While the Control Room tab of the settings window is
+    /// open and the edit is fresh, a publication carrying older served
+    /// values does not overwrite the local fields (the pending-echo
+    /// guard, as for
     /// group edits); a served value matching the pending edit adopts
     /// at once, and the guard lapses with freshness.
     pub cr_echo_pending: Option<(ControlRoomSettings, Instant)>,
@@ -3844,7 +3824,6 @@ pub struct TotalControl {
     /// Whether the About modal is open: the version, the icon and the
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
-    pub show_settings: bool,
     /// Top-bar Workspace menu state.
     pub workspace_menu: WorkspaceMenu,
     /// The explicit workspace file, if one was opened or saved.  A
@@ -4218,6 +4197,13 @@ pub struct TotalControl {
 }
 
 impl TotalControl {
+    /// The settings window is open on `tab` (GUI-SPEC §16.10). The
+    /// doors, the pending-echo guard and the engine probes all read the
+    /// window through this one predicate.
+    pub fn settings_on(&self, tab: SettingsTab) -> bool {
+        self.settings_window.is_some() && self.settings_tab == tab
+    }
+
     /// Bus labels for the current device, in internal pair order.
     ///
     /// The Babyface profile has six pairs; the UCX has nine.  `sel_out`
@@ -4792,9 +4778,6 @@ fn new_with_device_handle(
         controller_instances: Vec::new(),
         controller_log: VecDeque::new(),
         show_controller_log: false,
-        show_midi_settings: false,
-        show_osc_settings: false,
-        show_remote_settings: false,
         show_arc_function_keys: false,
         arc_tab: 0,
         arc_page: serde_json::json!({}),
@@ -4805,10 +4788,8 @@ fn new_with_device_handle(
         window_focused: true,
         settings_window: None,
         settings_tab: SettingsTab::Audio,
-        show_device_panel: false,
         talkback_on: false,
         control_room: ControlRoomSettings::default(),
-        control_room_settings_open: false,
         cr_echo_pending: None,
         show_fx_panel: true,
         dsp_load_percent: 0,
@@ -4826,7 +4807,6 @@ fn new_with_device_handle(
         assign_pinned: false,
         assign_anim: None,
         show_about: false,
-        show_settings: false,
         workspace_menu: WorkspaceMenu::Closed,
         workspace_path: None,
         current_workspace_path: None,
@@ -11639,13 +11619,11 @@ fn is_undoable(message: &Message) -> bool {
             | Message::OscLog(_)
             | Message::ToggleOscLog
             | Message::ClearOscLog
-            | Message::ToggleDevicePanel
             | Message::OpenSettingsWindow(_)
             | Message::ToggleSettingsWindow(_)
             | Message::SettingsWindowTab(_)
             | Message::CloseSettingsWindow
             | Message::ToggleAbout
-            | Message::ToggleSettings
             | Message::ToggleWorkspace
             | Message::WorkspaceOpen
             | Message::WorkspaceSave
@@ -11689,7 +11667,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Dim(_)
             | Message::TalkbackChanged(_)
             | Message::OpenControlRoomSettings
-            | Message::CloseControlRoomSettings
             | Message::ResetControlRoomSettings
             | Message::ControlRoomTalkbackInput(_)
             | Message::ControlRoomTalkbackDim(_)
@@ -12198,17 +12175,17 @@ fn apply_tc_client_update(
         // Control Room without Main.
         ensure_main_assigned(state);
         // Control Room config is served mixer state: adopt it so every
-        // TC GUI holds identical config regardless of origin. While
-        // the settings dialog is open, a fresh local edit whose echo
-        // has not landed yet wins over a stale publication: each
-        // field adopts the served value only when it matches the
-        // pending edit, keeping the local value until then. The
-        // guard lapses with freshness, so served values always win
+        // TC GUI holds identical config regardless of origin. While the
+        // Control Room tab of the settings window is open, a fresh local
+        // edit whose echo has not landed yet wins over a stale
+        // publication: each field adopts the served value only when it
+        // matches the pending edit, keeping the local value until then.
+        // The guard lapses with freshness, so served values always win
         // in the end.
         let pending = state.cr_echo_pending.clone();
         let fresh =
             pending.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
-        let guard = fresh && state.control_room_settings_open;
+        let guard = fresh && state.settings_on(SettingsTab::ControlRoom);
         macro_rules! pending_field {
             ($field:ident) => {
                 pending.as_ref().map(|(p, _)| p.$field)
@@ -12331,19 +12308,23 @@ fn apply_tc_client_update(
             if state.show_arc_function_keys {
                 link.settings_get("arc");
             }
-            if state.show_settings {
-                link.settings_get("startup");
-                link.settings_get("audio_engine");
-            }
-            if state.show_midi_settings {
-                link.settings_get("midi");
-                link.settings_get("arc");
-            }
-            if state.show_osc_settings {
-                link.settings_get("osc");
-            }
-            if state.show_remote_settings {
-                link.settings_get("remote_clients");
+            // The settings window re-reads the plane its open tab edits.
+            // Audio reads the device link directly and Control Room is
+            // served mixer state adopted above, so neither re-reads here.
+            if state.settings_window.is_some() {
+                match state.settings_tab {
+                    SettingsTab::TotalControl => {
+                        link.settings_get("startup");
+                        link.settings_get("audio_engine");
+                    }
+                    SettingsTab::Midi => {
+                        link.settings_get("midi");
+                        link.settings_get("arc");
+                    }
+                    SettingsTab::Osc => link.settings_get("osc"),
+                    SettingsTab::Remote => link.settings_get("remote_clients"),
+                    SettingsTab::Audio | SettingsTab::ControlRoom => {}
+                }
             }
         }
     }
@@ -12651,10 +12632,6 @@ fn claim_mismatch_offer(state: &mut TotalControl) -> Task<Message> {
         return Task::none();
     };
     state.tc_dialog_offer = None;
-    state.show_settings = false;
-    state.show_midi_settings = false;
-    state.show_osc_settings = false;
-    state.show_remote_settings = false;
     state.show_arc_function_keys = false;
     state.show_about = false;
     let mut items = Vec::new();
@@ -12784,17 +12761,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     } else {
         message
     };
-    // The TotalControl settings dialog is modal over the mixer.  Ignore the
-    // keyboard shortcuts that would otherwise edit or navigate the mixer
-    // behind the scrim; Escape and the settings shortcut still work.
-    if state.show_settings
-        && matches!(
-            &message,
-            Message::Undo | Message::Redo | Message::NudgeVolume(_) | Message::TabPressed
-        )
-    {
-        return Task::none();
-    }
     // While a startup mismatch is pending it is the only dialog: the
     // mixer shortcuts behind its scrim do nothing, and no other
     // settings dialog opens over it. Answering it (including the
@@ -12807,13 +12773,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 | Message::NudgeVolume(_)
                 | Message::TabPressed
                 | Message::OptionsSettings
-                | Message::ToggleSettings
                 | Message::OptionsMidi
-                | Message::ToggleMidi
                 | Message::OptionsOsc
-                | Message::ToggleOsc
                 | Message::OptionsRemote
-                | Message::ToggleRemoteSettings
                 | Message::OptionsArcFunctionKeys
                 | Message::ToggleArcFunctionKeys
                 | Message::OptionsChannelLayout
@@ -12885,10 +12847,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     }
     let tc_sync = if state.tc_client.is_some() {
         match &message {
-            Message::OptionsSettings | Message::ToggleSettings => TcSync::GetStartup,
-            Message::OptionsMidi | Message::ToggleMidi => TcSync::GetMidi,
-            Message::OptionsOsc | Message::ToggleOsc => TcSync::GetOsc,
-            Message::OptionsRemote | Message::ToggleRemoteSettings => TcSync::GetRemote,
+            Message::OptionsSettings => TcSync::GetStartup,
+            Message::OptionsMidi => TcSync::GetMidi,
+            Message::OptionsOsc => TcSync::GetOsc,
+            Message::OptionsRemote => TcSync::GetRemote,
             Message::OptionsArcFunctionKeys | Message::ToggleArcFunctionKeys => TcSync::GetArc,
             Message::OpenSettingsWindow(tab)
             | Message::ToggleSettingsWindow(tab)
@@ -13516,7 +13478,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         // again.
                         restore_allowed_rates(state);
                     }
-                    state.show_device_panel = false;
                     clear_meters(state);
                 }
                 // A fallback mock (no device found at launch) must keep
@@ -13561,7 +13522,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             .resolve_for(state.device.canonical_model());
                         crate::theme::install_palette(state.layout.colors.clone());
                         state.connected = state.device.is_connected();
-                        state.show_device_panel = false;
                         let mut deferred_dump_restore = false;
                         if state.device.needs_scene_restore()
                             || state.sync_direction == SyncDirection::GuiToDevice
@@ -14384,8 +14344,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // behind it stays open.
             if state.open_pick.is_some() {
                 state.open_pick = None;
-            } else if state.settings_window.is_some() {
-                return close_settings_window(state);
             } else if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
@@ -14412,24 +14370,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.workspace_menu = WorkspaceMenu::Closed;
             } else if state.options_menu != OptionsMenu::Closed {
                 state.options_menu = OptionsMenu::Closed;
-            } else if state.control_room_settings_open {
-                state.control_room_settings_open = false;
-            } else if state.show_device_panel {
-                state.show_device_panel = false;
             } else if state.show_channel_layout {
                 // Escape behaves like Close: the edits stay.
                 state.show_channel_layout = false;
                 state.open_pick = None;
             } else if state.show_arc_function_keys {
                 state.show_arc_function_keys = false;
-            } else if state.show_remote_settings {
-                state.show_remote_settings = false;
-            } else if state.show_midi_settings {
-                state.show_midi_settings = false;
-            } else if state.show_osc_settings {
-                state.show_osc_settings = false;
-            } else if state.show_settings {
-                state.show_settings = false;
+            } else if state.settings_window.is_some() {
+                // The settings window is a peer surface, not a modal:
+                // close it after the main-window modals above.
+                return close_settings_window(state);
             } else if state.slot_name_edit.is_some() {
                 state.slot_name_edit = None;
                 state.slot_name_buf.clear();
@@ -16070,36 +16020,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             suspend_mixer_input(state);
             return open_settings_window(state, SettingsTab::Midi);
         }
-        Message::ToggleMidi => {
-            if !state.show_midi_settings {
-                suspend_mixer_input(state);
-            }
-            state.show_midi_settings = !state.show_midi_settings;
-            state.open_pick = None;
-        }
         Message::OptionsOsc => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
             return open_settings_window(state, SettingsTab::Osc);
         }
-        Message::ToggleOsc => {
-            if !state.show_osc_settings {
-                suspend_mixer_input(state);
-            }
-            state.show_osc_settings = !state.show_osc_settings;
-            state.open_pick = None;
-        }
         Message::OptionsRemote => {
             state.options_menu = OptionsMenu::Closed;
             suspend_mixer_input(state);
             return open_settings_window(state, SettingsTab::Remote);
-        }
-        Message::ToggleRemoteSettings => {
-            if !state.show_remote_settings {
-                suspend_mixer_input(state);
-            }
-            state.show_remote_settings = !state.show_remote_settings;
-            state.open_pick = None;
         }
         Message::OptionsArcFunctionKeys => {
             state.options_menu = OptionsMenu::Closed;
@@ -16322,24 +16251,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SettingsWindowTab(tab) => {
             state.settings_tab = tab;
+            prepare_settings_tab(state, tab);
         }
         Message::CloseSettingsWindow => {
             return close_settings_window(state);
-        }
-        Message::ToggleDevicePanel => {
-            if !state.connected || state.device.is_mock() {
-                state.show_device_panel = false;
-                state.notice = Some((
-                    "Connect a Fireface to open audio configuration.".into(),
-                    Instant::now(),
-                ));
-                return Task::none();
-            }
-            if !state.show_device_panel {
-                suspend_mixer_input(state);
-            }
-            state.show_device_panel = !state.show_device_panel;
-            state.show_settings = false;
         }
         Message::ToggleFxPanel => {
             let now = Instant::now();
@@ -16462,16 +16377,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Err(e) = apply_control_room_assignments(state) {
                 fail(state, "assign", &e);
             }
-        }
-        Message::ToggleSettings => {
-            close_top_menus(state);
-            if !state.show_settings {
-                suspend_mixer_input(state);
-                state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
-            }
-            state.show_settings = !state.show_settings;
-            state.open_pick = None;
-            state.show_device_panel = false;
         }
         Message::ToggleWorkspace => {
             state.options_menu = OptionsMenu::Closed;
@@ -17050,10 +16955,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let follows = state.device.rate_follows_sound_server();
             let is_mock = state.device.is_mock();
             // The graph quantum is the only truthful confirmation of a
-            // quantum change; probe it while the panel shows the value or a
-            // change is being applied.
+            // quantum change; probe it while the Audio Config tab shows
+            // the value or a change is being applied.
             let probe_quantum = !is_mock
-                && (state.show_device_panel
+                && (state.settings_on(SettingsTab::Audio)
                     || state.conductor.is_some()
                     || state.quantum_change_at.is_some_and(|at| {
                         Instant::now().duration_since(at) < Duration::from_secs(10)
@@ -17444,10 +17349,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             close_top_menus(state);
             suspend_mixer_input(state);
             return open_settings_window(state, SettingsTab::ControlRoom);
-        }
-        Message::CloseControlRoomSettings => {
-            state.control_room_settings_open = false;
-            state.open_pick = None;
         }
         Message::ResetControlRoomSettings => {
             state.control_room = ControlRoomSettings::default();
@@ -18078,7 +17979,6 @@ fn switch_device(state: &mut TotalControl, target: DeviceTarget) -> Result<(), S
     state.assign_anim = None;
     state.assign_menu = AssignMenu::Closed;
     state.assign_pinned = false;
-    state.control_room_settings_open = false;
     state.startup_mismatch = None;
     state.startup_compare_pending = false;
     state.startup_compare_scene = None;
@@ -18355,8 +18255,8 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
     // re-read it now and then so the device card never shows a stale rate.
     if state.device.rate_follows_sound_server() {
         // The graph rate can change from another tool at any time.  Poll
-        // faster while the Settings sheet is showing the live Graph line.
-        let poll = if state.show_device_panel {
+        // faster while the Audio Config tab is showing the live Graph line.
+        let poll = if state.settings_on(SettingsTab::Audio) {
             Duration::from_secs(1)
         } else {
             Duration::from_secs(3)
@@ -18648,12 +18548,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
-    if state.show_device_panel {
-        base = stack(vec![base, device_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
     if let Some((text, _)) = &state.notice {
         base = stack(vec![base, notice_toast(text, state.ui_scale)])
             .width(Length::Fill)
@@ -18672,30 +18566,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
-    if state.show_settings {
-        base = stack(vec![base, settings_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_midi_settings {
-        base = stack(vec![base, midi_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_osc_settings {
-        base = stack(vec![base, osc_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.show_remote_settings {
-        base = stack(vec![base, remote_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
     if state.show_arc_function_keys {
         base = stack(vec![base, arc_function_keys_panel(state)])
             .width(Length::Fill)
@@ -18704,12 +18574,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     if state.show_channel_layout {
         base = stack(vec![base, channel_layout_panel(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    if state.control_room_settings_open {
-        base = stack(vec![base, control_room_settings_panel(state)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -19988,38 +19852,11 @@ fn device_panel_columns(state: &TotalControl) -> Element<'_, Message> {
     columns.into()
 }
 
-/// The docked Audio Configuration inspector (sidebar device chip). Its
-/// two-column body is shared with the settings window's Audio Config tab.
-fn device_panel(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-    let text_size = theme::TEXT_DIALOG * scale;
-    let header = row![
-        text("Audio Config")
-            .color(theme::text_primary())
-            .size(text_size),
-        iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(strip::centered_label_auto("Close", text_size))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleDevicePanel),
-    ]
-    .align_y(iced::Alignment::Center);
-    let body = column![
-        header,
-        iced::widget::Space::new().height(theme::SPACE_LG * scale),
-        device_panel_columns(state),
-    ]
-    .spacing(0)
-    .width(Length::Fill);
-    popover(state, body.into(), Message::ToggleDevicePanel, 720.0)
-}
-
 
 /// The separate settings window (GUI-SPEC §16.10): an empty gray header
 /// band (the OS window title names it, so the band repeats no title), the
 /// top tab strip, and the selected page on the dark backing. The GUI owns
-/// this window; every page edits live GUI state and writes over the link,
-/// exactly as the separate dialogs did.
+/// this window; every page edits live GUI state and writes over the link.
 fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let text_size = theme::TEXT_DIALOG * scale;
@@ -20057,8 +19894,7 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// One settings-window page: the selected tab's editor body on the page
-/// surface, scrollable. The bodies are the same ones the separate dialogs
-/// render, so every row keeps its message and device write.
+/// surface, scrollable. Every row keeps its message and device write.
 fn settings_tab_page(state: &TotalControl, tab: SettingsTab) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let text_size = state.dialog_text_size;
@@ -20118,8 +19954,7 @@ fn dialog_content<'a>(
 }
 
 /// Open the settings window on a tab, or focus the open one there. The
-/// Audio Config tab needs a connected unit, like the docked inspector it
-/// replaces; the other tabs open regardless.
+/// Audio Config tab needs a connected unit; the other tabs open regardless.
 fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Message> {
     if tab == SettingsTab::Audio && (!state.connected || state.device.is_mock()) {
         state.notice = Some((
@@ -20129,13 +19964,7 @@ fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Mess
         return Task::none();
     }
     state.settings_tab = tab;
-    // One settings surface at a time: the separate in-window dialogs close.
-    state.show_device_panel = false;
-    state.show_settings = false;
-    state.show_midi_settings = false;
-    state.show_osc_settings = false;
-    state.show_remote_settings = false;
-    state.control_room_settings_open = false;
+    prepare_settings_tab(state, tab);
     if let Some(id) = state.settings_window {
         return window::gain_focus(id);
     }
@@ -20144,72 +19973,20 @@ fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Mess
     open.discard()
 }
 
+/// Seed a tab's draft fields from the live state when it is shown. The
+/// TotalControl tab's peak-hold text field starts from the current value.
+fn prepare_settings_tab(state: &mut TotalControl, tab: SettingsTab) {
+    if tab == SettingsTab::TotalControl {
+        state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
+    }
+}
+
 /// Close the settings window. The mixer window and the session live on.
 fn close_settings_window(state: &mut TotalControl) -> Task<Message> {
     match state.settings_window.take() {
         Some(id) => window::close(id),
         None => Task::none(),
     }
-}
-
-/// The card of the Audio Configuration inspector, docked immediately left
-/// of the CONTROLS sidebar and closing on `close` when a click lands outside
-/// it.
-fn popover<'a>(
-    state: &'a TotalControl,
-    body: Element<'a, Message>,
-    close: Message,
-    width: f32,
-) -> Element<'a, Message> {
-    let scale = state.ui_scale;
-    let available = state
-        .window_size
-        .map(|(_, height)| {
-            (height - POPOVER_TOP * scale - 3.0 * theme::SPACE_XL * scale).max(220.0)
-        })
-        .unwrap_or(700.0 * scale);
-    // The scroll area fills to the height cap so dropdown menus have room
-    // below the last rows; the visible card hugs its content inside it.
-    // Clicks on the card are captured by its own `opaque`; clicks in the
-    // transparent area below it reach the closer underneath.
-    let card = container(
-        scrollable(opaque(
-            container(body)
-                .style(theme::dialog)
-                .padding(theme::SPACE_XL * scale)
-                .width(Length::Fill),
-        ))
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar())),
-    )
-    .max_height(available)
-    // Reserve the scrollbar's width so an appearing scrollbar does not
-    // overlay the content's right edge. The scrollbar width is fixed;
-    // only the content width scales.
-    .width(Length::Fixed(width * scale + theme::THIN_SCROLLBAR_WIDTH));
-
-    // One layer, not a catcher stacked under the card: in a `stack`, the
-    // top layer's full-window container reports a mouse interaction, which
-    // makes iced levitate the cursor for every layer below it, so a
-    // catcher underneath never saw a click. Here the card (`opaque`)
-    // captures its own clicks first, and `mouse_area` only acts on the
-    // uncaptured ones: a click anywhere outside the card closes it, like a
-    // menu. No dimming: it is an inspector, not a modal.
-    mouse_area(
-        container(card)
-            .align_x(iced::Alignment::End)
-            .padding(iced::Padding {
-                top: POPOVER_TOP * scale,
-                // Glued to the left edge of the CONTROLS sidebar.
-                right: sidebar_px(state),
-                left: 0.0,
-                bottom: 0.0,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(close)
-    .into()
 }
 
 /// A modal dialog with a dimmed scrim, anchored below the top bar. The
@@ -20261,90 +20038,6 @@ fn centered_dialog<'a>(
         )
         .on_press(close),
     ))
-}
-
-/// A definition-rendered settings dialog (GUI-SPEC §16.11): the
-/// standard header band, the definition body and the footer in one
-/// card. The title stands two points over the dialog text size. The
-/// card is as wide as the definition requires at the dialog text
-/// size. Nothing in the card scales with the mixer scale. A body
-/// taller than the window scrolls inside the card; the title and
-/// footer stay.
-fn definition_dialog<'a>(
-    state: &'a TotalControl,
-    title: &'static str,
-    sections: Vec<crate::widgets::dialog::DialogSection<'a>>,
-    footer_buttons: Vec<Element<'static, Message>>,
-    close: Message,
-) -> Element<'a, Message> {
-    use crate::widgets::dialog;
-    let text_size = state.dialog_text_size;
-    let f = text_size / 14.0;
-    let edge = theme::DIALOG_EDGE_PAD * f;
-    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
-    let (body, content_w) = dialog::render_dialog(sections, text_size, state.open_pick, window_bottom);
-    let header = dialog::header(title, text_size + 2.0);
-    let footer = dialog::footer(footer_buttons, text_size / 16.0);
-    let scale = state.ui_scale;
-    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * scale;
-    let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
-    let max_h = (window_h - top - theme::SPACE_XL * scale).max(200.0 * scale);
-    let scroller = scrollable(
-        container(body)
-            .width(Length::Fixed(content_w))
-            .align_x(iced::Alignment::Start),
-    )
-    .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
-    .style(theme::scrollable)
-    .width(Length::Fill)
-    .height(Length::Shrink);
-    // A spacer after the header offsets the first section (§16.11 level 3).
-    let column_body = column![
-        header,
-        Space_height_dialog(text_size),
-        scroller,
-        Space_height_dialog(text_size),
-        footer,
-    ]
-    .spacing(0.0)
-    .width(Length::Fixed(content_w));
-    let card = opaque(
-        container(column_body)
-            .style(theme::dialog)
-            .padding(edge)
-            .width(Length::Fixed(content_w + 2.0 * edge))
-            .height(Length::Shrink)
-            .max_height(max_h),
-    );
-    // A modal dialog captures every click and wheel over the
-    // window, so nothing reaches the mixer beneath (§17.2).
-    crate::widgets::dialog::modal_surface(opaque(
-        mouse_area(
-            container(card)
-                .center_x(Length::Fill)
-                .align_y(iced::Alignment::Start)
-                .padding(iced::Padding {
-                    top,
-                    left: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_theme: &iced::Theme| container::Style {
-                    background: Some(Background::Color(Color {
-                        a: 0.55,
-                        ..Color::BLACK
-                    })),
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(close),
-    ))
-}
-
-fn Space_height_dialog(height: f32) -> Element<'static, Message> {
-    iced::widget::Space::new().height(height).into()
 }
 
 /// A refused device write, as a small card at the foot of the window. It
@@ -21266,37 +20959,6 @@ fn remote_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSe
     sections
 }
 
-fn remote_panel(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
-    definition_dialog(
-        state,
-        "Remote",
-        remote_sections(state),
-        vec![crate::widgets::dialog::action_button(
-            "Close",
-            Message::ToggleRemoteSettings,
-            text_size / 16.0,
-        )],
-        Message::ToggleRemoteSettings,
-    )
-}
-
-/// The MIDI settings page (Options > MIDI): the generic MIDI
-/// controller configuration and the ARC USB surface enable.
-fn midi_panel(state: &TotalControl) -> Element<'_, Message> {
-    definition_dialog(
-        state,
-        "MIDI",
-        midi_sections(state),
-        vec![crate::widgets::dialog::action_button(
-            "Close",
-            Message::ToggleMidi,
-            state.dialog_text_size / 16.0,
-        )],
-        Message::ToggleMidi,
-    )
-}
-
 /// The OSC settings page (Options > OSC): the TCS OSC listener
 /// configuration. The page has one section, so it carries no section
 /// heading (GUI-SPEC §16.11, level 3).
@@ -21425,21 +21087,6 @@ fn osc_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSecti
         ],
     )];
     sections
-}
-
-fn osc_panel(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
-    definition_dialog(
-        state,
-        "OSC",
-        osc_sections(state),
-        vec![crate::widgets::dialog::action_button(
-            "Close",
-            Message::ToggleOsc,
-            text_size / 16.0,
-        )],
-        Message::ToggleOsc,
-    )
 }
 
 /// One value at a dotted page path (`assignments_device.0.command`).
@@ -22803,22 +22450,6 @@ fn settings_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::Dialog
     sections
 }
 
-fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
-    let footer = vec![crate::widgets::dialog::action_button(
-        "Close",
-        Message::ToggleSettings,
-        text_size / 16.0,
-    )];
-    definition_dialog(
-        state,
-        "TotalControl settings",
-        settings_sections(state),
-        footer,
-        Message::ToggleSettings,
-    )
-}
-
 /// The rate the graph/card is actually running at, with the device model as
 /// the last fallback while both the stream and PipeWire are unavailable.
 /// The device's achievable rate/quantum envelope as the pure model reads it:
@@ -23786,10 +23417,6 @@ fn uc_dac_frames() -> u32 {
 fn frames_ms(frames: u32, rate: u32) -> f32 {
     frames as f32 * 1000.0 / rate.max(1) as f32
 }
-
-/// Where the device popover's card starts, from the window top at scale 1:
-/// level with the sidebar's device card, which opens it.
-const POPOVER_TOP: f32 = theme::TOP_BAR_H;
 
 /// A section label (HARDWARE INPUTS, SOFTWARE PLAYBACK, ...) with an accent
 /// tick and a rule trailing off to the right, instead of bare gray text that
@@ -28829,7 +28456,7 @@ fn control_room_panel(
             cell(
                 "settings",
                 theme::TEXT_MD,
-                state.settings_window.is_some() && state.settings_tab == SettingsTab::ControlRoom,
+                state.settings_on(SettingsTab::ControlRoom),
                 // The button toggles the settings window: pressing it again
                 // closes it. It opens on the Control Room tab.
                 Some(Message::ToggleSettingsWindow(SettingsTab::ControlRoom)),
@@ -28953,11 +28580,9 @@ fn db_control(
     }
 }
 
-/// The Control Room settings dialog: one definition rendered by
-/// the shared dialog renderer through the standard settings-dialog
-/// shell (§1.3, §16.11), like every other settings dialog. Settings
-/// apply as they are made; `Close`, Escape and a click on the scrim
-/// dismiss it.
+/// The Control Room settings page: one definition rendered by the
+/// shared dialog renderer (§16.11) on the settings window's Control
+/// Room tab. Settings apply as they are made.
 fn control_room_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
@@ -29068,28 +28693,6 @@ fn control_room_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::Di
         ),
     ];
     sections
-}
-
-fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
-    definition_dialog(
-        state,
-        "Control Room Settings",
-        control_room_sections(state),
-        vec![
-            crate::widgets::dialog::action_button(
-                "Default",
-                Message::ResetControlRoomSettings,
-                text_size / 16.0,
-            ),
-            crate::widgets::dialog::action_button(
-                "Close",
-                Message::CloseControlRoomSettings,
-                text_size / 16.0,
-            ),
-        ],
-        Message::CloseControlRoomSettings,
-    )
 }
 
 fn mixer_view(
@@ -31598,13 +31201,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_publication_does_not_overwrite_a_fresh_control_room_edit_in_the_open_dialog() {
-        // While the Control Room settings dialog is open, a fresh
-        // local edit wins over a publication carrying older served
+    fn a_stale_publication_does_not_overwrite_a_fresh_control_room_edit_in_the_open_settings_window() {
+        // While the Control Room tab of the settings window is open, a
+        // fresh local edit wins over a publication carrying older served
         // values (the pending-echo guard). The served value adopts
         // when the echo lands, and always once the guard lapses.
         let mut state = new(true, None, None);
-        state.control_room_settings_open = true;
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::ControlRoom));
         let _ = update(&mut state, Message::ControlRoomTalkbackDim(-30.0));
         assert_eq!(state.control_room.talkback_dim_db, -30.0);
         let publication = |dim: f32| {
@@ -32136,19 +31739,16 @@ mod tests {
     }
 
     #[test]
-    fn totalcontrol_settings_blocks_mixer_keyboard_shortcuts() {
+    fn the_settings_window_does_not_block_mixer_keyboard_shortcuts() {
         let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::TotalControl));
         let view_before = format!("{:?}", state.view);
-        let volume_before = state.device.outputs()[0].volume;
-        state.show_settings = true;
-
+        // The settings window is a separate, non-modal window: the mixer
+        // keeps its keyboard shortcuts while it is open.
         let _ = update(&mut state, Message::TabPressed);
-        let _ = update(&mut state, Message::NudgeVolume(1.0));
-        let _ = update(&mut state, Message::Undo);
-
-        assert_eq!(format!("{:?}", state.view), view_before);
-        assert_eq!(state.device.outputs()[0].volume, volume_before);
-        assert!(state.show_settings);
+        assert_ne!(format!("{:?}", state.view), view_before);
+        assert!(state.settings_window.is_some());
+        assert_eq!(state.settings_tab, SettingsTab::TotalControl);
     }
 
     #[test]
@@ -32228,21 +31828,18 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_window_replaces_the_in_window_dialogs_and_gates_audio() {
+    fn the_settings_window_gates_audio_on_a_real_device() {
         let mut state = new(true, None, None);
-        state.show_settings = true;
-        state.control_room_settings_open = true;
-        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
-        assert!(!state.show_settings);
-        assert!(!state.control_room_settings_open);
-        // The Audio tab needs a real device, like the inspector it replaces.
-        let _ = update(&mut state, Message::CloseSettingsWindow);
+        // The Audio tab needs a connected unit; the other tabs open regardless.
         let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::Audio));
         assert!(state.settings_window.is_none());
         assert!(state
             .notice
             .as_ref()
             .is_some_and(|(text, _)| text.contains("audio configuration")));
+        let _ = update(&mut state, Message::ToggleSettingsWindow(SettingsTab::Osc));
+        assert!(state.settings_window.is_some());
+        assert_eq!(state.settings_tab, SettingsTab::Osc);
     }
 
     #[test]
@@ -32386,11 +31983,11 @@ mod tests {
     #[test]
     fn control_room_default_resets_without_closing() {
         let mut state = new(true, None, None);
-        state.control_room_settings_open = true;
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::ControlRoom));
         state.control_room.talkback_input = Some(2);
         state.control_room.recall_db = -3.0;
         let _ = update(&mut state, Message::ResetControlRoomSettings);
-        assert!(state.control_room_settings_open);
+        assert!(state.settings_on(SettingsTab::ControlRoom));
         assert_eq!(state.control_room.talkback_input, None);
         assert_eq!(state.control_room.recall_db, -10.0);
     }
@@ -36095,15 +35692,15 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_device_popover_after_the_modal() {
+    fn escape_closes_the_settings_window_after_the_modal() {
         let mut state = new(true, None, None);
         state.show_about = true;
-        state.show_device_panel = true;
+        let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::Osc));
         let _ = update(&mut state, Message::EscapePressed);
         assert!(!state.show_about);
-        assert!(state.show_device_panel);
+        assert!(state.settings_window.is_some());
         let _ = update(&mut state, Message::EscapePressed);
-        assert!(!state.show_device_panel);
+        assert!(state.settings_window.is_none());
     }
 
     #[test]

@@ -155,7 +155,8 @@ fn main() -> iced::Result {
     // layout, so one launch can open exactly the panels a check needs.
     let start_out = arg_value(&args, "--select-out").and_then(|v| v.parse::<usize>().ok());
     let start_flyouts = arg_value(&args, "--flyouts");
-    // Open the device sheet before the first frame, for screenshots.
+    // Open the settings window's Audio Config tab before the first frame,
+    // for screenshots (the successor of the retired device sheet).
     let start_device_panel = args.iter().any(|a| a == "--device-panel");
     let saved_size = Size::new(1280.0, 800.0);
     let start_fullscreen = args.iter().any(|a| a == "--fullscreen");
@@ -218,10 +219,6 @@ fn main() -> iced::Result {
             if let Some(spec) = start_flyouts.as_deref() {
                 app::open_startup_flyouts(&mut state, spec);
             }
-            if start_device_panel {
-                state.show_device_panel = true;
-                state.show_settings = false;
-            }
             state.fullscreen = start_fullscreen || state.fullscreen;
             state.served_by = served_by;
             state.tray_active = tray_active;
@@ -252,7 +249,13 @@ fn main() -> iced::Result {
                 },
                 |_| app::Message::RestoreWorkspaceScroll,
             );
-            (state, iced::Task::batch([task, scroll]))
+            let mut tasks = vec![task, scroll];
+            if start_device_panel {
+                tasks.push(iced::Task::done(app::Message::OpenSettingsWindow(
+                    app::SettingsTab::Audio,
+                )));
+            }
+            (state, iced::Task::batch(tasks))
         },
         app::update,
         app::view,

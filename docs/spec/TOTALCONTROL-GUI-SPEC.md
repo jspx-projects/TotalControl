@@ -332,11 +332,13 @@ the first word is capitalized and the remaining words are lower case,
 except acronyms and proper names. Examples: `Sample rate`, `Clock source`,
 `No lock`, `Word clock in`. Section headings keep their upper-case style.
 
-**Settings-dialog behaviour.** Every settings dialog follows one rule:
-changes apply as they are made, the dialog stays open so the effect can be
-tried live, and a single `Close` dismisses it. There is no `OK`, `Cancel`
-or `Apply` in a settings dialog. `Cancel` belongs only to confirmation
-dialogs (below), which are a different kind.
+**Settings behaviour.** Every settings page follows one rule: changes
+apply as they are made and the page stays open so the effect can be tried
+live. The settings window (§16.10) closes by `Escape`, by the window's close
+control or by a second press of a settings door. An in-app settings dialog
+closes by its single `Close` action. There is no `OK`, `Cancel` or `Apply`
+on a settings page. `Cancel` belongs only to confirmation dialogs (below),
+which are a different kind.
 
 **Dropdown menus and listboxes.** The open direction is decided against the
 parent window, not against the dialog or panel that contains the field: a menu
@@ -426,26 +428,19 @@ immediately on the first press; submenu items open on the first click.
 ### 1.3 App settings
 
 `Options > TotalControl`, the tray Settings entry and the `,` shortcut open
-the app-level settings dialog. It is a modal over a dimmed scrim, not a
-sidebar popover, and it blocks mouse and keyboard access to the mixer until it
-closes. Every modal dialog is centered horizontally and anchored with its top
-edge just below the top bar. The top edge stays fixed while the content grows
-downward, so expanding a control never shifts the text under the pointer. A
-dialog is only as wide as its content requires at the dialog text size; it does
-not stretch to a fixed width.
-Settings-dialog text does not scale with the mixer scale (§16.11.1). A dialog taller than the space between the top
-bar and the window bottom scrolls its body inside the card, and the card
-reserves the thin scrollbar's width on the right so an appearing bar neither
-moves the content nor overlays it. Tooltips use the same text size as the
-dialog's text. The app settings dialog holds BACKGROUND, DEVICE HANDLING,
-SURROUND, AUDIO PERFORMANCE, VU METERS and SNAPSHOTS sections, in that
-order. BACKGROUND, VU METERS and SNAPSHOTS are settings specific to the
-TotalControl GUI itself. DEVICE HANDLING, AUDIO PERFORMANCE and the OVR
-full-scale sample count are TCS settings and are edited in the TCS settings
-window (§16). Remote control has its own
-dialog (§1.4). Independent options are checkboxes, one-of-many options are
-radio buttons, and the only footer action is `Close`.
-The dialog name stands in the standard header band (§16.11).
+the settings window (§16.10) on the TotalControl tab. The window is a separate,
+non-modal window: the mixer stays usable while it is open. The tab holds
+BACKGROUND, DEVICE HANDLING, VU METERS and SNAPSHOTS sections, in that order.
+BACKGROUND, VU METERS and SNAPSHOTS are settings specific to the TotalControl
+GUI itself. DEVICE HANDLING and the OVR full-scale sample count are TCS
+settings. The audio-performance rows and the virtual-surround outputs stand in
+the Audio Config tab's AUDIO ENGINE section (§3.3), not here. Remote control
+has its own tab (§1.4.3). Independent options are checkboxes, one-of-many
+options are radio buttons.
+Settings text does not scale with the mixer scale (§16.11.1). A page taller
+than the window scrolls its body, and the scroll area reserves the thin
+scrollbar's width on the right so an appearing bar neither moves the content
+nor overlays it. Tooltips use the same text size as the page's text.
 
 BACKGROUND has the keep-in-tray checkbox on tray hosts.
 BACKGROUND has the autostart checkbox.
@@ -453,22 +448,14 @@ BACKGROUND has a `Dialog text size` listbox.
 The listbox offers 12, 13, 14, 15, 16, 18 and 20 pt.
 The default is 14 pt.
 The choice is GUI config (STATE-SPEC §6).
-One value drives every settings dialog (§16.11.1).
+One value drives every settings page (§16.11.1).
 
-SURROUND has the `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes. A
-checked output creates a PipeWire sink while TCS runs and removes it when TCS
-exits. The setting is TCS-state. The sinks follow the selected Fireface/MR18
-Pro Audio device and bridge to the first six or eight SW playback channels.
-
-AUDIO PERFORMANCE is a TCS setting. DEVICE HANDLING holds the always-init
-checkbox as its only option; the checkbox is hidden on UC models. The TCS
-settings window (§16) owns the device handling and audio performance
-controls.
+DEVICE HANDLING holds the always-init checkbox as its only option; the
+checkbox is hidden on UC models. It is a TCS setting.
 
 Section headers that would otherwise need a paragraph carry a short
-tooltip instead: SURROUND ("Virtual 5.1/7.1 outputs while TotalControl
-runs."). Permanent explanatory text belongs in the manual, never in the
-dialog.
+tooltip instead. Permanent explanatory text belongs in the manual, never in
+the page.
 
 VU METERS has an `RMS bar release` dropdown (10, 15, 20, 25, 30, 40 dB/s
 plus the unit's measured rate if different) and a `Default` button. The
@@ -499,10 +486,10 @@ stores none of them.
 
 ### 1.4 MIDI and OSC settings pages
 
-`Options > MIDI` opens the MIDI settings page.
-`Options > OSC` opens the OSC settings page.
+`Options > MIDI` opens the settings window (§16.10) on the MIDI tab.
+`Options > OSC` opens the settings window on the OSC tab.
 The menu items stand in the order `MIDI`, `OSC`, `Remote`.
-Each page follows the settings-dialog behaviour of §1.1: changes apply as they are made, the only footer action is `Close`, and a part that is not enabled is grayed out.
+Each page follows the settings behaviour of §1.1: changes apply as they are made, and a part that is not enabled is grayed out.
 The pages carry controls and short labels only; the explanations live in the manual, Appendix C.
 Option rows use the wider dialog spacing.
 
@@ -662,7 +649,7 @@ while the surface controls it (§2.8.2).
 
 #### 1.4.3 Remote settings page
 
-`Options > Remote` opens the Remote settings page.
+`Options > Remote` opens the settings window (§16.10) on the Remote tab.
 The menu item stands below `OSC`.
 The Remote settings are not part of the MIDI or OSC page.
 One Remote configuration in TCS serves the TC GUI link clients and TM Remote clients.
@@ -672,7 +659,7 @@ The Config section carries `Enable Remote Server`, `Our IP`, `Port` and `Clients
 The User management section carries `Enable User Management`, the users table and the user edit row.
 A slight space stands between `Enable User Management` and the users table.
 A space stands between the users table and the user edit row.
-No section heading repeats the dialog title.
+No section heading repeats the window title.
 
 | Control | Form |
 |---|---|
@@ -713,8 +700,8 @@ Submix rights require exactly one selected submix.
 
 While the Remote server is disabled, the Config rows below `Enable Remote Server` and every User management control are grayed out.
 While user management is off, the users table and the user edit controls are grayed out.
-The Remote settings page edits TCS settings over the settings plane.
-The settings-app Remote tab is report-only (§16.10).
+The Remote tab edits TCS settings over the settings plane.
+The tray settings binary's Remote tab is report-only (§16.10).
 
 ### 1.5 Quick view
 
@@ -733,7 +720,7 @@ current title.
 ### 1.6 About dialog
 
 The brand lockup in the top bar (mark and wordmark) opens the About dialog: a
-modal over a dimmed scrim, anchored below the top bar (§1.3), closed by
+modal over a dimmed scrim, anchored below the top bar (§16.11), closed by
 `Close`, `Esc` or a click
 outside the card. It shows the product name `TotalControl GUI`, the
 distributed revision (`0.1`, `0.2`, … with a trailing `.0` removed), the build
@@ -1724,7 +1711,7 @@ range.
 
 The rate, quantum and period authority model is in
 [`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md). This
-panel presents that model; where the two differ, the audio-path specification
+page presents that model; where the two differ, the audio-path specification
 wins.
 
 The device card at the top of the sidebar (or the gear on the folded rail)
@@ -1739,7 +1726,7 @@ by a vertical rule. The left column holds DEVICE SETTINGS, GLOBAL and AUDIO
 ENGINE. The right column holds DEVICE INFO and DIAGNOSTICS. The page starts
 with the group the unit itself owns. Where
 the unit has no readback, the saved scene value is written at connect and the
-sheet shows that value. A value is written when it changes there.
+page shows that value. A value is written when it changes there.
 
 | Row | UC | UCX |
 |---|---|---|
@@ -1761,11 +1748,8 @@ sheet shows that value. A value is written when it changes there.
 On/off options are checkboxes with their label, except the word-clock
 termination checkbox, which stands after its caption. `Optical` and `SPDIF` are
 dropdowns (`ADAT`/`SPDIF`, `Consumer`/`Professional`). Every caption and
-control shares one left edge, and every dropdown has the same width. A
-dropdown menu opens below its field when it fits in the free space below,
-measured from the panel viewport edges; otherwise it opens toward the larger
-side. The menu stays inside the viewport; its background is opaque on every
-row.
+control shares one left edge, and every dropdown has the same width.
+Dropdown menus follow the shared menu law (§1.1, §16.11.1).
 
 The options rows belong to the unit's own group. The UC offers five clock
 sources, including LTC; the UCX offers four: Internal, SPDIF coax., Optical
@@ -2877,12 +2861,10 @@ not the Control Room Main assignment; `PH` always addresses channels 7/8.
 
 ### 11.3 Control Room Settings
 
-`settings` opens a dialog titled `Control Room Settings`: a centered modal
-settings dialog like every other settings dialog (§1.3, §16.11). Its width
-is the width of its definition at the dialog text size. It stands over a
-dimmed scrim, and a click on the scrim closes it. Changes apply as they are
-made, and `Close` or `Escape` dismisses it. The footer carries `Default`
-and `Close`. There is no draft and no `OK`/`Cancel`.
+`settings` opens the settings window (§16.10) on the Control Room tab.
+Changes apply as they are made. The page carries a `Default` action that
+resets every row to its default. `Escape` or a second press of `settings`
+closes the window. There is no draft and no `OK`/`Cancel`.
 
 | Section | Controls |
 |---|---|
@@ -3005,7 +2987,7 @@ covers 32/44.1/48/88.2/96/176.4/192. Other rates on these personalities show
 The queue split uses the live playback fill from the driver `SNAPSHOT`: the
 USB term is `snd_pcm_delay - ring fill`. The split changes only the labels;
 the total is `snd_pcm_delay + A`. The capture host term is the live capture
-`snd_pcm_delay`; the device-in term is B. The values are frames. The TCS
+`snd_pcm_delay`; the device-in term is B. The values are frames. The tray
 settings dialog averages the last four one-second delay samples at the same
 rate and period for each host term: a single sample swings by a whole period
 with the fill cycle and inverts the ordering between buffer settings.
@@ -3246,7 +3228,7 @@ policy also covers it. The startup settings set both groups' policies.
 - The right sidebar remains visible while expanded, at every window width.
 - Menu items and dialog body text use `theme::TEXT_DIALOG` at the
   menu scale.
-- The app settings sheet is a modal over a dimmed scrim, anchored below the top bar.
+- Settings stand in the GUI-owned settings window (§16.10). The remaining in-app dialogs are modals over a dimmed scrim, anchored below the top bar (§16.11).
 - The three channel rows scroll together under one horizontal slider.
 - Phase, pan, output balance, dynamics, FX and loopback survive scene recall.
 - Output balance survives output-fader movement.
@@ -3408,15 +3390,16 @@ and exits. The single-instance socket is
 
 ### 16.10 Settings windows
 
-The GUI owns one settings window, a second window of the mixer process. It has
+The GUI owns one settings window, a second window of the mixer process. It is
+the single settings surface inside the GUI. It has
 six tabs in this order: Audio Config, OSC, MIDI, TotalControl, Remote and
 Control Room. The tabs sit at the top. The selected tab shares the page surface
 and joins the page below it; an unselected tab is a darker face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
-edits the live GUI state and writes each change over the TCS link immediately,
-exactly as the separate settings dialogs did. The window has an empty gray
-header band; the OS window title names it `TotalControl Settings`, so the band
-repeats no title.
+edits the live GUI state and writes each change over the TCS link immediately.
+The window is not modal: the mixer stays usable while it is open. The window
+has an empty gray header band; the OS window title names it `TotalControl
+Settings`, so the band repeats no title.
 
 The settings doors open the window on their tab. The sidebar device card and
 the folded-rail gear open Audio Config; the Control Room strip's settings cell
@@ -3424,13 +3407,14 @@ opens Control Room; each Options menu entry opens its own tab; the tray
 settings entry opens TotalControl; `Ctrl+,` opens TotalControl. The device
 card, the folded-rail gear, the Control Room settings cell and `Ctrl+,` are
 toggles: a second press closes the open window. An Options entry or the tray
-entry focuses the open window on its tab instead of closing it. Opening the
-window closes any separate in-window settings dialog. `Escape` closes the
-window, and closing it leaves the mixer running. The Audio Config tab needs a
-connected unit; the other tabs open regardless.
+entry focuses the open window on its tab instead of closing it. `Escape` closes
+the window after the main-window modals, and closing it leaves the mixer
+running. The Audio Config tab needs a connected unit; the other tabs open
+regardless.
 
 The tray settings binary is a separate tabbed settings window launched by the
-daemon popup. The tray menu opens
+daemon popup. It edits TCS settings from the tray with no mixer window open.
+The tray menu opens
 its tabbed window from All Settings and one page in its own window from the
 page entries. A page window has the page title in the window title, the page
 and a Close action, with no tab strip. A page body does not repeat the tab
@@ -3441,14 +3425,15 @@ settings binary. A second launch sends `show all`, `show <page>`, `toggle` or
 `hide` to the running process and exits. The page names are `audio`, `osc`,
 `midi`, `totalcontrol` and `remote`.
 
-All settings tabs use one label column and one control column.
+The tray settings tabs use one label column and one control column.
 The label column is 140 px at scale 1. Text uses the
 16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
 each tab copies. An editable row's caption and value use the primary text
 colour; a report-only row uses the secondary colour. The tabs follow the
 corresponding TotalControl surfaces: the OSC tab carries the OSC page
 settings, the MIDI tab carries that page's controller part, and the
-TotalControl tab carries the TCS startup rows.
+TotalControl tab carries the TCS startup sync rows, the audio-performance
+rows and read-only surround and VU reports.
 
 A settings page that carries a menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1) renders
@@ -3492,7 +3477,7 @@ running buffer and a stored change applies at the next stream start. A
 conductor's value or a source's own quantum overrules the TCS default while it
 runs; under an external owner it is a read-only report. The actual rate sits
 directly under the rate row. The device rows
-follow the inspector's dynamics: the clock source is read-only while audio
+follow the page's dynamics: the clock source is read-only while audio
 runs; the rate row is an editable picker with no host stream and no rate
 conductor, a grayed report while a stream or external owner sets the rate, and
 a read-only report of the device rate under an external clock; the pitch row
@@ -3514,19 +3499,20 @@ checkbox tooltip reports when `/dev/cpu_dma_latency` is unavailable or denied.
 The `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes enable the virtual
 surround playback outputs.
 
-The Remote tab is report-only.
-It shows the endpoint, the port, the connected client count and the user names with their rights.
-It writes nothing.
-The GUI Remote settings page (§1.4.3) is the editor for the port and the user list.
+The settings window's Remote tab is the Remote settings editor (§1.4.3):
+the Config rows and the user management rows. The tray settings binary's
+Remote tab is report-only: it shows the endpoint, the port, the connected
+client count and the user names with their rights, and writes nothing.
 
-The TotalControl tab carries the TCS-owned startup sync rows, the background
-and device-handling options, the VU meters, the snapshots and the OVR
-full-scale sample count. They write TCS settings immediately. The VU release is
-GUI config and is edited by the GUI. The OVR full-scale sample count is a TCS
-setting and is exposed in the settings window because every client must observe
-the same OVR rule. The audio-performance rows and the virtual-surround outputs
-are host-audio options and stand in the Audio Config tab's AUDIO ENGINE
-section, not here.
+The settings window's TotalControl tab carries the BACKGROUND, DEVICE
+HANDLING, VU METERS and SNAPSHOTS sections (§1.3) and the OVR full-scale
+sample count. The VU release is GUI config and is edited by the GUI. The OVR
+full-scale sample count is a TCS setting and is exposed in the settings
+window because every client must observe the same OVR rule. The
+audio-performance rows and the virtual-surround outputs are host-audio
+options and stand in the Audio Config tab's AUDIO ENGINE section, not here.
+The tray settings binary's TotalControl tab carries the TCS startup sync
+rows instead.
 
 The Control Room tab carries the Control Room settings editor: the talkback,
 listenback, recall, dim and external-input rows, with a Default action that
@@ -3544,18 +3530,28 @@ A menu definition renders in five levels
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.1).
 Every menu dialog follows this section.
 The tray settings window is the reference for the tab strip.
-The ARC & Function Keys dialog (§1.4.1) defines the standard settings-dialog style.
+The ARC & Function Keys dialog (§1.4.1) defines the standard settings style.
 
-The standard settings-dialog style is one template.
-Every settings dialog composes the template parts.
-No settings dialog copies a template value locally.
+The standard settings style is one template.
+Every settings page composes the template parts.
+No settings page copies a template value locally.
 The template values are global settings.
 The template defines the card outline.
 The template defines the header band.
 The template defines the footer edge distance.
 The template defines the dialog text size.
-A new settings dialog uses the template parts as they stand.
-A change to a template value changes every settings dialog.
+A new settings page uses the template parts as they stand.
+A change to a template value changes every settings page.
+
+An in-app modal dialog stands over a dimmed scrim. It is centered
+horizontally and anchored with its top edge just below the top bar. The top
+edge stays fixed while the content grows downward, so expanding a control
+never shifts the text under the pointer. A dialog is only as wide as its
+content requires at the dialog text size; it does not stretch to a fixed
+width. A dialog taller than the space between the top bar and the window
+bottom scrolls its body inside the card, and the card reserves the thin
+scrollbar's width on the right so an appearing bar neither moves the content
+nor overlays it.
 
 - Level 1, tab: the tab strip is the tray settings tab strip.
   The header is a gray area on top.
@@ -3571,13 +3567,13 @@ A change to a template value changes every settings dialog.
   In an in-app menu dialog the outline stands around the card.
   The body is inset by the outline width.
   The outline is visible on all four sides and around all four corners.
-  In the tray settings window the dark window root is the backing.
-  In a tray settings window the window title names the dialog.
+  In a separate settings window the dark window root is the backing.
+  The window title names the settings surface there.
   The header band carries no name there, so the title never stands twice.
   In an in-app menu dialog the backing is the `tabbed_backing` style
   and the header band is the `menu_header` style.
   The dark backing defines the tabs.
-  The Close action stands at the bottom right inside the page.
+  In an in-app menu dialog the Close action stands at the bottom right inside the page.
   The Close action stands the standard dialog edge distance from the right and bottom edges.
   The selected tab shares the page surface.
   The selected tab sits directly on the page below it.
@@ -3781,7 +3777,7 @@ Its value stays visible.
 A `requires` setting is greyed while its checkbox is unchecked.
 The checkbox row itself never greys itself.
 
-A collection editor page opens as a modal dialog over a dimmed scrim (§1.3).
+A collection editor page opens as a modal dialog over a dimmed scrim (§16.11).
 The editor carries the standard dialog footer: one confirm action and
 `Cancel`.
 Confirm returns the record.
