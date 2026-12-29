@@ -3408,7 +3408,7 @@ and exits. The single-instance socket is
 ### 16.10 Settings windows
 
 The Settings entry opens one settings window with five tabs in this order:
-Audio Config, OSC, MIDI, Startup and Remote. The tabs sit at the top. The
+Audio Config, OSC, MIDI, TotalControl and Remote. The tabs sit at the top. The
 selected tab shares the page surface and joins the page below it; an
 unselected tab is a darker face with an outline. The window keeps the selected
 tab until the user chooses another. Every tab writes each change immediately
@@ -3422,15 +3422,16 @@ shares one settings document and one writer. The settings process listens on
 `$XDG_RUNTIME_DIR/totaldaemon-settings.sock`, the compatibility name of the
 settings binary. A second launch sends `show all`, `show <page>`, `toggle` or
 `hide` to the running process and exits. The page names are `audio`, `osc`,
-`midi`, `startup` and `remote`.
+`midi`, `totalcontrol` and `remote`.
 
-All settings tabs use one label column and one control column. Text uses the
+All settings tabs use one label column and one control column.
+The label column is 140 px at scale 1. Text uses the
 16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
 each tab copies. An editable row's caption and value use the primary text
 colour; a report-only row uses the secondary colour. The tabs follow the
 corresponding TotalControl surfaces: the OSC tab carries the OSC page
 settings, the MIDI tab carries that page's controller part, and the
-Startup tab carries the TCS startup rows.
+TotalControl tab carries the TCS startup rows.
 
 A settings page that carries a menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1) renders
@@ -3440,7 +3441,10 @@ The client holds no per-page control layout for such a page.
 
 The Audio Config tab keeps the Audio Configuration inspector's shape. The left
 column is 360 px at scale 1 and holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE.
-A vertical rule separates it from DEVICE INFO and DIAGNOSTICS. DEVICE INFO is
+A vertical rule separates it from DEVICE INFO and DIAGNOSTICS.
+The right column reports facts: its labels stand in the first stack and its
+values stand in the second stack, right-aligned at the column's right edge.
+DEVICE INFO is
 at the top of the right column and reports the model, serial, firmware, the
 digital-input lock state, and the playback `State`, `Format` and `Channels`.
 DIAGNOSTICS follows it and reports the delay, the ring fill and, when TCS
@@ -3489,7 +3493,7 @@ It shows the endpoint, the port, the connected client count and the user names w
 It writes nothing.
 The GUI Remote settings page (§1.4.3) is the editor for the port and the user list.
 
-The Startup tab carries the TCS-owned startup sync and audio performance rows.
+The TotalControl tab carries the TCS-owned startup sync and audio performance rows.
 They write TCS settings immediately. Audio performance has the
 `Keep the audio CPUs awake while streaming` checkbox and the `Max sleep time`
 row with `10 µs` and `0 µs`; it holds a kernel latency constraint while the
@@ -3539,6 +3543,8 @@ A change to a template value changes every settings dialog.
   The body is inset by the outline width.
   The outline is visible on all four sides and around all four corners.
   In the tray settings window the dark window root is the backing.
+  In a tray settings window the window title names the dialog.
+  The header band carries no name there, so the title never stands twice.
   In an in-app menu dialog the backing is the `tabbed_backing` style
   and the header band is the `menu_header` style.
   The dark backing defines the tabs.
@@ -3549,14 +3555,17 @@ A change to a template value changes every settings dialog.
   An unselected tab carries the darker tab face and a visible outline.
   The selected tab carries no press action.
   A single-page window shows no tab strip.
-- Level 2, column: columns sit side by side.
-  Two columns are separated by a vertical rule.
+- Level 2, column: a settings page is a grid of columns and rows.
+  Columns sit side by side.
+  A settings page is one column; the Audio Config page is two (§16.10).
+  Two columns are separated by a thin vertical rule, 1 px at scale 1.
   Columns lay out as left-aligned stacks (§16.11.1).
+  A row is one cell of each stack at the same height.
 - Level 3, section: the section title stands in the secondary text colour.
   The section title is set in uppercase at the dialog text size.
   A section title carries no rule line.
   The space above a section heading is 1.5 dialog-text line heights.
-  The space below a section heading is 0.1 dialog-text line heights.
+  The space below a section heading is 0.15 dialog-text line heights.
   The space below a heading is measured to the label of the row below it.
   The label stands at the top of its row when the row's element is taller.
   A section heading renders at the dialog text size.
@@ -3573,11 +3582,30 @@ A change to a template value changes every settings dialog.
   The setting label alone says it.
   A section title may carry a short tooltip.
   The tooltip carries the few words the title alone does not say.
-  A subsection heading inside a section stands in the primary text colour.
-  A subsection heading stands in normal case at the dialog text size.
+  A subsection heading inside a section stands in the secondary text colour.
+  A subsection heading stands in normal case, in italics, at two points
+  above the dialog text size.
+  The primary text colour stands only on user-editable or user-selectable
+  content and its label. A heading never stands in the primary colour.
   The space above a subsection heading is half a line height.
   The first heading or subsection heading in a section carries no space above it.
   The space between rows inside a section is half a line height.
+  The gap between two stacked rows depends only on their kinds.
+  The first row of a column carries no space above it.
+  The remaining gaps, in dialog-text line heights, are:
+
+  | Above ↓ \ Below → | section heading | subsection heading | row or help line |
+  |---|---:|---:|---:|
+  | dialog title (heading) | 0 | 0 | 0 |
+  | section heading | 1.5 | 0.15 | 0.15 |
+  | subsection heading | 1.5 | 0.5 | 0.15 |
+  | row or help line | 1.5 | 0.5 | 0.5 |
+
+  The dialog title row reads: the first heading or row in a column carries
+  no space above it. The header band and the page padding offset it.
+  Descending one level (section to subsection, subsection to row) takes
+  0.15 line heights. Ascending to a section heading takes 1.5.
+  A heading gap is one gap, not the heading space plus a row space.
   All dialog spacing is a multiple of the dialog text size.
   The multiples are theme constants (`DIALOG_SECTION_GAP_EM`,
   `DIALOG_SECTION_BELOW_EM`, `DIALOG_SUBSECTION_GAP_EM`, `DIALOG_ROW_GAP_EM`).
@@ -3657,6 +3685,7 @@ The chrome constant is the left padding plus the handle zone plus the right padd
 The chrome constant is a multiple of the dialog text size.
 `DIALOG_PICK_CHROME_EM` is the chrome constant in theme.
 A listbox carries no minimum width beyond its chrome.
+A listbox never fills the width of its stack.
 A spanning listbox takes the width of its longest entry plus the chrome constant.
 The open menu takes the closed listbox width.
 The selected entry is bold.

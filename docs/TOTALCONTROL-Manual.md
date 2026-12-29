@@ -608,7 +608,7 @@ why the mixer may occasionally show a simulation instead of your hardware.
 ### Low-latency host tuning
 
 TCS can hold the latency constraint for you: enable `Keep the audio
-CPUs awake while streaming` in the TCS settings Startup tab, and choose the `Max
+CPUs awake while streaming` in the TCS settings TotalControl tab, and choose the `Max
 sleep time`: `0 µs` forbids every sleep state (the strongest protection, the
 highest idle power), `10 µs` allows the shallowest sleep states (most of the
 protection, less power). The setting is off by default, takes effect while the
