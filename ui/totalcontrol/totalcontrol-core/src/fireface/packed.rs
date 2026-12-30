@@ -1371,6 +1371,11 @@ pub fn packed_spdif_professional_ep0(product: u32, on: bool) -> Option<(u16, u16
 /// Fireface products; the UFX II, UFX III and UFX+ clock sections
 /// for the MADIface-driver products (bit 7).
 pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    // Babyface Pro FX (0x2b) carries EQ for Record inverted on bit 6,
+    // not single-speed word clock; see `packed_eq_for_record_ep0`.
+    if product == 0x2b {
+        return None;
+    }
     if packed_settings_product(product) {
         Some((
             if on { PACKED_SINGLE_SPEED_MASK } else { 0 },
@@ -1381,6 +1386,20 @@ pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16
             if on { PACKED_SINGLE_SPEED_MASK_MADI } else { 0 },
             PACKED_SINGLE_SPEED_MASK_MADI,
         ))
+    } else {
+        None
+    }
+}
+
+/// The `(wValue, wIndex)` pair of one packed EQ-for-Record send on
+/// register `0x10`: bit 6 carries the setting inverted (EQ for
+/// Record on sends the bit clear). Babyface Pro FX (`0x2b`) only;
+/// its internal type 43 carries the EQ for Record checkbox in the
+/// shared Babyface dialog template. Laws:
+/// FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_eq_for_record_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    if product == 0x2b {
+        Some((if on { 0 } else { PACKED_SINGLE_SPEED_MASK }, PACKED_SINGLE_SPEED_MASK))
     } else {
         None
     }
@@ -2772,9 +2791,17 @@ mod tests {
             assert_eq!(packed_optical_out_ep0(product, false), Some((0, 0x0400)));
             assert_eq!(packed_spdif_professional_ep0(product, true), Some((0x0080, 0x0080)));
             assert_eq!(packed_spdif_professional_ep0(product, false), Some((0, 0x0080)));
+        }
+        for product in [0x04, 0x0a, 0x24, 0x25] {
             assert_eq!(packed_word_clock_single_speed_ep0(product, true), Some((0x0040, 0x0040)));
             assert_eq!(packed_word_clock_single_speed_ep0(product, false), Some((0, 0x0040)));
         }
+        // Babyface Pro FX: bit 6 carries EQ for Record inverted and
+        // no single-speed law.
+        assert!(packed_word_clock_single_speed_ep0(0x2b, true).is_none());
+        assert_eq!(packed_eq_for_record_ep0(0x2b, true), Some((0, 0x0040)));
+        assert_eq!(packed_eq_for_record_ep0(0x2b, false), Some((0x0040, 0x0040)));
+        assert!(packed_eq_for_record_ep0(0x04, true).is_none());
         // MADIface-driver UFX products: SPDIF professional is bit 8,
         // single-speed is bit 7, and no optical-out position exists.
         for product in [0x1c, 0x1f, 0x28] {

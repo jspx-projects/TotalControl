@@ -64,7 +64,6 @@ pub(crate) const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Gain,
         Operation::Phantom,
         Operation::Pad,
-        Operation::Instrument,
     ],
     &[Operation::Gain],
 );
@@ -87,6 +86,7 @@ pub(crate) const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::Balance,
         Operation::Mute,
         Operation::Name,
+        Operation::Loopback,
     ],
     &[Operation::Volume],
 );
@@ -115,8 +115,10 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
 /// (case 0x1b/0x1d/0x2b, shared with the Babyface Pro FX):
 /// ch 0-1 max 65 step 1, ch 2-3 max 9 step 0.5, min 0 throughout.
 /// The model-layer read gate accepts gain, phantom and pad on
-/// inputs 0..1 and gain and instrument on inputs 2..3, so every
-/// row reads from the device.
+/// inputs 0..1 and gain and the reference level on inputs 2..3, so
+/// every row reads from the device. No instrument write position is
+/// decoded for this product; bits 2/3 of the switch word carry the
+/// reference level.
 pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
@@ -149,8 +151,8 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         gain_step: 0.5,
         phantom: false,
         pad: false,
-        instrument: true,
-        level: false,
+        instrument: false,
+        level: true,
         autoset: false,
         read: ReadPolicy::Device,
     },
@@ -161,8 +163,8 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
         gain_step: 0.5,
         phantom: false,
         pad: false,
-        instrument: true,
-        level: false,
+        instrument: false,
+        level: true,
         autoset: false,
         read: ReadPolicy::Device,
     },

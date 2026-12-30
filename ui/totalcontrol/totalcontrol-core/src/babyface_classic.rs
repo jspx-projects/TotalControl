@@ -16,23 +16,23 @@
 //! - value: an 18-bit linear level (`0x8000` = 0 dB), sent as
 //!   `wValue = level >> 2`, `wIndex = (level & 3) << 14 | addr`;
 //! - mic gain: `0x1a`, `wIndex` = input;
-//! - Hi-Z instrument switch: classic input 1 only, `0x17` bit 5; Pro
-//!   inputs 2/3 in the Pro switch word;
+//! - Hi-Z instrument switch: classic input 1 only, `0x17` bit 5; the
+//!   Pro has no decoded instrument write position (its switch-word
+//!   bits 2/3 carry the reference level of inputs 2/3);
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
 //!   bit 1 = Mic 2 (the Pro writes one combined switch word, see
 //!   [`Variant::Pro`]);
-//! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
-//!   `0x0006`), `wValue = field << 1`; field Internal 0, Optical In 2
-//!   (the Windows applet names for this device). The driver table
-//!   also carries field 1; stored settings may still name it.
-//!   Request `0x1c` is the firmware-revision IN read, not a
-//!   clock write.
+//! - clock source: `0x10` options word, bits 0..3 (`wIndex` mask
+//!   `0x000f`); encoded field Internal 1, Optical In 4 (the Windows
+//!   applet names for this device). Legacy stored names resolve:
+//!   SPDIF In is field 2, ADAT In is the optical input. Request
+//!   `0x1c` is the firmware-revision IN read, not a clock write.
 //! - settings fields: the same options word carries Optical Out
 //!   (bit 10, set for SPDIF output), Output Format (bit 7, set for
-//!   Professional) and Div Wclk (bit 6, set for single-speed word
-//!   clock). Each setter sends its one bit under its own update
-//!   mask and adopts the value only on a confirmed send, exactly
-//!   as the clock write does.
+//!   Professional) and EQ for Record on bit 6 inverted (bit set =
+//!   EQ for Record off). Each setter sends its one bit under its
+//!   own update mask and adopts the value only on a confirmed
+//!   send, exactly as the clock write does.
 //!
 //! Nothing is written at open.  The first full write (matrix, masters, mic
 //! gain and +48 V) happens when the saved scene is applied, or at
@@ -162,7 +162,7 @@ impl Variant {
     }
 }
 const REQ_MIXER: u8 = 0x12;
-/// Options/rate-family word. The clock source is bits 1..2 here.
+/// Options/rate-family word. The clock source is bits 0..3 here.
 const REQ_OPTIONS: u8 = 0x10;
 /// Optical-out field of the options word: bit 10, set for SPDIF
 /// output. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
@@ -170,9 +170,17 @@ const OPTICAL_OUT_MASK: u16 = 0x0400;
 /// SPDIF-professional field of the options word: bit 7 (Output
 /// Format). Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
 const SPDIF_PROFESSIONAL_MASK: u16 = 0x0080;
-/// Single-speed word-clock field of the options word: bit 6
-/// (Div Wclk). Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+/// Bit 6 of the options word. On the Babyface types it carries EQ
+/// for Record inverted (bit set = EQ for Record off), not
+/// single-speed word clock. Laws:
+/// FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
 const SINGLE_SPEED_MASK: u16 = 0x0040;
+/// Clock-source field mask of the options word: bits 0..3.
+const CLOCK_FIELD_MASK: u16 = 0x000f;
+/// Loopback flag-map request (Pro only): `wIndex` = channel 0..29,
+/// `wValue` 1/0. Every toggle writes the full 30-channel map.
+const REQ_LOOPBACK: u8 = 0x15;
+const LOOPBACK_CHANNELS: usize = 30;
 const REQ_PGA: u8 = 0x1a;
 /// DDS word request for the pitch/varispeed clock quad.
 /// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 4.
@@ -204,6 +212,18 @@ const PRO_INST_GAIN_MAX: u32 = 18;
 /// Pro switch-flush follow-up request (no data stage), sent after every
 /// `0x17` switch word for the Pro.
 const REQ_FOLLOWUP: u8 = 0x21;
+/// Reference-level codes of Pro inputs 2/3: 0 = −10 dBV, 1 = +4 dBu,
+/// 2 = Boost.
+const PRO_REF_MINUS10: u16 = 0;
+const PRO_REF_PLUS4: u16 = 1;
+const PRO_REF_BOOST: u16 = 2;
+/// The reference-level picker list of Pro inputs 2/3, in selector
+/// order: raw code per entry.
+pub(crate) const PRO_REF_OPTIONS: [(&'static str, u16); 3] = [
+    ("-10dBV", PRO_REF_MINUS10),
+    ("+4dBu", PRO_REF_PLUS4),
+    ("Boost", PRO_REF_BOOST),
+];
 
 /// The four `(wValue, wIndex)` DDS sends of one pitch value: one
 /// word per base family (32, 44.1, 48 and 50 kHz), the family index
@@ -277,18 +297,20 @@ fn mixer_word(level: u32) -> (u16, u16) {
     ((level >> 2) as u16, ((level & 3) << 14) as u16)
 }
 
-/// Clock-source field (bits 1..2 of the `0x10` options word) for a
-/// profile clock-source name. The written value is `field << 1` under
-/// mask `0x0006`.
+/// Encoded clock-source field (bits 0..3 of the `0x10` options
+/// word) for a profile clock-source name, under mask `0x000f`:
+/// Internal 1, Optical In 4. Laws:
+/// FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
 fn clock_field(source: &str) -> Result<u16, Error> {
     match source {
-        "Internal" => Ok(0),
-        "Optical In" => Ok(2),
+        "Internal" => Ok(1),
+        "Optical In" => Ok(4),
         // Legacy stored-setting names. The Windows applet offers
-        // only Optical In (field 2) for this device; field 1 is
-        // never offered. Kept so older stored settings resolve.
-        "SPDIF In" => Ok(1),
-        "ADAT In" => Ok(2),
+        // only Optical In and Internal for this device. Kept so
+        // older stored settings resolve: SPDIF In is SyncRef 1
+        // (field 2), ADAT In is the optical input (field 4).
+        "SPDIF In" => Ok(2),
+        "ADAT In" => Ok(4),
         _ => Err(Error::InvalidChannel(format!(
             "clock source {source} is not supported"
         ))),
@@ -393,8 +415,8 @@ pub struct BabyfaceClassic {
     sent_pad: RefCell<Vec<Option<bool>>>,
     /// Last Hi-Z instrument state sent for input 2 (classic only).
     sent_instrument: RefCell<Option<bool>>,
-    /// Last combined switch word sent (Pro only).
-    sent_switch: RefCell<Option<u16>>,
+    /// Last combined switch word and follow-up value sent (Pro only).
+    sent_switch: RefCell<Option<(u16, u16)>>,
     /// Set by the first scene apply or `begin_metering`; nothing is
     /// written before that.
     armed: Cell<bool>,
@@ -634,7 +656,7 @@ impl BabyfaceClassic {
             ch.pad = false;
             ch.has_instrument = match variant {
                 Variant::Classic => idx == INSTRUMENT_INPUT,
-                Variant::Pro => idx == 2 || idx == 3,
+                Variant::Pro => false,
             };
             ch.instrument = false;
             ch.eq = None;
@@ -787,6 +809,36 @@ impl BabyfaceClassic {
     fn send_options_field(&self, on: bool, mask: u16) -> Result<(), Error> {
         let value = if on { mask } else { 0 };
         self.vendor_out(REQ_OPTIONS, value, mask)?;
+        Ok(())
+    }
+
+    /// The composed options word (mask `0x05cf`) for the fields this
+    /// backend owns: the encoded clock source, bit 6 = EQ for Record
+    /// inverted, bit 7 = SPDIF professional, bit 10 = optical out
+    /// SPDIF. Sent after a pitch quad: the quad latches on the next
+    /// settings-word write.
+    fn options_word(&self) -> u16 {
+        let s = self.state.settings();
+        let mut word = clock_field(&s.clock_source).unwrap_or(1);
+        if !s.eq_for_record {
+            word |= SINGLE_SPEED_MASK;
+        }
+        if s.spdif_professional {
+            word |= SPDIF_PROFESSIONAL_MASK;
+        }
+        if s.optical_out_spdif {
+            word |= OPTICAL_OUT_MASK;
+        }
+        word
+    }
+
+    /// Write the full 30-channel loopback map: the named channels at
+    /// `on`, every other channel 0. The map is always written whole.
+    fn write_loopback_map(&self, channels: &[usize], on: bool) -> Result<(), Error> {
+        for ch in 0..LOOPBACK_CHANNELS {
+            let value = if on && channels.contains(&ch) { 1 } else { 0 };
+            self.vendor_out(REQ_LOOPBACK, value, ch as u16)?;
+        }
         Ok(())
     }
 
@@ -968,29 +1020,46 @@ impl BabyfaceClassic {
     }
 
     /// The Pro combined `0x17` switch word (mask `0x3f`): bit 0/1 =
-    /// phantom ch0/1, bit 2/3 = instrument ch2/3, bit 4/5 = pad ch0/1.
-    /// A `0x21` follow-up with value 0 follows every switch word; the
-    /// cache updates only after both writes succeed.
+    /// phantom ch0/1, bit 4/5 = pad ch0/1. Bits 2/3 are the
+    /// reference-level bits of inputs 2/3: set selects +4 dBu.
+    /// Laws: BABYFACE-PRO-PROTOCOL-SPEC section 6.
     fn pro_switch_word(&self) -> u16 {
         let inputs = self.state.inputs();
         let phantom = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.phantom);
         let pad = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.pad);
-        let instrument = |idx: usize| inputs.get(idx).is_some_and(|ch| ch.instrument);
+        let ref_is_plus4 = |idx: usize| {
+            inputs.get(idx).is_some_and(|ch| ch.ref_level == PRO_REF_PLUS4)
+        };
         let mut word: u16 = 0;
         if phantom(0) { word |= 0x0001; }
         if phantom(1) { word |= 0x0002; }
-        if instrument(2) { word |= 0x0004; }
-        if instrument(3) { word |= 0x0008; }
+        if ref_is_plus4(2) { word |= 0x0004; }
+        if ref_is_plus4(3) { word |= 0x0008; }
         if pad(0) { word |= 0x0010; }
         if pad(1) { word |= 0x0020; }
         word
     }
 
+    /// The `0x21` follow-up value: bit 0/1 set when inputs 2/3 stand
+    /// at Boost (reference code 2). A cleared switch bit with its
+    /// follow-up bit set selects Boost; both clear selects −10 dBV.
+    fn pro_followup_word(&self) -> u16 {
+        let inputs = self.state.inputs();
+        let is_boost = |idx: usize| {
+            inputs.get(idx).is_some_and(|ch| ch.ref_level == PRO_REF_BOOST)
+        };
+        let mut word: u16 = 0;
+        if is_boost(2) { word |= 0x0001; }
+        if is_boost(3) { word |= 0x0002; }
+        word
+    }
+
     fn sync_pro_switch(&self) {
         let word = self.pro_switch_word();
+        let followup = self.pro_followup_word();
         {
             let sent = self.sent_switch.borrow();
-            if *sent == Some(word) {
+            if *sent == Some((word, followup)) {
                 return;
             }
         }
@@ -1001,9 +1070,9 @@ impl BabyfaceClassic {
                 return;
             }
         }
-        match self.vendor_out(REQ_FOLLOWUP, 0, 0) {
+        match self.vendor_out(REQ_FOLLOWUP, followup, 0) {
             Ok(()) => {
-                *self.sent_switch.borrow_mut() = Some(word);
+                *self.sent_switch.borrow_mut() = Some((word, followup));
                 // Fold phantom/pad caches so write_full_mixer semantics
                 // stay uniform; the switch word cache is authoritative.
                 let mut sp = self.sent_phantom.borrow_mut();
@@ -1373,14 +1442,19 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let allowed = match self.variant {
-            Variant::Classic => idx == INSTRUMENT_INPUT,
-            Variant::Pro => idx == 2 || idx == 3,
-        };
-        if !allowed {
-            return Err(Error::InvalidChannel(format!(
-                "Input {idx} has no Hi-Z instrument switch"
-            )));
+        // The classic carries its Hi-Z switch on input 2 (register
+        // `0x17` bit 5, sent by `sync_classic_switches`). The Pro
+        // has no decoded instrument write position: bits 2/3 of its
+        // switch word carry the reference level of inputs 2/3.
+        match self.variant {
+            Variant::Classic => {
+                if idx != INSTRUMENT_INPUT {
+                    return Err(Error::InvalidChannel(format!(
+                        "Input {idx} has no Hi-Z instrument switch"
+                    )));
+                }
+            }
+            Variant::Pro => return Err(unsupported(self.variant.model(), "set_instrument")),
         }
         self.state.set_instrument(idx, on)?;
         self.sync();
@@ -1463,6 +1537,10 @@ impl RmeDevice for BabyfaceClassic {
         for (value, index) in pitch_dds_sends(pitch) {
             self.vendor_out(REQ_DDS, value, index)?;
         }
+        // The quad latches on the next settings-word write: send the
+        // composed options word after it, as the driver init order
+        // does (quad, then settings word).
+        self.vendor_out(REQ_OPTIONS, self.options_word(), 0x05cf)?;
         self.state.settings_mut().pitch_percent = pitch;
         Ok(())
     }
@@ -1486,12 +1564,36 @@ impl RmeDevice for BabyfaceClassic {
         BabyfaceClassic::set_sample_rate_idle(self, rate)
     }
 
-    fn set_loopback(&mut self, _out: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_loopback"))
+    fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
+        // Pro only: the classic carries no loopback capability.
+        // Every toggle writes the full 30-channel map (pair
+        // `2*out`/`2*out+1` at the value, the rest 0); a partial
+        // map does not reliably disengage.
+        if self.variant != Variant::Pro {
+            return Err(unsupported(self.variant.model(), "set_loopback"));
+        }
+        if out >= OUTPUTS / 2 {
+            return Err(Error::InvalidChannel(format!("output pair {out}")));
+        }
+        self.write_loopback_map(&[out * 2, out * 2 + 1], on)?;
+        for (idx, o) in self.state.outputs_mut().iter_mut().enumerate() {
+            o.loopback = on && (idx == out * 2 || idx == out * 2 + 1);
+        }
+        Ok(())
     }
 
-    fn set_loopback_channel(&mut self, _channel: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_loopback_channel"))
+    fn set_loopback_channel(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        if self.variant != Variant::Pro {
+            return Err(unsupported(self.variant.model(), "set_loopback_channel"));
+        }
+        if channel >= LOOPBACK_CHANNELS {
+            return Err(Error::InvalidChannel(format!("output {channel}")));
+        }
+        self.write_loopback_map(&[channel], on)?;
+        for (idx, o) in self.state.outputs_mut().iter_mut().enumerate() {
+            o.loopback = on && idx == channel;
+        }
+        Ok(())
     }
 
     fn set_ms_proc(&mut self, _on: bool) -> Result<(), Error> {
@@ -1559,8 +1661,15 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported(self.variant.model(), "set_speaker_b_linked"))
     }
 
-    fn set_eq_for_record(&mut self, _on: bool) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_eq_for_record"))
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        // Bit 6 of the options word carries EQ for Record inverted
+        // on this backend: the bit set means EQ for Record off.
+        if self.state.settings().eq_for_record == on {
+            return Ok(());
+        }
+        self.send_options_field(!on, SINGLE_SPEED_MASK)?;
+        self.state.settings_mut().eq_for_record = on;
+        Ok(())
     }
 
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
@@ -1581,13 +1690,10 @@ impl RmeDevice for BabyfaceClassic {
         Ok(())
     }
 
-    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
-        if self.state.settings().word_clock_single_speed == on {
-            return Ok(());
-        }
-        self.send_options_field(on, SINGLE_SPEED_MASK)?;
-        self.state.settings_mut().word_clock_single_speed = on;
-        Ok(())
+    fn set_word_clock_single_speed(&mut self, _on: bool) -> Result<(), Error> {
+        // Bit 6 is EQ for Record on this backend, not single-speed
+        // word clock; the profile offers no single-speed row here.
+        Err(unsupported(self.variant.model(), "set_word_clock_single_speed"))
     }
 
     fn set_cue(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
@@ -1763,8 +1869,32 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported(self.variant.model(), "set_channel_width"))
     }
 
-    fn set_ref_level(&mut self, _idx: usize, _raw: u16) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_ref_level"))
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // Pro inputs 2/3 carry the three-state reference level
+        // (−10 dBV / +4 dBu / Boost); every other channel offers none.
+        if self.variant == Variant::Pro && (2..4).contains(&idx) {
+            PRO_REF_OPTIONS.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        if self.variant != Variant::Pro || !(2..4).contains(&idx) {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no ref-level switch"
+            )));
+        }
+        if !PRO_REF_OPTIONS.iter().any(|(_, code)| *code == raw) {
+            return Err(Error::InvalidChannel(format!(
+                "reference level code {raw} is not offered on input {idx}"
+            )));
+        }
+        // The switch-word cache updates only after both sends
+        // confirm, so a failed send retries on the next sync.
+        self.state.inputs_mut()[idx].ref_level = raw;
+        self.sync();
+        Ok(())
     }
 
     fn set_eq_enabled(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
@@ -1814,7 +1944,7 @@ impl RmeDevice for BabyfaceClassic {
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
         let field = clock_field(source)?;
-        self.vendor_out(REQ_OPTIONS, field << 1, 0x0006)?;
+        self.vendor_out(REQ_OPTIONS, field, CLOCK_FIELD_MASK)?;
         self.state.settings_mut().clock_source = source.to_string();
         Ok(())
     }
@@ -1839,7 +1969,7 @@ impl RmeDevice for BabyfaceClassic {
         let device_settings = (
             self.state.settings().optical_out_spdif,
             self.state.settings().spdif_professional,
-            self.state.settings().word_clock_single_speed,
+            self.state.settings().eq_for_record,
         );
         // The mock compatibility check compares against its suffixed
         // model name; present the name it expects.
@@ -1857,21 +1987,24 @@ impl RmeDevice for BabyfaceClassic {
                 let wanted = (
                     self.state.settings().optical_out_spdif,
                     self.state.settings().spdif_professional,
-                    self.state.settings().word_clock_single_speed,
+                    self.state.settings().eq_for_record,
                 );
+                // Bit 6 carries EQ for Record inverted: a wanted EQ
+                // state sends the bit cleared.
                 let fields = [
-                    (wanted.0, device_settings.0, OPTICAL_OUT_MASK),
-                    (wanted.1, device_settings.1, SPDIF_PROFESSIONAL_MASK),
-                    (wanted.2, device_settings.2, SINGLE_SPEED_MASK),
+                    (wanted.0, device_settings.0, OPTICAL_OUT_MASK, false),
+                    (wanted.1, device_settings.1, SPDIF_PROFESSIONAL_MASK, false),
+                    (wanted.2, device_settings.2, SINGLE_SPEED_MASK, true),
                 ];
-                for (index, (want, device, mask)) in fields.iter().enumerate() {
+                for (index, (want, device, mask, invert)) in fields.iter().enumerate() {
                     if want != device {
-                        if let Err(error) = self.send_options_field(*want, *mask) {
+                        let bit = if *invert { !*want } else { *want };
+                        if let Err(error) = self.send_options_field(bit, *mask) {
                             let s = self.state.settings_mut();
                             match index {
                                 0 => s.optical_out_spdif = *device,
                                 1 => s.spdif_professional = *device,
-                                _ => s.word_clock_single_speed = *device,
+                                _ => s.eq_for_record = *device,
                             }
                             self.silence_model();
                             self.arm();
@@ -1917,10 +2050,10 @@ mod tests {
     #[test]
     fn settings_field_masks_are_single_bits_off_the_clock_field() {
         // Each field-scoped send updates one options-word bit and
-        // never touches the clock field bits 1..2 (mask 0x0006).
+        // never touches the clock field bits 0..3 (mask 0x000f).
         for mask in [OPTICAL_OUT_MASK, SPDIF_PROFESSIONAL_MASK, SINGLE_SPEED_MASK] {
             assert_eq!(mask.count_ones(), 1);
-            assert_eq!(mask & 0x0006, 0);
+            assert_eq!(mask & CLOCK_FIELD_MASK, 0);
         }
         assert_eq!(OPTICAL_OUT_MASK, 0x0400);
         assert_eq!(SPDIF_PROFESSIONAL_MASK, 0x0080);
@@ -1946,10 +2079,10 @@ mod tests {
 
     #[test]
     fn clock_fields_match_the_options_word_law() {
-        assert_eq!(clock_field("Internal").unwrap(), 0);
-        assert_eq!(clock_field("Optical In").unwrap(), 2);
-        assert_eq!(clock_field("SPDIF In").unwrap(), 1);
-        assert_eq!(clock_field("ADAT In").unwrap(), 2);
+        assert_eq!(clock_field("Internal").unwrap(), 1);
+        assert_eq!(clock_field("Optical In").unwrap(), 4);
+        assert_eq!(clock_field("SPDIF In").unwrap(), 2);
+        assert_eq!(clock_field("ADAT In").unwrap(), 4);
         assert!(clock_field("Word Clock").is_err());
         assert!(clock_field("Optical").is_err());
         assert!(clock_field("").is_err());

@@ -1856,6 +1856,27 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         Ok(())
     }
 
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        // Babyface Pro FX carries EQ for Record inverted on bit 6
+        // of register `0x10`. Every other packed product keeps the
+        // trait default (no decoded packed EQ-for-Record send).
+        if self.product != 0x2b {
+            return Err(Error::InvalidChannel(
+                "EQ + D for record is not supported on this backend".into(),
+            ));
+        }
+        if self.inner.settings().eq_for_record == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_eq_for_record_ep0(self.product, on),
+            "EQ for record",
+        )?;
+        self.inner.settings_mut().eq_for_record = on;
+        Ok(())
+    }
+
     fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
         if self.inner.settings().word_clock_single_speed == on {
             return Ok(());
@@ -2037,6 +2058,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().phones_ref,
             self.inner.settings().input_source_adat2,
             self.inner.settings().word_clock_output,
+            self.inner.settings().eq_for_record,
         );
         // The MADIface Pro switch states before the scene: phantom
         // on inputs 0/1, pad on inputs 0/1, instrument on inputs
@@ -2095,6 +2117,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().phones_ref,
             self.inner.settings().input_source_adat2,
             self.inner.settings().word_clock_output,
+            self.inner.settings().eq_for_record,
         );
         macro_rules! scene_field {
             ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
@@ -2122,14 +2145,28 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             device_settings.1,
             |s: &mut DeviceSettings| s.spdif_professional = device_settings.1
         );
-        scene_field!(
-            PACKED_CLOCK_REQUEST,
-            packed_word_clock_single_speed_ep0(self.product, wanted_settings.2),
-            "single-speed word clock",
-            wanted_settings.2,
-            device_settings.2,
-            |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
-        );
+        // Bit 6 carries single-speed word clock on every packed
+        // settings product except Babyface Pro FX (`0x2b`), where it
+        // carries EQ for Record inverted.
+        if self.product == 0x2b {
+            scene_field!(
+                PACKED_CLOCK_REQUEST,
+                packed_eq_for_record_ep0(self.product, wanted_settings.9),
+                "EQ for record",
+                wanted_settings.9,
+                device_settings.9,
+                |s: &mut DeviceSettings| s.eq_for_record = device_settings.9
+            );
+        } else {
+            scene_field!(
+                PACKED_CLOCK_REQUEST,
+                packed_word_clock_single_speed_ep0(self.product, wanted_settings.2),
+                "single-speed word clock",
+                wanted_settings.2,
+                device_settings.2,
+                |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
+            );
+        }
         if wanted_settings.3 != device_settings.3 {
             let pair = packed_word_clock_termination_ep0(self.product, wanted_settings.3);
             let result = match pair {

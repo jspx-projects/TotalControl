@@ -591,26 +591,25 @@ The backend exposes no loopback operation for this model.
   options+family `0x10` word in its rate path (§4.2).
 - Clock source: Internal and Optical In. The Windows Settings applet
   offers exactly these two entries for this device type.
-  The field is bits 1..2 of the `0x10` options word:
-  `wValue = field << 1`, `wIndex` mask `0x0006`.
-  Field values: Internal 0, Optical In 2.
+  The field is bits 0..3 of the `0x10` options word under mask
+  `0x000f`.
+  Encoded field values: Internal 1, Optical In 4.
   The profile lists Internal and Optical In.
-  The backend writes that word and stores the source in the host model.
+  The backend writes that field and stores the source in the host model.
   The unit has no clock-source readback. Request `0x1c` is the
   firmware-revision IN read and carries no clock write.
   The Windows driver clock consumer maps the applet SyncRef index
   through a fixed OR table into request `0x10` with mask `0x5ff`.
-  SyncRef 2 (Optical In) ORs value 4, which is field 2.
-  SyncRef 8 (Internal) ORs value 1 for this model, which sets bit 0
-  and leaves the clock field at 0.
-  The driver table also carries SyncRef 1 at OR value 2 (field 1).
+  SyncRef 2 (Optical In) ORs value 4 and SyncRef 8 (Internal) ORs
+  value 1, the two encoded field values above.
+  The driver table also carries SyncRef 1 at OR value 2 (field 2).
   The applet never offers SyncRef 1 for this device type.
   The backend still resolves the legacy stored names SPDIF In
-  (field 1) and ADAT In (field 2) so older settings keep working.
-  The backend writes only the clock bits (mask `0x0006`).
+  (field 2) and ADAT In (field 4) so older settings keep working.
 - Settings fields: register `0x10` bit 10 is Optical Out (set =
   SPDIF output), bit 7 is Output Format (set = Professional) and
-  bit 6 is Div Wclk (set = single-speed word clock). Each write
+  bit 6 carries EQ for Record inverted (bit set = EQ for Record
+  off); no single-speed field stands for this device. Each write
   sends one bit under its own mask (`0x0400`, `0x0080`, `0x0040`);
   the host model adopts the value only on a confirmed send.
   A scene change to one field sends the same field; a failed send
@@ -656,8 +655,8 @@ other channel field unsupported.
   No EQ operation is therefore gated in for the Babyface Pro.
 - Clock consumer decoded: the Windows driver consumes the applet
   SyncRef index in its `0x10` options-word builder (mask `0x5ff`,
-  fixed OR table). The applet offers Optical In (SyncRef 2, field 2)
-  and Internal (SyncRef 8, bit 0 set, field 0) for this device.
+  fixed OR table). The applet offers Optical In (SyncRef 2, field 4)
+  and Internal (SyncRef 8, field 1) for this device.
   The `0x17` flush clock encoding separately skips models 1 and
   `0xd`. Hardware lock confirmation is Q14 in the work note.
 - Interface 3: the Windows driver dispatch and pipe helpers carry no

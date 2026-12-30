@@ -31796,7 +31796,7 @@ mod tests {
         let uc_caps = uc.capabilities();
         assert!(uc_caps.word_clock_termination && !uc_caps.eq_for_record);
         let bf_caps = bf.capabilities();
-        assert!(!bf_caps.word_clock_termination && !bf_caps.eq_for_record);
+        assert!(!bf_caps.word_clock_termination && bf_caps.eq_for_record);
     }
 
     #[test]

@@ -1960,6 +1960,9 @@ impl RmeDevice for MockDevice {
         // UCX II inputs 3-8, nothing elsewhere.
         use crate::profile::ProfileId;
         match self.profile.id {
+            ProfileId::BabyfacePro if (2..4).contains(&idx) => {
+                crate::babyface_classic::PRO_REF_OPTIONS.to_vec()
+            }
             ProfileId::UcxIf0 | ProfileId::UcxIf5 if (2..4).contains(&idx) => InputLevel::ALL
                 .iter()
                 .map(|level| (level.label(), level.code()))

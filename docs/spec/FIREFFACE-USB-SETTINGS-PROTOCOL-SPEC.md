@@ -172,9 +172,11 @@ with a per-type parameter (5 for types 1, 2, 3, 8, 13, 32, 33 and 43;
 3 for type 9) and recomputes the ASIO latency samples.
 
 The DDS send writes register `0x1b` four times, once per DDS
-frequency `f` in store `+0x24`, `+0x28`, `+0x2c`, `+0x30`: `wValue`
-is the low word of `400000000000 / f`, `wIndex` is the high word of
-`400000000000 / f` OR the channel index 0–3. Each DDS frequency
+frequency `f` in store `+0x24`, `+0x28`, `+0x2c`, `+0x30`, with
+divider `0x5f5e10000000 / f` (104857600000000 / f): `wValue` carries
+bits 16–31 of the divider, and `wIndex` carries bits 8–15 of the
+divider with the channel index 0–3 in its low byte. The divider's
+low byte does not reach the unit. Each DDS frequency
 derives from the combo Hz, the rate-variation combo and the
 fine-tune slider, clamped per rate family.
 
@@ -204,7 +206,7 @@ bits:
 | Bit | Source |
 |---|---|
 | bits 0–3 | SyncRef: 0→0, 1→2, 2→4, 3→6, 4→8, 5→10, 6→12, 7→12, 8→1 (type 10 with firmware word store `+0x128` below `0x85` still sends 1 and skips the type-2/8 extra block) |
-| bit 6 (`0x40`) | Div Wclk (store `+0x1a0`) nonzero |
+| bit 6 (`0x40`) | Div Wclk (store `+0x1a0`) nonzero; on types 1, 13 and 43 the same store field carries EQ for Record inverted (bit set = EQ for Record off), and the applet checkbox there is EQ for Record |
 | bit 7 (`0x80`) | Output Format (store `+0x130`) nonzero |
 | bit 8 (`0x100`) | ADC Gain (store `+0x13c`) nonzero; on types 2 and 8, and on types 32, 33 and 43; on type 3 the field bit 3 is cleared first and bit 8 takes the ADC term |
 | bit 9 (`0x200`) | Input Source nonzero; types 2 and 8 only |
@@ -289,7 +291,10 @@ model adopts the value only on a confirmed send; a scene change to
 one of these fields sends the same field. Register `0x10` fields:
 Optical Out (bit 10, mask `0x0400`, set for SPDIF output), Output
 Format (bit 7, mask `0x0080`, set for Professional) and Div Wclk
-(bit 6, mask `0x0040`). On the UFX and the Fireface 802 the Input
+(bit 6, mask `0x0040`) on UFX, Fireface 802, UCX II and UC II. On
+Babyface Pro FX bit 6 carries EQ for Record inverted instead (set
+= EQ for Record off), and no single-speed field stands there. On
+the UFX and the Fireface 802 the Input
 Source field also stands on register `0x10` (bit 9, mask `0x0200`,
 set for the second option: UFX ADAT2, Fireface 802 Optical 2).
 Register `0x17` fields, with the §6
@@ -304,11 +309,15 @@ microphone power, so no termination write exists there.
 UCX word-pair group law is its only decoded form.
 
 The Babyface-classic and Babyface Pro profiles are served through
-the vendor backend and carry the same three register `0x10` fields
-(Optical Out, Output Format, Div Wclk) in the same field-scoped
+the vendor backend and carry register `0x10` fields Optical Out
+(bit 10), Output Format (bit 7) and EQ for Record on bit 6
+inverted (bit set = EQ for Record off) in the same field-scoped
 form: one bit per send under its own mask, the model adopting the
 value only on a confirmed send, a scene change sending the same
-field. Pitch sends the four-word DDS quad of §4 through the same
-vendor path, the model adopting the clamped pitch only after every
-word sends. No termination or reference field stands on either profile.
+field. No single-speed field stands on either profile. Pitch
+sends the four-word DDS quad of §4 followed by the composed
+register `0x10` word under mask `0x05cf` (encoded clock source,
+bit 6, bit 7 and bit 10 fields) through the same vendor path, the
+model adopting the clamped pitch only after every word sends.
+No termination or reference field stands on either profile.
 

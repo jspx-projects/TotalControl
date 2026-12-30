@@ -324,10 +324,10 @@ mod tests {
             ms_proc: false,
             an12: false,
             input_link: false,
-            eq_for_record: false,
+            eq_for_record: true,
             optical_out: true,
             spdif_professional: true,
-            word_clock_single_speed: true,
+            word_clock_single_speed: false,
             global_line_refs: false,
             word_clock_termination: false,
             clock_writable: true,
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn settings_rows_name_exactly_the_decoded_profiles() {
-        use crate::profile::ProfileId;
+        use crate::profile::{GlobalControl, ProfileId};
         for id in ProfileId::ALL {
             let p = profile(id);
             let caps = p.capabilities();
@@ -420,13 +420,12 @@ mod tests {
                     | ProfileId::BabyfaceProFx
             );
             assert_eq!(caps.optical_out, optical, "{id:?}");
-            // SPDIF professional and single-speed word clock: the
-            // SpdifProfessional / WordClock-global profiles. The
-            // MADIface-driver UFX products carry both globals; only
-            // their optical row is gated off above. Babyface
-            // classic and Pro carry both fields in the same
+            // SPDIF professional: the SpdifProfessional-global
+            // profiles. The MADIface-driver UFX products carry the
+            // global; only their optical row is gated off above.
+            // Babyface classic and Pro carry the field in the same
             // settings law (internal types 1 and 13).
-            let spdif_and_single = matches!(
+            let spdif = matches!(
                 id,
                 ProfileId::UcPc
                     | ProfileId::UcAp
@@ -445,8 +444,28 @@ mod tests {
                     | ProfileId::UfxIiiUsb2
                     | ProfileId::UfxPlusUsb2
             );
-            assert_eq!(caps.spdif_professional, spdif_and_single, "{id:?}");
-            assert_eq!(caps.word_clock_single_speed, spdif_and_single, "{id:?}");
+            assert_eq!(caps.spdif_professional, spdif, "{id:?}");
+            // Single-speed word clock: the WordClock-global profiles
+            // except the Babyface types, whose bit 6 carries EQ for
+            // Record inverted instead.
+            let single = spdif
+                && !matches!(
+                    id,
+                    ProfileId::BabyfaceClassic
+                        | ProfileId::BabyfacePro
+                        | ProfileId::BabyfaceProFx
+                );
+            assert_eq!(caps.word_clock_single_speed, single, "{id:?}");
+            // EQ for Record: profiles carrying the global, plus the
+            // three Babyface profiles whose bit 6 carries it.
+            let eq_for_record = p.globals.contains(GlobalControl::EqForRecord)
+                || matches!(
+                    id,
+                    ProfileId::BabyfaceClassic
+                        | ProfileId::BabyfacePro
+                        | ProfileId::BabyfaceProFx
+                );
+            assert_eq!(caps.eq_for_record, eq_for_record, "{id:?}");
             // Global references: UC plus the five packed
             // settings-law profiles.
             let refs = matches!(
