@@ -105,11 +105,15 @@ This product takes no one-shot send.
 
 ## 7. Clock sources
 
-No clock-source list or setter exists for this class.
-The user guide driver dialog lists the clock source options USB Interface and Device.
+This product offers two clock sources: USB Interface and Device.
 USB Interface uses the clock of the USB.IO board.
 Device uses the clock of the host device.
-The profile lists Internal only, because no selectable clock source exists for this product.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are USB Interface 0 and Device 1.
+The profile lists USB Interface and Device.
 
 ## 8. Metering
 

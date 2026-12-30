@@ -6,7 +6,11 @@ branch `fix/device-choice-lists`. Decode answers (no captures) then settled
 the packed clock encoding, the reverb generation law, the dynamics ranges,
 the OSC radio gating, the echo kind mapping and the reference grouping;
 the packed clock write and the full settings law landed with them
-(`FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md`). The remaining open items below
+(`FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md`). The MADIface-driver settings
+decodes (per-binary directories in the scratch decode store) then settled
+the clock, SPDIF-professional, single-speed and termination fields for
+the MADIface-driver profiles, implemented with them. The Fireface USB
+1.284 settings law is identical to 1.277. The remaining open items below
 stay open.
 
 ## Scope
@@ -32,24 +36,30 @@ capability derivation, and the per-device protocol specifications.
   register `0x10` (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md §5). The
   packed setter sends the clock field for the UFX, Fireface 802, UCX
   II, UC II and Babyface Pro FX profiles and adopts the source only
-  on a confirmed send. Every other packed product keeps the
-  no-change rule and errors on every listed change, and a packed
-  scene apply keeps the device-reported source and errors on a scene
-  clock mismatch there.
+  on a confirmed send.
+- MADIface-driver decode answer, implemented: register `0x10` bits
+  0-2 carry SyncRef identity (mask `0x0007`; bit 3 is rate) for
+  MADIface XT, MADIface USB, MADIface Pro, Digiface USB, Digiface
+  AES, Multiface III, UFX II, UFX III, UFX+, USB.MADI and RME
+  USB.IO. The same law settles SPDIF professional (bit 8),
+  single-speed (bit 7) and termination (bit 9) for UFX II, UFX III
+  and UFX+; no optical-out position exists for those products, so
+  their Optical row is gated off. Digiface AVB, Digiface Dante,
+  Digiface Ravenna and Multiface Dante keep the no-change rule:
+  no clock-source setter is decoded for them (AVB has an unnamed
+  network-driver clock path, DIGIFACE-AVB-PROTOCOL-SPEC.md §7).
 - The `clock_writable` capability flag gates the picker. It is true
-  on the UC, UCX, Babyface classic/Pro profiles and on the packed
-  UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles.
+  on the UC, UCX, Babyface classic/Pro profiles, on the packed
+  UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles,
+  and on the eleven MADIface-driver packed profiles above.
   Every other packed profile is false, so the picker is read-only
   there.
-- MADIface Pro clock send is explicitly undecided and returns an error.
-  The settings law has no MADIface Pro internal type; the encoding
-  stays undecoded.
 - Closed: the packed EP0 clock-write encoding behind the SyncRef
-  values. Per-name field values and masks are stated in
-  FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md §5 and in each device
-  specification's clock section. Hardware confirmation on one packed
-  unit per covered class remains a verification item, not a capture
-  request.
+  values on both driver families. Per-name field values and masks
+  are stated in FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md §5 and in
+  each device specification's clock section. Hardware confirmation
+  on one packed unit per covered class remains a verification
+  item, not a capture request.
 
 ## Verified: populations that already vary per device
 
@@ -71,17 +81,20 @@ capability derivation, and the per-device protocol specifications.
 - Optical output format `ADAT/SPDIF`: row gated by `caps.optical_out`.
   List is a fixed two-way table. Population correct where present. The
   packed backend writes bit 10 of register `0x10` on the five
-  settings-law products.
+  settings-law products. The row is gated off on UFX II, UFX III and
+  UFX+: no optical-out write position is decoded for them.
 - Single-speed word clock and word-clock termination: rows gated by
   `caps.word_clock_single_speed` and `caps.word_clock_termination`.
   The packed backend writes bit 6 of register `0x10` for
-  single-speed. Termination writes register `0x17` bit 0 on UCX II
-  and UC II only; no termination row stands on UFX, Fireface 802 or
-  Babyface Pro FX.
+  single-speed on the Fireface settings products and bit 7 on the
+  MADIface-driver UFX products. Termination writes register `0x17`
+  bit 0 on UCX II and UC II, and register `0x10` bit 9 on UFX II,
+  UFX III and UFX+; no termination row stands on UFX, Fireface 802
+  or Babyface Pro FX.
 - SPDIF Consumer/Professional: row gated by `caps.spdif_professional`.
   Fixed two-way table. Population correct where present. The packed
   backend writes bit 7 of register `0x10` on the five settings-law
-  products.
+  products and bit 8 on the MADIface-driver UFX products.
 - Device-sheet reference rows (Line In/Line Out/Phones): rows gated by
   `caps.global_line_refs` (UC plus the five packed settings-law
   products). Lists and codes are the UC code maps. UCX uses different
@@ -208,8 +221,11 @@ capability derivation, and the per-device protocol specifications.
 ## Order of work
 
 1. Clock source gating: done (above). The packed EP0 write encoding
-   is decoded and implemented; unit confirmation per covered class
-   stays a verification item.
+   is decoded and implemented on both driver families; unit
+   confirmation per covered class stays a verification item.
+   Remaining clock open items: Digiface AVB per-name clock modes,
+   network-driver register `0x10` bit names, MADIface DDS divider
+   send location.
 2. Settings tab gating and Assign/Cue derivation: done.
 3. Strip EQ type conflict and Room EQ surface. Decode first: the
    Windows GUI combo-population functions for properties `0x22`/`0x23`

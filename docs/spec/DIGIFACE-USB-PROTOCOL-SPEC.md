@@ -45,8 +45,8 @@ transport with verbatim queued words.
 | Family-count words | `0xc4`, `0xc6`, `0x20` in family order. |
 | Cell setter | Queued per-cell level write. |
 | Queue drain | Law in §6. |
-| Strip flush | Law unknown (open item 4). |
-| Sync | Law unknown (open item 4). |
+| Strip flush | Law unknown (open item 3). |
+| Sync | Law unknown (open item 3). |
 | Record arm | no |
 
 Record arm is no by the three gates.
@@ -265,7 +265,11 @@ The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
 The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
-The EP0 encodings behind the SyncRef values are open item 1.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+
 
 ## 8. Transport facts
 
@@ -286,7 +290,7 @@ The nibble fields are bits 12..15, 16..19, 20..23 and 24..27.
 Nibble values 0 to 11 select 32, 44.1, 48, 50, 64, 88.2, 96,
 100, 128, 176.4, 192 and 200 kHz.
 The USB 2.0 descriptors above come from the descriptor ROM.
-The streaming format is open item 2.
+The streaming format is open item 1.
 
 ## 9. Startup dump
 
@@ -512,22 +516,19 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 11. Open items
 
-1. EP0 encodings behind the five SyncRef values.
-   Deciding evidence is a capture of the EP0 request for each
-   SyncRef value on a unit of this class.
-2. USB descriptors and streaming format.
+1. USB descriptors and streaming format.
    Deciding evidence is a bus capture at enumeration, or a
    firmware statement of the descriptors.
-3. A measured unit dump for products `0x07` and `0x08` is
+2. A measured unit dump for products `0x07` and `0x08` is
    outstanding.
-4. Optical SMUX behaviour at 2x/4x, main-display rule.
+3. Optical SMUX behaviour at 2x/4x, main-display rule.
    Deciding evidence is a capture at 96 kHz and 192 kHz
    showing the optical channel mapping.
-5. The transport info word in the TotalControl driver.
+4. The transport info word in the TotalControl driver.
    The mode nibble and the renumbering gate inputs are stated
    in §6.
    The kernel info structure carries no mode-nibble field yet.
-6. The output-level gate word writer.
+5. The output-level gate word writer.
    Output indexes below 6 send nothing while the gate word
    reads zero (§6).
    Deciding evidence is the writer of the gate word in the

@@ -212,10 +212,15 @@ The AN1/2 storage fields stay in the profile for scene and settings compatibilit
 The `input_link` flag is false on every profile.
 The per-pair stereo link is the separate link operation.
 The `word_clock_termination` flag derives from the software termination global
-on the UC, UCX, UCX II and UC II profiles only.
+on the UC, UCX, UCX II, UC II, UFX II, UFX III and UFX+ profiles only.
+The UCX II and UC II position is register `0x17` bit 0.
+The UFX II, UFX III and UFX+ position is register `0x10` bit 9.
 The UFX, Fireface 802 and Babyface Pro FX profiles carry that global without a
 decoded termination position, so the flag is false there.
 The UC backend clears that flag below firmware 138.
+The `optical_out` flag derives from the optical-format global except on the
+UFX II, UFX III and UFX+ profiles, which carry that global without a decoded
+optical-out write position, so the flag is false there.
 The `spdif_professional` flag derives from the SPDIF format global.
 The `word_clock_single_speed` flag derives from the word-clock global.
 The `global_line_refs` flag is true on the UC and Babyface Pro FX profiles and
@@ -225,6 +230,10 @@ The `clock_writable` flag is true on the UC, UCX and Babyface classic and Pro pr
 It is true on the packed UFX, Fireface 802, UCX II, UC II and Babyface Pro FX
 profiles: the packed backend sends register `0x10` with the clock field and mask
 `0x000f` ([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5, §8).
+It is true on the packed MADIface XT, MADIface USB, MADIface Pro, Digiface USB,
+Digiface AES, Multiface III, UFX II, UFX III, UFX+, USB.MADI and RME USB.IO
+profiles: the packed backend sends register `0x10` with the clock field and mask
+`0x0007` (the per-device clock sections of the owning protocol specifications).
 It is false on every other packed profile.
 Those units report their clock source without offering a change.
 The `phones_paths` flag carries the profile Phones path count.

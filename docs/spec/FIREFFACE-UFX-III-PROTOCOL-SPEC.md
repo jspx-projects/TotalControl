@@ -203,11 +203,20 @@ specification.
 
 ## 8. Clock sources
 
-The UFX III is in the UfxP sibling group of the shared Settings-app
-table (Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In,
-MADI optical, MADI coaxial).
-Membership of the MADI entries for this product is open item 1.
-The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
+This product offers seven clock sources: Word Clock, AES, Optical 1, Optical 2, MADI Opt.,
+MADI Coax. and Internal.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are Internal 0, Word Clock 1, AES In 2, Optical 1
+as 3, Optical 2 as 4, MADI Optical as 5 and MADI Coaxial as 6.
+The profile lists Internal, Word Clock, AES In, Optical 1,
+Optical 2, MADI Optical and MADI Coaxial.
+Register `0x10` bit 8 is the SPDIF-professional field, bit 7 is the
+single-speed word-clock field and bit 9 is the word-clock
+termination field.
+No optical-out field is defined for this product; the profile does not offer the row.
 
 ## 9. Metering
 
@@ -242,5 +251,4 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 10. Open items
 
-1. Clock-source membership in the shared table (MADI entries).
-2. Windows driver model code and handler bodies for this product.
+1. Windows driver model code and handler bodies for this product.

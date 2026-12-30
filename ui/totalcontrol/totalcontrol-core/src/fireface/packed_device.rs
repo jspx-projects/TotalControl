@@ -1686,19 +1686,13 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
-        if self.product == 0x1d {
-            return Err(Error::InvalidChannel(
-                "MADIface Pro clock send is not decoded".into(),
-            ));
-        }
         // The profile owns the offered names; the packed law owns
-        // their encoding. Products the Windows settings law covers
+        // their encoding. Products a decoded settings law covers
         // send the clock field on EP0 (see `packed_clock_ep0`); the
         // model adopts the source only on a confirmed send. Every
-        // other packed product keeps the no-change rule: accepting a
-        // change there would report a write that never lands. The
-        // GUI gates the picker on `clock_writable` for the same
-        // reason.
+        // other packed product refuses a change: accepting it
+        // would report a write that never lands. The GUI gates the
+        // picker on `clock_writable` for the same reason.
         let settings = self.inner.settings();
         if source == settings.clock_source {
             return Ok(());
@@ -1766,11 +1760,12 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         if self.inner.settings().word_clock_termination == on {
             return Ok(());
         }
-        self.send_settings_field(
-            PACKED_REF_REQUEST,
-            packed_word_clock_termination_ep0(self.product, on),
-            "word clock termination",
-        )?;
+        let Some((reg, value, mask)) = packed_word_clock_termination_ep0(self.product, on) else {
+            return Err(Error::InvalidChannel(
+                "word clock termination writes are not decoded for this backend".into(),
+            ));
+        };
+        self.send_settings_field(reg, Some((value, mask)), "word clock termination")?;
         self.inner.settings_mut().word_clock_termination = on;
         Ok(())
     }
@@ -1980,14 +1975,21 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             device_settings.2,
             |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
         );
-        scene_field!(
-            PACKED_REF_REQUEST,
-            packed_word_clock_termination_ep0(self.product, wanted_settings.3),
-            "word clock termination",
-            wanted_settings.3,
-            device_settings.3,
-            |s: &mut DeviceSettings| s.word_clock_termination = device_settings.3
-        );
+        if wanted_settings.3 != device_settings.3 {
+            let pair = packed_word_clock_termination_ep0(self.product, wanted_settings.3);
+            let result = match pair {
+                Some((reg, value, mask)) => {
+                    self.send_settings_field(reg, Some((value, mask)), "word clock termination")
+                }
+                None => Err(Error::InvalidChannel(
+                    "word clock termination writes are not decoded for this backend".into(),
+                )),
+            };
+            if let Err(e) = result {
+                self.inner.settings_mut().word_clock_termination = device_settings.3;
+                return Err(e);
+            }
+        }
         scene_field!(
             PACKED_REF_REQUEST,
             packed_line_in_ref_ep0(self.product, wanted_settings.4),
@@ -2628,24 +2630,26 @@ mod tests {
         assert!(device.set_phantom(0, true).is_err());
         assert!(device.set_pad(0, true).is_err());
         assert!(device.set_instrument(2, true).is_err());
-        assert!(device.set_clock_source("Optical").is_err());
         assert!(device.transport.gains.is_empty());
+        // The MADIface-driver clock law covers this product:
+        // Optical packs as 3 under mask 0x0007.
+        device.set_clock_source("Optical").unwrap();
+        assert_eq!(device.transport.clocks, vec![(3, 0x0007)]);
+        assert_eq!(device.settings().clock_source, "Optical");
     }
 
     #[test]
-    fn a_packed_clock_change_is_refused_and_the_current_source_is_kept() {
+    fn a_madiface_clock_change_sends_the_ep0_field_once() {
         let mut device = digiface_usb();
         assert_eq!(device.settings().clock_source, "Internal");
         device.set_clock_source("Internal").unwrap();
-        assert_eq!(device.settings().clock_source, "Internal");
-        // A listed name still cannot be written on a Df product: no
-        // clock law is decoded there, so accepting it would report a
-        // write that never lands.
-        assert!(device.set_clock_source("Input 1").is_err());
-        assert_eq!(device.settings().clock_source, "Internal");
-        assert!(device.set_clock_source("Not A Source").is_err());
-        assert_eq!(device.settings().clock_source, "Internal");
         assert!(device.transport.clocks.is_empty());
+        device.set_clock_source("Input 1").unwrap();
+        assert_eq!(device.transport.clocks, vec![(1, 0x0007)]);
+        assert_eq!(device.settings().clock_source, "Input 1");
+        assert!(device.set_clock_source("Not A Source").is_err());
+        assert_eq!(device.settings().clock_source, "Input 1");
+        assert_eq!(device.transport.clocks, vec![(1, 0x0007)]);
     }
 
     #[test]

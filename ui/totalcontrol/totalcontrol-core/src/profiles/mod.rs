@@ -349,6 +349,20 @@ mod tests {
                     | ProfileId::UcxIi
                     | ProfileId::UcIi
                     | ProfileId::BabyfaceProFx
+                    | ProfileId::MadifaceXt
+                    | ProfileId::MadifaceXtUsb2
+                    | ProfileId::MadifaceUsb
+                    | ProfileId::MadifacePro
+                    | ProfileId::DigifaceUsb
+                    | ProfileId::DigifaceAes
+                    | ProfileId::MultifaceIii
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlus
+                    | ProfileId::UfxPlusUsb2
+                    | ProfileId::UsbMadi
+                    | ProfileId::RmeUsbIo
             );
             assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
             assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");
@@ -361,9 +375,11 @@ mod tests {
         for id in ProfileId::ALL {
             let p = profile(id);
             let caps = p.capabilities();
-            // Termination: word-pair UC/UCX plus UCX II and UC II.
-            // UFX, Fireface 802 and Babyface Pro FX carry the
-            // global but no decoded termination position.
+            // Termination: word-pair UC/UCX, UCX II and UC II
+            // (register 0x17 bit 0), plus the MADIface-driver UFX
+            // products (register 0x10 bit 9). UFX, Fireface 802
+            // and Babyface Pro FX carry the global but no decoded
+            // termination position.
             let termination = matches!(
                 id,
                 ProfileId::UcPc
@@ -372,8 +388,29 @@ mod tests {
                     | ProfileId::UcxIf5
                     | ProfileId::UcxIi
                     | ProfileId::UcIi
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlus
+                    | ProfileId::UfxPlusUsb2
             );
             assert_eq!(caps.word_clock_termination, termination, "{id:?}");
+            // Optical out: the OpticalFormat-global profiles except
+            // the MADIface-driver UFX products, which have no
+            // decoded optical-out write position.
+            let optical = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
+            );
+            assert_eq!(caps.optical_out, optical, "{id:?}");
             // Global references: UC plus the five packed
             // settings-law profiles.
             let refs = matches!(

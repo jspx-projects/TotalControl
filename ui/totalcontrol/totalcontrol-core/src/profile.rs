@@ -1357,16 +1357,30 @@ impl DeviceProfile {
             // implements it yet.
             input_link: false,
             eq_for_record: has_global(GlobalControl::EqForRecord),
-            optical_out: has_global(GlobalControl::OpticalFormat),
+            // No decoded optical-out write position exists for the
+            // MADIface-driver UFX products (UFX II, UFX III and
+            // UFX+) in the MADIface driver or applet, so the
+            // OpticalFormat global alone does not offer the row
+            // there.
+            optical_out: has_global(GlobalControl::OpticalFormat)
+                && !matches!(
+                    self.id,
+                    ProfileId::UfxIi
+                        | ProfileId::UfxIii
+                        | ProfileId::UfxIiiUsb2
+                        | ProfileId::UfxPlus
+                        | ProfileId::UfxPlusUsb2
+                ),
             spdif_professional: has_global(GlobalControl::SpdifProfessional),
             word_clock_single_speed: has_global(GlobalControl::WordClock),
             global_line_refs: self.global_line_refs(),
             // A decoded termination position exists on the UC/UCX
-            // word-pair profiles and on UCX II / UC II (register
-            // `0x17` bit 0). On UFX, Fireface 802 and Babyface Pro FX
-            // bits 0-1 of register `0x17` carry microphone power, so
-            // the WordClockTermination global alone does not offer
-            // the row there.
+            // word-pair profiles, on UCX II / UC II (register `0x17`
+            // bit 0) and on the MADIface-driver UFX products (UFX II,
+            // UFX III, UFX+; register `0x10` bit 9). On UFX, Fireface
+            // 802 and Babyface Pro FX bits 0-1 of register `0x17`
+            // carry microphone power, so the WordClockTermination
+            // global alone does not offer the row there.
             word_clock_termination: has_global(GlobalControl::WordClockTermination)
                 && matches!(
                     self.id,
@@ -1376,6 +1390,11 @@ impl DeviceProfile {
                         | ProfileId::UcxIf5
                         | ProfileId::UcxIi
                         | ProfileId::UcIi
+                        | ProfileId::UfxIi
+                        | ProfileId::UfxIii
+                        | ProfileId::UfxIiiUsb2
+                        | ProfileId::UfxPlus
+                        | ProfileId::UfxPlusUsb2
                 ),
             clock_writable: self.clock_writable(),
             phones_paths: self.phones_paths,
@@ -1408,10 +1427,14 @@ impl DeviceProfile {
     /// backend writes the clock field for the UFX, Fireface 802,
     /// UCX II, UC II and Babyface Pro FX profiles, whose EP0 law the
     /// Windows settings decode states
-    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5); every other
-    /// packed profile has no decoded clock write, so the picker must
-    /// not offer a choice there. A new profile must classify itself
-    /// here explicitly.
+    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5), and for the
+    /// MADIface-driver profiles (MADIface XT, MADIface USB,
+    /// MADIface Pro, Digiface USB, Digiface AES, Multiface III,
+    /// UFX II, UFX III, UFX+, USB.MADI and RME USB.IO), whose EP0
+    /// law the MADIface driver decode states in the per-device
+    /// clock sections; every other packed profile has no decoded
+    /// clock write, so the picker must not offer a choice there.
+    /// A new profile must classify itself here explicitly.
     pub fn clock_writable(&self) -> bool {
         matches!(
             self.id,
@@ -1426,6 +1449,20 @@ impl DeviceProfile {
                 | ProfileId::UcxIi
                 | ProfileId::UcIi
                 | ProfileId::BabyfaceProFx
+                | ProfileId::MadifaceXt
+                | ProfileId::MadifaceXtUsb2
+                | ProfileId::MadifaceUsb
+                | ProfileId::MadifacePro
+                | ProfileId::DigifaceUsb
+                | ProfileId::DigifaceAes
+                | ProfileId::MultifaceIii
+                | ProfileId::UfxIi
+                | ProfileId::UfxIii
+                | ProfileId::UfxIiiUsb2
+                | ProfileId::UfxPlus
+                | ProfileId::UfxPlusUsb2
+                | ProfileId::UsbMadi
+                | ProfileId::RmeUsbIo
         )
     }
 }

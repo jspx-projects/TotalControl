@@ -1827,9 +1827,12 @@ The `SPDIF` row follows `spdif_professional`.
 The `Single speed word clock` row follows `word_clock_single_speed`.
 The Line In, Line Out and Phones reference rows follow `global_line_refs`.
 The termination row follows `word_clock_termination`, which is derived only
-where a termination position is decoded (UC, UCX, UCX II and UC II).
+where a termination position is decoded (UC, UCX, UCX II, UC II, UFX II,
+UFX III and UFX+).
 On the UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles the
 Optical, SPDIF, single-speed and reference rows stand.
+On the UFX II, UFX III and UFX+ profiles the SPDIF, single-speed and
+termination rows stand; no Optical row stands there.
 On the UFX, Fireface 802 and Babyface Pro FX profiles no termination row stands.
 
 On/off options are checkboxes with their label, except the word-clock
