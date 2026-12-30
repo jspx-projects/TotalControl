@@ -327,15 +327,28 @@ its submenus, the EQ type dropdown and both levels of the Assign menu
 are cards from the one central menu widget (`widgets::menu`) at that
 size. The device picker's button shows the selected label at the top
 bar's text size and opens the device menu under it; the menu card's
-right edge aligns with the button's right edge. Each card
+left edge aligns with the picker's left edge, expanding right, and
+the current target is marked selected. Each card
 is only as wide as its widest item's measured text — an expandable
 item's `▸` marker measured as part of its label — plus item and card
 padding and one small slack, so no label wraps. One item's height is
 the dialog line law: 1.3 × the text size plus its vertical padding;
 a submenu aligns with its parent item by that height, and a scrolling
 submenu's height derives from it. A top-bar menu's left edge aligns
-with its button's left edge. Dialog body text uses the same font
-setting. Settings use standard controls:
+with its button's left edge.
+
+Every menu item shares one face law (`theme::menu_item_button`). A
+hovered item lights a step brighter than the shared ghost hover. A
+selected item — an open submenu's parent, or the current value in a
+single-level list — takes a desaturated accent face: light, greyed
+toward the surface, so the selection is marked without shouting
+over the hover. A submenu sits beside its main card in one row,
+aligned with its parent item, through the widget's one composition
+(`widgets::menu::with_submenu`); it is never nested inside a stack
+whose base layer is the main card, because a stack lays every layer
+out within its base layer's size and a submenu offset by the main
+card's width would have no room to appear. Dialog body text uses
+the same font setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
 buttons, and buttons are reserved for actions.
 
@@ -2159,22 +2172,31 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Q | 0.7..5.0 |
 
 Band 1 and band 3 can be Bell or Shelf. Band 2 is Bell. Band 3 can also be a
-Low Pass (Hi Cut).
+Low Pass.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
 #### Type selection
 
-A type button shows the band number and a short type label (`1 Low`,
-`2 Bell`, `3 High`, `Hi Cut`, `Off`). Pressing it never changes the filter
-immediately. It opens a dropdown under the button listing the band's
-other available types. The dropdown is an overlay layer over the knobs
-below it; it does not push any row down. Selecting one writes that type
-and closes the dropdown. A band with no other available type — band 2
-as Bell — has no dropdown, and pressing its button does nothing.
+A type button shows the band number and a short type label (`1 Shelf`,
+`2 Bell`, `3 Shelf`, `LP`, `Off`). Pressing it never changes the filter
+immediately. It opens a dropdown under the button listing every type
+the band can take, the current one included and marked selected
+(§1.1's selected face); each member is shown once. The dropdown is an
+overlay layer over the knobs below it; it does not push any row down.
+Selecting one writes that type and closes the dropdown; selecting the
+already-current member changes nothing. A band whose only selectable
+member is the one the button already shows — band 2 as Bell — has no
+dropdown, and pressing its button does nothing: a list whose single
+member is already on the button would show that member twice.
 
-Dropdown names come from the TotalMix FX type strings: Off, Bell, Low
-Shelf, High Shelf, Low Pass. The shelf is qualified by its band side.
+Dropdown names are the RME decode names (FIREFFACE-UCX-PROTOCOL-SPEC
+§8.1): Off, Bell, Shelf, Low Pass. The shelf's side comes from the
+band's position. Off is the model's band-off state, not a device type
+code. The lists are the device type registers: band 1 Bell and Shelf
+(`NN41`), band 3 Bell, Shelf and Low Pass (`NN48`), both plus Off;
+band 2 has no type register and is fixed Bell, so as Off it lists Off
+and Bell.
 
 #### Hamburger menu
 
@@ -2285,8 +2307,11 @@ between stacks is the panel guard width (`FLYOUT_PAD`). Every row
 except row 2 sits inside the guard padding. Row 2, the response plot,
 spans the full panel width edge to edge. Row 1's EQ button sits in
 the label stack and overflows into stack 2; the hamburger button
-sits in stack 4. Both header button faces have the same width: the
-label stack, its guard and one knob stack. Row 1's labels use the channel strip nameplate's
+sits in stack 4. The EQ button hugs its label (§4.5): it is as
+wide as `EQ` plus its padding and nothing more. The hamburger is
+a unique element with its own size, a little wider than the
+header height (`EQ_HAM_W` = 1.3 × `EQ_HEADER_H`); it does not
+take the EQ button's width. Row 1's labels use the channel strip nameplate's
 text size — the one definition (`TEXT_STRIP_NAME`) the strip name
 uses — at the default line height in button faces one line-height
 tall (`EQ_HEADER_H` = 1.3 × `TITLE_H`), the row centred on the
@@ -2326,6 +2351,54 @@ heights. Opening either moves no row. Opening one closes the other.
 The EQ panel carries no scrollable wrapper at all: its grid fits
 its fixed height exactly, so there is nothing to scroll, at any
 zoom. No slideout shows a scrollbar at normal size.
+
+### 4.5 Slideout sections and grid
+
+A slideout panel is a set of **sections**: each section is a group
+of rows governed by one enable. The EQ slideout's EQ section is
+the response plot, the type row and the three band knob rows
+(gain, freq, Q) under it; the low-cut row is its own section under
+the low-cut enable. A later Dynamics slideout follows the same
+shape: one section per function (compressor, expander, gate),
+each with its own enable.
+
+| Term | Definition |
+|---|---|
+| Section | The rows of a slideout governed by one enable switch. |
+| Enable button | The section's switch in the panel header. It hugs its label: as wide as its text plus its padding, never a column width. |
+| Knob stack | One column of the grid: a knob centred in a fixed stack width, with its readout. |
+
+The laws, for every slideout:
+
+- **One enable per section.** Everything in a section — its
+  indicator or plot, its type selectors, its knobs and their
+  readouts — takes that section's bright or dim state and no
+  other's. The EQ section is governed by the EQ enable alone;
+  the low-cut row by the low-cut enable alone, independent of
+  the EQ bypass.
+- **Enable buttons hug their label.** An enable button (EQ here,
+  Dynamics functions later) is exactly as wide as its text plus
+  its padding. A button that is its own element — the hamburger
+  — carries its own size instead of a neighbour's.
+- **Knobs form a square where the budget allows.** Within a
+  section, the horizontal distance between knob stacks and the
+  vertical distance between knob rows are the same distance: the
+  knob stack width plus one gap constant in both directions, so
+  the knobs stand on a square grid. Where a fixed panel height
+  binds instead — the EQ panel is exactly the strip height and
+  the plot absorbs the remainder — the vertical gaps may be
+  tighter than the horizontal ones, and the plot gives or takes
+  the difference. The horizontal pitch never changes to pay for
+  it, so columns never break.
+- **Rows outside a section align to the section's columns.** A
+  row belonging to another section (the low-cut row under the EQ
+  section) keeps its knobs in the section's knob stacks, so every
+  knob in every row shares the same column edges.
+- **Dropdowns list the selectable set, selected marked.** A
+  type or mode dropdown lists every member the control can take,
+  the current one included and marked selected, each member
+  once (§4.2). A control whose only selectable member is the one
+  it already shows opens no dropdown.
 
 A slideout has no close button; the strip tab that opened it closes it again.
 When vertical space is tight, a knob label may sit over the unused bottom

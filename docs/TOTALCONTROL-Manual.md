@@ -1586,15 +1586,15 @@ Three bands, each with gain, frequency and width:
 | Width (Q) | 0.7–5.0 |
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
-  3 can instead be a low pass (hi cut).
+  3 can instead be a low pass.
 - The knobs of each band carry the colour of its segment.
 - Every band keeps its frequency even when the band is off, so the plot
   never jumps.
 
 Pressing a band's type button does not change the filter straight away. It
-opens a list of the band's other types over the knobs below, and the change
-happens when you pick one. Band 2 is always a bell, so its button opens no
-list.
+opens a list of the band's types over the knobs below — the current type is
+marked in the list — and the change happens when you pick one. Band 2 is
+always a bell, so its button opens no list.
 
 While EQ is bypassed, all the band colours in the panel — plot, handles,
 knobs and type buttons — are muted. They are bright while EQ is enabled.
