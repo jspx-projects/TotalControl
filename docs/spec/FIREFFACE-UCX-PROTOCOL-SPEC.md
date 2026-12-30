@@ -994,7 +994,10 @@ The writer maps frequency directly in Hz and Q as Q × 10.
 
 The band 3 type enumeration is not settled.  The descriptor
 maximum for the type field is 1.0.  Values 2 and 3 are accepted.
-TotalControl writes 2 for Low Pass.
+TotalControl writes 2 for Low Pass. The type selector offers Bell
+and Shelf on bands 1 and 3 only (the 1.0 descriptor maximum on
+both bands); Low Pass on band 3 is a register value the selector
+does not offer.
 
 ### 8.2 Low cut
 

@@ -119,23 +119,26 @@ capability derivation, and the per-device protocol specifications.
 
 ## Hardcoded-global selectors with no device gating
 
-- EQ strip band types: one core law for every backend that has EQ
-  (band 1 Bell/Low Shelf, band 2 Bell, band 3 Bell/High Shelf/Low
-  Pass). Source is the UCX registers. Conflict: the mixer-state
-  specification states EQ band types are fixed tables on every
-  profile. The OSC specification section 7.2 states band type choices
-  depend on the device and band 1 can select High Pass. Deciding
-  evidence: a capture of the band-1 type register on UFX II, UFX III,
-  UCX II and Babyface Pro FX, or the OSC choice list per product.
-  Status: needs-capture. Do not add High Pass on speculation.
+- EQ strip band types: decode answer, implemented. One selector law
+  for every backend that has EQ and every product: band 1
+  Bell/Low Shelf, band 2 Bell, band 3 Bell/High Shelf. No High Pass
+  is offered on band 1 and no Low Pass on band 3 (both type fields
+  cap at descriptor maximum 1.0; the four-entry name tables are
+  truncated by the range). The band 3 register value Low Pass (2)
+  stays displayable and writable through scenes and remote
+  commands; only the selector does not offer it. The OSC surface
+  keeps its own device-dependent choice law (OSC-SPEC §7.2).
 - Room EQ (9-band output DSP) is a different selector set. Band 1 codes
   Bell/Shelf/High Pass/Low Pass. Bands 8 and 9 codes Bell/Shelf/Low
-  Pass/High Pass. Bands 2–7 have no type field. Presence is
-  version-gated per product (for example UFX II > 0x0e, FF802 fw ≥
-  0x1c, MADIface USB ≥ 0x20, MADIface XT ≥ 0x35). No Room EQ type
-  picker was found in the GUI inventory; only the snapshot option
-  `load_room_eq_with_snapshot` exists. Status: open, needs a GUI
-  surface decision before population work.
+  Pass/High Pass. Bands 2–7 have no type field. Decode confirms
+  exactly this order on all three selector bands (properties
+  `0x52`..`0x54`), matching the model law already in the
+  specifications. Presence is version-gated per product (for
+  example UFX II > 0x0e, FF802 fw ≥ 0x1c, MADIface USB ≥ 0x20,
+  MADIface XT ≥ 0x35). No Room EQ type picker was found in the GUI
+  inventory; only the snapshot option `load_room_eq_with_snapshot`
+  exists. Status: open, needs a GUI surface decision before
+  population work (TODO I1).
 - Echo types `Stereo Echo/Stereo Cross/Pong Echo`: fixed table in the
   specifications on every profile. Hardcoded list matches. Kinds 0 and
   2 are inferred, only kind 1 confirmed. Needs-capture remains.
@@ -241,9 +244,8 @@ capability derivation, and the per-device protocol specifications.
    DDS frequencies are persistence-only state (scratch verdict in
    `madiface-usb-driver/NOTES.md`).
 2. Settings tab gating and Assign/Cue derivation: done.
-3. Strip EQ type conflict and Room EQ surface. Decode first: the
-   Windows GUI combo-population functions for properties `0x22`/`0x23`
-   (band-1 High Pass) and the Room EQ editor combo for `0x52..0x54`.
+3. Strip EQ type conflict and Room EQ codes: done by decode (above).
+   The Room EQ editor surface itself stays open under TODO I1.
 4. Sample rates per profile (Df/CHM rate-list builder decode), Reset
    Mix menu-entry gating (host menu builder decode). Dynamics ranges
    and the OSC surface are closed by decode (above).

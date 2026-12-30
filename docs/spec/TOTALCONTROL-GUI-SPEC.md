@@ -2213,8 +2213,11 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Frequency | 20 Hz..20 kHz |
 | Q | 0.7..5.0 |
 
-Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High Shelf
-or Low Pass.
+Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell or High
+Shelf in the selector. The band 3 register also carries Low Pass
+(value 2): a band the device reports with that value shows Low Pass
+on its button, and no selector offers it; a scene or a remote
+command carrying it still writes it.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
@@ -2222,8 +2225,8 @@ The UI model uses Hz and Q × 10. That mapping is written to the device.
 
 A type button shows the band number and a short type label (`1 Low`,
 `2 Bell`, `3 High`, `3 LP`). Pressing it never changes the filter
-immediately. It opens a dropdown under the button listing every type
-the band's register can take, the current one included and marked
+immediately. It opens a dropdown under the button listing the
+band's selector types, the current one included and marked
 selected (§1.1's selected face); each member is shown once. The
 dropdown is an overlay layer over the knobs below it; it does not push
 any row down. Selecting one writes that type and closes the dropdown;
@@ -2237,10 +2240,10 @@ Dropdown names are the RME register names: Bell, Low Shelf,
 High Shelf, Low Pass (FIREFFACE-UCX-PROTOCOL-SPEC §8.1,
 TOTALCONTROL-OSC-SPEC §7.2). There is no Off type: the registers
 carry no such value, so no list offers it and no per-band write
-accepts it. The lists are the device type registers: band 1 Bell and
-Low Shelf (`NN41`), band 3 Bell, High Shelf and Low Pass (`NN48`);
-band 2 has no type register and is fixed Bell. The lists are the
-same on every backend that has EQ. A band must already have ended
+accepts it. The selector lists are the same on every backend that
+has EQ and on every product: band 1 Bell and Low Shelf, band 3
+Bell and High Shelf, band 2 fixed Bell. The band 3 register value
+Low Pass (`NN48` value 2) is display-only in the selector. A band must already have ended
 its filter to stop its effect: a Bell or Shelf at 0 dB is flat, and
 a Low Pass band stops filtering by changing type (the channel EQ
 enable, `NN40`, still gates all three bands together).
