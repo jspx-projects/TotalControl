@@ -214,7 +214,7 @@ record is evaluated against the pair the saved state assigns. A mute runs
 before the sends so a muted source receives no device send. A split rewrites
 the mono pans hard left/right; applying the saved cells afterwards leaves the
 restored mix independent of the record order in the file. A refused Monitor
-pair split or Talk/Listen input join stops a clean load and is reported.
+pair split stops a clean load and is reported.
 
 When a GUI connects, TotalControl pushes the current TCS-state. The GUI restores its
 own GUI config for that unit. The GUI config does not restore mixer values.

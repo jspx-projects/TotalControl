@@ -15226,17 +15226,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             );
             return;
         }
-        // A Talk or Listen source pair is a Monitor input; TMFX refuses a
-        // join.  A saved join must be reported rather than silently dropped.
-        if block == serialize::BLOCK_SOURCE_INPUT && joined && self.is_monitor_input_pair(pair) {
-            log::warn!(
-                "input pair {pair} is a Talk/Listen source; its join is refused"
-            );
-            if self.loading {
-                self.last_load_failure = self.current_key;
-            }
-            return;
-        }
+        // A Talk or Listen source pair joins like every other pair on a
+        // direct link write.  Only the reset link pass (selector 5)
+        // leaves the two monitor input pairs untouched; that skip lives
+        // in `set_links_stereo`, not here.
         let before = self.state.clone();
         let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
             TransitionKind::OutputLink
@@ -16347,9 +16340,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         pair.map_or(true, |pair| self.device.output_linked(pair))
     }
 
-    /// `MonitorLinkRefusal`: a Talk or Listen input join is refused.  Those
-    /// records are Set-row monitor globals, not Monitor-row assignments, so
-    /// the row itself has nothing to refuse.
+    /// `MonitorLinkRefusal`: a Monitor output-pair split is refused.  Talk
+    /// and Listen joins run through the link row like every other input
+    /// join; those records are Set-row monitor globals, not Monitor-row
+    /// assignments, so this row has nothing to refuse for them.
     fn monitor_link_refusal_law(&self, _property: u16, _value: f32) -> bool {
         true
     }
@@ -22374,13 +22368,15 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_join_of_a_talk_pair_is_reported_as_a_refusal() {
+    fn a_join_of_a_talk_pair_links_the_pair() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         use totalcontrol_core::RmeDevice as _;
 
+        // A Talk/Listen source pair joins on a direct link write like
+        // every other pair; only the reset link pass leaves it untouched.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend.device_mut().settings_mut().talk_channel = Some(2);
+        backend.device_mut().settings_mut().listen_channel = Some(3);
         backend
             .device_mut()
             .set_input_pair_linked(1, false)
@@ -22388,13 +22384,12 @@ mod tests {
         assert!(backend.is_monitor_input_pair(1));
         assert!(!backend.device().input_pair_linked(1));
         let join = channel_key(0, 2, 0, 0);
-        backend.load_state(&[(join, f32_value(1.0))]);
-        assert_eq!(
-            backend.load_failure(),
-            Some(join),
-            "a refused Talk pair join must stop a clean load"
+        backend.apply(&[(join, f32_value(1.0))]);
+        assert!(
+            backend.device().input_pair_linked(1),
+            "the stereo button joins a Talk/Listen pair"
         );
-        assert!(!backend.device().input_pair_linked(1));
+        assert_eq!(backend.load_failure(), None);
     }
 
     #[test]

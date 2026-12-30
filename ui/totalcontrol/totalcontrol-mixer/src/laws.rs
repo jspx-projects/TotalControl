@@ -1172,7 +1172,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     &[],
                     &[],
                     &[],
-                    "a Monitor pair split and a Talk/Listen join are refused",
+                    "a Monitor output-pair split is refused",
                 ),
         ],
         write_set: &[],
