@@ -75,7 +75,8 @@ is busy.
 | `+0x58`, `+0x5c` | Mic 0/1 power | `+0x148`, `+0x14c` | Mic 0/1 Power |
 | `+0x98`, `+0x9c` | Pad 0/1 | `+0x188`, `+0x18c` | Pad 0/1 |
 | `+0xac` | Div Wclk | `+0x1a0` | Div Wclk |
-| `+0xd4`, `+0xd8` | (copied; semantics open, §9) | `+0x23c`, `+0x240` | — |
+| `+0xd4` | TMS | `+0x23c` | TMS |
+| `+0xd8` | NoRegistryWrite | `+0x240` | NoRegistryWrite |
 | `+0xdc` | WdmDevices (bit 15 = change now) | `+0x244` | WdmDevices |
 
 The remaining store fields and persisted names: `+0xc` ASIO Latency,
@@ -89,7 +90,10 @@ Conditional copies on save: the ADC Gain and Input Source copies run
 only for internal types 2, 8, 3, 32, 33 and 43 (ADC Gain also copies
 unconditionally); Mic power and Pad copies run only for type 8; the
 DAC Gain copy is skipped for types 1 and 13. After the copies the
-store persists under the names in the table.
+store persists under the names in the table. Persistence writes
+NoRegistryWrite first; while store `+0x240` is nonzero, no other
+field is written. The load transfer returns TMS and
+NoRegistryWrite at output dwords `0x35` and `0x36`.
 
 The load transfer fills the `0xe0` output buffer: dword 0 = internal
 type, dword 1 = `0x1000000`, dword 3 = present flag, dword 6 = device
@@ -108,6 +112,13 @@ its selector argument is nonzero). Output `+0xc0` fills from a
 register `0x11` read (4 bytes; accepted only when the returned count
 is greater than 3).
 
+The mmcss flag lives in store `+0x1c` and reaches the load output at
+dword `0x2c`. A 4-byte input-only transfer sets it: the receiver
+stores the input dword at store `+0x1c` and returns no output; no
+register send follows. The settings dialog sends the flag, read from
+its checkbox, to every enumerated device, so the value is one
+machine-wide setting carried per device.
+
 ## 3. Settings dialog controls
 
 Combo lists are filled per internal type:
@@ -125,7 +136,10 @@ Combo lists are filled per internal type:
 
 Checkbox control `0x619` (word-clock termination / single-speed area)
 is shown for type 10 and hidden for type 0. Control `0x636` is shown
-only for types 32 and 33.
+only for types 32 and 33. Checkbox `0x614` (TMS) is present in all
+seven main pages and absent from the Gain, LTC, password and About
+pages; reading it writes the TMS field. NoRegistryWrite has no
+control; the About-page lock toggle sets it for every device.
 
 Enum writes: optical out combo index 0→1, 1→0, 2→2 into the Optical
 Out field; SPDIF format combo index 0→0, 1→1 into Output Format;
@@ -222,7 +236,12 @@ Type 13 follow-up: after the `0x17` send, type 13 sends register
 
 Helper reads: register `0x1c` returns a word; registers `0x1e` and
 `0x1f` return one dword each, concatenated; register `0x11` returns
-the load status dword above.
+the load status dword above. Consumers: register `0x1c` fills load
+output `+8` (the About-page hardware revision, the minimum across
+devices) and the store firmware word at `+0x128`, which is not
+persisted. Registers `0x1e` and `0x1f` fill load output `+0x10` and
+`+0x14` and never enter the store; no consumer of those two dwords
+exists in the settings driver or dialog (§9).
 
 ## 7. Status display
 
@@ -272,15 +291,7 @@ UCX word-pair group law is its only decoded form.
 
 ## 9. Open items
 
-1. The auxiliary 4-byte transfer (sent from the About page, no
-   output read): semantics undecoded. Deciding evidence: the
-   receiving handler decode.
-2. Settings-buffer fields `+0xd4` and `+0xd8`: copied to store
-   `+0x23c`/`+0x240`; no persisted name decoded. Deciding evidence:
-   a named control or persisted field for either offset.
-3. Dialog template control presence per page: presence is stated
-   from the populate and handler code only. Deciding evidence: a
-   complete template parse.
-4. Helper-read consumers: registers `0x1c`, `0x1e`, `0x1f` reads are
-   decoded; which dialog fields consume each read is undecoded.
-   Deciding evidence: the consumer call sites.
+1. The consumer, if any, of load-output dwords at `+0x10` and
+   `+0x14` (registers `0x1e` and `0x1f`). Deciding evidence: a
+   consumer outside the settings driver and dialog, for example
+   in the mixer application.
