@@ -1,0 +1,178 @@
+# List population and gating audit (open)
+
+Status: open items remain. Audit date 2026-12-30. The clock gating, settings
+tab gating, Assign/Cue derivation and reference-label derivations landed on
+branch `fix/device-choice-lists`. The needs-capture items below stay open.
+
+## Scope
+
+Every GUI selector whose population or presence can depend on the served
+unit. Three inventories cross-checked: GUI population sites, core
+capability derivation, and the per-device protocol specifications.
+
+## Clock source population and write path
+
+- Each profile declares its own `clock_sources` names. The GUI picker
+  lists exactly those names (`app.rs` Audio Config, from
+  `settings.clock_sources`).
+- TotalMix FX has no clock-source list or setter for any class
+  (`TMFX-CAPABILITY-MATRIX.md` §Global ClockSource). The lists rest on
+  the Settings applets and the driver `0x10` consumer.
+- The word-pair UC/UCX backend and the Babyface vendor backend write the
+  options word. Their setters validate the name against the profile
+  list before encoding. Every UC and UCX profile name encodes.
+- The packed backend's inner model is the mock. The mock validates
+  names against the profile list. The packed flush carries no clock
+  cell, so a packed write never reached the unit while reporting
+  success. The packed setter now accepts only the no-change case and
+  errors on every listed change. A packed scene apply keeps the
+  device-reported source and errors on a scene clock mismatch.
+- The `clock_writable` capability flag gates the picker. It is true
+  only on the UC, UCX and Babyface classic/Pro profiles. Every packed
+  profile is false, so the picker is read-only there.
+- MADIface Pro clock send is explicitly undecided and returns an error.
+- Open item: the packed EP0 clock-write encoding behind the SyncRef
+  values (`DIGIFACE-USB-PROTOCOL-SPEC.md` open item 1). The applet
+  reverse setters are not isolated for the MADIface applet types.
+  Evidence to decide: that decode, plus a capture on one packed unit
+  per class (UcxUfx packed, UfxP, UsbH19, Hm, Df).
+
+## Verified: populations that already vary per device
+
+- Clock source names (list only; write path defective above).
+- Sample rate list comes from the backend profile list. The list itself
+  is one shared nine-rate table today. The device-profile specification
+  states sample rates use a fixed table on every profile.
+- Reverb type picker: 15 names current generation, 7 legacy. Generation
+  by product and version: UFX ≥160, UCX ≥25, HDSPe MADI FX ≥24,
+  MADIface XT ≥36, FF802 ≥8, any other product always current. Products
+  never measured under the default-current rule: Babyface Pro FX,
+  UCX II, UC II, Multiface III/Dante, Digiface AES. Needs-capture.
+- Control Room Assign output pairs, Talkback/Listenback/External inputs,
+  Quick-view source and destination, device picker: derived from the
+  served device channels and order. Correct shape.
+
+## Presence-gated rows with hardcoded lists
+
+- Optical output format `ADAT/SPDIF`: row gated by `caps.optical_out`.
+  List is a fixed two-way table. Population correct where present.
+- SPDIF Consumer/Professional: row gated to UC and UCX models. Fixed
+  two-way table. Population correct where present.
+- Device-sheet reference rows (Line In/Line Out/Phones): rows gated to
+  UC. Lists and codes are UC code maps. UCX uses different maps.
+- Channel reference pickers: shown under `caps.input_level`. The list
+  `LoGain/+4dBu/-10dBV` is hardcoded. Which served units have a LoGain
+  position is not stated per profile. Needs-capture for UCX II and
+  UC II, the other units with a Level operation.
+- Reference grouping differs per specification: UCX per-input for
+  inputs 3/4 and one group above 4; UC one group over 8 inputs;
+  MADIface Pro outputs have no reference selector. The GUI grouping
+  follows capability flags, not a per-profile table.
+
+## Hardcoded-global selectors with no device gating
+
+- EQ strip band types: one core law for every backend that has EQ
+  (band 1 Bell/Low Shelf, band 2 Bell, band 3 Bell/High Shelf/Low
+  Pass). Source is the UCX registers. Conflict: the mixer-state
+  specification states EQ band types are fixed tables on every
+  profile. The OSC specification section 7.2 states band type choices
+  depend on the device and band 1 can select High Pass. Deciding
+  evidence: a capture of the band-1 type register on UFX II, UFX III,
+  UCX II and Babyface Pro FX, or the OSC choice list per product.
+  Status: needs-capture. Do not add High Pass on speculation.
+- Room EQ (9-band output DSP) is a different selector set. Band 1 codes
+  Bell/Shelf/High Pass/Low Pass. Bands 8 and 9 codes Bell/Shelf/Low
+  Pass/High Pass. Bands 2–7 have no type field. Presence is
+  version-gated per product (for example UFX II > 0x0e, FF802 fw ≥
+  0x1c, MADIface USB ≥ 0x20, MADIface XT ≥ 0x35). No Room EQ type
+  picker was found in the GUI inventory; only the snapshot option
+  `load_room_eq_with_snapshot` exists. Status: open, needs a GUI
+  surface decision before population work.
+- Echo types `Stereo Echo/Stereo Cross/Pong Echo`: fixed table in the
+  specifications on every profile. Hardcoded list matches. Kinds 0 and
+  2 are inferred, only kind 1 confirmed. Needs-capture remains.
+- Assign destinations: done. The list derives from the profile facts
+  (`speaker_b` global, `phones_paths` count) over the fixed destination
+  index space. Handlers and the Control Room panel read the same
+  derivation.
+- Cue targets: done. The list derives as Main plus every Phones
+  destination except the last Phones path. On the current four-path
+  profiles that is Main, Phones 1, Phones 2, Phones 3.
+- Settings tab strip: done. The Control Room tab follows the same
+  capability law as its menu entry. The host pages exist on every unit.
+- Reset Mix submenu: ten entries, no gating. Entries rewrite the whole
+  mixer through device setters. Which entries are no-ops on units
+  without EQ/FX is not stated. Status: open.
+- OSC protocol radios `RME 1.96, RME Global`: hardcoded. The UC OSC
+  surface is documented as reduced (no EQ/dynamics/FX/RoomEQ). Whether
+  Global OSC is offered per unit is not stated per profile.
+  Needs-capture.
+- EQ factory preset names and the 16 preset slots: host-side preset
+  tables, not device registers. Global population is defensible.
+  Recall onto a unit without EQ is already gated by the EQ panel
+  capability.
+
+## Shared range laws sourced from UCX
+
+- Dynamics and Auto Level ranges: UCX manual values, applied to every
+  Dynamics-capable profile (UCX, UFX family, FF802, UCX II, Babyface
+  Pro FX). No per-family range table exists in the specifications.
+  Needs-capture per family before splitting.
+- InputLevel codes and Instrument sensitivity seeding: UCX register
+  law, applied generically. Babyface backend rejects sensitivity.
+- Low-cut slopes 6/12/18/24 dB/oct: fixed table in the specifications.
+- Sample rates: nine rates 32–192 kHz stated for every supported
+  device in the GUI specification. Df and CHM patcher hardware rates
+  are not modelled per profile. Needs-capture for Digiface AVB/Dante/
+  Ravenna, RME USB.IO, USB.MADI.
+- DSP load weights: fitted on UCX only. Every other profile is zero.
+  Safe today (reports no load), not a population defect.
+- Trait-default capabilities: a backend that does not override
+  `capabilities()` inherits defaults with EQ and FX-adjacent flags
+  true under `protocol_features`. Every profiled backend overrides.
+  Keep the override requirement explicit in review.
+
+## RME per-device differences established in the specifications
+
+- Clock source lists and SyncRef codes differ per family. Internal is
+  SyncRef 0 on most packed classes, 4 on Digiface AES, 8 on UcBf.
+  Babyface Pro FX uses 0/4 where classic/Pro use 8/2.
+- EQ, dynamics and FX presence differs by class: full block on
+  UcxUfx, UfxP and parts of UsbH19; no EQ/dynamics/FX on UC and UcBf
+  (except Babyface Pro FX in UsbH19); output-only EQ shapes on
+  Digiface AES and Multiface III/Dante with no output-DSP block.
+- Loopback is one of only four output operations on Digiface USB
+  template profiles (Df and CHM classes). Babyface classic has no
+  loopback operation.
+- Dante-family network clock controls live in network dialogs, not in
+  the mixer clock source list. Multiface Dante, Digiface Dante,
+  Digiface Ravenna and Digiface AVB list Internal only as mixer clock.
+- Profile reuse is extensive: UFX II/III/Plus and FF802 reuse UFX
+  operation sets; Df profiles reuse the Digiface USB operation sets
+  verbatim; MADIface Pro reuses Babyface Pro sets. Reused sets are
+  inheritance, not measurement. Each reuse is a capture candidate
+  where the specifications are silent.
+
+## Proposed shared-layer fix
+
+1. Every enumerated selector becomes a profile-owned table of
+   name-plus-code entries: clock sources first, then strip EQ types,
+   Room EQ presence and codes, reference-level positions per profile.
+2. The profile table is the only declaration. GUI populations and
+   setter validation both read that one table. A name the picker
+   shows must be a name the setter accepts, by construction.
+3. Presence gating (settings tabs, assign destinations, cue targets)
+   derives from the same profile operation/global sets in one law.
+4. Specification updates land in the same change: device-profile
+   schema, GUI specification, manual.
+5. Unverified entries stay open here as capture requests. No invented
+   options, following the EQ Off removal in `0d3a2a1b`.
+
+## Order of work
+
+1. Clock source gating: done (above). The packed EP0 write encoding
+   stays open as a capture request.
+2. Settings tab gating and Assign/Cue derivation: done.
+3. Strip EQ type conflict and Room EQ surface. Needs-capture first.
+4. Sample rates, dynamics ranges, OSC surface per profile.
+   Needs-capture first.

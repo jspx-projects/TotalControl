@@ -10163,6 +10163,16 @@ impl RmeDevice for Fireface {
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
         log::info!("Fireface set_clock_source: {source}");
+        // The profile owns the offered names; the maps below only
+        // encode them. A name outside the profile's list is rejected
+        // even where an encoding exists (the UC's LTC on a UCX).
+        if !self.settings.clock_sources.is_empty()
+            && !self.settings.clock_sources.iter().any(|s| s == source)
+        {
+            return Err(Error::InvalidChannel(format!(
+                "clock source {source} does not exist on this unit"
+            )));
+        }
         let index = match source {
             "Internal" => 0,
             "SPDIF Coaxial" | "SPDIF" => 1,
@@ -16729,6 +16739,22 @@ mod tests {
         let (mut dev, _writes) = open(Model::Ucx);
         assert!(dev.set_clock_source("LTC").is_err());
         assert_eq!(dev.settings().clock_source, "Internal");
+    }
+
+    #[test]
+    fn every_uc_and_ucx_profile_clock_name_is_encodable() {
+        // The profile owns the offered names; the setter maps above
+        // only encode them. Every name a profile lists must encode.
+        for model in [Model::Uc, Model::Ucx] {
+            let (mut dev, _writes) = open(model);
+            let sources = dev.settings().clock_sources.clone();
+            assert!(!sources.is_empty(), "{model:?}");
+            for source in sources {
+                dev.set_clock_source(&source)
+                    .unwrap_or_else(|e| panic!("{model:?} {source}: {e:?}"));
+                assert_eq!(dev.settings().clock_source, source);
+            }
+        }
     }
 
     #[test]

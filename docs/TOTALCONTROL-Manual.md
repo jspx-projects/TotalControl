@@ -714,7 +714,8 @@ The panel separates what the device owns from what the host engine drives. In
 the device group, `Clock source` picks one of the unit's own clock options
 (Internal, SPDIF coax., Optical, Word clock). Change the clock source only
 while audio is stopped; while a stream runs, the row is a read-only report of
-the actual source. `Sample rate` is the nominal-rate picker. While nothing is
+the actual source. On units whose clock write is not decoded yet, the row
+stays a read-only report at all times and says so. `Sample rate` is the nominal-rate picker. While nothing is
 playing you can set the rate, and the device keeps it. PipeWire holds the
 device open on its own while idle; that alone does not gray the picker, so
 you can still set the rate and the graph's default buffer with nothing playing.
@@ -1973,7 +1974,8 @@ cancel. `default` restores the default values.
 ### Assigning outputs
 
 `assign` opens the destination menu. The first level lists the destinations
-— the same names as the Control Room channels — plus `Cue/PFL to`, which
+your unit offers — the same names as the Control Room channels — plus
+`Cue/PFL to`, which
 chooses which output carries your cue/PFL signal and never reassigns
 hardware. The second level opens to the left of the first. It lists the
 hardware channels as their predetermined names (`None`, then every hardware
@@ -1985,6 +1987,9 @@ Room channel.
 A hardware output can sit in only one monitoring destination. Assigning it to
 a second destination moves it there instead of showing it twice. Clearing a
 destination returns the output to the Hardware Outputs row.
+
+Speaker B appears only on units with a Speaker B monitor path, and the
+Phones entries follow your unit's Phones paths.
 
 Speaker B needs an assigned Main. Without one, the Speaker B entry stays in
 the first-level list but is grayed out and opens no second level. Assign Main

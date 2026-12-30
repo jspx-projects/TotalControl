@@ -159,6 +159,18 @@ pub enum Sensitivity {
     Plus4dBu,
 }
 
+impl Sensitivity {
+    /// Every sensitivity value, in picker order.
+    pub const ALL: [Sensitivity; 2] = [Sensitivity::Minus10dBV, Sensitivity::Plus4dBu];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sensitivity::Minus10dBV => "-10dBV",
+            Sensitivity::Plus4dBu => "+4dBu",
+        }
+    }
+}
+
 /// Reference-level presets of a Fireface input.
 ///
 /// The UCX manual gives three values for inputs 3/4 and 5–8: `-10 dBV`,
@@ -172,6 +184,13 @@ pub enum InputLevel {
 }
 
 impl InputLevel {
+    /// Every input reference level, in picker order.
+    pub const ALL: [InputLevel; 3] = [
+        InputLevel::Minus10dBV,
+        InputLevel::Plus4dBu,
+        InputLevel::LoGain,
+    ];
+
     /// Raw `NN08` code.  `-10 dBV` = 0 is inferred from the three-value enum.
     pub fn code(self) -> u16 {
         match self {
@@ -195,6 +214,53 @@ impl InputLevel {
             InputLevel::Minus10dBV => "-10dBV",
             InputLevel::Plus4dBu => "+4dBu",
             InputLevel::LoGain => "LoGain",
+        }
+    }
+}
+
+/// Reference-level presets of a Fireface output pair.
+///
+/// The UCX output reference registers carry three values: `-10 dBV`,
+/// `+4 dBu` and `Hi Gain`. Code 2 is Hi Gain here, where an input's
+/// code 2 is LoGain, so the output picker must not reuse `InputLevel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
+pub enum OutputLevel {
+    Minus10dBV,
+    Plus4dBu,
+    HiGain,
+}
+
+impl OutputLevel {
+    /// Every output reference level, in picker order.
+    pub const ALL: [OutputLevel; 3] = [
+        OutputLevel::Minus10dBV,
+        OutputLevel::Plus4dBu,
+        OutputLevel::HiGain,
+    ];
+
+    /// Raw code. `0` = −10 dBV, `1` = +4 dBu, `2` = Hi Gain.
+    pub fn code(self) -> u16 {
+        match self {
+            OutputLevel::Minus10dBV => 0,
+            OutputLevel::Plus4dBu => 1,
+            OutputLevel::HiGain => 2,
+        }
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => OutputLevel::Minus10dBV,
+            1 => OutputLevel::Plus4dBu,
+            2 => OutputLevel::HiGain,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputLevel::Minus10dBV => "-10dBV",
+            OutputLevel::Plus4dBu => "+4dBu",
+            OutputLevel::HiGain => "HiGain",
         }
     }
 }

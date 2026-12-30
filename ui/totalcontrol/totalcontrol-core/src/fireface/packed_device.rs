@@ -1631,7 +1631,23 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 "MADIface Pro clock send is not decoded".into(),
             ));
         }
-        delegate_flush!(self, self.inner.set_clock_source(source))
+        // The packed flush carries no clock cell: the profile's clock
+        // names validate against the inner model, but no word reaches
+        // the unit. Accepting a change here would report a write that
+        // never lands, so only the no-change case succeeds. The GUI
+        // gates the picker on `clock_writable` for the same reason.
+        let settings = self.inner.settings();
+        if source == settings.clock_source {
+            return Ok(());
+        }
+        if settings.clock_sources.iter().any(|s| s == source) {
+            return Err(Error::InvalidChannel(format!(
+                "clock source writes are not decoded for this backend: {source}"
+            )));
+        }
+        Err(Error::InvalidChannel(format!(
+            "Unknown clock source: {source}"
+        )))
     }
 
     fn set_matrix_cell(
@@ -1711,11 +1727,32 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn apply_scene(&mut self, scene: &crate::scene::Scene) -> Result<(), Error> {
+        let device_clock = self.inner.settings().clock_source.clone();
         self.inner.apply_scene(scene)?;
         // A scene load writes the complete state: clear the
         // flushed snapshot so the flush sends every cell.
         self.flushed = None;
-        self.flush_cells()
+        self.flush_cells()?;
+        // The flush carries no clock cell, so a scene clock change
+        // cannot reach the unit. Keep the device-reported source and
+        // report the mismatch instead of claiming the scene applied.
+        let wanted_now = self.inner.settings().clock_source.clone();
+        if !wanted_now.is_empty()
+            && wanted_now != device_clock
+            && self
+                .inner
+                .settings()
+                .clock_sources
+                .iter()
+                .any(|s| s == &wanted_now)
+        {
+            let wanted = wanted_now;
+            self.inner.settings_mut().clock_source = device_clock;
+            return Err(Error::InvalidChannel(format!(
+                "clock source writes are not decoded for this backend: {wanted}"
+            )));
+        }
+        Ok(())
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
@@ -2305,6 +2342,30 @@ mod tests {
         assert!(device.set_instrument(2, true).is_err());
         assert!(device.set_clock_source("Optical").is_err());
         assert!(device.transport.gains.is_empty());
+    }
+
+    #[test]
+    fn a_packed_clock_change_is_refused_and_the_current_source_is_kept() {
+        let mut device = digiface_usb();
+        assert_eq!(device.settings().clock_source, "Internal");
+        device.set_clock_source("Internal").unwrap();
+        assert_eq!(device.settings().clock_source, "Internal");
+        // A listed name still cannot be written: the packed flush
+        // carries no clock cell, so accepting it would report a
+        // write that never lands.
+        assert!(device.set_clock_source("Input 1").is_err());
+        assert_eq!(device.settings().clock_source, "Internal");
+        assert!(device.set_clock_source("Not A Source").is_err());
+        assert_eq!(device.settings().clock_source, "Internal");
+        // A scene clock change reports the mismatch and keeps the
+        // device-reported source. The linear UCX II transport carries
+        // the full flush the scene apply sends.
+        let mut device = ucx_ii();
+        assert_eq!(device.settings().clock_source, "Internal");
+        let mut scene = device.capture_scene();
+        scene.settings.clock_source = "Word Clock".into();
+        assert!(device.apply_scene(&scene).is_err());
+        assert_eq!(device.settings().clock_source, "Internal");
     }
 
     #[test]

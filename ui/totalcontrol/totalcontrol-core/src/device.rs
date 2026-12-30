@@ -720,6 +720,11 @@ pub trait RmeDevice {
             eq_for_record: true,
             optical_out: true,
             word_clock_termination: false,
+            clock_writable: self.protocol_features(),
+            phones_paths: self
+                .profile_id()
+                .map(|id| crate::profiles::profile(id).phones_paths)
+                .unwrap_or(4),
         }
     }
 

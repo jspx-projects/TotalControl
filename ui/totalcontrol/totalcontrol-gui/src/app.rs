@@ -17,8 +17,8 @@ use totalcontrol_core::fireface::UcxDump;
 #[cfg(feature = "alsa")]
 use totalcontrol_core::{BabyfaceClassic, Fireface, FirefaceModel};
 use totalcontrol_core::{
-    ChannelId, ChannelType, Dynamics, Echo, InputLevel, InputSyncState, MockDevice, Reverb,
-    RmeDevice, Scene, Sensitivity, SyncInput, TalkbackConfig,
+    ChannelId, ChannelType, Dynamics, Echo, InputLevel, InputSyncState, MockDevice, OutputLevel,
+    Reverb, RmeDevice, Scene, Sensitivity, SyncInput, TalkbackConfig,
 };
 
 use crate::about;
@@ -2557,9 +2557,37 @@ pub const ASSIGN_DESTS: [&str; 7] = [
     "Cue/PFL to",
 ];
 
-/// Monitoring outputs the Cue/PFL signal can follow. Phones 4 is selectable
-/// as a Control Room channel but is not a Cue target on the UCX.
-pub const CUE_TARGETS: [usize; 4] = [0, 2, 3, 4];
+/// The Assign destinations the served unit offers, in menu order. The
+/// destination indices are a fixed space (0 Main, 1 Speaker B, 2.. Phones,
+/// 6 Cue/PFL); the profile capabilities decide which entries exist:
+/// Speaker B follows `speaker_b`, and the Phones entries follow the
+/// profile's `phones_paths` count. `ASSIGN_DESTS` stays the name lookup
+/// by destination index; this list is the population.
+pub fn assign_dests_for(caps: &totalcontrol_core::DeviceCapabilities) -> Vec<usize> {
+    let mut dests = vec![MAIN_DEST];
+    if caps.speaker_b {
+        dests.push(SPEAKER_B_DEST);
+    }
+    let phones = (caps.phones_paths as usize).min(OUTPUT_DESTS - 2);
+    for i in 0..phones {
+        dests.push(2 + i);
+    }
+    dests.push(CUE_DEST);
+    dests
+}
+
+/// The monitoring outputs the Cue/PFL signal can follow on the served
+/// unit: Main, plus every Phones destination except the last Phones path.
+/// On a four-Phones-path unit that is Main, Phones 1, Phones 2, Phones 3:
+/// Phones 4 is selectable as a Control Room channel but is not a Cue target.
+pub fn cue_targets_for(caps: &totalcontrol_core::DeviceCapabilities) -> Vec<usize> {
+    let phones_end = 2 + (caps.phones_paths as usize).min(OUTPUT_DESTS - 2);
+    let mut targets = vec![MAIN_DEST];
+    for dest in 2..phones_end.saturating_sub(1) {
+        targets.push(dest);
+    }
+    targets
+}
 
 /// One add or clear transition between the Hardware Outputs row and the
 /// Control Room. A same-count change (destination move or replace) does not
@@ -4313,19 +4341,26 @@ impl TotalControl {
             .collect()
     }
 
-    /// The output pairs assigned to the Control Room. The seventh `assign`
-    /// slot is the Cue/PFL target, not an output pair, so it is excluded.
+    /// The output pairs assigned to the Control Room, over the
+    /// destinations the served unit offers. The Cue/PFL slot is not an
+    /// output pair, so it is excluded.
     pub fn assigned_pairs(&self) -> impl Iterator<Item = usize> + '_ {
-        self.assign[..OUTPUT_DESTS].iter().flatten().copied()
+        let dests = assign_dests_for(&self.device.capabilities());
+        dests
+            .into_iter()
+            .filter_map(|dest| (dest < OUTPUT_DESTS).then(|| self.assign[dest]).flatten())
     }
 
     pub fn is_output_assigned(&self, pair: usize) -> bool {
         self.assigned_pairs().any(|p| p == pair)
     }
 
-    /// The monitoring output that carries Cue/PFL. `0` is Main.
+    /// The monitoring output that carries Cue/PFL. `0` is Main. A stored
+    /// target the served unit does not offer falls back to Main.
     pub fn cue_target(&self) -> usize {
-        self.assign[CUE_DEST].unwrap_or(0)
+        self.assign[CUE_DEST]
+            .filter(|target| cue_targets_for(&self.device.capabilities()).contains(target))
+            .unwrap_or(0)
     }
 }
 
@@ -5819,7 +5854,7 @@ fn apply_workspace_mixer(state: &mut TotalControl, workspace: &Workspace) {
     state.assign = workspace.assign;
     ensure_main_assigned(state);
     let cue = state.assign[CUE_DEST]
-        .filter(|target| CUE_TARGETS.contains(target))
+        .filter(|target| cue_targets_for(&state.device.capabilities()).contains(target))
         .unwrap_or(0);
     state.assign[CUE_DEST] = Some(cue);
     state.surround_51 = workspace.surround_51;
@@ -16779,8 +16814,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return open_settings_window(state, tab);
         }
         Message::SettingsWindowTab(tab) => {
-            state.settings_tab = tab;
-            prepare_settings_tab(state, tab);
+            if settings_tab_available(state, tab) {
+                state.settings_tab = tab;
+                prepare_settings_tab(state, tab);
+            }
         }
         Message::CloseSettingsWindow => {
             return close_settings_window(state);
@@ -16809,6 +16846,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.assign_pinned = false;
         }
         Message::AssignDestinations(dest) => {
+            if !assign_dests_for(&state.device.capabilities()).contains(&dest) {
+                return Task::none();
+            }
             // Speaker B needs an assigned Main; without one its row is grayed
             // and inert, so clicking it does nothing (GUI spec §12).
             if dest == SPEAKER_B_DEST
@@ -16825,6 +16865,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::AssignHover(dest) => {
+            if !assign_dests_for(&state.device.capabilities()).contains(&dest) {
+                return Task::none();
+            }
             if dest == SPEAKER_B_DEST
                 && state.assign.get(MAIN_DEST).copied().flatten().is_none()
             {
@@ -16841,7 +16884,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::AssignCueTarget(target) => {
             state.assign_menu = AssignMenu::Closed;
             state.assign_pinned = false;
-            if CUE_TARGETS.contains(&target) {
+            if cue_targets_for(&state.device.capabilities()).contains(&target) {
                 state.assign[CUE_DEST] = Some(target);
             }
             sync_control_room_runtime(state);
@@ -16850,7 +16893,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Choosing an output ends the menu, like TotalMix's.
             state.assign_menu = AssignMenu::Closed;
             state.assign_pinned = false;
-            if dest >= OUTPUT_DESTS {
+            if dest >= OUTPUT_DESTS
+                || !assign_dests_for(&state.device.capabilities()).contains(&dest)
+            {
                 return Task::none();
             }
             // Main Out always keeps a pair, as in TotalMix; it cannot be
@@ -19736,14 +19781,18 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .width(Length::Fixed(left_col_w))
         .section("DEVICE SETTINGS");
 
-    let clock_control: Element<'static, Message> = if audio_running {
-        readonly_field(
-            settings.clock_source.clone(),
-            "Stop audio to change the clock source.",
-            scale,
-            text_size,
-            stack_pick_w,
-        )
+    let clock_readonly = if audio_running {
+        Some("Stop audio to change the clock source.")
+    } else if !caps.clock_writable {
+        // The packed backends offer the profile's clock names but
+        // cannot write them yet; a picker there would promise a
+        // write that never lands.
+        Some("Clock source writes are not decoded for this unit yet.")
+    } else {
+        None
+    };
+    let clock_control: Element<'static, Message> = if let Some(hint) = clock_readonly {
+        readonly_field(settings.clock_source.clone(), hint, scale, text_size, stack_pick_w)
     } else {
         field(pick_list(
             settings.clock_sources.clone(),
@@ -19754,7 +19803,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     };
     if device_controls {
         left = left.push(
-            row![caption("Clock source", !audio_running), clock_control]
+            row![caption("Clock source", clock_readonly.is_none()), clock_control]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center)
                 .into(),
@@ -20628,12 +20677,19 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
     // The window chrome follows the dialog text size, not the mixer zoom.
     let scale = state.dialog_text_size / 14.0;
     let text_size = state.dialog_text_size;
-    let tab = state.settings_tab;
+    let tab = if settings_tab_available(state, state.settings_tab) {
+        state.settings_tab
+    } else {
+        SettingsTab::Audio
+    };
 
     // The selected tab shares the page colour and sits directly on the
     // page, so the two read as one surface (as the tray settings app).
     let mut strip = row![].spacing(2);
-    for t in SettingsTab::ALL {
+    for t in SettingsTab::ALL
+        .into_iter()
+        .filter(|t| settings_tab_available(state, *t))
+    {
         let label = text(t.title()).size(text_size);
         let mut button = iced::widget::button(label)
             .padding([theme::SPACE_LG * scale, theme::SPACE_XL * scale])
@@ -20745,6 +20801,9 @@ fn dialog_content<'a>(
 /// on that tab. The Audio Config tab needs a connected unit; the other
 /// tabs open regardless.
 fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Message> {
+    if !settings_tab_available(state, tab) {
+        return Task::none();
+    }
     if tab == SettingsTab::Audio && (!state.connected || state.device.is_mock()) {
         state.notice = Some((
             "Connect a Fireface to open audio configuration.".into(),
@@ -21084,6 +21143,18 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// menu and section out of the UI.
 fn control_room_available(state: &TotalControl) -> bool {
     state.device.capabilities().control_room
+}
+
+/// Whether a settings tab exists for the served unit. The Control Room
+/// page follows the same capability law as its Options menu entry; the
+/// host pages (OSC, MIDI, Remote, layout, ARC, app settings) exist on
+/// every unit. The Audio page keeps its connected-and-real-unit guard
+/// in `open_settings_window`.
+fn settings_tab_available(state: &TotalControl, tab: SettingsTab) -> bool {
+    match tab {
+        SettingsTab::ControlRoom => control_room_available(state),
+        _ => true,
+    }
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
@@ -26370,8 +26441,8 @@ fn settings_popover(
         }
         if has_refs {
             if p.has_level {
-                let options = ["-10dBV", "+4dBu", "LoGain"];
-                let codes = [0u16, 1, 2];
+                let options = InputLevel::ALL.map(|level| level.label());
+                let codes = InputLevel::ALL.map(|level| level.code());
                 pre = pre.push(settings_reference_pick(
                     options,
                     codes,
@@ -26387,8 +26458,8 @@ fn settings_popover(
                 pre_ctrl = true;
             } else if (4..=7).contains(&idx) {
                 pre = pre.push(settings_reference_pick(
-                    ["-10dBV", "+4dBu", "LoGain"],
-                    [0, 1, 2],
+                    InputLevel::ALL.map(|level| level.label()),
+                    InputLevel::ALL.map(|level| level.code()),
                     state.device.settings().line_in_ref_58,
                     scale,
                     Message::LineInRef58Selected,
@@ -26422,9 +26493,9 @@ fn settings_popover(
         }
         if p.has_sensitivity && state.device.has_sensitivity_control() {
             let label = if p.sensitivity_plus4 {
-                "+4dBu"
+                Sensitivity::Plus4dBu.label()
             } else {
-                "-10dBV"
+                Sensitivity::Minus10dBV.label()
             };
             auto = auto.push(
                 button(strip::centered_label(label, theme::TEXT_SM * scale))
@@ -26733,8 +26804,8 @@ fn settings_popover(
     col = col.push(settings_slot(
         ref_group.filter(|_| has_refs).map(|(current, phones)| {
             settings_reference_pick(
-                ["-10dBV", "+4dBu", "HiGain"],
-                [0, 1, 2],
+                OutputLevel::ALL.map(|level| level.label()),
+                OutputLevel::ALL.map(|level| level.code()),
                 current,
                 scale,
                 if phones {
@@ -29416,7 +29487,7 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
         }
         AssignMenu::CueTargets => {
             let current = state.cue_target();
-            let items: Vec<MenuItem> = CUE_TARGETS
+            let items: Vec<MenuItem> = cue_targets_for(&state.device.capabilities())
                 .iter()
                 .map(|target| {
                     MenuItem::new(
@@ -29440,14 +29511,15 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
     // level appearing beside it carries the meaning. Only the
     // second level's selected assignment is marked active.
     let has_main = state.assign.get(MAIN_DEST).copied().flatten().is_some();
-    let items: Vec<MenuItem> = ASSIGN_DESTS
+    let items: Vec<MenuItem> = assign_dests_for(&state.device.capabilities())
         .iter()
-        .enumerate()
-        .map(|(dest, name)| {
+        .map(|dest| {
+            let dest = *dest;
+            let name = ASSIGN_DESTS[dest];
             // Speaker B needs an assigned Main, as in TotalMix. Without one the
             // row stays visible but grayed and inert.
             let gated = dest == SPEAKER_B_DEST && !has_main;
-            let item = MenuItem::new(*name, Message::AssignDestinations(dest));
+            let item = MenuItem::new(name, Message::AssignDestinations(dest));
             if gated {
                 item.disabled().color(theme::disabled_text())
             } else {
@@ -29498,7 +29570,11 @@ fn control_room_width(state: &TotalControl, scale: f32) -> f32 {
 /// left with the panel instead of leaving the header behind.
 fn control_room_visual_width(state: &TotalControl, scale: f32, now: Instant) -> f32 {
     let mut extra = 0.0f32;
+    let caps = state.device.capabilities();
     for dest in [2usize, 3, 4, 5, 1, 0] {
+        if !assign_dests_for(&caps).contains(&dest) {
+            continue;
+        }
         let Some(pair) = state.assign[dest] else {
             continue;
         };
@@ -29806,6 +29882,9 @@ fn control_room_panel(
     let mut slot_index = 0usize;
     let slot = (strip::STRIP_W + theme::SPACE_MD) * scale;
     for dest in [2usize, 3, 4, 5, 1, 0] {
+        if !assign_dests_for(&caps).contains(&dest) {
+            continue;
+        }
         let Some(pair) = state.assign.get(dest).copied().flatten() else {
             continue;
         };
@@ -33849,6 +33928,49 @@ mod tests {
             CONTROL_ROOM_W + 2.0 * theme::SPACE_SM,
             "only the six output assignments count"
         );
+    }
+
+    #[test]
+    fn assign_and_cue_lists_derive_from_the_served_capabilities() {
+        use super::{assign_dests_for, cue_targets_for};
+        use totalcontrol_core::DeviceCapabilities;
+        let caps = DeviceCapabilities {
+            speaker_b: true,
+            phones_paths: 4,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0, 2, 3, 4]);
+        let caps = DeviceCapabilities {
+            speaker_b: false,
+            phones_paths: 2,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 2, 3, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0, 2]);
+        let caps = DeviceCapabilities {
+            speaker_b: false,
+            phones_paths: 0,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0]);
+    }
+
+    #[test]
+    fn the_control_room_settings_tab_follows_the_capability_law() {
+        use super::settings_tab_available;
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_classic();
+        assert!(!control_room_available(&state));
+        assert!(!settings_tab_available(&state, SettingsTab::ControlRoom));
+        assert!(settings_tab_available(&state, SettingsTab::Osc));
+        let before = state.settings_tab;
+        let _ = update(
+            &mut state,
+            Message::SettingsWindowTab(SettingsTab::ControlRoom),
+        );
+        assert_eq!(state.settings_tab, before);
     }
 
     #[test]

@@ -213,6 +213,11 @@ The `input_link` flag is false on every profile.
 The per-pair stereo link is the separate link operation.
 The `word_clock_termination` flag derives from the software termination global.
 The UC backend clears that flag below firmware 138.
+The `clock_writable` flag is true on the UC, UCX and Babyface classic and Pro profiles.
+It is false on every packed profile.
+The packed flush carries no clock-source write, so a packed unit reports its clock
+source without offering a change.
+The `phones_paths` flag carries the profile Phones path count.
 The Babyface-classic backend returns the profile derivation unchanged.
 The mock backend returns the stored profile derivation.
 Consumers read the flags.

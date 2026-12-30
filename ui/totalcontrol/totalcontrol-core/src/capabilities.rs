@@ -77,6 +77,14 @@ pub struct DeviceCapabilities {
     pub input_link: bool,
     pub eq_for_record: bool,
     pub optical_out: bool,
+    /// The backend can write the clock source to the unit. False hides
+    /// the editable picker: the packed backends accept the profile's
+    /// clock names but their clock-write encoding is not decoded yet,
+    /// so offering a choice would promise a write that never lands.
+    pub clock_writable: bool,
+    /// The profile's Phones path count. The Control Room assignment
+    /// lists derive their Phones entries from this count.
+    pub phones_paths: u8,
     /// The backend can switch the word-clock input termination in software.
     /// False hides the control: the earlier UC (Hw Rev 3) sets termination
     /// with a rear mechanical switch, and the unit has no software control.

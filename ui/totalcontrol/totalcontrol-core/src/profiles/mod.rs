@@ -233,6 +233,8 @@ mod tests {
             eq_for_record: false,
             optical_out: true,
             word_clock_termination: true,
+            clock_writable: true,
+            phones_paths: 4,
         };
         assert_eq!(profile(ProfileId::UcPc).capabilities(), uc);
         assert_eq!(profile(ProfileId::UcAp).capabilities(), uc);
@@ -273,6 +275,8 @@ mod tests {
             eq_for_record: true,
             optical_out: true,
             word_clock_termination: true,
+            clock_writable: true,
+            phones_paths: 4,
         };
         assert_eq!(profile(ProfileId::UcxIf0).capabilities(), ucx);
         assert_eq!(profile(ProfileId::UcxIf5).capabilities(), ucx);
@@ -313,8 +317,28 @@ mod tests {
             eq_for_record: false,
             optical_out: false,
             word_clock_termination: false,
+            clock_writable: true,
+            phones_paths: 4,
         };
         assert_eq!(profile(ProfileId::BabyfaceClassic).capabilities(), classic);
+    }
+
+    #[test]
+    fn clock_writable_names_exactly_the_word_pair_and_babyface_profiles() {
+        use crate::profile::ProfileId;
+        for id in ProfileId::ALL {
+            let expected = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+            );
+            assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
+            assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");
+        }
     }
 
     #[test]

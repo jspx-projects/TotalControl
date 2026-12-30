@@ -1359,7 +1359,28 @@ impl DeviceProfile {
             eq_for_record: has_global(GlobalControl::EqForRecord),
             optical_out: has_global(GlobalControl::OpticalFormat),
             word_clock_termination: has_global(GlobalControl::WordClockTermination),
+            clock_writable: self.clock_writable(),
+            phones_paths: self.phones_paths,
         }
+    }
+
+    /// Whether the backend serving this profile can write the clock
+    /// source to the unit. The word-pair UC/UCX backend and the
+    /// Babyface vendor backend write the options word. Every packed
+    /// backend (UcxUfx packed products, UfxP, UsbH19, Hm, Df) accepts
+    /// the profile's names into its model but has no decoded clock
+    /// write, so the picker must not offer a choice there. A new
+    /// profile must classify itself here explicitly.
+    pub fn clock_writable(&self) -> bool {
+        matches!(
+            self.id,
+            ProfileId::UcPc
+                | ProfileId::UcAp
+                | ProfileId::UcxIf0
+                | ProfileId::UcxIf5
+                | ProfileId::BabyfaceClassic
+                | ProfileId::BabyfacePro
+        )
     }
 }
 

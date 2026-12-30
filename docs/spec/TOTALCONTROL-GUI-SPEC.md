@@ -1834,7 +1834,10 @@ and Word.
 The `Clock source` row is a picker of the unit's own clock options only; it
 never lists host engine modes. It is shown on every path. The picker is active
 only while audio is stopped (no PCM owner and no host stream); while audio
-runs it is a read-only report of the actual source.
+runs it is a read-only report of the actual source. On a unit whose backend
+cannot write the clock source (the profile `clock_writable` flag, device-profile
+specification), the row is a read-only report at all times and its caption
+states that clock source writes are not decoded for this unit yet.
 
 DEVICE INFO lists only the digital inputs that carry a signal, in the order
 S/PDIF coax, Optical and Word clock. Each row shows `Lock` or `No lock` and the
@@ -3065,6 +3068,11 @@ destinations in this order, using the same names as the Control Room channels:
 | Phones 1..4 | host-side; the unit receives nothing |
 | Cue/PFL to | host-side; selects the Cue/PFL monitoring target |
 
+The first level lists exactly the destinations the served unit offers.
+Main is always listed. Speaker B is listed exactly when the unit carries the
+Speaker B monitor path. One Phones entry is listed per Phones path in the
+unit's profile. A destination the unit does not offer is absent from the list.
+
 The Speaker B row needs an assigned Main. Without one it stays in the list
 but is grayed and inert: clicking or hovering it opens no second level.
 
@@ -3095,8 +3103,9 @@ an unpinned first-level row opens or switches the second level without
 pinning it. The second level closes only when an item is chosen, a click lands
 outside the menu, or `assign` is clicked.
 
-`Cue/PFL to` is the seventh entry and stays in the Assign list. Its sublist is
-`Main`, `Phones 1`, `Phones 2`, `Phones 3`; it has no `None`; the current
+`Cue/PFL to` stays in the Assign list. Its sublist is Main plus every Phones
+destination except the last Phones path (`Main`, `Phones 1`, `Phones 2`,
+`Phones 3` on a four-Phones-path unit); it has no `None`; the current
 target is highlighted as the active item. Choosing a target changes only where Cue/PFL is monitored; the
 same target controls PFL monitoring. It assigns no hardware output, moves no
 channel and creates no Control Room slot. The target is host-side and stored
@@ -3782,7 +3791,9 @@ instead of closing it.
 `Escape` closes
 the window after the main-window modals, and closing it leaves the mixer
 running. The Audio tab needs a connected unit; the other tabs open
-regardless.
+regardless, except that the Control Room tab exists only on a unit with a
+Control Room surface. The tab strip lists one tab per page the served unit
+offers, under the same capability law as the Control Room menu entry.
 
 Two tabs carry their own inner tab strip directly under the top strip, with
 a slight spacer between the two rows: Channel Layout carries Inputs,

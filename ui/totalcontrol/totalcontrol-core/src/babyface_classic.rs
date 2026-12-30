@@ -1805,6 +1805,21 @@ mod tests {
     }
 
     #[test]
+    fn every_profile_clock_name_has_an_encoding() {
+        // The profile owns the offered names; this backend encodes
+        // them. The two sets must stay identical in coverage.
+        for variant in [Variant::Classic, Variant::Pro] {
+            for name in variant.profile().clock_sources {
+                assert!(
+                    clock_field(name).is_ok(),
+                    "{name} on {:?}",
+                    variant.profile().id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mic_gain_raw_zero_is_0_db_then_3_db_steps() {
         assert_eq!(mic_gain_raw(0), 0);
         assert_eq!(mic_gain_raw(9), 1);
