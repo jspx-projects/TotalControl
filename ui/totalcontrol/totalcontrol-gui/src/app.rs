@@ -10748,8 +10748,8 @@ fn rme_eq_type_value(band: usize, ty: EqBandType) -> f32 {
 
 fn rme_eq_type_name(band: usize, ty: EqBandType) -> String {
     match (band, ty) {
-        (0, EqBandType::LowShelf) => "Low Shelf".into(),
-        (2, EqBandType::HighShelf) => "High Shelf".into(),
+        (0, EqBandType::LowShelf) => "Shelf".into(),
+        (2, EqBandType::HighShelf) => "Shelf".into(),
         (2, EqBandType::LowPass) => "Low Pass".into(),
         _ => "Bell".into(),
     }
@@ -20896,30 +20896,6 @@ fn menu_below_top_bar<'a>(
     )
 }
 
-/// The right-edge twin of [`menu_below_top_bar`]: the card's right
-/// edge sits `right_px` from the window's right edge — under the
-/// device picker, whose right edge is the bar's own right padding.
-/// A card wider than its button keeps that right edge and grows
-/// left, the same right-edge law as every dropdown (§1.1).
-fn menu_below_top_bar_right<'a>(
-    card: Element<'a, Message>,
-    right_px: f32,
-    close: Message,
-    scale: f32,
-) -> Element<'a, Message> {
-    menu_below_top_bar_at(
-        card,
-        iced::Padding {
-            top: theme::TOP_BAR_H * scale + theme::SPACE_TIGHT * scale,
-            left: 0.0,
-            right: right_px,
-            bottom: 0.0,
-        },
-        iced::Alignment::End,
-        close,
-    )
-}
-
 fn menu_below_top_bar_at<'a>(
     card: Element<'a, Message>,
     pad: iced::Padding,
@@ -21061,10 +21037,9 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             .on_hover(plain_hover),
     ];
     let parent_index = 2usize;
-    let (main, main_outer_w) =
+    let (main, _) =
         crate::widgets::menu::menu_card(items.split_off(0), text_size, font_scale, None);
-    let mut stack = iced::widget::Stack::new().push(opaque(main));
-    if state.workspace_menu == WorkspaceMenu::Factory {
+    let sub = if state.workspace_menu == WorkspaceMenu::Factory {
         let sub_items: Vec<MenuItem> = workspaces::SurroundLayout::ALL
             .iter()
             .map(|layout| {
@@ -21078,17 +21053,14 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
         let dy = crate::widgets::menu::card_padding(font_scale)
             + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
-        stack = stack.push(
-            container(opaque(sub)).padding(iced::Padding {
-                left: main_outer_w + theme::SPACE_TIGHT * font_scale,
-                top: dy,
-                right: 0.0,
-                bottom: 0.0,
-            }),
-        );
-    }
+        Some((sub, dy))
+    } else {
+        None
+    };
+    // The submenu sits beside the main card in a row
+    // (`widgets::menu::with_submenu`), aligned with its parent item.
     menu_below_top_bar(
-        stack.into(),
+        crate::widgets::menu::with_submenu(main, sub, theme::SPACE_TIGHT * font_scale),
         top_bar_button_left(state, false),
         Message::CloseWorkspace,
         scale,
@@ -21160,10 +21132,9 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             .active(state.options_menu == OptionsMenu::Reset),
     );
     let parent_index = items.len() - 1;
-    let (main, main_outer_w) =
+    let (main, _) =
         crate::widgets::menu::menu_card(items, text_size, font_scale, None);
-    let mut stack = iced::widget::Stack::new().push(opaque(main));
-    if state.options_menu == OptionsMenu::Reset {
+    let sub = if state.options_menu == OptionsMenu::Reset {
         let sub_items: Vec<MenuItem> = RESET_MIX
             .iter()
             .map(|(name, kind)| MenuItem::new(name.to_string(), Message::ResetMix(*kind)))
@@ -21172,17 +21143,14 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
             crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
         let dy = crate::widgets::menu::card_padding(font_scale)
             + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
-        stack = stack.push(
-            container(opaque(sub)).padding(iced::Padding {
-                left: main_outer_w + theme::SPACE_TIGHT * font_scale,
-                top: dy,
-                right: 0.0,
-                bottom: 0.0,
-            }),
-        );
-    }
+        Some((sub, dy))
+    } else {
+        None
+    };
+    // The submenu sits beside the main card in a row
+    // (`widgets::menu::with_submenu`), aligned with its parent item.
     menu_below_top_bar(
-        stack.into(),
+        crate::widgets::menu::with_submenu(main, sub, theme::SPACE_TIGHT * font_scale),
         top_bar_button_left(state, true),
         Message::CloseOptions,
         scale,
@@ -21191,25 +21159,34 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 
 
 /// The top-bar device menu: the standard menu card
-/// (`widgets::menu`) under the device picker, right-aligned to
-/// the picker's right edge (the bar's right padding). Choosing a
-/// target sends `SelectDevice`, which closes every top menu.
+/// (`widgets::menu`) under the device picker, left-aligned with
+/// the picker's left edge and expanding right — the same law as
+/// every other top-bar menu (GUI-SPEC §1.1, §3). The current
+/// target (the head of the list, unless no unit is served) is
+/// marked selected. Choosing a target sends `SelectDevice`,
+/// which closes every top menu.
 fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let scale = top_bar_scale(state);
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     use crate::widgets::menu::MenuItem;
+    let served = !(state.tc_client.is_some() && state.tc_served.is_none());
     let items: Vec<MenuItem> = device_targets(state)
         .into_iter()
-        .map(|target| MenuItem::new(target.menu_label(), Message::SelectDevice(target)))
+        .enumerate()
+        .map(|(idx, target)| {
+            MenuItem::new(target.menu_label(), Message::SelectDevice(target))
+                .active(served && idx == 0)
+        })
         .collect();
     let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
-    menu_below_top_bar_right(
-        card,
-        theme::SPACE_XXL * scale,
-        Message::CloseDeviceMenu,
-        scale,
-    )
+    // The picker's left edge: the bar spans the mixer content
+    // width (the window less the sidebar); the picker hugs the
+    // bar's right padding, so its left edge is that width less
+    // the padding and the picker's own measured width.
+    let content_w = state.window_width - sidebar_px(state);
+    let left_px = (content_w - theme::SPACE_XXL * scale - device_picker_w(state)).max(0.0);
+    menu_below_top_bar(card, left_px, Message::CloseDeviceMenu, scale)
 }
 
 
@@ -24622,6 +24599,30 @@ fn device_targets(state: &TotalControl) -> Vec<DeviceTarget> {
     }
 }
 
+/// The device picker's measured width at the bar's text size: the
+/// shown label plus its open/closed marker and the button padding.
+/// One law for the picker face (`top_bar`) and for anchoring its
+/// menu card to the picker's left edge (`device_menu_layer`).
+fn device_picker_w(state: &TotalControl) -> f32 {
+    let text_size = top_bar_text_size(state);
+    let picker_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
+    let targets = device_targets(state);
+    let selected_label = if state.tc_client.is_some() && state.tc_served.is_none() {
+        "No device".to_string()
+    } else {
+        targets
+            .first()
+            .map(DeviceTarget::menu_label)
+            .unwrap_or_else(|| state.device.target().menu_label())
+    };
+    let shown_label = format!(
+        "{selected_label} {}",
+        if state.device_menu_open { "\u{25b4}" } else { "\u{25be}" }
+    );
+    crate::widgets::dialog::text_width(&shown_label, text_size)
+        + 2.0 * theme::SPACE_MD * picker_scale
+}
+
 fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // The bar follows the dialog text size, never the mixer scale:
     // its labels run two points above the specified size
@@ -24692,8 +24693,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         "{selected_label} {}",
         if state.device_menu_open { "\u{25b4}" } else { "\u{25be}" }
     );
-    let picker_w = crate::widgets::dialog::text_width(&shown_label, text_size)
-        + 2.0 * theme::SPACE_MD * picker_scale;
+    let picker_w = device_picker_w(state);
     let picker = iced::widget::button(strip::centered_label_auto(shown_label, text_size))
         .padding([theme::SPACE_SM * picker_scale, theme::SPACE_MD * picker_scale])
         .width(Length::Fill)
@@ -27297,51 +27297,51 @@ fn eq_type_short(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
         EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Low",
-        EqBandType::HighShelf => "High",
-        EqBandType::LowPass => "Hi Cut",
+        EqBandType::LowShelf => "Shelf",
+        EqBandType::HighShelf => "Shelf",
+        EqBandType::LowPass => "LP",
     }
 }
 
-/// The full type name in the type dropdown, from the TotalMix FX type
-/// strings (Off, Bell, Shelf, Low Pass, High Pass), with the shelf
-/// qualified by its band side.
+/// The full type name in the type dropdown: the RME decode names
+/// (`NN41`/`NN48`: Bell, Shelf — low on band 1, high on band 3 —
+/// and Low Pass; UCX-PROTOCOL-SPEC §8.1). Off is the model's
+/// band-off state, not a device type code.
 fn eq_type_name(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
         EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Low Shelf",
-        EqBandType::HighShelf => "High Shelf",
+        EqBandType::LowShelf => "Shelf",
+        EqBandType::HighShelf => "Shelf",
         EqBandType::LowPass => "Low Pass",
     }
 }
 
-/// The types a type dropdown can offer for `band`: every type the
-/// device has for the band except the current one. Band 2 (index 1)
-/// is fixed Bell, so a Bell band 2 offers nothing; an Off band 2
-/// offers only Bell.
-fn eq_other_types(band: usize, current: EqBandType) -> Vec<EqBandType> {
-    let available: &[EqBandType] = match band {
-        0 => &[EqBandType::Off, EqBandType::Bell, EqBandType::LowShelf],
+/// The types a type dropdown lists for `band`: every type the band
+/// can take, current one included — the menu marks the selected
+/// member (§4.2). The lists are the device type registers
+/// (`NN41`: band 1 Bell/Shelf; `NN48`: band 3 Bell/Shelf/Low Pass;
+/// band 2 has no type register and is fixed Bell), plus Off, the
+/// model's band-off state. Band 2 as Bell has the single member
+/// Bell, which the button already shows, so it opens no dropdown;
+/// band 2 as Off lists Off and Bell.
+fn eq_available_types(band: usize, current: EqBandType) -> Vec<EqBandType> {
+    match band {
+        0 => vec![EqBandType::Off, EqBandType::Bell, EqBandType::LowShelf],
         1 => {
             if current == EqBandType::Off {
-                &[EqBandType::Bell]
+                vec![EqBandType::Off, EqBandType::Bell]
             } else {
-                &[]
+                vec![EqBandType::Bell]
             }
         }
-        _ => &[
+        _ => vec![
             EqBandType::Off,
             EqBandType::Bell,
             EqBandType::HighShelf,
             EqBandType::LowPass,
         ],
-    };
-    available
-        .iter()
-        .copied()
-        .filter(|kind| *kind != current)
-        .collect()
+    }
 }
 
 /// One knob stack cell: the knob centred in its fixed stack width.
@@ -27668,11 +27668,14 @@ fn eq_popover(
     if menu_open {
         ham_text = ham_text.color(theme::ON_ACTIVE);
     }
-    // Both header faces take the same width: the label stack, its
-    // guard and one knob stack. The EQ button keeps that span and
-    // the hamburger takes it too, so the two faces match; the
-    // flexible space between them absorbs the difference.
-    let header_button_w = label_cell_w + guard + knob_w;
+    // Enable buttons hug their label (GUI-SPEC §4.5): the EQ
+    // button is as wide as "EQ" plus its padding, nothing more.
+    // The hamburger is a unique element with its own size
+    // (`strip::EQ_HAM_W`, a little wider than the header height);
+    // it does not take the EQ button's width. The flexible space
+    // between them absorbs the difference.
+    let eq_button_w = crate::widgets::dialog::text_width("EQ", strip_name_text)
+        + 2.0 * theme::SPACE_MD * scale;
     let header = row![
         container(
             button(eq_text)
@@ -27682,7 +27685,7 @@ fn eq_popover(
                 .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
                 .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
-        .width(Length::Fixed(header_button_w)),
+        .width(Length::Fixed(eq_button_w)),
         iced::widget::Space::new().width(Length::Fill),
         container(
             button(
@@ -27698,7 +27701,7 @@ fn eq_popover(
             .style(theme::toggle_button(menu_open, theme::ACCENT))
             .on_press(Message::ToggleEqMenu(cid)),
         )
-        .width(Length::Fixed(header_button_w)),
+        .width(Length::Fixed(strip::EQ_HAM_W * scale)),
     ]
     .align_y(iced::Alignment::Center);
     col = col.push(eq_guard_row(header.into(), pad));
@@ -27744,7 +27747,12 @@ fn eq_popover(
     for band in 0..3 {
         let b = eq.bands[band];
         let color = theme::eq_band_color(band, eq.enabled);
-        let others = eq_other_types(band, b.band_type);
+        // The button opens the dropdown only when another type is
+        // selectable; a single-member band (band 2 as Bell) shows
+        // its only member already and opens nothing (§4.2).
+        let has_other = eq_available_types(band, b.band_type)
+            .iter()
+            .any(|kind| *kind != b.band_type);
         let active = eq.enabled && b.band_type != EqBandType::Off;
         let btn_text_color = if active {
             theme::ON_ACTIVE
@@ -27770,7 +27778,7 @@ fn eq_popover(
         .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
         .width(Length::Fill)
         .style(theme::toggle_button(active, color));
-        if !others.is_empty() {
+        if has_other {
             btn = btn.on_press(Message::ToggleEqTypeMenu(cid, band));
         }
         type_row = type_row.push(container(btn).width(Length::Fixed(knob_w)));
@@ -28055,7 +28063,7 @@ fn eq_popover(
             let menu_text = state.dialog_text_size;
             let font_scale = menu_text / theme::DIALOG_TEXT_DEFAULT;
             use crate::widgets::menu::MenuItem;
-            let items: Vec<MenuItem> = eq_other_types(band, current)
+            let items: Vec<MenuItem> = eq_available_types(band, current)
                 .iter()
                 .map(|kind| {
                     MenuItem::new(
@@ -28063,6 +28071,7 @@ fn eq_popover(
                         Message::EqBandType(cid, band, *kind),
                     )
                     .color(theme::eq_band_text_color(band, eq.enabled))
+                    .active(*kind == current)
                 })
                 .collect();
             let (styled, drop_w) =
@@ -28264,7 +28273,7 @@ fn mixer_row_block<'a>(
             let mut main_left = ham_x - scroll_x;
             let flipped = main_left + cards.main_outer_w > view_w;
             if flipped {
-                main_left = ham_x - scroll_x + strip::EQ_KNOB_BOX * scale
+                main_left = ham_x - scroll_x + strip::EQ_HAM_W * scale
                     - cards.main_outer_w;
             }
             let main_left = main_left.max(0.0);
@@ -29357,10 +29366,9 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, Message> {
     // Both levels are central menu cards (`widgets::menu`) at the
     // font setting's size, like every other menu: each card is as
-    // wide as its widest item, the open destination and the
-    // current output are the active (highlighted) items, and
-    // hovering a destination opens its level. GUI scale only
-    // places the cards.
+    // wide as its widest item, the current output is the selected
+    // (active) item, and hovering a destination opens its level
+    // with the standard menu hover. GUI scale only places the cards.
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     let gap = theme::SPACE_SM * font_scale;
@@ -29415,20 +29423,21 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
         _ => {}
     }
 
-    // First level: the destinations. The active destination is
-    // highlighted so the second level clearly belongs to it.
+    // First level: the destinations. Hovering one shows the
+    // standard menu hover (the widget's ghost hover) — the open
+    // destination carries no accent face, so a hovered item reads
+    // exactly like a hovered item in any other menu; the second
+    // level appearing beside it carries the meaning. Only the
+    // second level's selected assignment is marked active.
     let has_main = state.assign.get(MAIN_DEST).copied().flatten().is_some();
     let items: Vec<MenuItem> = ASSIGN_DESTS
         .iter()
         .enumerate()
         .map(|(dest, name)| {
-            let active = matches!(state.assign_menu, AssignMenu::Outputs(d) if d == dest)
-                || (dest == CUE_DEST && matches!(state.assign_menu, AssignMenu::CueTargets));
             // Speaker B needs an assigned Main, as in TotalMix. Without one the
             // row stays visible but grayed and inert.
             let gated = dest == SPEAKER_B_DEST && !has_main;
-            let item = MenuItem::new(*name, Message::AssignDestinations(dest))
-                .active(active && !gated);
+            let item = MenuItem::new(*name, Message::AssignDestinations(dest));
             if gated {
                 item.disabled().color(theme::disabled_text())
             } else {
@@ -30449,7 +30458,7 @@ fn mixer_view(
                     input_width
                         + (input_item_count - 1) as f32 * strip_gap
                         - theme::FLYOUT_PAD * state.ui_scale
-                        - strip::EQ_KNOB_BOX * state.ui_scale,
+                        - strip::EQ_HAM_W * state.ui_scale,
                 ));
             }
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
@@ -30693,7 +30702,7 @@ fn mixer_view(
                     out_width
                         + (out_item_count - 1) as f32 * strip_gap
                         - theme::FLYOUT_PAD * state.ui_scale
-                        - strip::EQ_KNOB_BOX * state.ui_scale,
+                        - strip::EQ_HAM_W * state.ui_scale,
                 ));
             }
         }
@@ -31527,7 +31536,7 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, mixer_fit_scale, top_bar_height, AssignMenu, ChannelId, DeviceHandle, eq_other_types, EqMenuSub,
+        ucx_urb_frames, update, mixer_fit_scale, top_bar_height, AssignMenu, ChannelId, DeviceHandle, eq_available_types, EqMenuSub,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         SettingsTab,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
@@ -35271,22 +35280,26 @@ mod tests {
     }
 
     #[test]
-    fn eq_type_dropdown_offers_only_the_bands_other_types() {
+    fn eq_type_dropdown_lists_every_type_the_band_can_take() {
         use totalcontrol_core::channel::EqBandType as T;
-        // Band 2 Bell is fixed: no dropdown, a press does nothing.
-        assert!(eq_other_types(1, T::Bell).is_empty());
-        assert_eq!(eq_other_types(1, T::Off), vec![T::Bell]);
+        // The list is every type the band can take, current included
+        // (the menu marks it selected). Band 2 as Bell has the single
+        // member Bell — the button already shows it, so it opens no
+        // dropdown (the caller checks for another member).
+        assert_eq!(eq_available_types(1, T::Bell), vec![T::Bell]);
+        assert_eq!(eq_available_types(1, T::Off), vec![T::Off, T::Bell]);
         assert_eq!(
-            eq_other_types(0, T::Bell),
-            vec![T::Off, T::LowShelf]
+            eq_available_types(0, T::Bell),
+            vec![T::Off, T::Bell, T::LowShelf]
         );
         assert_eq!(
-            eq_other_types(2, T::Bell),
-            vec![T::Off, T::HighShelf, T::LowPass]
+            eq_available_types(2, T::Bell),
+            vec![T::Off, T::Bell, T::HighShelf, T::LowPass]
         );
-        assert_eq!(eq_other_types(2, T::LowPass), {
-            vec![T::Off, T::Bell, T::HighShelf]
-        });
+        assert_eq!(
+            eq_available_types(2, T::LowPass),
+            vec![T::Off, T::Bell, T::HighShelf, T::LowPass]
+        );
     }
 
     #[test]

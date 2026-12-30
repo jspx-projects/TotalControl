@@ -272,6 +272,12 @@ pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
 /// `TITLE_H` the line box overflows the face and the glyphs
 /// ride low, spilling past its bottom edge.
 pub(crate) const EQ_HEADER_H: f32 = 1.3 * TITLE_H;
+
+/// Width of the EQ slideout's hamburger button at scale 1: a little
+/// wider than the header height. The hamburger is its own element
+/// with its own size; it does not take the EQ button's width (the
+/// enable button hugs its label — GUI-SPEC §4.5).
+pub(crate) const EQ_HAM_W: f32 = 1.3 * EQ_HEADER_H;
 /// Top inset of the EQ slideout's row 1 at scale 1: `TITLE_TOP`
 /// shifted up by half the header row's overflow past `TITLE_H`,
 /// so the taller header row's centre is the channel title row's

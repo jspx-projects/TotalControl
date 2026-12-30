@@ -25,7 +25,7 @@
 //! wrapping. Callers place the card; a submenu flies out beside
 //! its parent item and never covers the main card.
 
-use iced::widget::{button, column, container, mouse_area, scrollable};
+use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable};
 use iced::{Color, Element, Length};
 
 use crate::app::Message;
@@ -65,7 +65,10 @@ impl MenuItem {
         self
     }
 
-    /// Highlight the item as the open submenu's parent.
+    /// Mark the item selected: the open submenu's parent, or the
+    /// current value in a single-level list (a type dropdown, the
+    /// device menu, an assignment list). Renders with the
+    /// desaturated selected face (`theme::menu_item_button`).
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -180,11 +183,9 @@ pub fn menu_card<'a>(
         let btn = button(label)
             .padding([vertical_pad, theme::SPACE_MD * scale])
             .width(Length::Fill);
-        let btn = if item.active {
-            btn.style(theme::toggle_button(true, theme::ACCENT))
-        } else {
-            btn.style(theme::ghost_button)
-        };
+        // One face law for every item (`theme::menu_item_button`):
+        // a slightly brighter hover, a desaturated selected face.
+        let btn = btn.style(theme::menu_item_button(item.active));
         let btn = match item.message {
             Some(message) => btn.on_press(message),
             None => btn,
@@ -215,6 +216,33 @@ pub fn menu_card<'a>(
         .padding(card_pad)
         .into();
     (card, content_w + 2.0 * card_pad)
+}
+
+/// A main card with its open submenu beside it, aligned with the
+/// parent item (`dy` below the main card's top). The two cards sit
+/// in a row, never nested in a `Stack` whose base layer is the main
+/// card: `Stack` lays every layer out within the base layer's size,
+/// so a submenu offset by the main card's width would be squeezed
+/// into the sliver past the main card's right edge and could
+/// neither be seen nor reached. Every flyout menu composes through
+/// this one helper (GUI-SPEC §1.1).
+pub fn with_submenu<'a>(
+    main: Element<'a, Message>,
+    sub: Option<(Element<'a, Message>, f32)>,
+    gap: f32,
+) -> Element<'a, Message> {
+    match sub {
+        None => opaque(main),
+        Some((sub, dy)) => row![
+            opaque(main),
+            container(opaque(sub)).padding(iced::Padding {
+                top: dy,
+                ..iced::Padding::ZERO
+            }),
+        ]
+        .spacing(gap)
+        .into(),
+    }
 }
 
 #[cfg(test)]

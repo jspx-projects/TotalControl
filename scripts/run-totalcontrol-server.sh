@@ -30,7 +30,10 @@ if [ -z "$CARGO" ]; then
 fi
 
 cd "$WORKSPACE"
-if ! "$CARGO" build -p totalcontrol -p totalcontrol-settings -p totaldaemon --profile "$PROFILE" --quiet; then
+# The GUI is built too: the tray spawns the mixer binary beside itself,
+# so a build that omits it would serve whatever stale GUI an earlier
+# build left in this profile directory.
+if ! "$CARGO" build -p totalcontrol -p totalcontrol-settings -p totaldaemon -p totalcontrol-gui --profile "$PROFILE" --quiet; then
     "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "Build failed; see the terminal" 2>/dev/null || true
     exit 1
 fi
