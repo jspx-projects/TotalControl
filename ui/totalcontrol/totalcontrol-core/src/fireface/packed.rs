@@ -952,6 +952,47 @@ pub fn madiface_pro_gain_ep0(channel: u32, value: u32) -> (u16, u16) {
     (wvalue, channel as u16)
 }
 
+/// The EP0 request of the MADIface Pro switch send: register
+/// `0x12`, no data. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub const MADIFACE_PRO_SWITCH_REQUEST: u8 = 0x12;
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro phantom send:
+/// bits 0 and 1 for inputs 0 and 1, sent field-scoped under the
+/// bit's own mask. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_phantom_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        0 => 0x0001,
+        1 => 0x0002,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro pad send:
+/// bits 4 and 5 for inputs 0 and 1, sent field-scoped under the
+/// bit's own mask. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_pad_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        0 => 0x0010,
+        1 => 0x0020,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro instrument
+/// send: bit 3 for input 2 and bit 2 for input 3 (reversed
+/// channel order), sent field-scoped under the bit's own mask.
+/// Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_instrument_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        2 => 0x0008,
+        3 => 0x0004,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
 /// Per-address queue-slot bindings of the queued cell law: each
 /// queued address slot binds to one device queue slot. A bind
 /// returns the slot and whether the binding is new (the send
@@ -2543,6 +2584,30 @@ mod tests {
         // Channels 2 and above: verbatim half-dB count.
         assert_eq!(madiface_pro_gain_ep0(2, 9), (9, 2));
         assert_eq!(madiface_pro_gain_ep0(3, 18), (18, 3));
+    }
+
+    #[test]
+    fn madiface_pro_switch_ep0_form() {
+        assert_eq!(MADIFACE_PRO_SWITCH_REQUEST, 0x12);
+        // Phantom: bit 0 on input 0, bit 1 on input 1.
+        assert_eq!(madiface_pro_phantom_ep0(0, true), Some((0x0001, 0x0001)));
+        assert_eq!(madiface_pro_phantom_ep0(1, false), Some((0, 0x0002)));
+        assert_eq!(madiface_pro_phantom_ep0(2, true), None);
+        // Pad: bit 4 on input 0, bit 5 on input 1.
+        assert_eq!(madiface_pro_pad_ep0(0, true), Some((0x0010, 0x0010)));
+        assert_eq!(madiface_pro_pad_ep0(1, false), Some((0, 0x0020)));
+        assert_eq!(madiface_pro_pad_ep0(2, true), None);
+        // Instrument: bit 3 on input 2, bit 2 on input 3
+        // (reversed channel order).
+        assert_eq!(
+            madiface_pro_instrument_ep0(2, true),
+            Some((0x0008, 0x0008))
+        );
+        assert_eq!(
+            madiface_pro_instrument_ep0(3, false),
+            Some((0, 0x0004))
+        );
+        assert_eq!(madiface_pro_instrument_ep0(0, true), None);
     }
 
     #[test]

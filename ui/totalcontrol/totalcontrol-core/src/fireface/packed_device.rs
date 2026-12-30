@@ -1637,20 +1637,68 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if self.product == 0x1d {
-            return Err(Error::InvalidChannel(
-                "MADIface Pro phantom send is not decoded".into(),
-            ));
+            // The MADIface Pro phantom bits ride EP0 register
+            // `0x12` field-scoped; the model adopts the value
+            // only on a confirmed send.
+            let Some(pair) = madiface_pro_phantom_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no phantom power on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro phantom",
+            )?;
+            self.inner.set_phantom(idx, on)?;
+            return self.flush_cells();
         }
         delegate_flush!(self, self.inner.set_phantom(idx, on))
     }
 
     fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if self.product == 0x1d {
-            return Err(Error::InvalidChannel(
-                "MADIface Pro pad send is not decoded".into(),
-            ));
+            // The MADIface Pro pad bits ride EP0 register `0x12`
+            // field-scoped; the model adopts the value only on a
+            // confirmed send.
+            let Some(pair) = madiface_pro_pad_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no pad switch on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro pad",
+            )?;
+            self.inner.set_pad(idx, on)?;
+            return self.flush_cells();
         }
         delegate_flush!(self, self.inner.set_pad(idx, on))
+    }
+
+    fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if self.product == 0x1d {
+            // The MADIface Pro instrument bits ride EP0 register
+            // `0x12` field-scoped (input 2 on bit 3, input 3 on
+            // bit 2); the model adopts the value only on a
+            // confirmed send.
+            let Some(pair) = madiface_pro_instrument_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no instrument switch on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro instrument",
+            )?;
+            self.inner.set_instrument(idx, on)?;
+            return self.flush_cells();
+        }
+        Err(Error::InvalidChannel(
+            "Instrument switch is not supported on this backend".into(),
+        ))
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
@@ -1961,6 +2009,17 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().line_out_ref,
             self.inner.settings().phones_ref,
         );
+        // The MADIface Pro switch states before the scene: phantom
+        // on inputs 0/1, pad on inputs 0/1, instrument on inputs
+        // 2/3. The flush carries none of them.
+        let device_switches = (
+            self.inner.inputs().first().is_some_and(|i| i.phantom),
+            self.inner.inputs().get(1).is_some_and(|i| i.phantom),
+            self.inner.inputs().first().is_some_and(|i| i.pad),
+            self.inner.inputs().get(1).is_some_and(|i| i.pad),
+            self.inner.inputs().get(2).is_some_and(|i| i.instrument),
+            self.inner.inputs().get(3).is_some_and(|i| i.instrument),
+        );
         self.inner.apply_scene(scene)?;
         // A scene load writes the complete state: clear the
         // flushed snapshot so the flush sends every cell.
@@ -2079,6 +2138,75 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             device_settings.6,
             |s: &mut DeviceSettings| s.phones_ref = device_settings.6
         );
+        // The MADIface Pro switches ride EP0 register `0x12`
+        // field-scoped. A scene change to one sends its field; a
+        // failed send keeps the device-reported value.
+        if self.product == 0x1d {
+            let wanted_switches = (
+                self.inner.inputs().first().is_some_and(|i| i.phantom),
+                self.inner.inputs().get(1).is_some_and(|i| i.phantom),
+                self.inner.inputs().first().is_some_and(|i| i.pad),
+                self.inner.inputs().get(1).is_some_and(|i| i.pad),
+                self.inner.inputs().get(2).is_some_and(|i| i.instrument),
+                self.inner.inputs().get(3).is_some_and(|i| i.instrument),
+            );
+            macro_rules! scene_switch {
+                ($pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
+                    if $wanted != $device {
+                        if let Err(e) = self.send_settings_field(
+                            MADIFACE_PRO_SWITCH_REQUEST,
+                            $pair,
+                            $what,
+                        ) {
+                            $revert(self.inner.inputs_mut());
+                            return Err(e);
+                        }
+                    }
+                };
+            }
+            scene_switch!(
+                madiface_pro_phantom_ep0(0, wanted_switches.0),
+                "MADIface Pro phantom",
+                wanted_switches.0,
+                device_switches.0,
+                |inputs: &mut [InputChannel]| inputs[0].phantom = device_switches.0
+            );
+            scene_switch!(
+                madiface_pro_phantom_ep0(1, wanted_switches.1),
+                "MADIface Pro phantom",
+                wanted_switches.1,
+                device_switches.1,
+                |inputs: &mut [InputChannel]| inputs[1].phantom = device_switches.1
+            );
+            scene_switch!(
+                madiface_pro_pad_ep0(0, wanted_switches.2),
+                "MADIface Pro pad",
+                wanted_switches.2,
+                device_switches.2,
+                |inputs: &mut [InputChannel]| inputs[0].pad = device_switches.2
+            );
+            scene_switch!(
+                madiface_pro_pad_ep0(1, wanted_switches.3),
+                "MADIface Pro pad",
+                wanted_switches.3,
+                device_switches.3,
+                |inputs: &mut [InputChannel]| inputs[1].pad = device_switches.3
+            );
+            scene_switch!(
+                madiface_pro_instrument_ep0(2, wanted_switches.4),
+                "MADIface Pro instrument",
+                wanted_switches.4,
+                device_switches.4,
+                |inputs: &mut [InputChannel]| inputs[2].instrument = device_switches.4
+            );
+            scene_switch!(
+                madiface_pro_instrument_ep0(3, wanted_switches.5),
+                "MADIface Pro instrument",
+                wanted_switches.5,
+                device_switches.5,
+                |inputs: &mut [InputChannel]| inputs[3].instrument = device_switches.5
+            );
+        }
         Ok(())
     }
 
@@ -2716,11 +2844,33 @@ mod tests {
     }
 
     #[test]
-    fn a_madiface_pro_undecoded_sends_fail_loudly() {
+    fn a_madiface_pro_switch_sends_the_ep0_register() {
         let mut device = madiface_pro();
-        assert!(device.set_phantom(0, true).is_err());
+        device.transport.registers.clear();
+        device.set_phantom(0, true).unwrap();
+        assert_eq!(device.transport.registers, vec![(0x12, 0x0001, 0x0001)]);
+        assert!(device.inner.inputs()[0].phantom);
+        device.set_pad(1, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0020, 0x0020)));
+        device.set_instrument(2, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0008, 0x0008)));
+        device.set_instrument(3, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0004, 0x0004)));
+        assert!(device.inner.inputs()[2].instrument);
+        device.set_phantom(0, false).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0, 0x0001)));
+        assert!(!device.inner.inputs()[0].phantom);
+        // Channels without the switch refuse without sending.
+        let sent = device.transport.registers.len();
+        assert!(device.set_phantom(2, true).is_err());
+        assert!(device.set_pad(2, true).is_err());
+        assert!(device.set_instrument(0, true).is_err());
+        assert_eq!(device.transport.registers.len(), sent);
+        // A failed send keeps the model value.
+        device.transport.fail_registers = true;
         assert!(device.set_pad(0, true).is_err());
-        assert!(device.set_instrument(2, true).is_err());
+        assert!(!device.inner.inputs()[0].pad);
+        device.transport.fail_registers = false;
         assert!(device.transport.gains.is_empty());
         // The MADIface-driver clock law covers this product:
         // Optical packs as 3 under mask 0x0007.

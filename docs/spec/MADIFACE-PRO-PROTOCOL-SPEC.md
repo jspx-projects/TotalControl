@@ -155,10 +155,16 @@ Channels 0 and 1 pack the integer-dB value with the
 Babyface-Pro flush packing
 ([`BABYFACE-PRO-PROTOCOL-SPEC.md`](BABYFACE-PRO-PROTOCOL-SPEC.md) §6).
 Channels 2 and 3 send the half-dB count verbatim.
-The backend sends no phantom, pad or instrument write
-for this product.
-Each of those setters fails with an error.
-Their wire forms are open (§9 item 1).
+Switches send EP0 request `0x12` with no data stage.
+Each switch sends one bit field-scoped under its own mask.
+Phantom is bit 0 on input 0 and bit 1 on input 1.
+Pad is bit 4 on input 0 and bit 5 on input 1.
+Instrument is bit 3 on input 2 and bit 2 on input 3.
+The bit order of the instrument bits is reversed against
+the channel order.
+The host model adopts a switch value only on a confirmed send.
+A channel without the switch fails without sending.
+Hardware confirmation of the switch forms is open item 1.
 The clock write follows §7.
 
 ## 7. Clock sources
@@ -234,8 +240,8 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. The settings-word packer for this product: the phantom, pad and
-   instrument wire forms (§6). The gain handler and the clock
+1. Hardware confirmation of the phantom, pad and instrument
+   switch forms (§6). The gain handler and the clock
    write are decoded (§6, §7).
 2. Queued-setter queue-drain caller and cadence. The backend
    drains synchronously at flush entry.

@@ -198,7 +198,7 @@ The composed wire law is:
 inputs `26·dest + source`, playback `26·dest + 12 + source`, output
 master `0x3e0 + dest`. The backend writes the wire address directly.
 Hardware confirmation of the composed form on this product remains
-open item 4.
+open item 3.
 
 The backend follows the Windows driver flush path, not the ioctl
 path of §9.
@@ -207,15 +207,30 @@ Inputs 0..1 pack the dB value `v` (0..65) as `(v % 3) << 5 | v / 3`
 for `v < 63` and `(v - 60) << 5 | 20` for `v >= 63`.
 Inputs 2..3 send the half-dB count `trunc(2 * dB)` (0..18) verbatim.
 Switches send one request `0x17` word under mask `0x3f`:
-bit 0/1 = phantom on inputs 0/1, bit 2/3 = instrument on inputs 2/3,
-bit 4/5 = pad on inputs 0/1.
-A request `0x21` follow-up with value 0 follows every switch word.
+bit 0/1 = phantom on inputs 0/1.
+Bit 4/5 = pad on inputs 0/1.
+Bit 2/3 = the instrument reference level on inputs 2/3.
+Bit 2 set selects +4 dBu on input 2.
+Bit 3 set selects +4 dBu on input 3.
+A cleared bit 2 or 3 with a cleared follow-up bit selects −10 dBV.
+A cleared bit 2 or 3 with its follow-up bit set selects Boost.
+Follow-up bit 0 belongs to input 2.
+Follow-up bit 1 belongs to input 3.
+The two front-panel phantom LEDs follow bits 0 and 1.
+A request `0x21` follow-up follows every switch word.
+The backend follow-up value is 0.
+The backend therefore sends only the +4 dBu and −10 dBV forms.
+The backend does not send the Boost form.
+Hardware verification on a Babyface Pro FS unit confirms the bit
+meanings of this paragraph.
 The flush sends one `0x1e` word on channel 0 only:
 `0x1e0000 | bit`.
 The word sets bit 12 (`0x1000`) of the direct request `0x17` word
 under mask `0x1000` (§9).
+Bit 12 is the AN 1>2 copy flag.
 The backend does not send it.
-The device-side meaning of bit 12 is open item 8.
+Hardware confirmation of the Boost form and its composition with
+the other switch bits is open item 6.
 
 ## 7. Clock sources
 
@@ -323,27 +338,31 @@ The driver stores the returned dword raw at query output `+0xa8`.
 The settings load (ioctl `0x22600c`) carries the dword at buffer
 offset `+0xa8`.
 No driver code parses its bits for model `0x0d`.
+Byte 0 mirrors the switch word of §6.
+Bit 0 is phantom on input 0.
+Bit 1 is phantom on input 1.
+Bits 2..3 are the instrument reference-level bits of §6.
+Bit 4 is pad on input 0.
+Bit 5 is pad on input 1.
 Bits 6..7 are the rate field.
 Bits 8..9 carry the input reference code.
 Bits 16..19 carry the output reference code.
-Bits 0, 1, 25, 26, 28 and 29 are switch bits.
+Bits 25, 26, 28 and 29 are switch bits.
 
 ## 10. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Reference-level codes and groups.
-3. Device-side meaning of the request `0x17` IN dword bits.
+2. Device-side meaning of bits 25, 26, 28 and 29 of the request
+   `0x17` IN dword.
    The driver stores the dword raw.
    Bit meanings are stated in §9.
-4. Hardware confirmation of the composed stride-26 wire law of §6.
-5. Hardware stream-open confirmation on both kernel personalities.
-6. The 18-bit playback-mask form on this product. The kernel carries
+   Bit 6 sits in both the rate field of §9 and the post-FX meter
+   switch position of the direct request `0x17` word.
+   A unit capture decides bit 6.
+3. Hardware confirmation of the composed stride-26 wire law of §6.
+4. Hardware stream-open confirmation on both kernel personalities.
+5. The 18-bit playback-mask form on this product. The kernel carries
    the Babyface-classic form; a unit capture decides it.
-7. Hardware confirmation of the backend switch-word semantics:
-   phantom to bits 0/1, pad to bits 4/5, instrument to bits 2/3,
-   with the `0x21` follow-up value 0. The driver flush also carries
-   a follow-up value 2 form for instrument inputs; no model field
-   produces it.
-8. The device-side meaning of bit 12 of the direct request `0x17`
-   word (the `0x1e` channel-0 flush word).
-   The backend does not send it.
+6. Hardware confirmation of the Boost form of §6 and its
+   composition with the phantom and pad bits. The backend sends
+   only the +4 dBu and −10 dBV forms, with follow-up value 0.
