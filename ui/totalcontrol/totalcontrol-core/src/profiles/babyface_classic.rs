@@ -96,6 +96,11 @@ const GLOBALS: GlobalSet = GlobalSet::new(
         GlobalControl::OpticalFormat,
         GlobalControl::SpdifProfessional,
         GlobalControl::WordClock,
+        // The settings page carries the pitch rate-variation
+        // combo and fine slider for this internal type; the DDS
+        // send law is type-generic
+        // (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 4).
+        GlobalControl::Pitch,
     ],
     &[],
 );

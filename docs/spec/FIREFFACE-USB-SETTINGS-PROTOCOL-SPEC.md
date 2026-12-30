@@ -40,7 +40,9 @@ index selects the internal type:
 
 Internal types 0, 1, 2, 3, 8, 10, 13, 32, 33 and 43 are the supported
 set. The UFX II, UFX III, UFX+ and the MADIface and Digiface families
-have no internal type in this settings path.
+have no internal type in this settings path. Internal type 9 has no
+enumeration index, dialog template or product name in this
+specification.
 
 Dialog templates by internal type: `0x30` for types 0 and 10, `0x32`
 for types 1, 13 and 43, `0x2f` for types 2 and 8, `0x37` for type 8
@@ -134,8 +136,13 @@ Combo lists are filled per internal type:
 | `0x617` | SPDIF format: [Consumer, Professional] |
 | `0x606` | Input source: type 8 [XLR, Optical 2], otherwise [AES, ADAT2] |
 
-Checkbox control `0x619` (word-clock termination / single-speed area)
-is shown for type 10 and hidden for type 0. Control `0x636` is shown
+Dialog template `0x32` (types 1, 13 and 43) carries neither the
+SPDIF-format control `0x617` nor a single-speed control; its control
+`0x615` is EQ for Record. Checkbox control `0x619` (word-clock
+termination / single-speed area)
+is shown for type 10 and hidden for type 0. The `0x619` checkbox also
+stands in templates `0x2e` (type 3), `0x35` (type 32), `0x36` (type
+33) and `0x37` (type 8 FS). Control `0x636` is shown
 only for types 32 and 33. Checkbox `0x614` (TMS) is present in all
 seven main pages and absent from the Gain, LTC, password and About
 pages; reading it writes the TMS field. NoRegistryWrite has no
@@ -185,7 +192,7 @@ Clock lists (control `0x620`) and combo→SyncRef writes:
 | 1, 13 | Optical In, Internal | 0→2, 1→8 |
 | 43 | Optical In, Internal | 0→4, 1→0 |
 
-Reverse SyncRef→combo: type 43: 0→1, 4→0; types 1 and 13: 2→0,
+Reverse SyncRef→combo: type 43: 0→1, 4→0, 8→1; types 1 and 13: 2→0,
 8→1; type 33: 0, 7, 8→0, 1→1, 2→2, 3→3; type 32: 0, 7, 8→0, 1→1,
 2→2, 3→3, 4→4; default: 1→0, 2→1, 3→2, 4→3, 8→4 (type 3: 4 or 8→3).
 
@@ -219,7 +226,9 @@ low word by the mask, then ORs in `wValue`.
 The settings send writes register `0x17`. Bits: 0–1 phantom, 2–3 pad,
 4–5 instrument, 6–7 line-out reference, 8–9 line-in reference, 10–11
 phones reference, 12–13 Link 0/1 active low. On types 32 and 33,
-bit 0 is the word-clock termination instead of microphone power. The `wIndex` masks:
+bit 0 is the word-clock termination instead of microphone power, and
+bit 1 is the word-clock output (store `+0x143`) instead of
+microphone power. The `wIndex` masks:
 `0xf03f` for switches and references together, `0x0fc0` for
 references only, `0xfc3` for types 32 and 33 (references), `0x3f` for
 types 2, 8, 32 and 33 in switch mode, with type 8 adding `|0xf`.
@@ -280,10 +289,14 @@ model adopts the value only on a confirmed send; a scene change to
 one of these fields sends the same field. Register `0x10` fields:
 Optical Out (bit 10, mask `0x0400`, set for SPDIF output), Output
 Format (bit 7, mask `0x0080`, set for Professional) and Div Wclk
-(bit 6, mask `0x0040`). Register `0x17` fields, with the §6
+(bit 6, mask `0x0040`). On the UFX and the Fireface 802 the Input
+Source field also stands on register `0x10` (bit 9, mask `0x0200`,
+set for the second option: UFX ADAT2, Fireface 802 Optical 2).
+Register `0x17` fields, with the §6
 enum-to-bit mapping applied to the stored GUI codes: Line In
 (mask `0x0300`), Line Out (mask `0x00c0`) and Phones (mask
-`0x0c00`). Word-clock termination (register `0x17` bit 0, mask
+`0x0c00`). On the UCX II and UC II the word-clock output also
+stands on register `0x17` (bit 1, mask `0x0002`). Word-clock termination (register `0x17` bit 0, mask
 `0x0001`) has a decoded position only on UCX II and UC II; on UFX,
 Fireface 802 and Babyface Pro FX bits 0-1 of register `0x17` carry
 microphone power, so no termination write exists there.
@@ -295,5 +308,7 @@ the vendor backend and carry the same three register `0x10` fields
 (Optical Out, Output Format, Div Wclk) in the same field-scoped
 form: one bit per send under its own mask, the model adopting the
 value only on a confirmed send, a scene change sending the same
-field. No termination or reference field stands on either profile.
+field. Pitch sends the four-word DDS quad of §4 through the same
+vendor path, the model adopting the clamped pitch only after every
+word sends. No termination or reference field stands on either profile.
 

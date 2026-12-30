@@ -964,6 +964,12 @@ impl RmeDevice for DeviceHandle {
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
     }
+    fn set_input_source(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_input_source(on))
+    }
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_word_clock_output(on))
+    }
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_cue(idx, on))
     }
@@ -2887,6 +2893,8 @@ pub enum Message {
     SpdifProfessionalChanged(bool),
     WordClockSingleSpeedChanged(bool),
     WordClockTerminationChanged(bool),
+    InputSourceChanged(bool),
+    WordClockOutputChanged(bool),
     /// The CUE button on an Output strip — exclusive across every
     /// output (see `RmeDevice::set_cue`'s own doc comment), so this
     /// always carries the *target* state, not a relative toggle.
@@ -12018,6 +12026,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SpdifProfessionalChanged(_)
             | Message::WordClockSingleSpeedChanged(_)
             | Message::WordClockTerminationChanged(_)
+            | Message::InputSourceChanged(_)
+            | Message::WordClockOutputChanged(_)
             | Message::OpenRepoUrl
             | Message::Undo
             | Message::Redo
@@ -12082,6 +12092,8 @@ fn keep_device_settings(scene: &mut Scene, current: &Scene) {
     s.spdif_professional = d.spdif_professional;
     s.word_clock_single_speed = d.word_clock_single_speed;
     s.word_clock_termination = d.word_clock_termination;
+    s.input_source_adat2 = d.input_source_adat2;
+    s.word_clock_output = d.word_clock_output;
     s.eq_for_record = d.eq_for_record;
     s.line_in_ref = d.line_in_ref;
     s.line_in_ref_58 = d.line_in_ref_58;
@@ -12194,6 +12206,8 @@ fn changes_mix(message: &Message) -> bool {
         | Message::SpdifProfessionalChanged(_)
         | Message::WordClockSingleSpeedChanged(_)
         | Message::WordClockTerminationChanged(_)
+        | Message::InputSourceChanged(_)
+        | Message::WordClockOutputChanged(_)
         | Message::Dim(_) => true,
         other => is_undoable(other),
     }
@@ -15971,6 +15985,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "set_word_clock_termination", &e);
             }
             notify_osc_bool(state, "/word_clock_termination", on);
+        }
+        Message::InputSourceChanged(on) => {
+            if let Err(e) = state.device.set_input_source(on) {
+                fail(state, "set_input_source", &e);
+            }
+        }
+        Message::WordClockOutputChanged(on) => {
+            if let Err(e) = state.device.set_word_clock_output(on) {
+                fail(state, "set_word_clock_output", &e);
+            }
         }
         Message::CueChanged(cid, on) => {
             // An output's CUE button sits in the Solo position: during
@@ -19970,10 +19994,17 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             );
         }
     }
+    let served_profile = state
+        .device
+        .profile_id()
+        .map(totalcontrol_core::profiles::profile);
+    let optical_spdif_label = served_profile
+        .map(|p| p.optical_spdif_label())
+        .unwrap_or("SPDIF");
     if caps.optical_out {
         left = left.push(choice_row(
             "Optical",
-            ["ADAT", "SPDIF"],
+            ["ADAT", optical_spdif_label],
             settings.optical_out_spdif,
             Message::OpticalOutFormatChanged,
         ));
@@ -19985,6 +20016,18 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             settings.spdif_professional,
             Message::SpdifProfessionalChanged,
         ));
+    }
+    if caps.input_source {
+        if let Some(options) = served_profile.and_then(|p| p.input_source_options()) {
+            if options.len() == 2 {
+                left = left.push(choice_row(
+                    "Input source",
+                    [options[0], options[1]],
+                    settings.input_source_adat2,
+                    Message::InputSourceChanged,
+                ));
+            }
+        }
     }
     if caps.word_clock_termination {
         if device_controls {
@@ -20001,6 +20044,25 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
                 ]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        } else {
+            left = left.push(
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .into(),
+            );
+        }
+    }
+    if caps.word_clock_output {
+        if device_controls {
+            left = left.push(
+                check_toggle(
+                    "Word clock output",
+                    settings.word_clock_output,
+                    Message::WordClockOutputChanged(!settings.word_clock_output),
+                )
                 .into(),
             );
         } else {

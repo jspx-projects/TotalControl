@@ -465,6 +465,8 @@ impl MockDevice {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                input_source_adat2: false,
+                word_clock_output: false,
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
@@ -649,6 +651,16 @@ impl MockDevice {
 
     pub fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
+    pub fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.input_source_adat2 = on;
+        Ok(())
+    }
+
+    pub fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_output = on;
         Ok(())
     }
 
@@ -897,6 +909,16 @@ impl RmeDevice for MockDevice {
 
     fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.input_source_adat2 = on;
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_output = on;
         Ok(())
     }
 

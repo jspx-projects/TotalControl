@@ -4890,6 +4890,16 @@ impl Fireface {
     /// Word-clock input termination: bit 0 of the UC options word,
     /// `0x008` in the UCX one.
     pub fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        // The earlier UC board (firmware below 138) sets termination
+        // with a rear mechanical switch; options bit 0 is inert
+        // there, so no direct caller may write it either. The
+        // capability gate in `capabilities()` hides the row on the
+        // same revision test.
+        if self.is_uc() && self.firmware() < 138 {
+            return Err(Error::InvalidChannel(
+                "word clock termination is a rear mechanical switch on this UC revision".into(),
+            ));
+        }
         self.settings.word_clock_termination = on;
         if self.is_uc() {
             self.uc_write_options()
@@ -16128,6 +16138,7 @@ mod tests {
         // professional set, off commits 0x0080; every option at its default
         // commits 0x0000. Asserted here through the mock transport.
         let (mut dev, writes) = open(Model::Uc);
+        dev.info.firmware = 138;
         writes.lock().unwrap().clear();
         dev.set_word_clock_termination(true).unwrap();
         dev.set_spdif_professional(true).unwrap();
@@ -16180,6 +16191,8 @@ mod tests {
         let (mut dev, _) = open(Model::Uc);
         dev.info.firmware = 127;
         assert!(!dev.capabilities().word_clock_termination);
+        assert!(dev.set_word_clock_termination(true).is_err());
+        assert!(!dev.settings.word_clock_termination);
         dev.info.firmware = 137;
         assert!(!dev.capabilities().word_clock_termination);
         dev.info.firmware = 138;

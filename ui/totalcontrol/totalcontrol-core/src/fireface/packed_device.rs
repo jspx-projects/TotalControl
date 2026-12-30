@@ -1883,6 +1883,33 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         Ok(())
     }
 
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().input_source_adat2 == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_input_source_ep0(self.product, on),
+            "input source",
+        )?;
+        self.inner.settings_mut().input_source_adat2 = on;
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_output == on {
+            return Ok(());
+        }
+        let Some((reg, value, mask)) = packed_word_clock_output_ep0(self.product, on) else {
+            return Err(Error::InvalidChannel(
+                "word clock output writes are not decoded for this backend".into(),
+            ));
+        };
+        self.send_settings_field(reg, Some((value, mask)), "word clock output")?;
+        self.inner.settings_mut().word_clock_output = on;
+        Ok(())
+    }
+
     fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
         if self.inner.settings().line_in_ref == code {
             return Ok(());
@@ -2008,6 +2035,8 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().line_in_ref,
             self.inner.settings().line_out_ref,
             self.inner.settings().phones_ref,
+            self.inner.settings().input_source_adat2,
+            self.inner.settings().word_clock_output,
         );
         // The MADIface Pro switch states before the scene: phantom
         // on inputs 0/1, pad on inputs 0/1, instrument on inputs
@@ -2064,6 +2093,8 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().line_in_ref,
             self.inner.settings().line_out_ref,
             self.inner.settings().phones_ref,
+            self.inner.settings().input_source_adat2,
+            self.inner.settings().word_clock_output,
         );
         macro_rules! scene_field {
             ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
@@ -2138,6 +2169,29 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             device_settings.6,
             |s: &mut DeviceSettings| s.phones_ref = device_settings.6
         );
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_input_source_ep0(self.product, wanted_settings.7),
+            "input source",
+            wanted_settings.7,
+            device_settings.7,
+            |s: &mut DeviceSettings| s.input_source_adat2 = device_settings.7
+        );
+        if wanted_settings.8 != device_settings.8 {
+            let pair = packed_word_clock_output_ep0(self.product, wanted_settings.8);
+            let result = match pair {
+                Some((reg, value, mask)) => {
+                    self.send_settings_field(reg, Some((value, mask)), "word clock output")
+                }
+                None => Err(Error::InvalidChannel(
+                    "word clock output writes are not decoded for this backend".into(),
+                )),
+            };
+            if let Err(e) = result {
+                self.inner.settings_mut().word_clock_output = device_settings.8;
+                return Err(e);
+            }
+        }
         // The MADIface Pro switches ride EP0 register `0x12`
         // field-scoped. A scene change to one sends its field; a
         // failed send keeps the device-reported value.
@@ -2994,6 +3048,51 @@ mod tests {
         assert!(df.set_line_out_ref(3).is_err());
         assert!(!df.settings().optical_out_spdif);
         assert!(df.transport.registers.is_empty());
+    }
+
+    #[test]
+    fn input_source_and_word_clock_output_send_their_ep0_fields_once() {
+        // UFX (product 0x04): the input-source field sends and
+        // adopts on success; no word-clock-output law stands there.
+        let mut ufx = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Ufx,
+            0x04,
+            0x20,
+        )
+        .unwrap();
+        ufx.set_input_source(false).unwrap();
+        assert!(ufx.transport.registers.is_empty());
+        ufx.set_input_source(true).unwrap();
+        assert_eq!(ufx.transport.registers, vec![(0x10, 0x0200, 0x0200)]);
+        assert!(ufx.settings().input_source_adat2);
+        assert!(ufx.set_word_clock_output(true).is_err());
+        assert!(!ufx.settings().word_clock_output);
+        // A failed send keeps the current value.
+        ufx.transport.fail_registers = true;
+        assert!(ufx.set_input_source(false).is_err());
+        assert!(ufx.settings().input_source_adat2);
+        ufx.transport.fail_registers = false;
+        // A scene change sends the same field and applies.
+        let mut scene = ufx.capture_scene();
+        scene.settings.input_source_adat2 = false;
+        ufx.apply_scene(&scene).unwrap();
+        assert!(!ufx.settings().input_source_adat2);
+        assert_eq!(
+            ufx.transport.registers.last().copied(),
+            Some((0x10, 0, 0x0200))
+        );
+
+        // UCX II (product 0x25): the word-clock-output field at
+        // register 0x17 bit 1; no input-source law stands there.
+        let mut device = ucx_ii();
+        device.set_word_clock_output(false).unwrap();
+        assert!(device.transport.registers.is_empty());
+        device.set_word_clock_output(true).unwrap();
+        assert_eq!(device.transport.registers, vec![(0x17, 0x0002, 0x0002)]);
+        assert!(device.settings().word_clock_output);
+        assert!(device.set_input_source(true).is_err());
+        assert!(!device.settings().input_source_adat2);
     }
 
     #[test]

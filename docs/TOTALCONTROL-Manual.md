@@ -725,9 +725,12 @@ Pro, Digiface USB, Digiface AES, Digiface AVB, Multiface III, UFX II,
 UFX III, UFX+, USB.MADI and RME USB.IO. On the first five units the panel also carries the
 `Optical` picker (ADAT or SPDIF), the `SPDIF` picker (Consumer or
 Professional), the `Single speed word clock` checkbox, and the `Line In`,
-`Line Out` and `Phones` reference pickers. On the Babyface-classic and
-Babyface Pro the panel carries the `Optical`, `SPDIF` and
-`Single speed word clock` rows; no reference pickers and no termination
+`Line Out` and `Phones` reference pickers. On the UFX the panel also
+carries an `Input source` picker (AES or ADAT2); on the Fireface 802
+it carries the same picker (XLR or Optical 2). On the UCX II and UC II
+it carries a `Word clock output` checkbox. On the Babyface-classic and
+Babyface Pro the panel carries the `Optical`, `SPDIF`,
+`Single speed word clock` and `Pitch` rows; no reference pickers and no termination
 row stand there. On the UFX II, UFX III and UFX+
 the panel carries the `SPDIF` and `Single speed word clock` rows and the
 termination row, and no `Optical` picker. `Sample rate` is the nominal-rate picker.

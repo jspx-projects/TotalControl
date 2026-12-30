@@ -217,12 +217,22 @@ The UCX II and UC II position is register `0x17` bit 0.
 The UFX II, UFX III and UFX+ position is register `0x10` bit 9.
 The UFX, Fireface 802 and Babyface Pro FX profiles carry that global without a
 decoded termination position, so the flag is false there.
-The UC backend clears that flag below firmware 138.
+The UC backend clears that flag below firmware 138 and refuses the
+write there; firmware 138 and later is the later UC board, which
+carries the software termination bit.
 The `optical_out` flag derives from the optical-format global except on the
 UFX II, UFX III and UFX+ profiles, which carry that global without a decoded
 optical-out write position, so the flag is false there.
 The `spdif_professional` flag derives from the SPDIF format global.
 The `word_clock_single_speed` flag derives from the word-clock global.
+The `input_source` flag is true on the UFX and Fireface 802 profiles
+only; the selector stands at register `0x10` bit 9 there
+([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) sections 3 and 5).
+The `word_clock_output` flag is true on the UCX II and UC II profiles
+only; the switch stands at register `0x17` bit 1 there
+([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) sections 3 and 6).
+The `pitch` flag derives from the pitch global, which the
+Babyface-classic and Babyface Pro profiles carry.
 The Babyface-classic and Babyface Pro profiles carry the
 optical-format, SPDIF-format and word-clock globals.
 The `global_line_refs` flag is true on the UC and Babyface Pro FX profiles and

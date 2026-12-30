@@ -174,6 +174,9 @@ const SPDIF_PROFESSIONAL_MASK: u16 = 0x0080;
 /// (Div Wclk). Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
 const SINGLE_SPEED_MASK: u16 = 0x0040;
 const REQ_PGA: u8 = 0x1a;
+/// DDS word request for the pitch/varispeed clock quad.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 4.
+const REQ_DDS: u8 = 0x1b;
 /// Settings register: `wValue` = new bits, `wIndex` = mask.
 const REQ_SETTINGS: u8 = 0x17;
 /// +48 V on Mic 1 / Mic 2: bits 0 / 1 of the settings register.
@@ -201,6 +204,26 @@ const PRO_INST_GAIN_MAX: u32 = 18;
 /// Pro switch-flush follow-up request (no data stage), sent after every
 /// `0x17` switch word for the Pro.
 const REQ_FOLLOWUP: u8 = 0x21;
+
+/// The four `(wValue, wIndex)` DDS sends of one pitch value: one
+/// word per base family (32, 44.1, 48 and 50 kHz), the family index
+/// in the low bits of `wIndex`, the pitch clamped to ±5 %.
+fn pitch_dds_sends(pitch_percent: f32) -> [(u16, u16); 4] {
+    let pitch = pitch_percent.clamp(-5.0, 5.0);
+    let mut sends = [(0u16, 0u16); 4];
+    for (family, base) in [32_000u32, 44_100, 48_000, 50_000]
+        .iter()
+        .enumerate()
+    {
+        let dds = (0x5f5e10000000u64 as f64 / (*base as f64 * (1.0 + pitch as f64 / 100.0)))
+            .round() as u64;
+        sends[family] = (
+            (dds >> 16) as u16,
+            ((dds & 0xff00) as u16) | family as u16,
+        );
+    }
+    sends
+}
 
 /// Pack a Pro mic-gain value (0..65 dB) into the `0x1a` `wValue` for
 /// inputs 0/1: the driver flush remaps `v < 63` to
@@ -1428,8 +1451,20 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported(self.variant.model(), "set_fx_return"))
     }
 
-    fn set_pitch(&mut self, _pitch_percent: f32) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_pitch"))
+    fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        // The four-word DDS clock quad: one word per base family,
+        // DDS = 0x5f5e10000000 / (base * (1 + pitch / 100)), with
+        // the family index in the low bits of wIndex. This is the
+        // register-0x1b send law of
+        // FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 4, shared
+        // with the word-pair backend's pitch path. The model
+        // adopts the clamped value only after every word sends.
+        let pitch = pitch_percent.clamp(-5.0, 5.0);
+        for (value, index) in pitch_dds_sends(pitch) {
+            self.vendor_out(REQ_DDS, value, index)?;
+        }
+        self.state.settings_mut().pitch_percent = pitch;
+        Ok(())
     }
 
     fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
@@ -1890,6 +1925,23 @@ mod tests {
         assert_eq!(OPTICAL_OUT_MASK, 0x0400);
         assert_eq!(SPDIF_PROFESSIONAL_MASK, 0x0080);
         assert_eq!(SINGLE_SPEED_MASK, 0x0040);
+    }
+
+    #[test]
+    fn pitch_dds_quad_carries_one_word_per_family_and_clamps() {
+        let nominal = pitch_dds_sends(0.0);
+        for (family, (_, index)) in nominal.iter().enumerate() {
+            assert_eq!(index & 0x0003, family as u16);
+        }
+        // A positive pitch raises every frequency, so every DDS
+        // word (value and index high bits as one number) drops.
+        let raised = pitch_dds_sends(5.0);
+        for (n, r) in nominal.iter().zip(raised.iter()) {
+            let word = |s: &(u16, u16)| ((s.0 as u64) << 16) | ((s.1 & 0xff00) as u64);
+            assert!(word(r) < word(n));
+        }
+        assert_eq!(pitch_dds_sends(99.0), pitch_dds_sends(5.0));
+        assert_eq!(pitch_dds_sends(-99.0), pitch_dds_sends(-5.0));
     }
 
     #[test]

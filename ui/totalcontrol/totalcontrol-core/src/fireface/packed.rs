@@ -1386,6 +1386,43 @@ pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16
     }
 }
 
+/// The update mask of the packed input-source send: bit 9 of
+/// register `0x10`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_INPUT_SOURCE_MASK: u16 = 0x0200;
+
+/// The `(wValue, wIndex)` pair of one packed input-source send on
+/// register `0x10`: wValue bit 9 set for the second option (UFX:
+/// ADAT2; Fireface 802: Optical 2), clear for the first (UFX: AES;
+/// Fireface 802: XLR). `None` outside UFX (`0x04`) and Fireface
+/// 802 (`0x0a`), the two products whose internal types (2 and 8)
+/// carry the selector.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 5.
+pub fn packed_input_source_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    matches!(product, 0x04 | 0x0a)
+        .then_some((if on { PACKED_INPUT_SOURCE_MASK } else { 0 }, PACKED_INPUT_SOURCE_MASK))
+}
+
+/// The update mask of the packed word-clock output send: bit 1 of
+/// register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_WORD_CLOCK_OUTPUT_MASK: u16 = 0x0002;
+
+/// The `(register, wValue, wIndex)` triple of one packed
+/// word-clock output send: register `0x17` bit 1 set when the
+/// output is on. A decoded output position exists on UCX II
+/// (`0x25`) and UC II (`0x24`) only; on every other packed product
+/// bit 1 of register `0x17` carries microphone power, so the
+/// result is `None` there.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 6.
+pub fn packed_word_clock_output_ep0(product: u32, on: bool) -> Option<(u8, u16, u16)> {
+    matches!(product, 0x24 | 0x25).then_some((
+        PACKED_REF_REQUEST,
+        if on { PACKED_WORD_CLOCK_OUTPUT_MASK } else { 0 },
+        PACKED_WORD_CLOCK_OUTPUT_MASK,
+    ))
+}
+
 /// The EP0 request of the packed reference sends: register `0x17`.
 /// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
 pub const PACKED_REF_REQUEST: u8 = 0x17;
@@ -2748,6 +2785,25 @@ mod tests {
             assert!(packed_optical_out_ep0(product, true).is_none());
         }
         assert!(packed_word_clock_single_speed_ep0(0x06, true).is_none());
+    }
+
+    #[test]
+    fn the_packed_input_source_and_word_clock_output_laws_gate_by_product() {
+        // Input source: register 0x10 bit 9, UFX (0x04) and
+        // Fireface 802 (0x0a) only.
+        assert_eq!(packed_input_source_ep0(0x04, true), Some((0x0200, 0x0200)));
+        assert_eq!(packed_input_source_ep0(0x0a, false), Some((0, 0x0200)));
+        assert!(packed_input_source_ep0(0x25, true).is_none());
+        assert!(packed_input_source_ep0(0x2b, true).is_none());
+        // Word-clock output: register 0x17 bit 1, UCX II (0x25)
+        // and UC II (0x24) only.
+        assert_eq!(
+            packed_word_clock_output_ep0(0x25, true),
+            Some((0x17, 0x0002, 0x0002))
+        );
+        assert_eq!(packed_word_clock_output_ep0(0x24, false), Some((0x17, 0, 0x0002)));
+        assert!(packed_word_clock_output_ep0(0x04, true).is_none());
+        assert!(packed_word_clock_output_ep0(0x0a, true).is_none());
     }
 
     #[test]

@@ -1398,6 +1398,16 @@ impl DeviceProfile {
                 ),
             clock_writable: self.clock_writable(),
             phones_paths: self.phones_paths,
+            // The input-source selector stands on the UFX and the
+            // Fireface 802 only (register `0x10` bit 9, internal
+            // types 2 and 8:
+            // FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 5).
+            input_source: matches!(self.id, ProfileId::Ufx | ProfileId::Fireface802),
+            // The word-clock output switch stands on the UCX II and
+            // UC II only (register `0x17` bit 1, internal types 32
+            // and 33: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC
+            // sections 3 and 6).
+            word_clock_output: matches!(self.id, ProfileId::UcxIi | ProfileId::UcIi),
         }
     }
 
@@ -1419,6 +1429,31 @@ impl DeviceProfile {
                 | ProfileId::UcIi
                 | ProfileId::BabyfaceProFx
         )
+    }
+
+    /// The input-source option labels in field order (field 0,
+    /// field 1): `None` on every profile without the selector. The
+    /// UFX selector chooses between its AES input and ADAT2; the
+    /// Fireface 802 selector chooses between its XLR input and
+    /// Optical 2 (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 3).
+    pub fn input_source_options(&self) -> Option<&'static [&'static str]> {
+        match self.id {
+            ProfileId::Ufx => Some(&["AES", "ADAT2"]),
+            ProfileId::Fireface802 => Some(&["XLR", "Optical 2"]),
+            _ => None,
+        }
+    }
+
+    /// The label for the SPDIF side of the optical-out picker. On
+    /// the UFX and the Fireface 802 the SPDIF settings value is the
+    /// AES/SPDIF connector format; every other profile names the
+    /// plain SPDIF output (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC
+    /// section 3).
+    pub fn optical_spdif_label(&self) -> &'static str {
+        match self.id {
+            ProfileId::Ufx | ProfileId::Fireface802 => "AES/SPDIF",
+            _ => "SPDIF",
+        }
     }
 
     /// Whether the backend serving this profile can write the clock

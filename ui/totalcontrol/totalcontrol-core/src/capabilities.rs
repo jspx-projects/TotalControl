@@ -97,4 +97,10 @@ pub struct DeviceCapabilities {
     /// False hides the control: the earlier UC (Hw Rev 3) sets termination
     /// with a rear mechanical switch, and the unit has no software control.
     pub word_clock_termination: bool,
+    /// The backend can write the digital input-source selector
+    /// (register `0x10` bit 9 on the UFX and Fireface 802).
+    pub input_source: bool,
+    /// The backend can write the word-clock output switch (register
+    /// `0x17` bit 1 on the UCX II and UC II).
+    pub word_clock_output: bool,
 }

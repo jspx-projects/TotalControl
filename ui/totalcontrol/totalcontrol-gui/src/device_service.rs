@@ -1362,6 +1362,16 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_source(on));
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_output(on));
+        Ok(())
+    }
+
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_eq_for_record(on));
         Ok(())

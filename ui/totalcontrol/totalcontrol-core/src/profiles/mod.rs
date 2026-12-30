@@ -238,6 +238,8 @@ mod tests {
             word_clock_termination: true,
             clock_writable: true,
             phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::UcPc).capabilities(), uc);
         assert_eq!(profile(ProfileId::UcAp).capabilities(), uc);
@@ -283,6 +285,8 @@ mod tests {
             word_clock_termination: true,
             clock_writable: true,
             phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::UcxIf0).capabilities(), ucx);
         assert_eq!(profile(ProfileId::UcxIf5).capabilities(), ucx);
@@ -314,7 +318,7 @@ mod tests {
             midi_ports: 1,
             dynamics: false,
             fx: false,
-            pitch: false,
+            pitch: true,
             width: false,
             channel_width: false,
             ms_proc: false,
@@ -328,6 +332,8 @@ mod tests {
             word_clock_termination: false,
             clock_writable: true,
             phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::BabyfaceClassic).capabilities(), classic);
     }

@@ -220,6 +220,8 @@ impl Scene {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                input_source_adat2: false,
+                word_clock_output: false,
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
