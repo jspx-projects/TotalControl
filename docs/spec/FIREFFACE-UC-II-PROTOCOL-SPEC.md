@@ -155,6 +155,10 @@ The readback writes the device code divided by 1.0 into the cell.
 The device code therefore equals the selection index.
 The input items are overwritten in the caps branch for this product.
 The overwrite assigns `[" +13dBu", " +19dBu"]`.
+The overwrite applies to inputs 2..7.
+The codes are 0 and 1 in that order.
+Inputs 0..1 carry no input Level Range list on this product.
+Field `0x04` stands on inputs 2..7.
 
 ## 5. Descriptor tables
 

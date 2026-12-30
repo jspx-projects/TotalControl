@@ -1685,6 +1685,71 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         delegate_flush!(self, self.inner.set_sensitivity(idx, sensitivity))
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // A product-specific two-item list stands on its decoded
+        // channels; the template list stands only where the inner
+        // model carries a Level control for the input. Everywhere
+        // else no picker stands.
+        let options = packed_input_level_range(self.product, idx);
+        let template = std::ptr::eq(options, &INPUT_LEVEL_TEMPLATE);
+        let has_level = self
+            .inner
+            .inputs()
+            .get(idx)
+            .is_some_and(|input| input.level.is_some());
+        if template && !has_level {
+            return Vec::new();
+        }
+        options.to_vec()
+    }
+
+    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        // The picker and the setter read the one packed law: a
+        // code outside the channel's offered list is refused, so
+        // no offered name can fail to write. Field 4 flushes from
+        // the inner model's raw reference level.
+        let options = packed_input_level_range(self.product, idx);
+        let template = std::ptr::eq(options, &INPUT_LEVEL_TEMPLATE);
+        let has_level = self
+            .inner
+            .inputs()
+            .get(idx)
+            .is_some_and(|input| input.level.is_some());
+        if template && !has_level {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Level Range on this device"
+            )));
+        }
+        if !options.iter().any(|(_, code)| *code == raw) {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Level Range code {raw} on this device"
+            )));
+        }
+        let input = self
+            .inner
+            .inputs_mut()
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+        input.ref_level = raw;
+        input.level = crate::channel::InputLevel::from_code(raw);
+        self.flush_cells()
+    }
+
+    fn set_input_level(&mut self, idx: usize, level: crate::channel::InputLevel) -> Result<(), Error> {
+        self.set_ref_level(idx, level.code())
+    }
+
+    fn sample_rates(&self) -> &'static [u32] {
+        // Digiface AVB: the network clock domain offers six rates
+        // (DIGIFACE-AVB-PROTOCOL-SPEC section 7); every other
+        // packed product shares the nine device rates.
+        if self.product == 0x1e {
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        } else {
+            &crate::pw_clock::DEVICE_SAMPLE_RATES
+        }
+    }
+
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
         // The profile owns the offered names; the packed law owns
         // their encoding. Products a decoded settings law covers
@@ -2400,6 +2465,32 @@ mod tests {
             0x20,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn level_range_options_validate_and_write_field_four() {
+        let mut device = ucx_ii();
+        // UCX II inputs 3-8 offer +13/+19 dBu (codes 0/1).
+        assert_eq!(
+            device.input_level_options(3),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        // Inputs 1/2 carry no Level control in the inner model.
+        assert!(device.input_level_options(0).is_empty());
+        assert!(device.set_ref_level(0, 0).is_err());
+        // An unoffered code is refused before any write.
+        assert!(device.set_ref_level(3, 2).is_err());
+        device.flushed = Some(device.extract());
+        // Input 3 starts at code 1 (+19 dBu); code 0 changes field 4.
+        device.set_ref_level(3, 0).unwrap();
+        assert_eq!(device.inputs()[3].ref_level, 0);
+        assert!(!device.transport.written_words().is_empty());
+        device.transport.clear_writes();
+        // The enum setter routes through the same raw law.
+        device
+            .set_input_level(3, crate::channel::InputLevel::Plus4dBu)
+            .unwrap();
+        assert_eq!(device.inputs()[3].ref_level, 1);
     }
 
     #[test]

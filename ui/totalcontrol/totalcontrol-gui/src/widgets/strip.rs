@@ -459,6 +459,8 @@ pub struct StripParams<'a> {
     pub has_level: bool,
     /// Current Level label (`-10dBV`, `+4dBu`, `LoGain`).
     pub level: totalcontrol_core::InputLevel,
+    /// Raw field-4 Level Range code currently standing.
+    pub level_code: u16,
     /// Whether this input has AutoSet (UCX inputs 1/2).
     pub has_autoset: bool,
     pub autoset: bool,

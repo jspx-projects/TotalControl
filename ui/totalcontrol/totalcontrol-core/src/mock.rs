@@ -1932,6 +1932,31 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // The mock carries the same Level Range law as the served
+        // profiles: template on UCX inputs 3/4, +13/+19 dBu on
+        // UCX II inputs 3-8, nothing elsewhere.
+        use crate::profile::ProfileId;
+        match self.profile.id {
+            ProfileId::UcxIf0 | ProfileId::UcxIf5 if (2..4).contains(&idx) => InputLevel::ALL
+                .iter()
+                .map(|level| (level.label(), level.code()))
+                .collect(),
+            ProfileId::UcxIi if (2..8).contains(&idx) => {
+                crate::fireface::packed::packed_input_level_range(0x25, idx).to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn sample_rates(&self) -> &'static [u32] {
+        if self.profile.id == crate::profile::ProfileId::DigifaceAvb {
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        } else {
+            &crate::pw_clock::DEVICE_SAMPLE_RATES
+        }
+    }
+
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
         let inp = self
             .inputs
@@ -2064,6 +2089,7 @@ impl RmeDevice for MockDevice {
 
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
         let every_input = self.profile.ref_level_without_input_level;
+        let has_options = !self.input_level_options(idx).is_empty();
         let inp = self
             .inputs
             .get_mut(idx)
@@ -2071,7 +2097,7 @@ impl RmeDevice for MockDevice {
         // A profile may carry a reference-level switch on every input;
         // otherwise only inputs with the level selector this models
         // accept the write.
-        if inp.level.is_none() && !every_input {
+        if inp.level.is_none() && !every_input && !has_options {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
@@ -2453,6 +2479,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mock_level_options_and_avb_rates_follow_the_profile_law() {
+        use crate::profile::ProfileId;
+        // UCX II: +13/+19 dBu on inputs 3-8, nothing on 1/2.
+        let mut ucx2 = MockDevice::open_for_profile(ProfileId::UcxIi).unwrap();
+        assert_eq!(
+            ucx2.input_level_options(2),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        assert_eq!(
+            ucx2.input_level_options(7),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        assert!(ucx2.input_level_options(0).is_empty());
+        assert!(ucx2.input_level_options(1).is_empty());
+        assert!(ucx2.set_ref_level(3, 1).is_ok());
+        assert_eq!(ucx2.inputs()[3].ref_level, 1);
+        // Every offered code writes; an unoffered code is refused.
+        for (_, code) in ucx2.input_level_options(4) {
+            assert!(ucx2.set_ref_level(4, code).is_ok());
+        }
+        // UCX template on inputs 3/4 only.
+        let ucx = MockDevice::open_ucx().unwrap();
+        assert_eq!(ucx.input_level_options(2).len(), 3);
+        assert!(ucx.input_level_options(4).is_empty());
+        // Digiface AVB: six network-domain rates.
+        let avb = MockDevice::open_for_profile(ProfileId::DigifaceAvb).unwrap();
+        assert_eq!(
+            avb.sample_rates(),
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        );
+        assert_eq!(ucx.sample_rates().len(), 9);
     }
 
     #[test]

@@ -124,6 +124,8 @@ The profile lists these sixteen names in mode order.
 The network clock domain is separate from the device clock word:
 sampling-rate and clock-source selection over the network path
 (AVDECC) offers 44100, 48000, 88200, 96000, 176400 and 192000 Hz.
+The profile's sample-rate list is exactly these six rates, in this
+order.
 
 ## 8. Metering
 

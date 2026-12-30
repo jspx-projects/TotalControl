@@ -304,7 +304,7 @@ Expected behaviour is stated per row.
 | J7 | Sample-rate picker states (active, grayed report, external-clock filler) | Each state presents as the GUI specification states. The row keeps its height in the filler state. | open |
 | J8 | Assign destination list and Cue target list, every profile | The lists derive from `speaker_b` and `phones_paths` of the served profile. No hardcoded destination or cue list appears. | open |
 | J9 | Settings-tab gating per profile | Every settings tab stands or is absent exactly as its capability law states for the served profile. | open |
-| J10 | Reset Mix menu entries | Entries stand or are absent per the served profile. A reset restores the mock to its profile seed state. | open |
+| J10 | Reset Mix menu entries | All ten entries stand on every profile. A reset restores the mock to its profile seed state. | open |
 | J11 | OSC protocol radios | Both radios stand on every profile. The dialect is a session preference and never varies by product. | open |
 
 ## Work-note status

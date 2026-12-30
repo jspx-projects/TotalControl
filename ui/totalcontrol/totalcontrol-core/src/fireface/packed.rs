@@ -1424,6 +1424,65 @@ pub fn packed_word_clock_termination_ep0(product: u32, on: bool) -> Option<(u8, 
     }
 }
 
+/// The template input Level Range list: codes 0..2 =
+/// -10 dBV, +4 dBu, Lo Gain. This is the list where no
+/// product-specific table stands. The lists are statics so the
+/// caller can identify the template list by identity.
+pub static INPUT_LEVEL_TEMPLATE: [(&'static str, u16); 3] = [
+    ("-10dBV", 0),
+    ("+4dBu", 1),
+    ("LoGain", 2),
+];
+
+/// The two-item +13/+19 dBu input Level Range list (codes 0 and 1)
+/// on the products and channels named in
+/// [`packed_input_level_range`].
+pub static INPUT_LEVEL_PLUS13: [(&'static str, u16); 2] = [("+13dBu", 0), ("+19dBu", 1)];
+
+/// The two-item +4/+13 dBu input Level Range list (codes 0 and 1)
+/// on Babyface Pro FX inputs 2 and 3.
+pub static INPUT_LEVEL_BFPROFX: [(&'static str, u16); 2] = [("+4dBu", 0), ("+13dBu", 1)];
+
+/// The two pair-control lists on Fireface 802, UFX II and UFX+
+/// inputs 0-7: the pair's first Level Range control offers
+/// +4 dBu and Lo Gain, the second -10 dBV and +4 dBu (codes 0
+/// and 1 on each).
+pub static INPUT_LEVEL_PAIR_FIRST: [(&'static str, u16); 2] = [("+4dBu", 0), ("LoGain", 1)];
+/// See [`INPUT_LEVEL_PAIR_FIRST`].
+pub static INPUT_LEVEL_PAIR_SECOND: [(&'static str, u16); 2] = [("-10dBV", 0), ("+4dBu", 1)];
+
+/// The Level Range options one packed input channel offers: name
+/// and raw field-4 code per entry, in selector order. The list
+/// stands where the channel's descriptor set carries field 4;
+/// channels without the field are not offered a picker by the
+/// caller. Products and channels:
+///
+/// - UC II (`0x24`) and UCX II (`0x25`) inputs 2-7: +13/+19 dBu.
+/// - Multiface III (`0x22`), Multiface Dante (`0x23`) and
+///   UFX III (`0x28`) inputs 0-7: +13/+19 dBu.
+/// - Babyface Pro FX (`0x2b`) inputs 2-3: +4/+13 dBu.
+/// - Fireface 802 (`0x0a`), UFX II (`0x1f`) and UFX+ (`0x1c`)
+///   inputs 0-7: the pair-control lists above, by channel parity
+///   within the pair.
+/// - Every other packed product and channel: the template list.
+///
+/// Laws: TOTALCONTROL-DEVICE-PROFILE-SPEC, Level Range lists.
+pub fn packed_input_level_range(product: u32, channel: usize) -> &'static [(&'static str, u16)] {
+    match product {
+        0x24 | 0x25 if (2..8).contains(&channel) => &INPUT_LEVEL_PLUS13,
+        0x22 | 0x23 | 0x28 if channel < 8 => &INPUT_LEVEL_PLUS13,
+        0x2b if (2..4).contains(&channel) => &INPUT_LEVEL_BFPROFX,
+        0x0a | 0x1c | 0x1f if channel < 8 => {
+            if channel % 2 == 0 {
+                &INPUT_LEVEL_PAIR_FIRST
+            } else {
+                &INPUT_LEVEL_PAIR_SECOND
+            }
+        }
+        _ => &INPUT_LEVEL_TEMPLATE,
+    }
+}
+
 /// The playback submit parameters of one packed class and
 /// product: the plane and the two destinations of the host-pan
 /// sends. Only UsbH19 products `0x25` and `0x2b` state them:
@@ -2645,6 +2704,39 @@ mod tests {
         assert!(packed_phones_ref_ep0(0x2b, 0).is_none());
         assert!(packed_line_in_ref_ep0(0x1f, 0).is_none());
         assert_eq!(PACKED_REF_REQUEST, 0x17);
+    }
+
+    #[test]
+    fn the_packed_input_level_range_law_states_each_product_list() {
+        // UC II / UCX II: +13/+19 dBu on inputs 2-7 only.
+        for product in [0x24, 0x25] {
+            for ch in 2..8 {
+                assert_eq!(packed_input_level_range(product, ch), &INPUT_LEVEL_PLUS13);
+            }
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_TEMPLATE);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Multiface III / Dante and UFX III: +13/+19 dBu on inputs 0-7.
+        for product in [0x22, 0x23, 0x28] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_PLUS13);
+            assert_eq!(packed_input_level_range(product, 7), &INPUT_LEVEL_PLUS13);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Babyface Pro FX: +4/+13 dBu on inputs 2-3.
+        assert_eq!(packed_input_level_range(0x2b, 2), &INPUT_LEVEL_BFPROFX);
+        assert_eq!(packed_input_level_range(0x2b, 3), &INPUT_LEVEL_BFPROFX);
+        assert_eq!(packed_input_level_range(0x2b, 0), &INPUT_LEVEL_TEMPLATE);
+        // Fireface 802, UFX II, UFX+: pair-control lists on inputs 0-7.
+        for product in [0x0a, 0x1c, 0x1f] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_PAIR_FIRST);
+            assert_eq!(packed_input_level_range(product, 1), &INPUT_LEVEL_PAIR_SECOND);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Template everywhere else.
+        for product in [0x04, 0x08, 0x26] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_TEMPLATE);
+            assert_eq!(packed_input_level_range(product, 3), &INPUT_LEVEL_TEMPLATE);
+        }
     }
 
     #[test]

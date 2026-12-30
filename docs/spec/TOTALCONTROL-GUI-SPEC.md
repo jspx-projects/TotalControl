@@ -1642,8 +1642,15 @@ reference group; `talkback` is omitted on Control Room channels.
 
 - 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob on 3/4;
   a reference dropdown on 3–8; none from channel 9 on.
-- The reference levels for 5–8 move together: any change to one applies to
-  all four. Inputs 3 and 4 keep separate levels unless linked.
+- The reference dropdown stands where the served backend offers a
+  per-input Level Range list.
+  Its entries are that list's names and codes, and its current entry is
+  the channel's raw Level Range code.
+  On UCX II and UC II the list on inputs 3–8 is `+13dBu`, `+19dBu`.
+- The grouped 5–8 reference dropdown stands only on the UCX word pair,
+  where no per-input list stands for those inputs.
+  The reference levels for 5–8 then move together: any change to one
+  applies to all four. Inputs 3 and 4 keep separate levels unless linked.
 - Width is a pair control, -1.00 … 1.00: 1.00 full stereo, 0.00 mono and
   -1.00 swapped channels. It rewrites the pair's 2x2 send matrix in every
   routing that carries a live send; silent routings are untouched. Inputs and

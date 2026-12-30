@@ -240,8 +240,9 @@ the load status dword above. Consumers: register `0x1c` fills load
 output `+8` (the About-page hardware revision, the minimum across
 devices) and the store firmware word at `+0x128`, which is not
 persisted. Registers `0x1e` and `0x1f` fill load output `+0x10` and
-`+0x14` and never enter the store; no consumer of those two dwords
-exists in the settings driver or dialog (§9).
+`+0x14` and never enter the store. No consumer of those two dwords
+exists in the settings driver, the settings dialog or the mixer
+application. The two dwords are read at startup and used no further.
 
 ## 7. Status display
 
@@ -296,9 +297,3 @@ form: one bit per send under its own mask, the model adopting the
 value only on a confirmed send, a scene change sending the same
 field. No termination or reference field stands on either profile.
 
-## 9. Open items
-
-1. The consumer, if any, of load-output dwords at `+0x10` and
-   `+0x14` (registers `0x1e` and `0x1f`). Deciding evidence: a
-   consumer outside the settings driver and dialog, for example
-   in the mixer application.

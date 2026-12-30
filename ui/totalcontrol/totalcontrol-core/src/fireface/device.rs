@@ -9929,6 +9929,19 @@ impl RmeDevice for Fireface {
         self.set_input_level(idx, level)
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // The UCX Level register (`NN08`) carries the template
+        // list on inputs 3/4; the UC has no software reference
+        // level switch.
+        if self.is_uc() || !(2..4).contains(&idx) {
+            return Vec::new();
+        }
+        InputLevel::ALL
+            .iter()
+            .map(|level| (level.label(), level.code()))
+            .collect()
+    }
+
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
         if self.is_uc() {
             return Err(Error::InvalidChannel(

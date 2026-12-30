@@ -1411,6 +1411,15 @@ pub trait RmeDevice {
         }
     }
 
+    /// The Level Range options one input offers: (name, raw code)
+    /// per entry, in selector order. Empty when the backend offers
+    /// no per-input Level Range picker for this input. The codes
+    /// are the raw field values [`Self::set_ref_level`] accepts, so
+    /// every name the picker shows is a value the setter accepts.
+    fn input_level_options(&self, _idx: usize) -> Vec<(&'static str, u16)> {
+        Vec::new()
+    }
+
     /// AutoSet automatic gain reduction (UCX inputs 1/2).
     fn set_autoset(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         let _ = (idx, on);

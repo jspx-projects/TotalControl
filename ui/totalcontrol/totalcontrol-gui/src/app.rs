@@ -824,6 +824,9 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_input_level(idx, level))
     }
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        delegate!(self, input_level_options(idx))
+    }
     fn set_autoset(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_autoset(idx, on))
     }
@@ -2764,6 +2767,8 @@ pub enum Message {
     Instrument(usize, bool),
     /// UCX three-value input Level (`-10 dBV` / `+4 dBu` / `LoGain`).
     LevelChanged(usize, InputLevel),
+    /// One raw Level Range code from the input's offered list.
+    LevelCodeChanged(usize, u16),
     /// UCX AutoSet on inputs 1/2.
     Autoset(usize, bool),
     /// Raw preamp gain units (0..=`InputChannel::gain_max`), not dB —
@@ -12272,6 +12277,7 @@ fn needs_protocol_features(message: &Message) -> bool {
     matches!(
         message,
         Message::LevelChanged(..)
+            | Message::LevelCodeChanged(..)
             | Message::Autoset(..)
             | Message::DynamicsEnabled(..)
             | Message::DynamicsChanged(..)
@@ -15033,6 +15039,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state,
                 format!("/input/{idx}/level"),
                 vec![OscType::Int(level.code() as i32)],
+            );
+        }
+        Message::LevelCodeChanged(idx, code) => {
+            if let Err(e) = state.device.set_ref_level(idx, code) {
+                fail(state, "set_ref_level", &e);
+            }
+            notify_osc_raw(
+                state,
+                format!("/input/{idx}/level"),
+                vec![OscType::Int(code as i32)],
             );
         }
         Message::Autoset(idx, on) => {
@@ -25117,6 +25133,7 @@ fn strip_params<'a>(
         sensitivity_plus4: false,
         has_level: false,
         level: InputLevel::Plus4dBu,
+        level_code: 0,
         has_autoset: false,
         autoset: false,
         has_dynamics: false,
@@ -25285,6 +25302,7 @@ fn strip_params<'a>(
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
                 has_level: caps.input_level && (2..4).contains(&i),
                 level: ch.level.unwrap_or(InputLevel::Plus4dBu),
+                level_code: ch.ref_level,
                 has_autoset: caps.input_autoset && i < 2,
                 autoset: ch.autoset,
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
@@ -26126,24 +26144,26 @@ fn settings_pair<'a>(
 /// One reference-level dropdown for the channel panels.  The option order
 /// is the panel's, the codes are the register's.
 fn settings_reference_pick(
-    options: [&'static str; 3],
-    codes: [u16; 3],
+    options: &[&'static str],
+    codes: &[u16],
     current: u16,
     scale: f32,
     message: impl Fn(u16) -> Message + 'static,
 ) -> Element<'static, Message> {
     let opts: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+    let codes: Vec<u16> = codes.to_vec();
     let selected = options
         .iter()
-        .zip(codes)
-        .find(|(_, c)| *c == current)
+        .zip(codes.iter())
+        .find(|(_, c)| **c == current)
         .map(|(s, _)| s.to_string())
         .unwrap_or_else(|| options[0].to_string());
     let opts_for_pick = opts.clone();
+    let codes_for_pick = codes.clone();
     let selected_label = selected.clone();
     let pick = pick_list(opts, Some(selected), move |s| {
         let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
-        message(codes[idx])
+        message(codes_for_pick[idx])
     })
     .style(theme::pick_list_no_text)
     .menu_style(theme::menu)
@@ -26374,8 +26394,12 @@ fn settings_popover(
         col = col.push(settings_slot(Some(stereo), SETTINGS_ROW_CTRL, scale));
 
         // Row 2 — the reference readout, only when the row below actually
-        // has a reference dropdown.
-        let has_dropdown = has_refs && (p.has_level || (4..=7).contains(&idx));
+        // has a reference dropdown. A per-input Level Range list stands
+        // where the device offers one; the 5–8 group register stands
+        // only where no per-input list does (the UCX word pair).
+        let level_options = state.device.input_level_options(idx);
+        let has_dropdown =
+            !level_options.is_empty() || (has_refs && (4..=7).contains(&idx));
         let ref_label = has_dropdown.then_some("ref.");
         col = col.push(settings_label_slot(
             ref_label.map(|label| {
@@ -26437,33 +26461,26 @@ fn settings_popover(
             );
             pre_ctrl = true;
         }
-        if has_refs {
-            if p.has_level {
-                let options = InputLevel::ALL.map(|level| level.label());
-                let codes = InputLevel::ALL.map(|level| level.code());
-                pre = pre.push(settings_reference_pick(
-                    options,
-                    codes,
-                    p.level.code(),
-                    scale,
-                    move |code| {
-                        Message::LevelChanged(
-                            idx,
-                            InputLevel::from_code(code).unwrap_or(InputLevel::Plus4dBu),
-                        )
-                    },
-                ));
-                pre_ctrl = true;
-            } else if (4..=7).contains(&idx) {
-                pre = pre.push(settings_reference_pick(
-                    InputLevel::ALL.map(|level| level.label()),
-                    InputLevel::ALL.map(|level| level.code()),
-                    state.device.settings().line_in_ref_58,
-                    scale,
-                    Message::LineInRef58Selected,
-                ));
-                pre_ctrl = true;
-            }
+        if !level_options.is_empty() {
+            let labels: Vec<&'static str> = level_options.iter().map(|(l, _)| *l).collect();
+            let codes: Vec<u16> = level_options.iter().map(|(_, c)| *c).collect();
+            pre = pre.push(settings_reference_pick(
+                &labels,
+                &codes,
+                p.level_code,
+                scale,
+                move |code| Message::LevelCodeChanged(idx, code),
+            ));
+            pre_ctrl = true;
+        } else if has_refs && (4..=7).contains(&idx) {
+            pre = pre.push(settings_reference_pick(
+                &InputLevel::ALL.map(|level| level.label()),
+                &InputLevel::ALL.map(|level| level.code()),
+                state.device.settings().line_in_ref_58,
+                scale,
+                Message::LineInRef58Selected,
+            ));
+            pre_ctrl = true;
         }
         col = col.push(settings_slot(
             pre_ctrl.then_some(pre.into()),
@@ -26802,8 +26819,8 @@ fn settings_popover(
     col = col.push(settings_slot(
         ref_group.filter(|_| has_refs).map(|(current, phones)| {
             settings_reference_pick(
-                OutputLevel::ALL.map(|level| level.label()),
-                OutputLevel::ALL.map(|level| level.code()),
+                &OutputLevel::ALL.map(|level| level.label()),
+                &OutputLevel::ALL.map(|level| level.code()),
                 current,
                 scale,
                 if phones {

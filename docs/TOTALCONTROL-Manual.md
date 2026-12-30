@@ -730,7 +730,9 @@ Babyface Pro the panel carries the `Optical`, `SPDIF` and
 `Single speed word clock` rows; no reference pickers and no termination
 row stand there. On the UFX II, UFX III and UFX+
 the panel carries the `SPDIF` and `Single speed word clock` rows and the
-termination row, and no `Optical` picker. `Sample rate` is the nominal-rate picker. While nothing is
+termination row, and no `Optical` picker. `Sample rate` is the nominal-rate picker.
+The list is the served unit's list: nine rates on most units, and on
+Digiface AVB the six rates 44.1, 48, 88.2, 96, 176.4 and 192 kHz. While nothing is
 playing you can set the rate, and the device keeps it. PipeWire holds the
 device open on its own while idle; that alone does not gray the picker, so
 you can still set the rate and the graph's default buffer with nothing playing.
@@ -1557,8 +1559,11 @@ Notes:
   label.
 - The **send FX** knob and the strip's thin FX fader are the same control;
   the **return FX** knob on outputs is the return level of the FX bus.
-- The **reference dropdown** sets the input or output reference level. For
-  inputs 5–8 the four channels move together; inputs 3/4 can be linked. The
+- The **reference dropdown** sets the input or output reference level. On
+  an input it offers the served unit's Level Range list for that channel:
+  −10 dBV, +4 dBu or Lo Gain on UCX inputs 3/4, and +13 dBu or +19 dBu on
+  UCX II and UC II inputs 3–8. Each such channel keeps its own level
+  unless linked. On the UCX, inputs 5–8 move together. The
   three line-output pairs (AN 1/2, AN 3/4 and AN 5/6) share one output
   reference, so changing any one changes all six channels. The Phones pair
   has its own reference.

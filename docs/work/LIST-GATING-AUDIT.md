@@ -73,9 +73,10 @@ capability derivation, and the per-device protocol specifications.
 ## Verified: populations that already vary per device
 
 - Clock source names (list only; write path defective above).
-- Sample rate list comes from the backend profile list. The list itself
-  is one shared nine-rate table today. The device-profile specification
-  states sample rates use a fixed table on every profile.
+- Sample rate list comes from the backend profile list. Digiface AVB
+  offers exactly six rates (44100, 48000, 88200, 96000, 176400, 192000);
+  every other profile offers the shared nine-rate table. The
+  device-profile specification states this per-profile law.
 - Reverb type picker: 15 names current generation, 7 legacy. Generation
   by product and version: UFX ≥160, UCX ≥25, HDSPe MADI FX ≥24,
   MADIface XT ≥36, FF802 ≥8, any other product always current. Products
@@ -151,9 +152,14 @@ capability derivation, and the per-device protocol specifications.
   profiles that is Main, Phones 1, Phones 2, Phones 3.
 - Settings tab strip: done. The Control Room tab follows the same
   capability law as its menu entry. The host pages exist on every unit.
-- Reset Mix submenu: ten entries, no gating. Entries rewrite the whole
-  mixer through device setters. Which entries are no-ops on units
-  without EQ/FX is not stated. Status: open.
+- Reset Mix submenu: ten entries, no gating. Decode answer: no gate
+  exists on any product; all entries always stand. TotalControl's
+  ungated ten-entry menu matches. Closed without captures. The
+  Room EQ tail exclusion in the without-Room-EQ resets (tail block off
+  for products 9, `0x1e`, `0x21`, `0x27`, `0x2c`, and `0x29` by the
+  default branch) maps onto the TC server codes 1/7 and 5002/5003 only
+  at field-range level; TC serves no Room EQ reset pass there. That
+  mapping stays open under TODO J10.
 - OSC protocol radios `RME 1.96, RME Global`: hardcoded. Decode
   answer: no per-product Global-vs-1.96 gate exists; the dialect is a
   session preference, so the GUI radios correctly stay global.
@@ -179,16 +185,35 @@ capability derivation, and the per-device protocol specifications.
   2 Pong Echo`. Closed without captures.
 - InputLevel codes and Instrument sensitivity seeding: UCX register
   law, applied generically. Babyface backend rejects sensitivity.
-  Reference grouping beyond UCX stays open: needs the shared-tail
-  flush decode for UCX II/UC II plus the field-4 picker item-list
-  builder for the LoGain label mapping.
+  Field-4 picker lists: done by decode. The per-product input lists
+  (UCX II/UC II and Multiface III/Dante/UFX III `+13/+19 dBu`, Babyface
+  Pro FX `+4/+13 dBu`, the 802/UFX II/UFX+ pair-control lists, template
+  elsewhere) are in the device-profile specification §8. The GUI
+  picker reads the backend's offered list and the setter accepts
+  exactly its codes, writing raw field 4 on packed profiles. The UCX
+  5-8 group register stands only where no per-input list stands.
+  Per-output Level Range lists are recorded in the same section; no
+  per-output surface exists yet (the output dropdown is the global
+  reference groups). Open: which pair control drives the even channel
+  on the asymmetric 802/UFX II/UFX+ lists (unit capture decides).
 - Low-cut slopes 6/12/18/24 dB/oct: fixed table in the specifications.
-- Sample rates: nine rates 32–192 kHz stated for every supported
-  device in the GUI specification. Df and CHM patcher hardware rates
-  are not modelled per profile. Needs-capture for Digiface AVB/Dante/
-  Ravenna, RME USB.IO, USB.MADI.
+- Sample rates: decode answer. No per-model rate list exists in the
+  mixer application; the nine rates 32-192 kHz stand on every profile
+  except Digiface AVB, whose network clock domain offers exactly six
+  rates. Implemented per profile and stated in the device-profile
+  specification and the Digiface AVB specification §7. Other
+  Df/CHM profiles keep the nine until unit evidence says otherwise.
+  Closed without captures, unit confirmation pending.
 - DSP load weights: fitted on UCX only. Every other profile is zero.
   Safe today (reports no load), not a population defect.
+- Installer descriptor triples: decode answer. The 24-entry table of
+  descriptor index, code and default float is consumed only by the
+  settings-descriptor installer. No TotalControl action follows.
+  Closed.
+- CUSBH19 flush: decode answer. The packed flush covers only products
+  `0x22` and `0x23`; UC II (`0x24`) and UCX II (`0x25`) take the generic
+  queued flush. The UCX II and UC II specifications already state the
+  queued flush. No correction needed. Closed.
 - Trait-default capabilities: a backend that does not override
   `capabilities()` inherits defaults with EQ and FX-adjacent flags
   true under `protocol_features`. Every profiled backend overrides.
@@ -246,7 +271,8 @@ capability derivation, and the per-device protocol specifications.
 2. Settings tab gating and Assign/Cue derivation: done.
 3. Strip EQ type conflict and Room EQ codes: done by decode (above).
    The Room EQ editor surface itself stays open under TODO I1.
-4. Sample rates per profile (Df/CHM rate-list builder decode), Reset
-   Mix menu-entry gating (host menu builder decode). Dynamics ranges
-   and the OSC surface are closed by decode (above).
-   Needs-capture first.
+4. Sample rates per profile and Reset Mix menu gating: done by
+   decode (above). Dynamics ranges and the OSC surface are closed by
+   decode (above). Remaining: the Room EQ tail-exclusion mapping
+   under TODO J10, and the pair-side assignment of the asymmetric
+   input Level Range lists (unit capture decides).
