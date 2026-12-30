@@ -424,6 +424,8 @@ impl MockDevice {
                 an12: false,
                 eq_for_record: false,
                 optical_out_spdif: false,
+                optical1_spdif: false,
+                optical2_format: 0,
                 dim: false,
                 dim_amount_db: -20.0,
                 dim_saved: Vec::new(),
@@ -1742,6 +1744,17 @@ impl RmeDevice for MockDevice {
 
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
         self.settings.optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        self.settings.optical1_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        self.settings.optical2_format = format;
+        self.settings.optical_out_spdif = format == 1;
         Ok(())
     }
 

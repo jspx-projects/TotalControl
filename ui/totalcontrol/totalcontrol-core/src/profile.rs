@@ -1391,6 +1391,10 @@ impl DeviceProfile {
                         | ProfileId::UfxPlus
                         | ProfileId::UfxPlusUsb2
                 ),
+            // The Fireface 802 FS dual-optical law is per unit, not
+            // per profile (register `0x1c` high word at least 200);
+            // the packed backend sets this flag on a served FS unit.
+            optical_out_fs: false,
             spdif_professional: has_global(GlobalControl::SpdifProfessional),
             // Bit 6 carries single-speed word clock on every profile
             // except the Babyface types, where it carries EQ for

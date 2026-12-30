@@ -77,6 +77,13 @@ pub struct DeviceCapabilities {
     pub input_link: bool,
     pub eq_for_record: bool,
     pub optical_out: bool,
+    /// The served unit is a Fireface 802 FS: it carries the two
+    /// optical-output selectors (Optical 1 binary, Optical 2
+    /// three-way) and the word-clock termination stands on register
+    /// `0x17` bit 2. Derived per unit, not per profile: the packed
+    /// backend sets it when the unit's hardware revision (register
+    /// `0x1c` high word) is at least 200.
+    pub optical_out_fs: bool,
     /// The backend can write the S/PDIF Consumer/Professional format.
     pub spdif_professional: bool,
     /// The backend can write the single-speed word-clock (Div Wclk)

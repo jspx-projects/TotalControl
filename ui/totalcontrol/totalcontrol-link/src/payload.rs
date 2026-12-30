@@ -69,6 +69,11 @@ pub struct DeviceIdentity {
     /// peers omit it and it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware: Option<u32>,
+    /// The unit's hardware-revision word (register `0x1c` reply).
+    /// Only the served identity carries it; presence-list entries
+    /// and older peers omit it and it reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_revision: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,6 +492,7 @@ mod tests {
                 incompatible: false,
                 profile_id: Some(id.label().to_string()),
                 firmware: None,
+                hardware_revision: None,
             };
             let text = serde_json::to_string(&identity).unwrap();
             let back: DeviceIdentity = serde_json::from_str(&text).unwrap();
@@ -510,6 +516,26 @@ mod tests {
         let back: Hello = serde_json::from_str(&text).unwrap();
         assert_eq!(back.instance_id, "instance-1");
         assert_eq!(back.meter_hz, 15);
+    }
+
+    #[test]
+    fn hardware_revision_round_trips_and_defaults_to_none() {
+        let identity = DeviceIdentity {
+            model: "Fireface UCX".to_string(),
+            serial: "S1".to_string(),
+            mock: false,
+            incompatible: false,
+            profile_id: None,
+            firmware: Some(138),
+            hardware_revision: Some(0x0002_0003),
+        };
+        let text = serde_json::to_string(&identity).unwrap();
+        let back: DeviceIdentity = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.hardware_revision, Some(0x0002_0003));
+        // An older peer that omits the field reads as None.
+        let old = r#"{"model":"Fireface UCX","serial":"S1","mock":false,"incompatible":false,"firmware":138}"#;
+        let back: DeviceIdentity = serde_json::from_str(old).unwrap();
+        assert_eq!(back.hardware_revision, None);
     }
 
     #[test]

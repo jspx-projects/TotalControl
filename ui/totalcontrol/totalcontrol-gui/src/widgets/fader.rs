@@ -1091,7 +1091,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 let mut bus_live = false;
                 let mut bus_moving = false;
                 if let Some((bus, slot)) = &self.bus {
-                    let snapshot = *bus.lock().unwrap();
+                    let snapshot = bus.lock().unwrap().clone();
                     // The service stops writing visible movement once every
                     // level and held peak has fallen below the floor.  The
                     // last frame still runs: it draws the settled values and
@@ -2079,7 +2079,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
         match event {
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
                 if let Some((bus, slot)) = &self.bus {
-                    let snapshot = *bus.lock().unwrap();
+                    let snapshot = bus.lock().unwrap().clone();
                     let active = snapshot.active;
                     let trim = trim_factor(self.meter_trim);
                     // Both bars advance from the bus exactly as on the
@@ -2337,7 +2337,7 @@ impl<Message> canvas::Program<Message> for FxMeter {
         let mut frame = Frame::new(renderer, bounds.size());
         let (levels, hint_peaks, overloads) = match &self.bus {
             Some(bus) => {
-                let snapshot = *bus.lock().unwrap();
+                let snapshot = bus.lock().unwrap().clone();
                 (snapshot.fx, snapshot.fx, snapshot.fx_overload)
             }
             None => self

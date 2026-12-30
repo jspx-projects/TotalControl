@@ -237,6 +237,17 @@ pub struct DeviceSettings {
     /// expose). Device-owned; read from the state mirror.
     #[serde(default, skip_serializing)]
     pub optical_out_spdif: bool,
+    /// Fireface 802 FS Optical 1 output format: `true` = SPDIF,
+    /// `false` = ADAT. Register `0x17` bit 0 on an FS unit.
+    /// Device-owned; read from the state mirror.
+    #[serde(default, skip_serializing)]
+    pub optical1_spdif: bool,
+    /// Fireface 802 FS Optical 2 output format field value:
+    /// 0 = ADAT, 1 = AES, 2 = SPDIF. Register `0x17` bit 1 stands
+    /// for a nonzero value and register `0x10` bit 10 for the AES
+    /// value. Device-owned; read from the state mirror.
+    #[serde(default, skip_serializing)]
+    pub optical2_format: u16,
     /// Control-room Dim engaged.  The attenuation is applied to the
     /// assigned Main Out and Speaker B pairs; the Phones outputs are not
     /// dimmed by this flag.  Part of the scene and workspace.  See
@@ -461,11 +472,19 @@ fn ensure_balance_len(balance: &mut Vec<i8>, block: usize) {
     }
 }
 
-/// One digital input whose sync state the unit reports.
+/// One digital input whose sync state the unit reports. Each
+/// backend reports the inputs its unit carries, under the name the
+/// unit's own settings dialog gives the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncInput {
     /// S/PDIF coaxial input.
     SpdifCoax,
+    /// AES input (the S/PDIF-family coaxial/professional input).
+    Aes,
+    /// First optical ADAT input.
+    Adat1,
+    /// Second optical ADAT input.
+    Adat2,
     /// Optical ADAT/S/PDIF input.
     Optical,
     /// Word-clock input.
@@ -484,6 +503,60 @@ pub struct InputSyncState {
     pub sync: bool,
     /// The rate detected at the input, when reported.
     pub rate: Option<u32>,
+}
+
+/// Detected-rate table of the register `0x11` status word: the
+/// 4-bit rate index of each digital input (bits 12–15, 16–19,
+/// 20–23 and 24–27) maps through this table. Indices 12–15 carry
+/// no rate. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 7.
+pub const STATUS_RATE_TABLE: [u32; 12] = [
+    32_000, 44_100, 48_000, 50_000, 64_000, 88_200, 96_000, 100_000, 128_000, 176_400, 192_000,
+    200_000,
+];
+
+/// Decode the reported digital inputs of one register `0x11`
+/// status word. `inputs` names, per lock bit, the input that bit
+/// belongs to on the unit: lock bit *i* (bits 0–3) pairs with
+/// sync bit *i*+4 and the rate index at bits 12+4*i. An input is
+/// reported when it carries a signal: its lock bit is set, or its
+/// rate index is neither 0 nor 15. The rate is `None` for an
+/// out-of-table index.
+pub fn decode_status_inputs(word: u32, inputs: &[(SyncInput, u32)]) -> Vec<InputSyncState> {
+    let mut out = Vec::new();
+    for &(input, bit) in inputs {
+        let lock = word & (1 << bit) != 0;
+        let sync = word & (1 << (bit + 4)) != 0;
+        let index = (word >> (12 + 4 * bit)) & 0x0f;
+        let rate = if index == 15 {
+            None
+        } else {
+            STATUS_RATE_TABLE.get(index as usize).copied()
+        };
+        let signal = lock || (index != 0 && index != 15);
+        if signal {
+            out.push(InputSyncState {
+                input,
+                lock,
+                sync,
+                rate,
+            });
+        }
+    }
+    out
+}
+
+/// Decode a register `0x1c` hardware-revision reply: at least
+/// four bytes, little endian; the revision is the high 16 bits
+/// of the reply word. A zero reply word means no answer.
+pub fn decode_revision_word(data: &[u8]) -> Option<u32> {
+    if data.len() < 4 {
+        return None;
+    }
+    let word = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    if word == 0 {
+        return None;
+    }
+    Some(word >> 16)
 }
 
 /// One meter reading: true RMS (linear), peak (linear) and the over flag.
@@ -509,6 +582,12 @@ pub trait RmeDevice {
 
     /// The unit's firmware revision, when the transport reports one.
     fn firmware_version(&self) -> Option<u32> {
+        None
+    }
+
+    /// The unit's hardware revision: the high word of the register
+    /// `0x1c` reply, when the transport reports one.
+    fn hardware_revision(&self) -> Option<u32> {
         None
     }
 
@@ -641,9 +720,10 @@ pub trait RmeDevice {
         ))
     }
 
-    /// Lock, sync and detected rate of the digital inputs.
-    fn input_sync_status(&self) -> [Option<InputSyncState>; 3] {
-        [None, None, None]
+    /// Lock, sync and detected rate of the digital inputs that
+    /// carry a signal, in the order the backend reports them.
+    fn input_sync_status(&self) -> Vec<InputSyncState> {
+        Vec::new()
     }
 
     /// Model identity used for [`Scene::check_compatible`], deliberately
@@ -746,6 +826,7 @@ pub trait RmeDevice {
             input_link: true,
             eq_for_record: true,
             optical_out: true,
+            optical_out_fs: false,
             spdif_professional: false,
             word_clock_single_speed: false,
             global_line_refs: false,
@@ -1809,6 +1890,25 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Fireface 802 FS Optical 1 output format: `true` = SPDIF,
+    /// `false` = ADAT (register `0x17` bit 0).
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        let _ = spdif;
+        Err(Error::InvalidChannel(
+            "Optical 1 output format is not supported on this backend".into(),
+        ))
+    }
+
+    /// Fireface 802 FS Optical 2 output format field value:
+    /// 0 = ADAT, 1 = AES, 2 = SPDIF (register `0x17` bit 1 for a
+    /// nonzero value, register `0x10` bit 10 for AES).
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        let _ = format;
+        Err(Error::InvalidChannel(
+            "Optical 2 output format is not supported on this backend".into(),
+        ))
+    }
+
     /// Cue the mono output `channel` into the Cue/PFL target.
     ///
     /// `channel` is the device output channel, not the pair.  A linked pair
@@ -2749,5 +2849,26 @@ pub trait RmeDevice {
     fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
         let _ = post;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_revision_word;
+
+    #[test]
+    fn revision_word_decodes_the_high_word_of_a_little_endian_reply() {
+        assert_eq!(decode_revision_word(&[0x03, 0x00, 0x02, 0x00]), Some(2));
+        assert_eq!(
+            decode_revision_word(&[0x03, 0x00, 0xc8, 0x00, 0x99]),
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn revision_word_rejects_zero_and_short_replies() {
+        assert_eq!(decode_revision_word(&[0, 0, 0, 0]), None);
+        assert_eq!(decode_revision_word(&[0x03, 0x00]), None);
+        assert_eq!(decode_revision_word(&[]), None);
     }
 }

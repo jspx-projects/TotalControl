@@ -427,7 +427,8 @@ and a Close action. The page body does not repeat the name.
   Line Out and Phones reference pickers. The UCX exposes those references on
   its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
   shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
-  serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
+  serial, firmware, hardware revision when the unit reports one, and
+  digital-input lock) and continues with **DIAGNOSTICS**
   (card state, format, channels, delay and ring fill, plus the driver transport
   counters: underrun/overrun, max stall, USB, bad packets, feedback, recoveries,
   gaps, rate mismatch, pointer and dropped events). Reset restarts the counts
@@ -731,7 +732,10 @@ the single-speed checkbox; the Babyface Pro FX carries
 the `EQ + D for record` checkbox instead of the single-speed checkbox.
 On the UFX the panel also
 carries an `Input source` picker (AES or ADAT2); on the Fireface 802
-it carries the same picker (XLR or Optical 2). On the UCX II and UC II
+it carries the same picker (XLR or Optical 2). A Fireface 802 FS
+unit instead carries an `Optical 1` picker (ADAT or SPDIF) and an
+`Optical 2` picker (AES, ADAT or SPDIF) in place of the single
+`Optical` picker, and a word-clock termination checkbox. On the UCX II and UC II
 it carries a `Word clock output` checkbox. On the Babyface-classic and
 Babyface Pro the panel carries the `Optical`, `SPDIF`,
 `EQ + D for record` and `Pitch` rows; no single-speed checkbox,
@@ -757,8 +761,8 @@ the nominal rate with your pitch applied; otherwise it is the rate the unit
 reports. The picker always shows the nominal rate in use, and `Current rate`
 always shows the truth, so a pitched clock is displayed correctly.
 
-`Input status` lists the digital inputs that carry a signal, in the order
-S/PDIF coax, Optical, Word clock. Each row shows `Lock` or `No lock` and the
+`Input status` lists the digital inputs that carry a signal, in the order of
+your unit's own input rows. Each row shows `Lock` or `No lock` and the
 detected rate. The rate is an em dash when the input is not locked. The section
 is absent when no digital input carries a signal. A row appears when a source
 becomes active, so the panel below it moves down; the row disappears when the

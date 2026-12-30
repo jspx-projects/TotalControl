@@ -1071,16 +1071,16 @@ pub(crate) fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool)
     }
 }
 
-/// Rate index table used by the `0x11` state word and its per-input fields.
-const STATE_RATE_MAP: [u32; 12] = [
-    32_000, 44_100, 48_000, 48_000, 64_000, 88_200, 96_000, 96_000, 128_000, 176_400, 192_000,
-    192_000,
-];
+/// Rate index table used by the `0x11` state word and its per-input
+/// fields: the one shared status-word table.
+const STATE_RATE_MAP: [u32; 12] = crate::device::STATUS_RATE_TABLE;
 
 /// A Fireface UC or UCX opened over the kernel hwdep transport.
 pub struct Fireface {
     transport: Arc<Mutex<Box<dyn ControlTransport>>>,
     info: DeviceInfo,
+    /// Register `0x1c` hardware-revision word, read once at open.
+    hw_revision: Option<u32>,
     model: Model,
     profile: &'static crate::profile::DeviceProfile,
     inputs: Vec<InputChannel>,
@@ -1530,49 +1530,27 @@ impl Fireface {
     /// The lock, sync and detected rate of each digital input, read from the
     /// `0x11` state word.  The UC uses a different status layout; its
     /// inputs are not reported here.
-    pub fn input_sync_status(&self) -> [Option<InputSyncState>; 3] {
+    pub fn input_sync_status(&self) -> Vec<InputSyncState> {
         if self.model != Model::Ucx {
-            return [None; 3];
+            return Vec::new();
         }
         match self.status_word() {
             Some(word) => Self::decode_ucx_input_sync(word),
-            None => [None; 3],
+            None => Vec::new(),
         }
     }
 
-    /// Decode the per-input fields of the UCX `0x11` status word.
-    fn decode_ucx_input_sync(word: u32) -> [Option<InputSyncState>; 3] {
-        let mut out = [None; 3];
-        for (slot, (input, lock_bit, sync_bit, shift)) in [
-            (SyncInput::SpdifCoax, 0u32, 4u32, 12u32),
-            (SyncInput::Optical, 1, 5, 16),
-            (SyncInput::WordClock, 2, 6, 20),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let lock = word & (1 << lock_bit) != 0;
-            let sync = word & (1 << sync_bit) != 0;
-            let index = ((word >> shift) & 0x0f) as usize;
-            // 0 and 15 are the no-signal sentinels for the optical and
-            // word-clock fields.  A locked input at index 0 is a real
-            // 32 kHz signal and stays.
-            let rate = if index == 15 {
-                None
-            } else {
-                STATE_RATE_MAP.get(index).copied()
-            };
-            let signal = lock || (index != 0 && index != 15);
-            if signal {
-                out[slot] = Some(InputSyncState {
-                    input,
-                    lock,
-                    sync,
-                    rate,
-                });
-            }
-        }
-        out
+    /// Decode the per-input fields of the UCX `0x11` status word:
+    /// lock bit 0 is S/PDIF coax, bit 1 optical, bit 2 word clock.
+    fn decode_ucx_input_sync(word: u32) -> Vec<InputSyncState> {
+        crate::device::decode_status_inputs(
+            word,
+            &[
+                (SyncInput::SpdifCoax, 0),
+                (SyncInput::Optical, 1),
+                (SyncInput::WordClock, 2),
+            ],
+        )
     }
 
     fn from_transport_async(
@@ -1676,6 +1654,7 @@ impl Fireface {
         let mut dev = Self {
             transport: Arc::new(Mutex::new(transport)),
             info,
+            hw_revision: None,
             model,
             profile,
             inputs,
@@ -1737,6 +1716,9 @@ impl Fireface {
             async_writer: None,
             status_word_cache: Mutex::new(None),
         };
+        if let Ok(data) = dev.vendor_in(protocol::req::REVISION, 0, 0, 4) {
+            dev.hw_revision = crate::device::decode_revision_word(&data);
+        }
         if async_writer {
             dev.async_writer = AsyncWriter::new(Arc::new(Mutex::new(Box::new(TransportSink(
                 Arc::clone(&dev.transport),
@@ -4293,6 +4275,11 @@ impl Fireface {
 
     pub fn firmware(&self) -> u32 {
         self.info.firmware
+    }
+
+    /// Hardware-revision word (register `0x1c`), when the unit answered.
+    pub fn hardware_revision(&self) -> Option<u32> {
+        self.hw_revision
     }
 
     /// The (TMFX product id, DSP-software version word) pair for
@@ -7534,6 +7521,10 @@ impl RmeDevice for Fireface {
         Some(self.firmware())
     }
 
+    fn hardware_revision(&self) -> Option<u32> {
+        self.hardware_revision()
+    }
+
     fn reverb_generation_key(&self) -> (u32, u16) {
         self.reverb_product_and_version()
     }
@@ -7599,7 +7590,7 @@ impl RmeDevice for Fireface {
         Fireface::set_phones_ref(self, code)
     }
 
-    fn input_sync_status(&self) -> [Option<crate::device::InputSyncState>; 3] {
+    fn input_sync_status(&self) -> Vec<crate::device::InputSyncState> {
         Fireface::input_sync_status(self)
     }
 
@@ -17201,13 +17192,12 @@ mod tests {
         // is the desk word measured with the UC feeding the UCX.
         let w = 0x02f0_2f11;
         let sync = Fireface::decode_ucx_input_sync(w);
-        let coax = sync[0].expect("coax carries a signal");
+        assert_eq!(sync.len(), 1);
+        let coax = sync[0];
         assert_eq!(coax.input, SyncInput::SpdifCoax);
         assert!(coax.lock);
         assert!(coax.sync);
         assert_eq!(coax.rate, Some(48_000));
-        assert!(sync[1].is_none());
-        assert!(sync[2].is_none());
     }
 
     #[test]
@@ -17215,7 +17205,8 @@ mod tests {
         // Coax has a rate but no lock: the row stays, with no rate shown.
         let w = (7 << 9) | (1 << 12) | (2 << 24);
         let sync = Fireface::decode_ucx_input_sync(w);
-        let coax = sync[0].expect("coax carries a signal");
+        assert_eq!(sync.len(), 1);
+        let coax = sync[0];
         assert!(!coax.lock);
         assert_eq!(coax.rate, Some(44_100));
     }
@@ -17224,17 +17215,20 @@ mod tests {
     fn ucx_input_sync_omits_inputs_without_a_signal() {
         // All three rate fields are the no-signal sentinel 15.
         let w = (7 << 9) | (15 << 12) | (15 << 16) | (15 << 20) | (2 << 24);
-        assert_eq!(Fireface::decode_ucx_input_sync(w), [None; 3]);
+        assert!(Fireface::decode_ucx_input_sync(w).is_empty());
     }
 
     #[test]
     fn ucx_input_sync_reports_optical_and_word_clock() {
         let w = (7 << 9) | (6 << 16) | (1 << 20) | 0x66;
         let sync = Fireface::decode_ucx_input_sync(w);
-        let optical = sync[1].expect("optical carries a signal");
+        assert_eq!(sync.len(), 2);
+        let optical = sync[0];
+        assert_eq!(optical.input, SyncInput::Optical);
         assert!(optical.lock && optical.sync);
         assert_eq!(optical.rate, Some(96_000));
-        let word = sync[2].expect("word clock carries a signal");
+        let word = sync[1];
+        assert_eq!(word.input, SyncInput::WordClock);
         assert!(word.lock && word.sync);
         assert_eq!(word.rate, Some(44_100));
     }

@@ -501,6 +501,19 @@ fn served_info(
         // The served firmware rides the handshake identity like the
         // serial; the mock topology source has none.
         info.firmware = hello_ack.device.firmware;
+        info.hardware_revision = hello_ack.device.hardware_revision;
+        // The Fireface 802 FS law is per unit: a served 802 whose
+        // hardware revision is at least 200 carries the dual-optical
+        // rows and the termination position.
+        if profile == Some(ProfileId::Fireface802)
+            && hello_ack
+                .device
+                .hardware_revision
+                .is_some_and(|rev| rev >= 200)
+        {
+            info.capabilities.optical_out_fs = true;
+            info.capabilities.word_clock_termination = true;
+        }
         info.target = crate::app::DeviceTarget {
             kind: info.kind,
             serial,
@@ -564,6 +577,7 @@ pub fn client(target: &str) -> TcClientInit {
             incompatible: false,
             profile_id: Some(ProfileId::UcxIf0.label().to_string()),
             firmware: None,
+            hardware_revision: None,
         }],
         served: None,
         info: None,
@@ -2157,6 +2171,7 @@ mod tests {
                 incompatible: false,
                 profile_id: Some(ProfileId::UcxIf0.label().to_string()),
                 firmware: None,
+                hardware_revision: None,
             });
         }
         publish(&shared, "Fireface UCX", Some(ProfileId::UcxIf0), &records);

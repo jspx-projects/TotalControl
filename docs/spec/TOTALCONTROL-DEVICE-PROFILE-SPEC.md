@@ -223,6 +223,12 @@ carries the software termination bit.
 The `optical_out` flag derives from the optical-format global except on the
 UFX II, UFX III and UFX+ profiles, which carry that global without a decoded
 optical-out write position, so the flag is false there.
+The `optical_out_fs` flag is false in every profile derivation. The
+packed backend sets it, with `word_clock_termination`, on a served
+Fireface 802 unit whose hardware revision (register `0x1c` high
+word) is at least 200: that unit is an FS unit, carrying the
+dual-optical selectors and the register `0x17` bit 2 termination
+position (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 6 and 8).
 The `spdif_professional` flag derives from the SPDIF format global.
 The `word_clock_single_speed` flag derives from the word-clock global
 except on the Babyface-classic, Babyface Pro and Babyface Pro FX

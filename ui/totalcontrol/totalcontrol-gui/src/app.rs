@@ -964,6 +964,12 @@ impl RmeDevice for DeviceHandle {
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
     }
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_optical1_format(spdif))
+    }
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_optical2_format(format))
+    }
     fn set_input_source(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_input_source(on))
     }
@@ -1714,14 +1720,16 @@ impl DeviceHandle {
         }
     }
 
-    /// Lock, sync and detected rate for each digital input.  Only the UCX
-    /// reports it; other backends return no rows.
-    pub fn input_sync_status(&self) -> [Option<InputSyncState>; 3] {
+    /// Lock, sync and detected rate for each reported digital
+    /// input that carries a signal.
+    pub fn input_sync_status(&self) -> Vec<InputSyncState> {
         match self {
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.input_sync_status(),
+            #[cfg(feature = "alsa")]
+            DeviceHandle::BabyfaceClassic(d) => d.input_sync_status(),
             DeviceHandle::Mirror(d) => d.input_sync_status(),
-            _ => [None; 3],
+            _ => Vec::new(),
         }
     }
 
@@ -1910,6 +1918,24 @@ impl DeviceHandle {
         #[cfg(feature = "alsa")]
         if let DeviceHandle::BabyfaceClassic(d) = self {
             return d.firmware();
+        }
+        None
+    }
+
+    pub fn hardware_revision(&self) -> Option<u32> {
+        if let DeviceHandle::Mirror(d) = self {
+            return d.info().hardware_revision;
+        }
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Fireface(d) = self {
+            return d.hardware_revision();
+        }
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::BabyfaceClassic(d) = self {
+            return d.hardware_revision();
+        }
+        if let DeviceHandle::ControlOnly(d) = self {
+            return d.backend.hardware_revision();
         }
         None
     }
@@ -2885,6 +2911,8 @@ pub enum Message {
     InputLinkChanged(bool),
     EqForRecordChanged(bool),
     OpticalOutFormatChanged(bool),
+    Optical1FormatChanged(bool),
+    Optical2FormatChanged(u16),
     LineInRefSelected(u16),
     /// Line In 5-8 reference (one shared group on the UCX).
     LineInRef58Selected(u16),
@@ -12089,6 +12117,8 @@ fn keep_device_settings(scene: &mut Scene, current: &Scene) {
     s.clock_source = d.clock_source.clone();
     s.clock_sources = d.clock_sources.clone();
     s.optical_out_spdif = d.optical_out_spdif;
+    s.optical1_spdif = d.optical1_spdif;
+    s.optical2_format = d.optical2_format;
     s.spdif_professional = d.spdif_professional;
     s.word_clock_single_speed = d.word_clock_single_speed;
     s.word_clock_termination = d.word_clock_termination;
@@ -12199,6 +12229,8 @@ fn changes_mix(message: &Message) -> bool {
         | Message::InputLinkChanged(_)
         | Message::EqForRecordChanged(_)
         | Message::OpticalOutFormatChanged(_)
+        | Message::Optical1FormatChanged(_)
+        | Message::Optical2FormatChanged(_)
         | Message::LineInRefSelected(_)
         | Message::LineInRef58Selected(_)
         | Message::LineOutRefSelected(_)
@@ -15943,6 +15975,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "set_optical_out_format", &e);
             }
             notify_osc_bool(state, "/optical_out_spdif", spdif);
+        }
+        Message::Optical1FormatChanged(spdif) => {
+            if let Err(e) = state.device.set_optical1_format(spdif) {
+                fail(state, "set_optical1_format", &e);
+            }
+        }
+        Message::Optical2FormatChanged(format) => {
+            if let Err(e) = state.device.set_optical2_format(format) {
+                fail(state, "set_optical2_format", &e);
+            }
         }
         Message::LineInRefSelected(code) => {
             if let Err(e) = state.device.set_line_in_ref(code) {
@@ -20001,7 +20043,24 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let optical_spdif_label = served_profile
         .map(|p| p.optical_spdif_label())
         .unwrap_or("SPDIF");
-    if caps.optical_out {
+    if caps.optical_out_fs {
+        // A Fireface 802 FS unit: Optical 1 is binary (ADAT/SPDIF)
+        // and Optical 2 is three-way (AES/ADAT/SPDIF).
+        left = left
+            .push(choice_row(
+                "Optical 1",
+                ["ADAT", "SPDIF"],
+                settings.optical1_spdif,
+                Message::Optical1FormatChanged,
+            ))
+            .push(ref_row(
+                "Optical 2",
+                ["AES", "ADAT", "SPDIF"],
+                [1, 0, 2],
+                settings.optical2_format,
+                Message::Optical2FormatChanged,
+            ));
+    } else if caps.optical_out {
         left = left.push(choice_row(
             "Optical",
             ["ADAT", optical_spdif_label],
@@ -20510,10 +20569,16 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     right = right.push(right_read_row("Model", model_value.clone()));
     right = right.push(right_read_row("Serial", serial_value.clone()));
     right = right.push(right_read_row("Firmware", firmware_value.clone()));
+    if let Some(revision) = state.device.hardware_revision() {
+        right = right.push(right_read_row("Hardware revision", revision.to_string()));
+    }
     let mut sync_values: Vec<String> = Vec::new();
-    for sync in state.device.input_sync_status().iter().flatten() {
+    for sync in state.device.input_sync_status().iter() {
         let label = match sync.input {
             SyncInput::SpdifCoax => "S/PDIF coax",
+            SyncInput::Aes => "AES",
+            SyncInput::Adat1 => "ADAT 1",
+            SyncInput::Adat2 => "ADAT 2",
             SyncInput::Optical => "Optical",
             SyncInput::WordClock => "Word clock",
         };
@@ -40761,6 +40826,7 @@ mod tests {
             incompatible: false,
             profile_id: None,
             firmware: None,
+            hardware_revision: None,
         };
         let _ = super::restore_served_geometry(&mut state, &served);
         assert_eq!(state.window_size, Some((1500.0, 950.0)));

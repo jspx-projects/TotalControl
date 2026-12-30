@@ -9992,6 +9992,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.device.submit_now(WriteOp::OpticalSpdif(value))
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(value) = change.get("optical1_spdif").and_then(|v| v.as_bool()) {
+            self.device.submit_now(WriteOp::Optical1Spdif(value))
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
+            .get("optical2_format")
+            .and_then(|v| v.as_u64())
+        {
+            self.device.submit_now(WriteOp::Optical2Format(value as u16))
+                .map_err(|error| error.to_string())?;
+        }
         if let Some(value) = change
             .get("word_clock_termination")
             .and_then(|v| v.as_bool())
@@ -17583,10 +17594,12 @@ fn input_sync_json<D: RmeDevice>(device: &D) -> serde_json::Value {
     let rows: Vec<serde_json::Value> = device
         .input_sync_status()
         .iter()
-        .flatten()
         .map(|sync| {
             let input = match sync.input {
                 totalcontrol_core::device::SyncInput::SpdifCoax => "spdif_coax",
+                totalcontrol_core::device::SyncInput::Aes => "aes",
+                totalcontrol_core::device::SyncInput::Adat1 => "adat1",
+                totalcontrol_core::device::SyncInput::Adat2 => "adat2",
                 totalcontrol_core::device::SyncInput::Optical => "optical",
                 totalcontrol_core::device::SyncInput::WordClock => "word_clock",
             };
@@ -17633,6 +17646,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "model": device.model_name(),
         "serial": device.serial_number(),
         "firmware": device.firmware_version(),
+        "hardware_revision": device.hardware_revision(),
         "personality": device.personality_label(),
         "card_id": device.card_id(),
         "clock_source": settings.clock_source,
@@ -17658,6 +17672,8 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "input_link": settings.input_link,
         "eq_for_record": settings.eq_for_record,
         "optical_out_spdif": settings.optical_out_spdif,
+        "optical1_spdif": settings.optical1_spdif,
+        "optical2_format": settings.optical2_format,
         "caps": {
             "protocol_features": caps.protocol_features,
             "pitch": caps.pitch,
@@ -17666,6 +17682,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
             "input_link": caps.input_link,
             "eq_for_record": caps.eq_for_record,
             "optical_out": caps.optical_out,
+            "optical_out_fs": caps.optical_out_fs,
             "word_clock_termination": caps.word_clock_termination,
         },
     })

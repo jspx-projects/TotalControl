@@ -147,6 +147,7 @@ A client classifies topology, display order, meter ballistics and device kind fr
 A client resolves those classifications by exact model name when the peer served none.
 The field rides at minor version 1.
 Minor versions are additive, so a peer at minor version 0 omits the field and reads as absent.
+The served identity also carries the unit's hardware-revision word when the backend reports one; presence-list entries and older peers omit it and it reads as absent.
 The capabilities name the channel topology and the supported controls.
 A client renders only controls the capabilities support.
 
