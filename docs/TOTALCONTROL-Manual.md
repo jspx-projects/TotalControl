@@ -1609,11 +1609,15 @@ opens a small dialog where you can type a new name for that slot
 name is kept on the server, so every connected TotalControl sees it.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
-slope buttons (6/12/18/24 dB per octave). The low cut is orange
-throughout: its button lights with an orange outline and orange
-label, like the stereo button, while enabled, and the plot
-draws its cutoff line in orange. Low cut is independent of the main
-EQ; you can edit it while it is off, and it is only heard when enabled.
+slope buttons (6/12/18/24 dB per octave). The low cut is orange:
+its button lights with an orange outline and orange label, like the
+stereo button, while enabled, and while it is on the part of the
+plotted response below its frequency is orange. While it is off, no
+orange segment is drawn. There is no dotted line at the low-cut
+frequency: drag at the bottom edge of the plot, or use the
+frequency knob, to move the cutoff. Low cut is independent of the
+main EQ; you can edit it while it is off, and it is only heard when
+enabled.
 
 Double-clicking an EQ handle on the plot resets that handle. The response
 line stays visible through the handle circles while you drag one.

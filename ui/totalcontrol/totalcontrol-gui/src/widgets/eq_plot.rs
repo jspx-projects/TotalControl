@@ -449,12 +449,11 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             );
         }
 
-        draw_low_cut(&mut frame, &self.eq, plot, scale, state.drag);
-
         // Each band's frequency reads on the graph itself: a thin
-        // dotted vertical at its centre frequency — thinner than
-        // the low cut's dashed line — starting under the band's
-        // number at the plot top, in the larger strip-button size.
+        // dotted vertical at its centre frequency, starting under
+        // the band's number at the plot top, in the larger
+        // strip-button size. The low cut gets no such line: its
+        // orange response segment (below) carries it while on.
         // The number at the top is the one marker: the drag
         // handles carry none. Drawn for every band, Off included: an
         // Off band's frequency still divides the response segments
@@ -475,7 +474,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             // The dotted line stops under the band number: it
             // starts below the number's glyph box (its top offset
             // plus its size, plus a small gap).
-            let mut y = plot.y + (3.0 + theme::TEXT_STRIP_BUTTON) * scale;
+            let mut y = plot.y + (5.0 + theme::TEXT_STRIP_BUTTON) * scale;
             while y < plot.y + plot.height {
                 let end = (y + dash).min(plot.y + plot.height);
                 frame.stroke(
@@ -486,7 +485,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             }
             frame.fill_text(Text {
                 content: (i + 1).to_string(),
-                position: Point::new(x, plot.y + 2.0 * scale),
+                position: Point::new(x, plot.y + 1.0 * scale),
                 color,
                 size: (theme::TEXT_STRIP_BUTTON * scale).into(),
                 align_x: advanced_text::Alignment::Center,
@@ -500,27 +499,31 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
         // The split is independent of the curve's shape: f1=77 Hz,
         // f2=3 kHz, f3=10 kHz render boundaries at ~481 Hz and ~5.5 kHz,
         // matching the manual's own EQ screenshot. The low cut carries
-        // a segment of its own: the part of the curve below its cutoff
-        // frequency is orange (`PHANTOM`, muted while the low cut is
-        // off), independent of the EQ bypass, like its dashed line.
+        // a segment of its own while it is on: the part of the curve
+        // below its cutoff frequency is orange (`PHANTOM`), independent
+        // of the EQ bypass. While the low cut is off, no orange segment
+        // is drawn. No vertical line is drawn at the cutoff frequency.
         let (low_mid, mid_high) = eq_band_boundaries(&self.eq);
         let edges = [F_MIN, low_mid, mid_high, F_MAX];
         let lc_hz = (self.eq.low_cut_freq_hz as f32).clamp(F_MIN, F_MAX);
-        let lc_color = if self.eq.low_cut_enabled {
-            theme::PHANTOM
-        } else {
-            theme::muted(theme::PHANTOM)
-        };
         for i in 0..3 {
             let (seg_start, seg_end) = (edges[i].max(F_MIN), edges[i + 1].min(F_MAX));
             if seg_end <= seg_start {
                 continue;
             }
             let band_color = theme::eq_band_color(i, self.eq.enabled);
-            let parts: [(f32, f32, Color); 2] = if lc_hz > seg_start && lc_hz < seg_end {
-                [(seg_start, lc_hz, lc_color), (lc_hz, seg_end, band_color)]
+            let parts: [(f32, f32, Color); 2] = if !self.eq.low_cut_enabled {
+                [(seg_start, seg_end, band_color), (seg_start, seg_start, band_color)]
+            } else if lc_hz > seg_start && lc_hz < seg_end {
+                [
+                    (seg_start, lc_hz, theme::PHANTOM),
+                    (lc_hz, seg_end, band_color),
+                ]
             } else if seg_end <= lc_hz {
-                [(seg_start, seg_end, lc_color), (seg_start, seg_start, band_color)]
+                [
+                    (seg_start, seg_end, theme::PHANTOM),
+                    (seg_start, seg_start, band_color),
+                ]
             } else {
                 [(seg_start, seg_end, band_color), (seg_start, seg_start, band_color)]
             };
@@ -558,7 +561,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 &Path::circle(point, radius),
                 Stroke::default()
                     .with_color(handle_color)
-                    .with_width(if active { 1.8 } else { 1.3 } * scale),
+                    .with_width(if active { 1.4 } else { 1.0 } * scale),
             );
             if active {
                 frame.stroke(
@@ -589,19 +592,25 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             // margin outside it for the labels.
             label(
                 "+24".into(),
-                Point::new(plot.x + 3.0 * scale, plot.y),
+                Point::new(plot.x + 3.0 * scale, plot.y - 1.0 * scale),
                 advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Top,
             );
             label(
                 "0".into(),
-                Point::new(plot.x + 3.0 * scale, db_to_y(0.0, plot)),
+                Point::new(
+                    plot.x + 3.0 * scale,
+                    db_to_y(0.0, plot) - 2.0 * scale,
+                ),
                 advanced_text::Alignment::Left,
-                iced::alignment::Vertical::Center,
+                iced::alignment::Vertical::Bottom,
             );
             label(
                 "-24".into(),
-                Point::new(plot.x + 3.0 * scale, plot.y + plot.height),
+                Point::new(
+                    plot.x + 3.0 * scale,
+                    plot.y + plot.height - 2.0 * scale,
+                ),
                 advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Bottom,
             );
@@ -611,7 +620,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             for f in [100.0, 1_000.0, 10_000.0] {
                 label(
                     freq_label(f).into(),
-                    Point::new(freq_to_x(f, plot), plot.y + plot.height + 2.0 * scale),
+                    Point::new(freq_to_x(f, plot), plot.y + plot.height + 4.0 * scale),
                     advanced_text::Alignment::Center,
                     iced::alignment::Vertical::Top,
                 );
@@ -855,36 +864,9 @@ fn path_from(segments: &[Vec<Point>]) -> Path {
     })
 }
 
-fn draw_low_cut(frame: &mut Frame, eq: &InputEq, plot: Rectangle, scale: f32, _drag: Option<Drag>) {
-    let x = clamp_handle(
-        freq_to_x(eq.low_cut_freq_hz as f32, plot),
-        plot.x + LOW_CUT_HANDLE_R * scale,
-        plot.x + plot.width - LOW_CUT_HANDLE_R * scale,
-    );
-    // The low cut's own colour is the standard orange (PHANTOM),
-    // as on its button and knob: full while enabled, muted while
-    // off, independent of the EQ bypass.
-    let color = if eq.low_cut_enabled {
-        theme::PHANTOM
-    } else {
-        theme::muted(theme::PHANTOM)
-    };
-    let dash = 3.0 * scale;
-    let gap = 2.0 * scale;
-    let mut y = plot.y;
-    while y < plot.y + plot.height {
-        let end = (y + dash).min(plot.y + plot.height);
-        frame.stroke(
-            &Path::line(Point::new(x, y), Point::new(x, end)),
-            Stroke::default().with_color(color).with_width(scale),
-        );
-        y += dash + gap;
-    }
-
-    // No marker at the foot of the line: the dashed line alone
-    // shows the cutoff, and its hit area stays at the plot's
-    // bottom edge where the line ends.
-}
+// No vertical line is drawn at the low-cut cutoff, in either state:
+// while the low cut is on, the orange response segment below the
+// cutoff marks it; its hit area stays at the plot's bottom edge.
 
 fn db_to_y(db: f32, plot: Rectangle) -> f32 {
     plot.y + plot.height * (DB_MAX - db) / (DB_MAX - DB_MIN)

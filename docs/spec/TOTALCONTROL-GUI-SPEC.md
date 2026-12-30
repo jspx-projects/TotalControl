@@ -2060,25 +2060,30 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 
 ### 4.1 Response plot
 
-- The plot spans the full panel width, edge to edge. The vertical scale
-  (`+24`, `0`, `-24`) is drawn inside the plot's left border.
+<- The plot spans the full panel width, edge to edge. The vertical scale
+  (`+24`, `0`, `-24`) is drawn inside the plot's left border, raised
+  off its grid lines.
 - Frequency readings are drawn only at interior positions (`100`,
-  `1k`, `10k`). The readings at the very edges (20 Hz, 20 kHz) are
-  not drawn: centred on the border they would be cut off.
+  `1k`, `10k`), set below the plot's bottom edge. The readings at the
+  very edges (20 Hz, 20 kHz) are not drawn: centred on the border
+  they would be cut off.
 - The response line is drawn in segments: red low, green mid, blue
-  high — and the part below the low-cut cutoff frequency is orange
-  (`PHANTOM`, muted while the low cut is off, independent of the EQ
-  bypass), the low cut's own segment, as in TotalMix FX.
+  high. While the low cut is on, the part below the low-cut cutoff
+  frequency is orange (`PHANTOM`, independent of the EQ bypass), the
+  low cut's own segment, as in TotalMix FX. While the low cut is off,
+  no orange segment is drawn.
+- No vertical dotted or dashed line is drawn at the low-cut
+  frequency, in either state. The low-cut hit area stays at the
+  plot's bottom edge.
 - The boundaries are `sqrt(f1*f2)` and `sqrt(f2*f3)`, where the three band
   frequencies are sorted.
 - The three band frequencies are always present, including when a band is off.
 - Each band's frequency is marked on the plot: a thin dotted vertical
-  line at its centre frequency — thinner than the low cut's dashed
-  line — starting under the band number (`1`, `2`, `3`) at the plot
-  top, in the strip-button text size (`TEXT_STRIP_BUTTON`). Drawn
-  for every band, Off included, in the band colour under the one
-  muting law (further dimmed for an Off band). The low-cut dashed
-  line carries no marker at its foot.
+  line at its centre frequency, starting under the band number
+  (`1`, `2`, `3`) at the plot top with a gap between the number and
+  the line, in the strip-button text size (`TEXT_STRIP_BUTTON`).
+  Drawn for every band, Off included, in the band colour under the
+  one muting law (further dimmed for an Off band).
 - While a handle is dragged, its readout (`2  1k  +6.5 dB  Q 1.00`,
   or `LC  63`) stands at the plot's top-right corner.
 - Every knob in a band's stack carries that stack's band colour on its arc:
