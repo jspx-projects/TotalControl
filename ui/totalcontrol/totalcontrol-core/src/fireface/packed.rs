@@ -952,6 +952,47 @@ pub fn madiface_pro_gain_ep0(channel: u32, value: u32) -> (u16, u16) {
     (wvalue, channel as u16)
 }
 
+/// The EP0 request of the MADIface Pro switch send: register
+/// `0x12`, no data. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub const MADIFACE_PRO_SWITCH_REQUEST: u8 = 0x12;
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro phantom send:
+/// bits 0 and 1 for inputs 0 and 1, sent field-scoped under the
+/// bit's own mask. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_phantom_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        0 => 0x0001,
+        1 => 0x0002,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro pad send:
+/// bits 4 and 5 for inputs 0 and 1, sent field-scoped under the
+/// bit's own mask. Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_pad_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        0 => 0x0010,
+        1 => 0x0020,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
+/// The `(wValue, wIndex)` pair of one MADIface Pro instrument
+/// send: bit 3 for input 2 and bit 2 for input 3 (reversed
+/// channel order), sent field-scoped under the bit's own mask.
+/// Laws: MADIFACE-PRO-PROTOCOL-SPEC section 6.
+pub fn madiface_pro_instrument_ep0(idx: usize, on: bool) -> Option<(u16, u16)> {
+    let bit = match idx {
+        2 => 0x0008,
+        3 => 0x0004,
+        _ => return None,
+    };
+    Some((if on { bit } else { 0 }, bit))
+}
+
 /// Per-address queue-slot bindings of the queued cell law: each
 /// queued address slot binds to one device queue slot. A bind
 /// returns the slot and whether the binding is new (the send
@@ -1105,6 +1146,450 @@ pub const DF_ONE_SHOT_REQUEST: u8 = 0x10;
 /// Laws: DIGIFACE-DANTE-PROTOCOL-SPEC section 6.
 pub fn df_one_shot_ep0() -> (u16, u16) {
     (0x400, 0x400)
+}
+
+/// The EP0 request of the packed clock-source send: register
+/// `0x10`, the settings word of the Windows driver clock flush.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_CLOCK_REQUEST: u8 = 0x10;
+
+/// The update mask of the packed clock-source send: bits 0..3, the
+/// clock-source field. The Windows driver sends the full settings
+/// word from its shadow; this backend holds no shadow for the other
+/// settings bits, so the send updates the clock field only.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_CLOCK_MASK: u16 = 0x000f;
+
+/// The update mask of the packed clock-source send on a MADIface
+/// driver product: bits 0..2, the clock-source field. Bit 3 is
+/// part of the rate field (bits 3..6) in the MADIface driver, so
+/// the Fireface mask must not be used there.
+/// Laws: the per-device clock sections of the MADIface, Digiface,
+/// Multiface, UFX II, UFX III, UFX+ and USB-device protocol specs.
+pub const PACKED_CLOCK_MASK_MADI: u16 = 0x0007;
+
+/// The update mask of the packed clock-source send on Digiface
+/// AVB: bits 3..7 of register `0x10`, the network-driver clock
+/// path form.
+/// Laws: DIGIFACE-AVB-PROTOCOL-SPEC section 7.
+pub const PACKED_CLOCK_MASK_AVB: u16 = 0x00f8;
+
+/// The `(wValue, wIndex)` pair of one packed clock-source send for
+/// the reference-host `product` and a profile clock-source `source`
+/// name. `None` on every product no decoded settings law covers.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5 for the
+/// Fireface products; the per-device clock sections for the
+/// MADIface-driver products.
+pub fn packed_clock_ep0(product: u32, source: &str) -> Option<(u16, u16)> {
+    // Digiface AVB rides the network-driver clock path, not a
+    // SyncRef field: persisted clock modes 0..15 name the sources
+    // (0 Internal Clock, 1 Word Clock, 2..15 Input Stream 1..14),
+    // mode 0 maps to source argument `0x11`, mode 1 to `0x10` and
+    // mode `k` at 2 and above to `k - 2`; the send is register
+    // `0x10` under update mask `0x00f8` (bits 3..7) with `wValue`
+    // eight times the argument.
+    // Laws: DIGIFACE-AVB-PROTOCOL-SPEC section 7.
+    if product == 0x1e {
+        let mode: u16 = match source {
+            "Internal Clock" => 0,
+            "Word Clock" => 1,
+            s if s.starts_with("Input Stream ") => {
+                let n: u16 = s["Input Stream ".len()..].parse().ok()?;
+                if !(1..=14).contains(&n) {
+                    return None;
+                }
+                n + 1
+            }
+            _ => return None,
+        };
+        let arg = if mode == 0 {
+            0x11
+        } else if mode == 1 {
+            0x10
+        } else {
+            mode - 2
+        };
+        return Some((arg * 8, PACKED_CLOCK_MASK_AVB));
+    }
+    let (bits, mask) = match (product, source) {
+        // Fireface UFX and 802: Internal is field value 1.
+        (0x04 | 0x0a, "Internal") => (1, PACKED_CLOCK_MASK),
+        (0x04 | 0x0a, "Word Clock") => (2, PACKED_CLOCK_MASK),
+        (0x04 | 0x0a, "AES") => (4, PACKED_CLOCK_MASK),
+        (0x04 | 0x0a, "ADAT 1") => (6, PACKED_CLOCK_MASK),
+        (0x04 | 0x0a, "ADAT 2") => (8, PACKED_CLOCK_MASK),
+        // UCX II: Internal is field value 0.
+        (0x25, "Internal") => (0, PACKED_CLOCK_MASK),
+        (0x25, "Word Clock") => (2, PACKED_CLOCK_MASK),
+        (0x25, "SPDIF In") => (4, PACKED_CLOCK_MASK),
+        (0x25, "AES In") => (6, PACKED_CLOCK_MASK),
+        (0x25, "Optical In") => (8, PACKED_CLOCK_MASK),
+        // UC II: Internal is field value 0, no AES source.
+        (0x24, "Internal") => (0, PACKED_CLOCK_MASK),
+        (0x24, "Word Clock") => (2, PACKED_CLOCK_MASK),
+        (0x24, "SPDIF In") => (4, PACKED_CLOCK_MASK),
+        (0x24, "Optical In") => (6, PACKED_CLOCK_MASK),
+        // Babyface Pro FX: Internal is field value 0.
+        (0x2b, "Internal") => (0, PACKED_CLOCK_MASK),
+        (0x2b, "Optical In") => (8, PACKED_CLOCK_MASK),
+        // MADIface XT: SyncRef packs identity into bits 0..2.
+        (0x08, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x08, "Word") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x08, "AES") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x08, "MADI 1") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x08, "MADI 2") => (4, PACKED_CLOCK_MASK_MADI),
+        (0x08, "MADI 3") => (5, PACKED_CLOCK_MASK_MADI),
+        // MADIface USB.
+        (0x09, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x09, "Optical") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x09, "BNC In") => (4, PACKED_CLOCK_MASK_MADI),
+        // MADIface Pro.
+        (0x1d, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x1d, "Optical") => (3, PACKED_CLOCK_MASK_MADI),
+        // Digiface USB: Input 1..4 pack as 1..4.
+        (0x20, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x20, "Input 1") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x20, "Input 2") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x20, "Input 3") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x20, "Input 4") => (4, PACKED_CLOCK_MASK_MADI),
+        // Digiface AES.
+        (0x26, "AES In") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x26, "SPDIF In") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x26, "Optical In") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x26, "Internal") => (4, PACKED_CLOCK_MASK_MADI),
+        // Multiface III.
+        (0x22, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x22, "Word") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x22, "Optical 1") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x22, "Optical 2") => (3, PACKED_CLOCK_MASK_MADI),
+        // UFX II.
+        (0x1f, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x1f, "Word Clock") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x1f, "AES") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x1f, "ADAT 1") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x1f, "ADAT 2") => (4, PACKED_CLOCK_MASK_MADI),
+        // UFX+ (0x1c) and UFX III (0x28) share one clock table.
+        (0x1c | 0x28, "Internal") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "Word Clock") => (1, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "AES In") => (2, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "Optical 1") => (3, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "Optical 2") => (4, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "MADI Optical") => (5, PACKED_CLOCK_MASK_MADI),
+        (0x1c | 0x28, "MADI Coaxial") => (6, PACKED_CLOCK_MASK_MADI),
+        // USB.MADI.
+        (0x2c, "USB Interface") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x2c, "Device") => (3, PACKED_CLOCK_MASK_MADI),
+        // RME USB.IO.
+        (0x29, "USB Interface") => (0, PACKED_CLOCK_MASK_MADI),
+        (0x29, "Device") => (1, PACKED_CLOCK_MASK_MADI),
+        _ => return None,
+    };
+    Some((bits, mask))
+}
+
+/// The update mask of the packed optical-out send: bit 10 of
+/// register `0x10`. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_OPTICAL_MASK: u16 = 0x0400;
+
+/// The update mask of the packed SPDIF-professional send: bit 7 of
+/// register `0x10`. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_SPDIF_PROFESSIONAL_MASK: u16 = 0x0080;
+
+/// The update mask of the packed single-speed word-clock send:
+/// bit 6 of register `0x10` (Div Wclk).
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_SINGLE_SPEED_MASK: u16 = 0x0040;
+
+/// Whether a product carries the Windows settings law for the
+/// packed register-`0x10` bit fields and the register-`0x17`
+/// reference fields: UFX `0x04`, Fireface 802 `0x0a`,
+/// UCX II `0x25`, UC II `0x24` and Babyface Pro FX `0x2b`.
+fn packed_settings_product(product: u32) -> bool {
+    matches!(product, 0x04 | 0x0a | 0x24 | 0x25 | 0x2b)
+}
+
+/// Whether a product carries the MADIface-driver register-`0x10`
+/// settings law for the SPDIF-professional, single-speed and
+/// word-clock termination bits: UFX+ `0x1c`, UFX II `0x1f` and
+/// UFX III `0x28`. Their bit positions differ from the Fireface
+/// settings law, and no optical-out position is decoded for them
+/// in the MADIface driver or applet.
+fn packed_madi_ufx_settings_product(product: u32) -> bool {
+    matches!(product, 0x1c | 0x1f | 0x28)
+}
+
+/// The update mask of the packed SPDIF-professional send on a
+/// MADIface-driver UFX product: bit 8 of register `0x10`.
+/// Laws: the UFX II, UFX III and UFX+ clock sections.
+pub const PACKED_SPDIF_PROFESSIONAL_MASK_MADI: u16 = 0x0100;
+
+/// The update mask of the packed single-speed word-clock send on
+/// a MADIface-driver UFX product: bit 7 of register `0x10`.
+/// Laws: the UFX II, UFX III and UFX+ clock sections.
+pub const PACKED_SINGLE_SPEED_MASK_MADI: u16 = 0x0080;
+
+/// The update mask of the packed word-clock termination send on
+/// a MADIface-driver UFX product: bit 9 of register `0x10`.
+/// Laws: the UFX II, UFX III and UFX+ clock sections.
+pub const PACKED_TERMINATION_MASK_MADI: u16 = 0x0200;
+
+/// The `(wValue, wIndex)` pair of one packed optical-out send on
+/// register `0x10`: wValue bit 10 set for SPDIF output, clear for
+/// ADAT. `None` outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_optical_out_ep0(product: u32, spdif: bool) -> Option<(u16, u16)> {
+    packed_settings_product(product)
+        .then_some((if spdif { PACKED_OPTICAL_MASK } else { 0 }, PACKED_OPTICAL_MASK))
+}
+
+/// The `(wValue, wIndex)` pair of one packed SPDIF-professional
+/// send on register `0x10`. `None` outside the settings products
+/// and the MADIface-driver UFX products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5 for the
+/// Fireface products; the UFX II, UFX III and UFX+ clock sections
+/// for the MADIface-driver products (bit 8).
+pub fn packed_spdif_professional_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    if packed_settings_product(product) {
+        Some((
+            if on { PACKED_SPDIF_PROFESSIONAL_MASK } else { 0 },
+            PACKED_SPDIF_PROFESSIONAL_MASK,
+        ))
+    } else if packed_madi_ufx_settings_product(product) {
+        Some((
+            if on { PACKED_SPDIF_PROFESSIONAL_MASK_MADI } else { 0 },
+            PACKED_SPDIF_PROFESSIONAL_MASK_MADI,
+        ))
+    } else {
+        None
+    }
+}
+
+/// The `(wValue, wIndex)` pair of one packed single-speed
+/// word-clock send on register `0x10`. `None` outside the settings
+/// products and the MADIface-driver UFX products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5 for the
+/// Fireface products; the UFX II, UFX III and UFX+ clock sections
+/// for the MADIface-driver products (bit 7).
+pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    // Babyface Pro FX (0x2b) carries EQ for Record inverted on bit 6,
+    // not single-speed word clock; see `packed_eq_for_record_ep0`.
+    if product == 0x2b {
+        return None;
+    }
+    if packed_settings_product(product) {
+        Some((
+            if on { PACKED_SINGLE_SPEED_MASK } else { 0 },
+            PACKED_SINGLE_SPEED_MASK,
+        ))
+    } else if packed_madi_ufx_settings_product(product) {
+        Some((
+            if on { PACKED_SINGLE_SPEED_MASK_MADI } else { 0 },
+            PACKED_SINGLE_SPEED_MASK_MADI,
+        ))
+    } else {
+        None
+    }
+}
+
+/// The update mask of the packed EQ-for-Record send on the UFX,
+/// Fireface 802, UCX II and UC II: bit 8 of register `0x10`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_EQ_FOR_RECORD_UFX_MASK: u16 = 0x0100;
+
+/// The `(wValue, wIndex)` pair of one packed EQ-for-Record send on
+/// register `0x10`, inverted everywhere (EQ for Record on sends
+/// the bit clear). Babyface Pro FX (`0x2b`) carries it on bit 6;
+/// its internal type 43 carries the EQ for Record checkbox in the
+/// shared Babyface dialog template. The UFX (`0x04`), Fireface 802
+/// (`0x0a`), UC II (`0x24`) and UCX II (`0x25`) carry it on bit 8,
+/// the dialog's EQ+D checkbox field. Laws:
+/// FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_eq_for_record_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    if product == 0x2b {
+        Some((if on { 0 } else { PACKED_SINGLE_SPEED_MASK }, PACKED_SINGLE_SPEED_MASK))
+    } else if matches!(product, 0x04 | 0x0a | 0x24 | 0x25) {
+        Some((
+            if on { 0 } else { PACKED_EQ_FOR_RECORD_UFX_MASK },
+            PACKED_EQ_FOR_RECORD_UFX_MASK,
+        ))
+    } else {
+        None
+    }
+}
+
+/// The update mask of the packed input-source send: bit 9 of
+/// register `0x10`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_INPUT_SOURCE_MASK: u16 = 0x0200;
+
+/// The `(wValue, wIndex)` pair of one packed input-source send on
+/// register `0x10`: wValue bit 9 set for the second option (UFX:
+/// ADAT2; Fireface 802: Optical 2), clear for the first (UFX: AES;
+/// Fireface 802: XLR). `None` outside UFX (`0x04`) and Fireface
+/// 802 (`0x0a`), the two products whose internal types (2 and 8)
+/// carry the selector.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 5.
+pub fn packed_input_source_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    matches!(product, 0x04 | 0x0a)
+        .then_some((if on { PACKED_INPUT_SOURCE_MASK } else { 0 }, PACKED_INPUT_SOURCE_MASK))
+}
+
+/// The update mask of the packed word-clock output send: bit 1 of
+/// register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_WORD_CLOCK_OUTPUT_MASK: u16 = 0x0002;
+
+/// The `(register, wValue, wIndex)` triple of one packed
+/// word-clock output send: register `0x17` bit 1 set when the
+/// output is on. A decoded output position exists on UCX II
+/// (`0x25`) and UC II (`0x24`) only; on every other packed product
+/// bit 1 of register `0x17` carries microphone power, so the
+/// result is `None` there.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 6.
+pub fn packed_word_clock_output_ep0(product: u32, on: bool) -> Option<(u8, u16, u16)> {
+    matches!(product, 0x24 | 0x25).then_some((
+        PACKED_REF_REQUEST,
+        if on { PACKED_WORD_CLOCK_OUTPUT_MASK } else { 0 },
+        PACKED_WORD_CLOCK_OUTPUT_MASK,
+    ))
+}
+
+/// The EP0 request of the packed reference sends: register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_REF_REQUEST: u8 = 0x17;
+
+/// The `(wValue, wIndex)` pair of one packed line-in reference
+/// send on register `0x17` for a stored GUI code (0 Lo Gain,
+/// 1 +4 dBu, 3 -10 dBV): bits 8-9 carry 0, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_line_in_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        0 => 0,
+        1 => 3,
+        3 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 8, 0x0300))
+}
+
+/// The `(wValue, wIndex)` pair of one packed line-out reference
+/// send on register `0x17` for a stored GUI code (2 Hi Gain,
+/// 3 +4 dBu, 1 -10 dBV): bits 6-7 carry 2, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_line_out_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        2 => 2,
+        3 => 3,
+        1 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 6, 0x00c0))
+}
+
+/// The `(wValue, wIndex)` pair of one packed phones reference
+/// send on register `0x17` for a stored GUI code (1 Hi Gain,
+/// 3 +4 dBu, 2 -10 dBV): bits 10-11 carry 2, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_phones_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        1 => 2,
+        3 => 3,
+        2 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 10, 0x0c00))
+}
+
+/// The update mask of the packed word-clock termination send:
+/// bit 0 of register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_TERMINATION_MASK: u16 = 0x0001;
+
+/// The `(register, wValue, wIndex)` triple of one packed
+/// word-clock termination send. A decoded termination position
+/// exists on UCX II (`0x25`) and UC II (`0x24`) at register `0x17`
+/// bit 0, and on the MADIface-driver UFX products (`0x1c`, `0x1f`,
+/// `0x28`) at register `0x10` bit 9. On UFX, Fireface 802 and
+/// Babyface Pro FX bits 0-1 of register `0x17` carry microphone
+/// power instead, so the result is `None` there and on every
+/// other product.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6 for the
+/// Fireface products; the UFX II, UFX III and UFX+ clock sections
+/// for the MADIface-driver products.
+pub fn packed_word_clock_termination_ep0(product: u32, on: bool) -> Option<(u8, u16, u16)> {
+    if matches!(product, 0x24 | 0x25) {
+        Some((PACKED_REF_REQUEST, u16::from(on), PACKED_TERMINATION_MASK))
+    } else if packed_madi_ufx_settings_product(product) {
+        Some((
+            PACKED_CLOCK_REQUEST,
+            if on { PACKED_TERMINATION_MASK_MADI } else { 0 },
+            PACKED_TERMINATION_MASK_MADI,
+        ))
+    } else {
+        None
+    }
+}
+
+/// The template input Level Range list: codes 0..2 =
+/// -10 dBV, +4 dBu, Lo Gain. This is the list where no
+/// product-specific table stands. The lists are statics so the
+/// caller can identify the template list by identity.
+pub static INPUT_LEVEL_TEMPLATE: [(&'static str, u16); 3] = [
+    ("-10dBV", 0),
+    ("+4dBu", 1),
+    ("LoGain", 2),
+];
+
+/// The two-item +13/+19 dBu input Level Range list (codes 0 and 1)
+/// on the products and channels named in
+/// [`packed_input_level_range`].
+pub static INPUT_LEVEL_PLUS13: [(&'static str, u16); 2] = [("+13dBu", 0), ("+19dBu", 1)];
+
+/// The two-item +4/+13 dBu input Level Range list (codes 0 and 1)
+/// on Babyface Pro FX inputs 2 and 3.
+pub static INPUT_LEVEL_BFPROFX: [(&'static str, u16); 2] = [("+4dBu", 0), ("+13dBu", 1)];
+
+/// The two pair-control lists on Fireface 802, UFX II and UFX+
+/// inputs 0-7: the pair's first Level Range control offers
+/// +4 dBu and Lo Gain, the second -10 dBV and +4 dBu (codes 0
+/// and 1 on each).
+pub static INPUT_LEVEL_PAIR_FIRST: [(&'static str, u16); 2] = [("+4dBu", 0), ("LoGain", 1)];
+/// See [`INPUT_LEVEL_PAIR_FIRST`].
+pub static INPUT_LEVEL_PAIR_SECOND: [(&'static str, u16); 2] = [("-10dBV", 0), ("+4dBu", 1)];
+
+/// The Level Range options one packed input channel offers: name
+/// and raw field-4 code per entry, in selector order. The list
+/// stands where the channel's descriptor set carries field 4;
+/// channels without the field are not offered a picker by the
+/// caller. Products and channels:
+///
+/// - UC II (`0x24`) and UCX II (`0x25`) inputs 2-7: +13/+19 dBu.
+/// - Multiface III (`0x22`), Multiface Dante (`0x23`) and
+///   UFX III (`0x28`) inputs 0-7: +13/+19 dBu.
+/// - Babyface Pro FX (`0x2b`) inputs 2-3: +4/+13 dBu.
+/// - Fireface 802 (`0x0a`), UFX II (`0x1f`) and UFX+ (`0x1c`)
+///   inputs 0-7: the pair-control lists above, by channel parity
+///   within the pair.
+/// - Every other packed product and channel: the template list.
+///
+/// Laws: TOTALCONTROL-DEVICE-PROFILE-SPEC, Level Range lists.
+pub fn packed_input_level_range(product: u32, channel: usize) -> &'static [(&'static str, u16)] {
+    match product {
+        0x24 | 0x25 if (2..8).contains(&channel) => &INPUT_LEVEL_PLUS13,
+        0x22 | 0x23 | 0x28 if channel < 8 => &INPUT_LEVEL_PLUS13,
+        0x2b if (2..4).contains(&channel) => &INPUT_LEVEL_BFPROFX,
+        0x0a | 0x1c | 0x1f if channel < 8 => {
+            if channel % 2 == 0 {
+                &INPUT_LEVEL_PAIR_FIRST
+            } else {
+                &INPUT_LEVEL_PAIR_SECOND
+            }
+        }
+        _ => &INPUT_LEVEL_TEMPLATE,
+    }
 }
 
 /// The playback submit parameters of one packed class and
@@ -2170,6 +2655,30 @@ mod tests {
     }
 
     #[test]
+    fn madiface_pro_switch_ep0_form() {
+        assert_eq!(MADIFACE_PRO_SWITCH_REQUEST, 0x12);
+        // Phantom: bit 0 on input 0, bit 1 on input 1.
+        assert_eq!(madiface_pro_phantom_ep0(0, true), Some((0x0001, 0x0001)));
+        assert_eq!(madiface_pro_phantom_ep0(1, false), Some((0, 0x0002)));
+        assert_eq!(madiface_pro_phantom_ep0(2, true), None);
+        // Pad: bit 4 on input 0, bit 5 on input 1.
+        assert_eq!(madiface_pro_pad_ep0(0, true), Some((0x0010, 0x0010)));
+        assert_eq!(madiface_pro_pad_ep0(1, false), Some((0, 0x0020)));
+        assert_eq!(madiface_pro_pad_ep0(2, true), None);
+        // Instrument: bit 3 on input 2, bit 2 on input 3
+        // (reversed channel order).
+        assert_eq!(
+            madiface_pro_instrument_ep0(2, true),
+            Some((0x0008, 0x0008))
+        );
+        assert_eq!(
+            madiface_pro_instrument_ep0(3, false),
+            Some((0, 0x0004))
+        );
+        assert_eq!(madiface_pro_instrument_ep0(0, true), None);
+    }
+
+    #[test]
     fn the_df_mode_low3_map_and_transport_mode_dispatch() {
         // Df: bits 0..2 of the fourth info word map
         // 0,1,2,3,4,5,6 to 0,1,2,4,5,7,8, and 7 to 0.
@@ -2226,6 +2735,197 @@ mod tests {
         assert!(!df_one_shot_present(0x29));
         assert_eq!(df_one_shot_ep0(), (0x400, 0x400));
         assert_eq!(DF_ONE_SHOT_REQUEST, 0x10);
+    }
+
+    #[test]
+    fn the_packed_clock_law_states_each_product_field() {
+        // UFX / Fireface 802: Internal is field value 1.
+        assert_eq!(packed_clock_ep0(0x04, "Internal"), Some((1, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x04, "Word Clock"), Some((2, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x0a, "AES"), Some((4, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x04, "ADAT 1"), Some((6, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x0a, "ADAT 2"), Some((8, 0x000f)));
+        // UCX II / UC II / Babyface Pro FX: Internal is field value 0.
+        assert_eq!(packed_clock_ep0(0x25, "Internal"), Some((0, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x25, "Optical In"), Some((8, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x24, "Optical In"), Some((6, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x2b, "Optical In"), Some((8, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x2b, "Internal"), Some((0, 0x000f)));
+        // MADIface-driver products: SyncRef identity, mask 0x0007.
+        assert_eq!(packed_clock_ep0(0x08, "Internal"), Some((0, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x08, "Word"), Some((1, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x08, "AES"), Some((2, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x08, "MADI 1"), Some((3, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x08, "MADI 3"), Some((5, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x09, "Optical"), Some((3, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x09, "BNC In"), Some((4, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1d, "Internal"), Some((0, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1d, "Optical"), Some((3, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x20, "Input 4"), Some((4, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x26, "AES In"), Some((1, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x26, "Internal"), Some((4, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x22, "Optical 2"), Some((3, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1f, "Internal"), Some((0, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1f, "Word Clock"), Some((1, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1f, "ADAT 2"), Some((4, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x1c, "Word Clock"), Some((1, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x28, "MADI Optical"), Some((5, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x28, "MADI Coaxial"), Some((6, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x2c, "USB Interface"), Some((0, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x2c, "Device"), Some((3, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x29, "USB Interface"), Some((0, 0x0007)));
+        assert_eq!(packed_clock_ep0(0x29, "Device"), Some((1, 0x0007)));
+        // Digiface AVB: modes 0..15 map to arguments 0x11, 0x10,
+        // 0..13; wValue is eight times the argument, mask 0x00f8.
+        assert_eq!(packed_clock_ep0(0x1e, "Internal Clock"), Some((0x88, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Word Clock"), Some((0x80, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Input Stream 1"), Some((0, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Input Stream 14"), Some((13 * 8, 0x00f8)));
+        assert!(packed_clock_ep0(0x1e, "Input Stream 15").is_none());
+        assert!(packed_clock_ep0(0x1e, "Internal").is_none());
+        // No law outside the decoded products or their name lists.
+        assert!(packed_clock_ep0(0x21, "Internal").is_none());
+        assert!(packed_clock_ep0(0x27, "Internal").is_none());
+        assert!(packed_clock_ep0(0x23, "Internal").is_none());
+        assert!(packed_clock_ep0(0x1e, "Internal").is_none());
+        assert!(packed_clock_ep0(0x25, "ADAT 1").is_none());
+        assert!(packed_clock_ep0(0x24, "AES In").is_none());
+        assert!(packed_clock_ep0(0x1c, "ADAT 1 In").is_none());
+        assert_eq!(PACKED_CLOCK_REQUEST, 0x10);
+        assert_eq!(PACKED_CLOCK_MASK, 0x000f);
+        assert_eq!(PACKED_CLOCK_MASK_MADI, 0x0007);
+    }
+
+    #[test]
+    fn the_packed_settings_bit_laws_state_fields_and_products() {
+        for product in [0x04, 0x0a, 0x24, 0x25, 0x2b] {
+            assert_eq!(packed_optical_out_ep0(product, true), Some((0x0400, 0x0400)));
+            assert_eq!(packed_optical_out_ep0(product, false), Some((0, 0x0400)));
+            assert_eq!(packed_spdif_professional_ep0(product, true), Some((0x0080, 0x0080)));
+            assert_eq!(packed_spdif_professional_ep0(product, false), Some((0, 0x0080)));
+        }
+        for product in [0x04, 0x0a, 0x24, 0x25] {
+            assert_eq!(packed_word_clock_single_speed_ep0(product, true), Some((0x0040, 0x0040)));
+            assert_eq!(packed_word_clock_single_speed_ep0(product, false), Some((0, 0x0040)));
+        }
+        // Babyface Pro FX: bit 6 carries EQ for Record inverted and
+        // no single-speed law.
+        assert!(packed_word_clock_single_speed_ep0(0x2b, true).is_none());
+        assert_eq!(packed_eq_for_record_ep0(0x2b, true), Some((0, 0x0040)));
+        assert_eq!(packed_eq_for_record_ep0(0x2b, false), Some((0x0040, 0x0040)));
+        // UFX, Fireface 802, UC II and UCX II: EQ for Record rides
+        // bit 8 inverted (the dialog EQ+D checkbox field).
+        for product in [0x04, 0x0a, 0x24, 0x25] {
+            assert_eq!(packed_eq_for_record_ep0(product, true), Some((0, 0x0100)));
+            assert_eq!(packed_eq_for_record_ep0(product, false), Some((0x0100, 0x0100)));
+        }
+        // The MADIface-driver UFX products carry SPDIF professional
+        // on bit 8: no EQ-for-Record position stands there.
+        assert!(packed_eq_for_record_ep0(0x1c, true).is_none());
+        // MADIface-driver UFX products: SPDIF professional is bit 8,
+        // single-speed is bit 7, and no optical-out position exists.
+        for product in [0x1c, 0x1f, 0x28] {
+            assert_eq!(packed_spdif_professional_ep0(product, true), Some((0x0100, 0x0100)));
+            assert_eq!(packed_spdif_professional_ep0(product, false), Some((0, 0x0100)));
+            assert_eq!(packed_word_clock_single_speed_ep0(product, true), Some((0x0080, 0x0080)));
+            assert_eq!(packed_word_clock_single_speed_ep0(product, false), Some((0, 0x0080)));
+            assert!(packed_optical_out_ep0(product, true).is_none());
+        }
+        assert!(packed_word_clock_single_speed_ep0(0x06, true).is_none());
+    }
+
+    #[test]
+    fn the_packed_input_source_and_word_clock_output_laws_gate_by_product() {
+        // Input source: register 0x10 bit 9, UFX (0x04) and
+        // Fireface 802 (0x0a) only.
+        assert_eq!(packed_input_source_ep0(0x04, true), Some((0x0200, 0x0200)));
+        assert_eq!(packed_input_source_ep0(0x0a, false), Some((0, 0x0200)));
+        assert!(packed_input_source_ep0(0x25, true).is_none());
+        assert!(packed_input_source_ep0(0x2b, true).is_none());
+        // Word-clock output: register 0x17 bit 1, UCX II (0x25)
+        // and UC II (0x24) only.
+        assert_eq!(
+            packed_word_clock_output_ep0(0x25, true),
+            Some((0x17, 0x0002, 0x0002))
+        );
+        assert_eq!(packed_word_clock_output_ep0(0x24, false), Some((0x17, 0, 0x0002)));
+        assert!(packed_word_clock_output_ep0(0x04, true).is_none());
+        assert!(packed_word_clock_output_ep0(0x0a, true).is_none());
+    }
+
+    #[test]
+    fn the_packed_reference_laws_map_gui_codes_to_driver_bits() {
+        // Line In: Lo Gain 0, +4 dBu 1 -> 3, -10 dBV 3 -> 1.
+        assert_eq!(packed_line_in_ref_ep0(0x25, 0), Some((0, 0x0300)));
+        assert_eq!(packed_line_in_ref_ep0(0x25, 1), Some((3 << 8, 0x0300)));
+        assert_eq!(packed_line_in_ref_ep0(0x25, 3), Some((1 << 8, 0x0300)));
+        assert!(packed_line_in_ref_ep0(0x25, 2).is_none());
+        // Line Out: Hi Gain 2 -> 2, +4 dBu 3 -> 3, -10 dBV 1 -> 1.
+        assert_eq!(packed_line_out_ref_ep0(0x04, 2), Some((2 << 6, 0x00c0)));
+        assert_eq!(packed_line_out_ref_ep0(0x04, 3), Some((3 << 6, 0x00c0)));
+        assert_eq!(packed_line_out_ref_ep0(0x04, 1), Some((1 << 6, 0x00c0)));
+        assert!(packed_line_out_ref_ep0(0x04, 0).is_none());
+        // Phones: Hi Gain 1 -> 2, +4 dBu 3 -> 3, -10 dBV 2 -> 1.
+        assert_eq!(packed_phones_ref_ep0(0x2b, 1), Some((2 << 10, 0x0c00)));
+        assert_eq!(packed_phones_ref_ep0(0x2b, 3), Some((3 << 10, 0x0c00)));
+        assert_eq!(packed_phones_ref_ep0(0x2b, 2), Some((1 << 10, 0x0c00)));
+        assert!(packed_phones_ref_ep0(0x2b, 0).is_none());
+        assert!(packed_line_in_ref_ep0(0x1f, 0).is_none());
+        assert_eq!(PACKED_REF_REQUEST, 0x17);
+    }
+
+    #[test]
+    fn the_packed_input_level_range_law_states_each_product_list() {
+        // UC II / UCX II: +13/+19 dBu on inputs 2-7 only.
+        for product in [0x24, 0x25] {
+            for ch in 2..8 {
+                assert_eq!(packed_input_level_range(product, ch), &INPUT_LEVEL_PLUS13);
+            }
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_TEMPLATE);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Multiface III / Dante and UFX III: +13/+19 dBu on inputs 0-7.
+        for product in [0x22, 0x23, 0x28] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_PLUS13);
+            assert_eq!(packed_input_level_range(product, 7), &INPUT_LEVEL_PLUS13);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Babyface Pro FX: +4/+13 dBu on inputs 2-3.
+        assert_eq!(packed_input_level_range(0x2b, 2), &INPUT_LEVEL_BFPROFX);
+        assert_eq!(packed_input_level_range(0x2b, 3), &INPUT_LEVEL_BFPROFX);
+        assert_eq!(packed_input_level_range(0x2b, 0), &INPUT_LEVEL_TEMPLATE);
+        // Fireface 802, UFX II, UFX+: pair-control lists on inputs 0-7.
+        for product in [0x0a, 0x1c, 0x1f] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_PAIR_FIRST);
+            assert_eq!(packed_input_level_range(product, 1), &INPUT_LEVEL_PAIR_SECOND);
+            assert_eq!(packed_input_level_range(product, 8), &INPUT_LEVEL_TEMPLATE);
+        }
+        // Template everywhere else.
+        for product in [0x04, 0x08, 0x26] {
+            assert_eq!(packed_input_level_range(product, 0), &INPUT_LEVEL_TEMPLATE);
+            assert_eq!(packed_input_level_range(product, 3), &INPUT_LEVEL_TEMPLATE);
+        }
+    }
+
+    #[test]
+    fn the_packed_termination_law_states_register_and_product() {
+        // UCX II / UC II: register 0x17 bit 0.
+        assert_eq!(packed_word_clock_termination_ep0(0x25, true), Some((0x17, 1, 0x0001)));
+        assert_eq!(packed_word_clock_termination_ep0(0x24, false), Some((0x17, 0, 0x0001)));
+        // MADIface-driver UFX products: register 0x10 bit 9.
+        for product in [0x1c, 0x1f, 0x28] {
+            assert_eq!(
+                packed_word_clock_termination_ep0(product, true),
+                Some((0x10, 0x0200, 0x0200))
+            );
+            assert_eq!(
+                packed_word_clock_termination_ep0(product, false),
+                Some((0x10, 0, 0x0200))
+            );
+        }
+        for product in [0x04, 0x0a, 0x2b, 0x08, 0x06] {
+            assert!(packed_word_clock_termination_ep0(product, true).is_none());
+        }
     }
 
     #[test]

@@ -119,6 +119,10 @@ The applet setter writes SyncRef 3 for Optical.
 The applet setter writes SyncRef 4 for BNC In.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
 
 The customer-facing name option is `SeparateMadiPorts`.
 That option defaults to 0 on a fresh preferences file.

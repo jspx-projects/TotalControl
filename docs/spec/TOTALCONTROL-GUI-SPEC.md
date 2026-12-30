@@ -1642,8 +1642,15 @@ reference group; `talkback` is omitted on Control Room channels.
 
 - 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob on 3/4;
   a reference dropdown on 3–8; none from channel 9 on.
-- The reference levels for 5–8 move together: any change to one applies to
-  all four. Inputs 3 and 4 keep separate levels unless linked.
+- The reference dropdown stands where the served backend offers a
+  per-input Level Range list.
+  Its entries are that list's names and codes, and its current entry is
+  the channel's raw Level Range code.
+  On UCX II and UC II the list on inputs 3–8 is `+13dBu`, `+19dBu`.
+- The grouped 5–8 reference dropdown stands only on the UCX word pair,
+  where no per-input list stands for those inputs.
+  The reference levels for 5–8 then move together: any change to one
+  applies to all four. Inputs 3 and 4 keep separate levels unless linked.
 - Width is a pair control, -1.00 … 1.00: 1.00 full stereo, 0.00 mono and
   -1.00 swapped channels. It rewrites the pair's 2x2 send matrix in every
   routing that carries a live send; silent routings are untouched. Inputs and
@@ -1815,11 +1822,35 @@ page shows that value. A value is written when it changes there.
 | Optical | yes | yes |
 | SPDIF | yes | yes |
 | Single speed:<br>word clock | yes | yes |
-| Word clock in<br>75 Ohm termination | — | yes |
+| Word clock in<br>75 Ohm termination | later UC revision only | yes |
 | EQ + D for record | — | yes |
 | Pitch | yes | yes |
 | Firmware | yes | yes |
 | Serial | yes | yes |
+
+Row presence derives from the served profile's capability flags.
+The `Optical` row follows `optical_out`.
+The `SPDIF` row follows `spdif_professional`.
+The `Single speed word clock` row follows `word_clock_single_speed`.
+The Line In, Line Out and Phones reference rows follow `global_line_refs`.
+The termination row follows `word_clock_termination`, which is derived only
+where a termination position is decoded (UC, UCX, UCX II, UC II, UFX II,
+UFX III and UFX+).
+On the UFX, Fireface 802, UCX II and UC II profiles the Optical,
+SPDIF, single-speed, EQ + D for record, Pitch and reference rows
+stand. On the Babyface Pro
+FX profile the Optical, SPDIF, EQ + D for record and reference rows
+stand; no single-speed row stands there.
+On the Babyface-classic and Babyface Pro profiles the Optical,
+SPDIF, EQ + D for record and Pitch rows stand; no single-speed,
+reference or termination row stands there.
+The `Input source` row follows `input_source` and stands on the UFX
+(AES/ADAT2) and the Fireface 802 (XLR/Optical 2) profiles only.
+The `Word clock output` row follows `word_clock_output` and stands on
+the UCX II and UC II profiles only.
+On the UFX II, UFX III and UFX+ profiles the SPDIF, single-speed and
+termination rows stand; no Optical row stands there.
+On the UFX, Fireface 802 and Babyface Pro FX profiles no termination row stands.
 
 On/off options are checkboxes with their label, except the word-clock
 termination checkbox, which stands after its caption. `Optical` and `SPDIF` are
@@ -1834,7 +1865,10 @@ and Word.
 The `Clock source` row is a picker of the unit's own clock options only; it
 never lists host engine modes. It is shown on every path. The picker is active
 only while audio is stopped (no PCM owner and no host stream); while audio
-runs it is a read-only report of the actual source.
+runs it is a read-only report of the actual source. On a unit whose backend
+cannot write the clock source (the profile `clock_writable` flag, device-profile
+specification), the row is a read-only report at all times and its caption
+states that clock source writes are not decoded for this unit yet.
 
 DEVICE INFO lists only the digital inputs that carry a signal, in the order
 S/PDIF coax, Optical and Word clock. Each row shows `Lock` or `No lock` and the
@@ -1843,9 +1877,10 @@ no reported input is absent. Rows appear and disappear as signals arrive, so
 the rows below them move.
 
 The `Single speed word clock` row and the `Word clock in` row with its
-`75 Ohm termination` label are clock-sync controls shown on every path. The
+`75 Ohm termination` label are clock-sync controls shown on every path
+where the served profile derives their flags. The
 label names the internal 75 Ohm resistor that terminates the word-clock
-input. The signal-path settings (Optical and SPDIF format, the UC
+input. The signal-path settings (Optical and SPDIF format, the global
 reference levels, EQ + D for record) and the Firmware/Serial readouts stay. The `Sample rate` row is the nominal-rate picker
 with three states, derived from the detected audio path and the host stream:
 
@@ -2193,8 +2228,11 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Frequency | 20 Hz..20 kHz |
 | Q | 0.7..5.0 |
 
-Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High Shelf
-or Low Pass.
+Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell or High
+Shelf in the selector. The band 3 register also carries Low Pass
+(value 2): a band the device reports with that value shows Low Pass
+on its button, and no selector offers it; a scene or a remote
+command carrying it still writes it.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
@@ -2202,8 +2240,8 @@ The UI model uses Hz and Q × 10. That mapping is written to the device.
 
 A type button shows the band number and a short type label (`1 Low`,
 `2 Bell`, `3 High`, `3 LP`). Pressing it never changes the filter
-immediately. It opens a dropdown under the button listing every type
-the band's register can take, the current one included and marked
+immediately. It opens a dropdown under the button listing the
+band's selector types, the current one included and marked
 selected (§1.1's selected face); each member is shown once. The
 dropdown is an overlay layer over the knobs below it; it does not push
 any row down. Selecting one writes that type and closes the dropdown;
@@ -2217,10 +2255,10 @@ Dropdown names are the RME register names: Bell, Low Shelf,
 High Shelf, Low Pass (FIREFFACE-UCX-PROTOCOL-SPEC §8.1,
 TOTALCONTROL-OSC-SPEC §7.2). There is no Off type: the registers
 carry no such value, so no list offers it and no per-band write
-accepts it. The lists are the device type registers: band 1 Bell and
-Low Shelf (`NN41`), band 3 Bell, High Shelf and Low Pass (`NN48`);
-band 2 has no type register and is fixed Bell. The lists are the
-same on every backend that has EQ. A band must already have ended
+accepts it. The selector lists are the same on every backend that
+has EQ and on every product: band 1 Bell and Low Shelf, band 3
+Bell and High Shelf, band 2 fixed Bell. The band 3 register value
+Low Pass (`NN48` value 2) is display-only in the selector. A band must already have ended
 its filter to stop its effect: a Bell or Shelf at 0 dB is flat, and
 a Low Pass band stops filtering by changing type (the channel EQ
 enable, `NN40`, still gates all three bands together).
@@ -3065,6 +3103,11 @@ destinations in this order, using the same names as the Control Room channels:
 | Phones 1..4 | host-side; the unit receives nothing |
 | Cue/PFL to | host-side; selects the Cue/PFL monitoring target |
 
+The first level lists exactly the destinations the served unit offers.
+Main is always listed. Speaker B is listed exactly when the unit carries the
+Speaker B monitor path. One Phones entry is listed per Phones path in the
+unit's profile. A destination the unit does not offer is absent from the list.
+
 The Speaker B row needs an assigned Main. Without one it stays in the list
 but is grayed and inert: clicking or hovering it opens no second level.
 
@@ -3095,8 +3138,9 @@ an unpinned first-level row opens or switches the second level without
 pinning it. The second level closes only when an item is chosen, a click lands
 outside the menu, or `assign` is clicked.
 
-`Cue/PFL to` is the seventh entry and stays in the Assign list. Its sublist is
-`Main`, `Phones 1`, `Phones 2`, `Phones 3`; it has no `None`; the current
+`Cue/PFL to` stays in the Assign list. Its sublist is Main plus every Phones
+destination except the last Phones path (`Main`, `Phones 1`, `Phones 2`,
+`Phones 3` on a four-Phones-path unit); it has no `None`; the current
 target is highlighted as the active item. Choosing a target changes only where Cue/PFL is monitored; the
 same target controls PFL monitoring. It assigns no hardware output, moves no
 channel and creates no Control Room slot. The target is host-side and stored
@@ -3782,7 +3826,9 @@ instead of closing it.
 `Escape` closes
 the window after the main-window modals, and closing it leaves the mixer
 running. The Audio tab needs a connected unit; the other tabs open
-regardless.
+regardless, except that the Control Room tab exists only on a unit with a
+Control Room surface. The tab strip lists one tab per page the served unit
+offers, under the same capability law as the Control Room menu entry.
 
 Two tabs carry their own inner tab strip directly under the top strip, with
 a slight spacer between the two rows: Channel Layout carries Inputs,
@@ -3876,7 +3922,8 @@ conductor, a grayed report while a stream or external owner sets the rate, and
 a read-only report of the device rate under an external clock; the pitch row
 is a white slider on the internal clock, inert while the running period has
 not adopted the selected buffer, and a gray 0 % report under an external clock.
-The UC adds the
+The profiles with `global_line_refs` (the UC and the five packed
+settings-law profiles) add the
 Line In, Line Out and Phones reference pickers at the bottom of DEVICE
 SETTINGS. Below it, GLOBAL carries the Width slider and the host-side flags:
 `AN 1>2` and `Input Link` are toggle buttons, and `EQ + D for record` is a

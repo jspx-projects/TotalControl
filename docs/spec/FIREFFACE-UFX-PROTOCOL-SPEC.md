@@ -160,7 +160,10 @@ The Windows Settings popup contains five entries.
 The popup order is Word, AES, ADAT1, ADAT2 and Internal.
 The Windows popup contains no SPDIF opt. entry.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
-Wire order is open item 3.
+The clock send writes register `0x10` with
+`wIndex 0x7cf` (extra `0x200` over the base mask). The clock field
+(bits 0–3) values are: Word 2, AES 4, ADAT1 6, ADAT2 8, Internal 1.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 
 ## 8. Metering
 
@@ -192,8 +195,7 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
 1. Rate-band topology in the profile schema.
    Counts fall 30 → 22 → 18 across bands.
    The profile schema carries only the 1x counts.
-2. Clock-source wire encodings for the shared table entries.
-3. Model cells of the old-form record-arm word `0x3f98` below version
+2. Model cells of the old-form record-arm word `0x3f98` below version
    `0x8c`.
    The packed backend sends no `0x3f98` word on this product.
 4. Hardware confirmation of the packed stream-open sequence on interrupt interface 5.

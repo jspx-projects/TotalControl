@@ -47,7 +47,23 @@ const INPUT_OPS: OperationSet = OperationSet::new(
 );
 
 const GLOBALS: GlobalSet = GlobalSet::new(
-    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[
+        GlobalControl::ClockSource,
+        GlobalControl::SampleRate,
+        // The Windows settings law for this product (internal type
+        // 33) carries the optical-out, SPDIF-format, word-clock and
+        // termination controls beside clock and sample rate
+        // (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3, 5 and 6).
+        GlobalControl::OpticalFormat,
+        GlobalControl::SpdifProfessional,
+        GlobalControl::WordClock,
+        GlobalControl::WordClockTermination,
+        // Template `0x36` for this internal type (33) carries the
+        // pitch rate-variation combo and fine slider; the DDS
+        // send law is type-generic
+        // (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 4).
+        GlobalControl::Pitch,
+    ],
     &[],
 );
 

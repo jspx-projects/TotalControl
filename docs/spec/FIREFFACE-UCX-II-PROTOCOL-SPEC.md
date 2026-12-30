@@ -145,6 +145,10 @@ stereo-linked partner only.
 No wider input group shares the code.
 The input items are overwritten in the caps branch for this product.
 The overwrite assigns `[" +13dBu", " +19dBu"]`.
+The overwrite applies to inputs 2..7.
+The codes are 0 and 1 in that order.
+Inputs 0..1 carry no input Level Range list on this product.
+Field `0x04` stands on inputs 2..7.
 
 ## 5. Descriptor tables
 
@@ -237,6 +241,10 @@ Wire 2 selects SPDIF coax.
 Wire 3 selects AES.
 Wire 4 selects Optical In.
 Any other wire selects no entry.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Internal 0,
+Word 2, SPDIF coax. 4, AES 6, Optical In 8.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 
 ## 8. Metering
 

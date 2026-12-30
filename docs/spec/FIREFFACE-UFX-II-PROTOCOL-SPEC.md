@@ -241,12 +241,18 @@ The first failed word stops the tail.
 
 ## 7. Clock sources
 
-The UFX II uses the shared Settings-app table
-Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In, MADI optical,
-MADI coaxial.
-The MADI entries are shared-table members.
-Membership for the UFX II is open item 1.
-The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
+This product offers five clock sources: Word Clock, AES, ADAT 1, ADAT 2 and Internal.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are Internal 0, Word Clock 1, AES 2, ADAT 1 as 3 and
+ADAT 2 as 4.
+The profile lists Internal, Word Clock, AES, ADAT 1 and ADAT 2.
+Register `0x10` bit 8 is the SPDIF-professional field, bit 7 is the
+single-speed word-clock field and bit 9 is the word-clock
+termination field.
+No optical-out field is defined for this product; the profile does not offer the row.
 
 ## 8. Metering
 
@@ -461,19 +467,15 @@ No unit dump has been measured for this class yet.
 
 ## 10. Open items
 
-1. UFX II membership in the shared clock table (MADI entries).
-   Deciding evidence is a Settings-app entry for PID `0x3fc4`
-   listing a MADI source, or a capture selecting a MADI source
-   on this product.
-2. Input-mix tail readback addressing.
+1. Input-mix tail readback addressing.
    The tail sends at word base `0x28000000`.
    The receiver decodes addresses below `0x3000` as striped
    channel words.
    Deciding evidence is a unit capture of the tail words.
-3. Matrix send form at the unit.
+2. Matrix send form at the unit.
    The send law (§6) and the receive law (§9) state different
    row encodings for the pan half.
    Unit measurement decides whether the unit accepts the send
    form as stated.
-4. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
-5. Hardware stream-open verification of the transport facts in §2.
+3. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
+4. Hardware stream-open verification of the transport facts in §2.

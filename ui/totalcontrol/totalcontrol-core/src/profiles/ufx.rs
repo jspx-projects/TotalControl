@@ -160,7 +160,13 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
         GlobalControl::SpdifProfessional,
         GlobalControl::WordClock,
         GlobalControl::WordClockTermination,
-        GlobalControl::EqForRecord,
+        // No EqForRecord global stands in this shared set: the
+        // packed setter implements EQ for Record only on the
+        // Babyface Pro FX (product 0x2b), whose capability derives
+        // by profile id in `capabilities()`. Carrying the global
+        // here would offer the row on every profile sharing the
+        // set (UFX, Fireface 802, UCX II, UFX II, UFX III, UFX+)
+        // with no write behind it.
         GlobalControl::Talkback,
         GlobalControl::Dim,
         GlobalControl::SpeakerB,

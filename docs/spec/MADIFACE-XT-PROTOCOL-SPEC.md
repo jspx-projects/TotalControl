@@ -192,20 +192,24 @@ The queued cell setter and queue drain of
 
 ## 8. Clock sources
 
-The user guide lists the clock source options as Internal, Word, MADI and AES.
-The profile lists Internal, Word, MADI and AES in that order.
-The clock wire codes are not decoded (open item 1).
+This product offers six clock sources: Word, AES, MADI 1, MADI 2, MADI 3 and Internal.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are Internal 0, Word 1, AES 2, MADI 1 as 3,
+MADI 2 as 4 and MADI 3 as 5.
+The profile lists Internal, Word, AES, MADI 1, MADI 2 and MADI 3.
 
 ## 9. Metering
 
 The profile carries meter layout `Unified`.
-The macOS driver geometry for this product is not in the decoded corpus (open item 2).
+The macOS driver geometry for this product is not in the decoded corpus (open item 1).
 
 ## 10. Open items
 
-1. Clock wire codes for the four clock sources.
-2. Meter geometry and reader law for this product.
-3. USB descriptors, streaming format and sample-rate encoding.
-4. Front-panel gain step granularity against the range-law step.
-5. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
-6. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
+1. Meter geometry and reader law for this product.
+2. USB descriptors, streaming format and sample-rate encoding.
+3. Front-panel gain step granularity against the range-law step.
+4. GUI supply of the `SeparateMadiPorts` naming option. Neither the GUI nor the core supplies the option today. The profile carries the option-on names.
+5. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).

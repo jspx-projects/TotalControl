@@ -42,7 +42,11 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 | Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
+| Windows driver model code | `0x1c` |
 
+The ioctl dispatch handlers are shared across driver models.
+Ioctl `0x226014` takes the generic path for this model.
+Ioctl `0x226058` takes the direct-send path for this model.
 Record arm is no.
 Gate A passes: `0x100008bc & 0xa020000` clears gate A.
 Gate B fails: product `0x22` receives no synthetic bit 35.
@@ -229,6 +233,10 @@ The applet setter writes SyncRef 2 for Optical 1.
 The applet setter writes SyncRef 3 for Optical 2.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
 
 The Windows MADIface driver 1.041 write handler reads config
 field `0x3c` and config field `0x44`.
@@ -277,5 +285,4 @@ Groups 3 and 2 carry the pre-effects signal.
 ## 9. Open items
 
 1. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
-2. Windows driver model code and handler bodies for this product.
-3. Hardware stream-open verification of the transport facts in §2.
+2. Hardware stream-open verification of the transport facts in §2.

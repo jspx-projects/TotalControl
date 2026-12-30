@@ -232,7 +232,14 @@ mod tests {
             input_link: false,
             eq_for_record: false,
             optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: true,
+            global_line_refs: true,
             word_clock_termination: true,
+            clock_writable: true,
+            phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::UcPc).capabilities(), uc);
         assert_eq!(profile(ProfileId::UcAp).capabilities(), uc);
@@ -272,7 +279,14 @@ mod tests {
             input_link: false,
             eq_for_record: true,
             optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: true,
+            global_line_refs: false,
             word_clock_termination: true,
+            clock_writable: true,
+            phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::UcxIf0).capabilities(), ucx);
         assert_eq!(profile(ProfileId::UcxIf5).capabilities(), ucx);
@@ -304,17 +318,180 @@ mod tests {
             midi_ports: 1,
             dynamics: false,
             fx: false,
-            pitch: false,
+            pitch: true,
             width: false,
             channel_width: false,
             ms_proc: false,
             an12: false,
             input_link: false,
-            eq_for_record: false,
-            optical_out: false,
+            eq_for_record: true,
+            optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: false,
+            global_line_refs: false,
             word_clock_termination: false,
+            clock_writable: true,
+            phones_paths: 4,
+            input_source: false,
+            word_clock_output: false,
         };
         assert_eq!(profile(ProfileId::BabyfaceClassic).capabilities(), classic);
+    }
+
+    #[test]
+    fn clock_writable_names_exactly_the_word_pair_babyface_and_settings_law_profiles() {
+        use crate::profile::ProfileId;
+        for id in ProfileId::ALL {
+            let expected = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::MadifaceXt
+                    | ProfileId::MadifaceXtUsb2
+                    | ProfileId::MadifaceUsb
+                    | ProfileId::MadifacePro
+                    | ProfileId::DigifaceUsb
+                    | ProfileId::DigifaceAes
+                    | ProfileId::MultifaceIii
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlus
+                    | ProfileId::UfxPlusUsb2
+                    | ProfileId::UsbMadi
+                    | ProfileId::RmeUsbIo
+                    | ProfileId::DigifaceAvb
+            );
+            assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
+            assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn settings_rows_name_exactly_the_decoded_profiles() {
+        use crate::profile::{GlobalControl, ProfileId};
+        for id in ProfileId::ALL {
+            let p = profile(id);
+            let caps = p.capabilities();
+            // Termination: word-pair UC/UCX, UCX II and UC II
+            // (register 0x17 bit 0), plus the MADIface-driver UFX
+            // products (register 0x10 bit 9). UFX, Fireface 802
+            // and Babyface Pro FX carry the global but no decoded
+            // termination position.
+            let termination = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlus
+                    | ProfileId::UfxPlusUsb2
+            );
+            assert_eq!(caps.word_clock_termination, termination, "{id:?}");
+            // Optical out: the OpticalFormat-global profiles except
+            // the MADIface-driver UFX products, which have no
+            // decoded optical-out write position.
+            let optical = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
+            );
+            assert_eq!(caps.optical_out, optical, "{id:?}");
+            // SPDIF professional: the SpdifProfessional-global
+            // profiles. The MADIface-driver UFX products carry the
+            // global; only their optical row is gated off above.
+            // Babyface classic and Pro carry the field in the same
+            // settings law (internal types 1 and 13).
+            let spdif = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::Ufx
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxPlus
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlusUsb2
+            );
+            assert_eq!(caps.spdif_professional, spdif, "{id:?}");
+            // Single-speed word clock: the WordClock-global profiles
+            // except the Babyface types, whose bit 6 carries EQ for
+            // Record inverted instead.
+            let single = spdif
+                && !matches!(
+                    id,
+                    ProfileId::BabyfaceClassic
+                        | ProfileId::BabyfacePro
+                        | ProfileId::BabyfaceProFx
+                );
+            assert_eq!(caps.word_clock_single_speed, single, "{id:?}");
+            // EQ for Record (inverted everywhere): the three
+            // Babyface profiles on bit 6 through the vendor and
+            // packed setters, the UCX profiles through the
+            // word-pair options word, and the packed UFX, Fireface
+            // 802, UC II and UCX II on bit 8 beside single-speed.
+            // The MADIface-driver UFX profiles carry no decoded
+            // EQ write (bit 8 is SPDIF professional there), so the
+            // row must not stand there or on any other profile.
+            let eq_for_record = matches!(
+                id,
+                ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcIi
+                    | ProfileId::UcxIi
+            );
+            assert_eq!(caps.eq_for_record, eq_for_record, "{id:?}");
+            // Global references: UC plus the five packed
+            // settings-law profiles.
+            let refs = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
+            );
+            assert_eq!(caps.global_line_refs, refs, "{id:?}");
+            assert_eq!(p.global_line_refs(), refs, "{id:?}");
+        }
     }
 
     #[test]
@@ -360,7 +537,8 @@ mod tests {
         }
 
         // UC II: capability masks carry no Dynamics or FxSend bits;
-        // settings carry only clock source and sample rate.
+        // settings carry clock, sample rate and the decoded
+        // optical, SPDIF-format, word-clock and reference fields.
         let uc2 = profile(ProfileId::UcIi);
         let caps = uc2.capabilities();
         assert!(!uc2.input_ops.contains(Operation::Dynamics), "UC II dynamics op");
@@ -369,8 +547,18 @@ mod tests {
         assert!(!caps.fx, "UC II fx");
         assert!(caps.input_level, "UC II level");
         assert!(!caps.talkback, "UC II talkback");
-        assert!(!caps.pitch, "UC II pitch");
-        assert!(!caps.word_clock_termination, "UC II termination");
+        // Template `0x36` (internal type 33) carries the pitch
+        // combo and slider; the DDS law is type-generic, as on
+        // the UCX II sibling template.
+        assert!(caps.pitch, "UC II pitch");
+        // UC II carries the decoded termination position (register
+        // `0x17` bit 0, internal type 33).
+        assert!(caps.word_clock_termination, "UC II termination");
+        assert!(caps.optical_out, "UC II optical out");
+        assert!(caps.spdif_professional, "UC II SPDIF format");
+        assert!(caps.word_clock_single_speed, "UC II single speed");
+        assert!(caps.global_line_refs, "UC II global references");
+        assert!(caps.eq_for_record, "UC II EQ for Record");
 
         // UFX family: spec Pad = no and input rows carry no Pad or
         // Level switch evidence, so the input operation set offers

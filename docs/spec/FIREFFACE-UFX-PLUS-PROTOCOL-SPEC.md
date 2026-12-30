@@ -27,7 +27,6 @@ MADI pitch transport; hardware stream-open confirmation is pending.
 - [7. Flush differences](#7-flush-differences)
 - [8. Clock sources](#8-clock-sources)
 - [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
 
 ## 1. Terms
 
@@ -47,7 +46,11 @@ MADI pitch transport; hardware stream-open confirmation is pending.
 | Model class | UfxP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x2e` |
 | Record arm | yes |
+| Windows driver model code | `0xb` (USB `0x3fc1`), `0xc` (USB `0x3fc2`) |
 
+The ioctl dispatch handlers are shared across driver models.
+Ioctl `0x226014` takes the generic path for these models.
+Ioctl `0x226058` takes the direct-send path for these models.
 Record arm is yes by the three gates.
 Gate B grants synthetic bit 35 to product `0x1c`.
 Gate C: the UfxP flush writes field 15 (input register 3, output register 5).
@@ -176,13 +179,20 @@ The unconditional form of the UFX III specification does not apply here.
 
 ## 8. Clock sources
 
-The UFX+ shares the UfxP Settings-app table with the UFX II:
-Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In,
-MADI optical, MADI coaxial.
-The MADI entries belong to the UFX+.
-The profile lists the same seven sources.
-Popup order within the shared table is open item 1 in the UFX III
-specification and applies here for the UFX II side only.
+This product offers seven clock sources: Word Clock, AES, Optical 1, Optical 2, MADI Opt.,
+MADI Coax. and Internal.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are Internal 0, Word Clock 1, AES In 2, Optical 1
+as 3, Optical 2 as 4, MADI Optical as 5 and MADI Coaxial as 6.
+The profile lists Internal, Word Clock, AES In, Optical 1,
+Optical 2, MADI Optical and MADI Coaxial.
+Register `0x10` bit 8 is the SPDIF-professional field, bit 7 is the
+single-speed word-clock field and bit 9 is the word-clock
+termination field.
+No optical-out field is defined for this product; the profile does not offer the row.
 
 ## 9. Metering
 
@@ -214,8 +224,3 @@ The `LevelFX` setting selects the alternative groups.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
 Groups 0 and 4 carry the post-effects signal.
 Groups 3 and 2 carry the pre-effects signal.
-
-## 10. Open items
-
-1. Windows driver model code and handler bodies for this product.
-2. Clock-source wire encodings for this class.

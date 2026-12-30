@@ -45,8 +45,8 @@ transport with verbatim queued words.
 | Family-count words | `0xc4`, `0xc6`, `0x20` in family order. |
 | Cell setter | Queued per-cell level write. |
 | Queue drain | Law in §6. |
-| Strip flush | Law unknown (open item 4). |
-| Sync | Law unknown (open item 4). |
+| Strip flush | Law unknown (open item 3). |
+| Sync | Law unknown (open item 3). |
 | Record arm | no |
 
 Record arm is no by the three gates.
@@ -165,7 +165,9 @@ While the renumbering gate is set and the transport mode is
 above 2, a source or destination field in `0x40..0x80` loses
 `0x20`, and at mode 6 and above loses a further `0x10`.
 The gate is set only on product `0x27`, only while its status
-word bit 20 is clear and its zero flag word reads zero.
+word bit 20 is clear and its setup word reads zero.
+The setup word reads zero on one of the two product `0x27`
+transport variants.
 The value keeps 15 bits while the scaled level lies in
 -16384..16383; outside that range it shifts right by 3
 (arithmetic) and carries bit 15 set.
@@ -207,6 +209,10 @@ wValue is the packed level, zero while muted, wIndex is
 `0x100` plus the renumbered output index low byte.
 An output index below 6 sends nothing while the transport
 gate word reads zero.
+The gate word is set at device open on products `0x09`, `0x1d`,
+`0x1e`, `0x20`, `0x21`, `0x27`, `0x29` and `0x2c`, and reads zero
+on products `0x08`, `0x1c`, `0x1f`, `0x22`, `0x23`, `0x26` and
+`0x28`.
 
 | Family | Behaviour |
 |---|---|
@@ -265,7 +271,11 @@ The profile lists Internal, Input 1, Input 2, Input 3 and Input 4.
 The applet setter writes SyncRef 1 to 4 for Input 1 to Input 4.
 The applet setter writes SyncRef 0 for Internal.
 SyncRef 0 is the canonical Internal wire for this product.
-The EP0 encodings behind the SyncRef values are open item 1.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+
 
 ## 8. Transport facts
 
@@ -286,7 +296,7 @@ The nibble fields are bits 12..15, 16..19, 20..23 and 24..27.
 Nibble values 0 to 11 select 32, 44.1, 48, 50, 64, 88.2, 96,
 100, 128, 176.4, 192 and 200 kHz.
 The USB 2.0 descriptors above come from the descriptor ROM.
-The streaming format is open item 2.
+The streaming format is open item 1.
 
 ## 9. Startup dump
 
@@ -512,23 +522,15 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 11. Open items
 
-1. EP0 encodings behind the five SyncRef values.
-   Deciding evidence is a capture of the EP0 request for each
-   SyncRef value on a unit of this class.
-2. USB descriptors and streaming format.
+1. USB descriptors and streaming format.
    Deciding evidence is a bus capture at enumeration, or a
    firmware statement of the descriptors.
-3. A measured unit dump for products `0x07` and `0x08` is
+2. A measured unit dump for products `0x07` and `0x08` is
    outstanding.
-4. Optical SMUX behaviour at 2x/4x, main-display rule.
+3. Optical SMUX behaviour at 2x/4x, main-display rule.
    Deciding evidence is a capture at 96 kHz and 192 kHz
    showing the optical channel mapping.
-5. The transport info word in the TotalControl driver.
+4. The transport info word in the TotalControl driver.
    The mode nibble and the renumbering gate inputs are stated
    in §6.
    The kernel info structure carries no mode-nibble field yet.
-6. The output-level gate word writer.
-   Output indexes below 6 send nothing while the gate word
-   reads zero (§6).
-   Deciding evidence is the writer of the gate word in the
-   reference host transport object.

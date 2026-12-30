@@ -440,7 +440,7 @@ a `Val` message:
 | Companion | Contents |
 |---|---|
 | `volumeVal` | dB or `-oo` |
-| `panVal` | pan string |
+| `panVal` | pan string: `C` at centre, otherwise `L01`..`L100` / `R01`..`R100`, zero-padded to two digits |
 | `eqTypeNVal` | type name |
 | `lowcutGradeVal` | slope name |
 | `recordState` | recorder state string |

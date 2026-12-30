@@ -4890,6 +4890,16 @@ impl Fireface {
     /// Word-clock input termination: bit 0 of the UC options word,
     /// `0x008` in the UCX one.
     pub fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        // The earlier UC board (firmware below 138) sets termination
+        // with a rear mechanical switch; options bit 0 is inert
+        // there, so no direct caller may write it either. The
+        // capability gate in `capabilities()` hides the row on the
+        // same revision test.
+        if self.is_uc() && self.firmware() < 138 {
+            return Err(Error::InvalidChannel(
+                "word clock termination is a rear mechanical switch on this UC revision".into(),
+            ));
+        }
         self.settings.word_clock_termination = on;
         if self.is_uc() {
             self.uc_write_options()
@@ -9929,6 +9939,19 @@ impl RmeDevice for Fireface {
         self.set_input_level(idx, level)
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // The UCX Level register (`NN08`) carries the template
+        // list on inputs 3/4; the UC has no software reference
+        // level switch.
+        if self.is_uc() || !(2..4).contains(&idx) {
+            return Vec::new();
+        }
+        InputLevel::ALL
+            .iter()
+            .map(|level| (level.label(), level.code()))
+            .collect()
+    }
+
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
         if self.is_uc() {
             return Err(Error::InvalidChannel(
@@ -10163,6 +10186,16 @@ impl RmeDevice for Fireface {
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
         log::info!("Fireface set_clock_source: {source}");
+        // The profile owns the offered names; the maps below only
+        // encode them. A name outside the profile's list is rejected
+        // even where an encoding exists (the UC's LTC on a UCX).
+        if !self.settings.clock_sources.is_empty()
+            && !self.settings.clock_sources.iter().any(|s| s == source)
+        {
+            return Err(Error::InvalidChannel(format!(
+                "clock source {source} does not exist on this unit"
+            )));
+        }
         let index = match source {
             "Internal" => 0,
             "SPDIF Coaxial" | "SPDIF" => 1,
@@ -16105,6 +16138,7 @@ mod tests {
         // professional set, off commits 0x0080; every option at its default
         // commits 0x0000. Asserted here through the mock transport.
         let (mut dev, writes) = open(Model::Uc);
+        dev.info.firmware = 138;
         writes.lock().unwrap().clear();
         dev.set_word_clock_termination(true).unwrap();
         dev.set_spdif_professional(true).unwrap();
@@ -16157,6 +16191,8 @@ mod tests {
         let (mut dev, _) = open(Model::Uc);
         dev.info.firmware = 127;
         assert!(!dev.capabilities().word_clock_termination);
+        assert!(dev.set_word_clock_termination(true).is_err());
+        assert!(!dev.settings.word_clock_termination);
         dev.info.firmware = 137;
         assert!(!dev.capabilities().word_clock_termination);
         dev.info.firmware = 138;
@@ -16729,6 +16765,22 @@ mod tests {
         let (mut dev, _writes) = open(Model::Ucx);
         assert!(dev.set_clock_source("LTC").is_err());
         assert_eq!(dev.settings().clock_source, "Internal");
+    }
+
+    #[test]
+    fn every_uc_and_ucx_profile_clock_name_is_encodable() {
+        // The profile owns the offered names; the setter maps above
+        // only encode them. Every name a profile lists must encode.
+        for model in [Model::Uc, Model::Ucx] {
+            let (mut dev, _writes) = open(model);
+            let sources = dev.settings().clock_sources.clone();
+            assert!(!sources.is_empty(), "{model:?}");
+            for source in sources {
+                dev.set_clock_source(&source)
+                    .unwrap_or_else(|e| panic!("{model:?} {source}: {e:?}"));
+                assert_eq!(dev.settings().clock_source, source);
+            }
+        }
     }
 
     #[test]

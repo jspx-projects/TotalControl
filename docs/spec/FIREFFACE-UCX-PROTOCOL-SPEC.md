@@ -994,7 +994,10 @@ The writer maps frequency directly in Hz and Q as Q × 10.
 
 The band 3 type enumeration is not settled.  The descriptor
 maximum for the type field is 1.0.  Values 2 and 3 are accepted.
-TotalControl writes 2 for Low Pass.
+TotalControl writes 2 for Low Pass. The type selector offers Bell
+and Shelf on bands 1 and 3 only (the 1.0 descriptor maximum on
+both bands); Low Pass on band 3 is a register value the selector
+does not offer.
 
 ### 8.2 Low cut
 
@@ -1123,6 +1126,12 @@ mask  = 0x0006
 
 The unit has no LTC source. The clock field is bits 0–2, encoded as the
 source index shifted left one: 0, 2, 4 and 6.
+
+The settings-path form (internal type 3) sends
+register `0x10` with `wIndex 0x5cf` and encodes Internal as field
+value 1 (bit 0 set, index 0); SPDIF coaxial 2, Optical 4 and Word
+Clock 6 agree with the table above.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 
 ### 11.3 Connect initialisation
 

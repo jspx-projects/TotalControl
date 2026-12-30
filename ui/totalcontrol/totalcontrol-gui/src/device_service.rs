@@ -265,6 +265,8 @@ pub struct DeviceInfo {
     pub rate_follows: bool,
     pub has_sensitivity: bool,
     pub outputs_one_per_pair: bool,
+    /// Per-input Level Range options on the backend that was captured.
+    pub input_level_options: Vec<Vec<(&'static str, u16)>>,
     /// Per-input meter availability on the backend that was captured.
     pub input_meters: Vec<bool>,
     /// The backend supplies its own software-playback metering, so the
@@ -627,6 +629,14 @@ impl RmeDevice for Mirror {
 
     fn sample_rates(&self) -> &'static [u32] {
         self.info.sample_rates
+    }
+
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        self.info
+            .input_level_options
+            .get(idx)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn capabilities(&self) -> totalcontrol_core::DeviceCapabilities {
@@ -1352,6 +1362,16 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_source(on));
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_output(on));
+        Ok(())
+    }
+
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_eq_for_record(on));
         Ok(())
@@ -1875,6 +1895,9 @@ pub(crate) fn capture_info(device: &DeviceHandle) -> DeviceInfo {
         rate_follows: device.rate_follows_sound_server(),
         has_sensitivity: device.has_sensitivity_control(),
         outputs_one_per_pair: device.outputs_one_per_pair(),
+        input_level_options: (0..device.inputs().len())
+            .map(|i| device.input_level_options(i))
+            .collect(),
         input_meters: (0..device.inputs().len())
             .map(|i| device.has_input_meter(i))
             .collect(),

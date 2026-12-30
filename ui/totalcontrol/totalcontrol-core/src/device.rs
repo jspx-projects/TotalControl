@@ -377,6 +377,16 @@ pub struct DeviceSettings {
     /// Word-clock input termination (UCX options bit 3).
     #[serde(default, skip_serializing)]
     pub word_clock_termination: bool,
+    /// Digital input-source selector value: `false` = the first
+    /// option (UFX: AES input; Fireface 802: XLR input), `true` =
+    /// the second (UFX: ADAT2; Fireface 802: Optical 2). Register
+    /// `0x10` bit 9. Device-owned; read from the state mirror.
+    #[serde(default, skip_serializing)]
+    pub input_source_adat2: bool,
+    /// Word-clock output switch (register `0x17` bit 1 on the UCX II
+    /// and UC II). Device-owned; read from the state mirror.
+    #[serde(default, skip_serializing)]
+    pub word_clock_output: bool,
     /// Input-strip stereo link mirror, kept in sync by
     /// [`RmeDevice::set_input_link`] so it's readable (the trait itself
     /// only has a setter — this is where the UI reads the current state
@@ -568,6 +578,23 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Set the digital input-source selector (`true` = the second
+    /// option: UFX ADAT2, Fireface 802 Optical 2).
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "input source selection is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set the word-clock output switch.
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "word clock output is not supported on this backend".into(),
+        ))
+    }
+
     /// Set the S/PDIF output channel status format.
     fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
@@ -719,7 +746,17 @@ pub trait RmeDevice {
             input_link: true,
             eq_for_record: true,
             optical_out: true,
+            spdif_professional: false,
+            word_clock_single_speed: false,
+            global_line_refs: false,
             word_clock_termination: false,
+            clock_writable: self.protocol_features(),
+            phones_paths: self
+                .profile_id()
+                .map(|id| crate::profiles::profile(id).phones_paths)
+                .unwrap_or(4),
+            input_source: false,
+            word_clock_output: false,
         }
     }
 
@@ -1401,6 +1438,15 @@ pub trait RmeDevice {
                 "input {idx} has no LoGain reference level on this backend"
             ))),
         }
+    }
+
+    /// The Level Range options one input offers: (name, raw code)
+    /// per entry, in selector order. Empty when the backend offers
+    /// no per-input Level Range picker for this input. The codes
+    /// are the raw field values [`Self::set_ref_level`] accepts, so
+    /// every name the picker shows is a value the setter accepts.
+    fn input_level_options(&self, _idx: usize) -> Vec<(&'static str, u16)> {
+        Vec::new()
     }
 
     /// AutoSet automatic gain reduction (UCX inputs 1/2).

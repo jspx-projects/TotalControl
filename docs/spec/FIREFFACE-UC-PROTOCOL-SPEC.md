@@ -731,6 +731,10 @@ Bits 9 and 14 have no known meaning.
 The Windows form (firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
 after every rate-family write.  `0x10` is never read in this form.
+The settings-path form (internal types 0 and 10) sends register
+`0x10` with `wIndex 0x5cf` and encodes Internal as field value 1;
+SPDIF coaxial 2, Optical 4, Word 6 and LTC 8 fill bits 0–3.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 Firmware 138 is at or above `0x85`.
 The measured writes below are on UC2 firmware.
 Measured writes, one setting changed at a time:

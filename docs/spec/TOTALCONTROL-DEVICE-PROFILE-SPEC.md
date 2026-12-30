@@ -211,8 +211,54 @@ No profile sets the `an12_link` global.
 The AN1/2 storage fields stay in the profile for scene and settings compatibility.
 The `input_link` flag is false on every profile.
 The per-pair stereo link is the separate link operation.
-The `word_clock_termination` flag derives from the software termination global.
-The UC backend clears that flag below firmware 138.
+The `word_clock_termination` flag derives from the software termination global
+on the UC, UCX, UCX II, UC II, UFX II, UFX III and UFX+ profiles only.
+The UCX II and UC II position is register `0x17` bit 0.
+The UFX II, UFX III and UFX+ position is register `0x10` bit 9.
+The UFX, Fireface 802 and Babyface Pro FX profiles carry that global without a
+decoded termination position, so the flag is false there.
+The UC backend clears that flag below firmware 138 and refuses the
+write there; firmware 138 and later is the later UC board, which
+carries the software termination bit.
+The `optical_out` flag derives from the optical-format global except on the
+UFX II, UFX III and UFX+ profiles, which carry that global without a decoded
+optical-out write position, so the flag is false there.
+The `spdif_professional` flag derives from the SPDIF format global.
+The `word_clock_single_speed` flag derives from the word-clock global
+except on the Babyface-classic, Babyface Pro and Babyface Pro FX
+profiles, where it is false: register `0x10` bit 6 carries EQ for
+Record inverted there instead. The `eq_for_record` flag is true on
+those three profiles, on the UCX profiles (which write it through
+the word-pair backend), and on the UFX, Fireface 802, UCX II and
+UC II profiles, where register `0x10` bit 8 carries it inverted
+beside the single-speed field. No other profile carries the flag.
+The `input_source` flag is true on the UFX and Fireface 802 profiles
+only; the selector stands at register `0x10` bit 9 there
+([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) sections 3 and 5).
+The `word_clock_output` flag is true on the UCX II and UC II profiles
+only; the switch stands at register `0x17` bit 1 there
+([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) sections 3 and 6).
+The `pitch` flag derives from the pitch global, which the
+Babyface-classic and Babyface Pro profiles carry.
+The Babyface-classic and Babyface Pro profiles carry the
+optical-format, SPDIF-format and word-clock globals.
+The `global_line_refs` flag is true on the UC and Babyface Pro FX profiles and
+on the UFX, Fireface 802, UCX II and UC II profiles.
+It is false on every other profile.
+The `clock_writable` flag is true on the UC, UCX and Babyface classic and Pro profiles.
+It is true on the packed UFX, Fireface 802, UCX II, UC II and Babyface Pro FX
+profiles: the packed backend sends register `0x10` with the clock field and mask
+`0x000f` ([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5, §8).
+It is true on the packed MADIface XT, MADIface USB, MADIface Pro, Digiface USB,
+Digiface AES, Multiface III, UFX II, UFX III, UFX+, USB.MADI and RME USB.IO
+profiles: the packed backend sends register `0x10` with the clock field and mask
+`0x0007` (the per-device clock sections of the owning protocol specifications).
+It is true on the packed Digiface AVB profile: the packed backend sends register
+`0x10` with the network-driver clock form and mask `0x00f8`
+([DIGIFACE-AVB-PROTOCOL-SPEC.md](DIGIFACE-AVB-PROTOCOL-SPEC.md) §7).
+It is false on every other packed profile.
+Those units report their clock source without offering a change.
+The `phones_paths` flag carries the profile Phones path count.
 The Babyface-classic backend returns the profile derivation unchanged.
 The mock backend returns the stored profile derivation.
 Consumers read the flags.
@@ -593,8 +639,13 @@ It states its version-word source, or that none exists.
 It states its threshold evidence, or that the default-current rule applies.
 
 No other picker list is generation-selected.
-Echo, EQ band types, low-cut slopes, reference levels, sample rates and
+Echo, EQ band types, low-cut slopes, reference levels and
 cue targets use fixed tables on every profile.
+Sample rates are a profile-owned list.
+Digiface AVB offers exactly 44100, 48000, 88200, 96000, 176400 and
+192000 Hz.
+Every other profile offers the nine device rates
+32000, 44100, 48000, 64000, 88200, 96000, 128000, 176400 and 192000 Hz.
 Preset slot counts are protocol constants.
 Room EQ presence is a profile capability.
 Room EQ band type codes are band-relative.
@@ -751,6 +802,63 @@ Reference levels for line inputs, line outputs and phones are profile data.
 The group setting is TCS-state. The profile supplies the group membership,
 codes and labels; the protocol supplies the read and write path.
 
+### Level Range lists
+
+The Level Range is the per-channel reference-level selector (field 4).
+The offered list is per product and per channel.
+Codes are the raw field values.
+The picker and the setter read the one list.
+A code outside the offered list is refused.
+The model adopts a value only on a confirmed send.
+
+Input lists, in selector order:
+
+| Product | Channels | Offered (name, code) |
+|---|---|---|
+| UC II (`0x24`), UCX II (`0x25`) | inputs 3-8 | `+13dBu` (0), `+19dBu` (1) |
+| Multiface III (`0x22`), Multiface Dante (`0x23`), UFX III (`0x28`) | inputs 1-8 | `+13dBu` (0), `+19dBu` (1) |
+| Babyface Pro FX (`0x2b`) | inputs 3-4 | `+4dBu` (0), `+13dBu` (1) |
+| Fireface 802 (`0x0a`), UFX II (`0x1f`), UFX+ (`0x1c`) | inputs 1-8, by pair control | first control `+4dBu` (0), `LoGain` (1); second control `-10dBV` (0), `+4dBu` (1) |
+| Every other packed product, where field 4 stands | — | `-10dBV` (0), `+4dBu` (1), `LoGain` (2) |
+
+The UCX word pair carries the template list on inputs 3 and 4.
+The UC carries no software reference level.
+The template list on the UCX is measured.
+The product-specific packed lists are verified and not yet measured on
+a unit.
+The TotalControl input picker stands where the backend offers a list.
+The UCX 5-8 group register stands only where no per-input list stands.
+
+Output lists use the same selector with the governing bit per channel.
+Where several bits stand, the four-item bit wins over the two-item bit,
+and the two-item bit wins over the three-item bit.
+The four-item list is `+4dBu`, `+13dBu`, `+19dBu`, `+24dBu` (codes 0-3)
+on products `0x08` and `0x28`, and `-10dBV`, `+4dBu`, `HiGain`, `+24dBu`
+(codes 0-3) elsewhere.
+The two-item list is `Low`, `High` (codes 0-1).
+The three-item list is `+4dBu`, `+13dBu`, `+19dBu` (codes 0-2) on
+products `0x22`-`0x26` and `0x28`, and `-10dBV`, `+4dBu`, `HiGain`
+(codes 0-2) elsewhere.
+
+| Product | Channels and governing list |
+|---|---|
+| `0x04` | channels 1-2 four-item template; channels 3-8 three-item template; channels 9-12 two-item |
+| `0x0a` | channels 1-8 three-item template; channels 9 and 11 two-item |
+| `0x22` | channels 1-8 three-item `+4/+13/+19`; channel 25 two-item |
+| `0x23` | channels 1-40 three-item `+4/+13/+19`; channel 41 two-item |
+| `0x24`, `0x25` | three-item `+4/+13/+19`; channel 7 two-item |
+| `0x26` | channels 5-6 three-item `+4/+13/+19`; channel 7 two-item |
+| `0x28` | channels 1-2 four-item `+4/+13/+19/+24`; channels 3-8 three-item `+4/+13/+19`; channels 9 and 11 two-item |
+| `0x1c`, `0x1f` | channels 1-2 four-item template; channels 3-8 three-item template; channels 9 and 11 two-item |
+| `0x2b` | every output two-item |
+| `0x08` | channels 1-2 four-item `+4/+13/+19/+24` at firmware `0x35` and above; channel 5 two-item |
+| `0x06` | channels 1-7 three-item template |
+
+TotalControl serves no per-output Level Range surface yet.
+The output reference dropdown in the GUI is the global line-out and
+phones reference groups, a different control.
+The output table above is the recorded law for a future surface.
+
 ## 9. Meters
 
 `meters` selects a layout by id. A protocol layout variant is an alternative
@@ -860,4 +968,5 @@ differ between the two.
 | Item | Missing |
 |---|---|
 | Measured startup dumps for the UsbH19, UfxP and Hm (`0x08`) classes | A measured unit dump for each class when a backend exists. Until then only `0x06` carries a minimum word count. |
+| Pair-side assignment of the asymmetric input Level Range lists on `0x0a`, `0x1c` and `0x1f` | A unit capture showing which pair control drives the even channel of inputs 1-8. |
 

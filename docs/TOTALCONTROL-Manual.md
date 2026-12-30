@@ -75,7 +75,7 @@ UcBf backend, loading its saved state at startup without a comparison
 (the unit has no state readback). The MADIface Pro is experimental:
 TCS serves it through the packed backend on the queued cell law,
 send-only. Its preamp gains send; its phantom, pad, instrument and
-clock switches do not send yet.
+clock switches send.
 The kernel driver binds the Fireface 802,
 the Fireface UFX and the Fireface UCX II: all are served by TCS through its packed backend.
 The kernel driver also binds the Multiface III, Multiface Dante, Digiface AES and Fireface UFX II for audio, meters and mixer words.
@@ -422,7 +422,8 @@ and a Close action. The page body does not repeat the name.
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
   optical and S/PDIF format, word clock, pitch, and the engine in use with its
   graph rate, quantum, latency out and latency in, card stream, playing source
-  and source rate. The UC adds the Line In,
+  and source rate. The UC and the UFX, Fireface 802, UCX II, UC II and
+  Babyface Pro FX add the Line In,
   Line Out and Phones reference pickers. The UCX exposes those references on
   its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
   shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
@@ -707,14 +708,38 @@ support software termination. If it is not shown, your unit sets termination
 with a switch on the back panel. The UC exists in two hardware revisions: the
 earlier has a recessed mechanical switch (with a 75 Ω LED) and no software
 control; the later revision supports the software setting. On the UCX,
-termination is always software-controlled. TCS reads the setting from
+termination is always software-controlled. On the UCX II, UC II, UFX II,
+UFX III and UFX+ the termination row also appears. On the UFX, Fireface 802
+and Babyface Pro FX it does not appear. TCS reads the setting from
 the unit when it connects.
 
 The panel separates what the device owns from what the host engine drives. In
 the device group, `Clock source` picks one of the unit's own clock options
 (Internal, SPDIF coax., Optical, Word clock). Change the clock source only
 while audio is stopped; while a stream runs, the row is a read-only report of
-the actual source. `Sample rate` is the nominal-rate picker. While nothing is
+the actual source. On units whose clock write is not decoded yet, the row
+stays a read-only report at all times and says so. The UFX, Fireface 802,
+UCX II, UC II and Babyface Pro FX clock rows are writable while audio is
+stopped, as are the clock rows on the MADIface XT, MADIface USB, MADIface
+Pro, Digiface USB, Digiface AES, Digiface AVB, Multiface III, UFX II,
+UFX III, UFX+, USB.MADI and RME USB.IO. On the first five units the panel also carries the
+`Optical` picker (ADAT or SPDIF), the `SPDIF` picker (Consumer or
+Professional), the `Single speed word clock` checkbox, and the `Line In`,
+`Line Out` and `Phones` reference pickers. The UFX, Fireface 802,
+UCX II and UC II also carry the `EQ + D for record` checkbox beside
+the single-speed checkbox; the Babyface Pro FX carries
+the `EQ + D for record` checkbox instead of the single-speed checkbox.
+On the UFX the panel also
+carries an `Input source` picker (AES or ADAT2); on the Fireface 802
+it carries the same picker (XLR or Optical 2). On the UCX II and UC II
+it carries a `Word clock output` checkbox. On the Babyface-classic and
+Babyface Pro the panel carries the `Optical`, `SPDIF`,
+`EQ + D for record` and `Pitch` rows; no single-speed checkbox,
+reference pickers or termination row stand there. On the UFX II, UFX III and UFX+
+the panel carries the `SPDIF` and `Single speed word clock` rows and the
+termination row, and no `Optical` picker. `Sample rate` is the nominal-rate picker.
+The list is the served unit's list: nine rates on most units, and on
+Digiface AVB the six rates 44.1, 48, 88.2, 96, 176.4 and 192 kHz. While nothing is
 playing you can set the rate, and the device keeps it. PipeWire holds the
 device open on its own while idle; that alone does not gray the picker, so
 you can still set the rate and the graph's default buffer with nothing playing.
@@ -1541,8 +1566,11 @@ Notes:
   label.
 - The **send FX** knob and the strip's thin FX fader are the same control;
   the **return FX** knob on outputs is the return level of the FX bus.
-- The **reference dropdown** sets the input or output reference level. For
-  inputs 5–8 the four channels move together; inputs 3/4 can be linked. The
+- The **reference dropdown** sets the input or output reference level. On
+  an input it offers the served unit's Level Range list for that channel:
+  −10 dBV, +4 dBu or Lo Gain on UCX inputs 3/4, and +13 dBu or +19 dBu on
+  UCX II and UC II inputs 3–8. Each such channel keeps its own level
+  unless linked. On the UCX, inputs 5–8 move together. The
   three line-output pairs (AN 1/2, AN 3/4 and AN 5/6) share one output
   reference, so changing any one changes all six channels. The Phones pair
   has its own reference.
@@ -1973,7 +2001,8 @@ cancel. `default` restores the default values.
 ### Assigning outputs
 
 `assign` opens the destination menu. The first level lists the destinations
-— the same names as the Control Room channels — plus `Cue/PFL to`, which
+your unit offers — the same names as the Control Room channels — plus
+`Cue/PFL to`, which
 chooses which output carries your cue/PFL signal and never reassigns
 hardware. The second level opens to the left of the first. It lists the
 hardware channels as their predetermined names (`None`, then every hardware
@@ -1985,6 +2014,9 @@ Room channel.
 A hardware output can sit in only one monitoring destination. Assigning it to
 a second destination moves it there instead of showing it twice. Clearing a
 destination returns the output to the Hardware Outputs row.
+
+Speaker B appears only on units with a Speaker B monitor path, and the
+Phones entries follow your unit's Phones paths.
 
 Speaker B needs an assigned Main. Without one, the Speaker B entry stays in
 the first-level list but is grayed out and opens no second level. Assign Main

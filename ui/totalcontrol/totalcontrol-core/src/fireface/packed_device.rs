@@ -90,6 +90,18 @@ pub trait PackedTransport {
     fn send_gain(&mut self, _channel: u32, _value: u32) -> bool {
         false
     }
+    /// Send one packed clock source through EP0: register `0x10`,
+    /// wValue the clock-source field, wIndex the field mask.
+    /// Reports device success.
+    fn send_clock(&mut self, _value: u16, _mask: u16) -> bool {
+        false
+    }
+    /// Send one field-scoped register value through EP0:
+    /// register, wValue the field value, wIndex the update mask.
+    /// Reports device success.
+    fn send_register(&mut self, _reg: u8, _value: u16, _mask: u16) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -182,6 +194,30 @@ impl PackedTransport for HwdepPackedTransport {
                 crate::fireface::hwdep::Direction::Out,
                 value,
                 windex,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_clock(&mut self, value: u16, mask: u16) -> bool {
+        self.dev
+            .vendor(
+                PACKED_CLOCK_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                mask,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_register(&mut self, reg: u8, value: u16, mask: u16) -> bool {
+        self.dev
+            .vendor(
+                reg,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                mask,
                 &[],
             )
             .is_ok()
@@ -867,6 +903,30 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// The reference-host product id of this unit.
     pub fn product(&self) -> u32 {
         self.product
+    }
+
+    /// Send one field-scoped settings value through EP0 and report
+    /// the outcome. `pair` is the law's `(wValue, wIndex)`; `None`
+    /// (no decoded law for this product or code) is an error, as is
+    /// a failed send. The caller adopts the value only on `Ok`.
+    fn send_settings_field(
+        &mut self,
+        reg: u8,
+        pair: Option<(u16, u16)>,
+        what: &str,
+    ) -> Result<(), Error> {
+        let Some((value, mask)) = pair else {
+            return Err(Error::InvalidChannel(format!(
+                "{what} writes are not decoded for this backend"
+            )));
+        };
+        if !self.transport.send_register(reg, value, mask) {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "packed settings send failed",
+            )));
+        }
+        Ok(())
     }
 
     /// Set the class capability bit `0x1000` input. The derivation
@@ -1577,20 +1637,68 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if self.product == 0x1d {
-            return Err(Error::InvalidChannel(
-                "MADIface Pro phantom send is not decoded".into(),
-            ));
+            // The MADIface Pro phantom bits ride EP0 register
+            // `0x12` field-scoped; the model adopts the value
+            // only on a confirmed send.
+            let Some(pair) = madiface_pro_phantom_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no phantom power on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro phantom",
+            )?;
+            self.inner.set_phantom(idx, on)?;
+            return self.flush_cells();
         }
         delegate_flush!(self, self.inner.set_phantom(idx, on))
     }
 
     fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if self.product == 0x1d {
-            return Err(Error::InvalidChannel(
-                "MADIface Pro pad send is not decoded".into(),
-            ));
+            // The MADIface Pro pad bits ride EP0 register `0x12`
+            // field-scoped; the model adopts the value only on a
+            // confirmed send.
+            let Some(pair) = madiface_pro_pad_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no pad switch on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro pad",
+            )?;
+            self.inner.set_pad(idx, on)?;
+            return self.flush_cells();
         }
         delegate_flush!(self, self.inner.set_pad(idx, on))
+    }
+
+    fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if self.product == 0x1d {
+            // The MADIface Pro instrument bits ride EP0 register
+            // `0x12` field-scoped (input 2 on bit 3, input 3 on
+            // bit 2); the model adopts the value only on a
+            // confirmed send.
+            let Some(pair) = madiface_pro_instrument_ep0(idx, on) else {
+                return Err(Error::InvalidChannel(format!(
+                    "Input {idx} has no instrument switch on the MADIface Pro"
+                )));
+            };
+            self.send_settings_field(
+                MADIFACE_PRO_SWITCH_REQUEST,
+                Some(pair),
+                "MADIface Pro instrument",
+            )?;
+            self.inner.set_instrument(idx, on)?;
+            return self.flush_cells();
+        }
+        Err(Error::InvalidChannel(
+            "Instrument switch is not supported on this backend".into(),
+        ))
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
@@ -1625,13 +1733,243 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         delegate_flush!(self, self.inner.set_sensitivity(idx, sensitivity))
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // A product-specific two-item list stands on its decoded
+        // channels; the template list stands only where the inner
+        // model carries a Level control for the input. Everywhere
+        // else no picker stands.
+        let options = packed_input_level_range(self.product, idx);
+        let template = std::ptr::eq(options, &INPUT_LEVEL_TEMPLATE);
+        let has_level = self
+            .inner
+            .inputs()
+            .get(idx)
+            .is_some_and(|input| input.level.is_some());
+        if template && !has_level {
+            return Vec::new();
+        }
+        options.to_vec()
+    }
+
+    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        // The picker and the setter read the one packed law: a
+        // code outside the channel's offered list is refused, so
+        // no offered name can fail to write. Field 4 flushes from
+        // the inner model's raw reference level.
+        let options = packed_input_level_range(self.product, idx);
+        let template = std::ptr::eq(options, &INPUT_LEVEL_TEMPLATE);
+        let has_level = self
+            .inner
+            .inputs()
+            .get(idx)
+            .is_some_and(|input| input.level.is_some());
+        if template && !has_level {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Level Range on this device"
+            )));
+        }
+        if !options.iter().any(|(_, code)| *code == raw) {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Level Range code {raw} on this device"
+            )));
+        }
+        let input = self
+            .inner
+            .inputs_mut()
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+        input.ref_level = raw;
+        input.level = crate::channel::InputLevel::from_code(raw);
+        self.flush_cells()
+    }
+
+    fn set_input_level(&mut self, idx: usize, level: crate::channel::InputLevel) -> Result<(), Error> {
+        self.set_ref_level(idx, level.code())
+    }
+
+    fn sample_rates(&self) -> &'static [u32] {
+        // Digiface AVB: the network clock domain offers six rates
+        // (DIGIFACE-AVB-PROTOCOL-SPEC section 7); every other
+        // packed product shares the nine device rates.
+        if self.product == 0x1e {
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        } else {
+            &crate::pw_clock::DEVICE_SAMPLE_RATES
+        }
+    }
+
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
-        if self.product == 0x1d {
+        // The profile owns the offered names; the packed law owns
+        // their encoding. Products a decoded settings law covers
+        // send the clock field on EP0 (see `packed_clock_ep0`); the
+        // model adopts the source only on a confirmed send. Every
+        // other packed product refuses a change: accepting it
+        // would report a write that never lands. The GUI gates the
+        // picker on `clock_writable` for the same reason.
+        let settings = self.inner.settings();
+        if source == settings.clock_source {
+            return Ok(());
+        }
+        if !settings.clock_sources.iter().any(|s| s == source) {
+            return Err(Error::InvalidChannel(format!(
+                "Unknown clock source: {source}"
+            )));
+        }
+        let Some((value, mask)) = packed_clock_ep0(self.product, source) else {
+            return Err(Error::InvalidChannel(format!(
+                "clock source writes are not decoded for this backend: {source}"
+            )));
+        };
+        if !self.transport.send_clock(value, mask) {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "packed clock send failed",
+            )));
+        }
+        self.inner.settings_mut().clock_source = source.to_string();
+        Ok(())
+    }
+
+    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
+        if self.inner.settings().optical_out_spdif == spdif {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_optical_out_ep0(self.product, spdif),
+            "Optical Out format",
+        )?;
+        self.inner.settings_mut().optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().spdif_professional == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_spdif_professional_ep0(self.product, on),
+            "S/PDIF format",
+        )?;
+        self.inner.settings_mut().spdif_professional = on;
+        Ok(())
+    }
+
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        // Babyface Pro FX carries EQ for Record inverted on bit 6
+        // of register `0x10`; the UFX, Fireface 802, UC II and UCX II
+        // carry it inverted on bit 8. Every other packed product
+        // keeps the trait default (no decoded packed EQ-for-Record
+        // send).
+        if packed_eq_for_record_ep0(self.product, on).is_none() {
             return Err(Error::InvalidChannel(
-                "MADIface Pro clock send is not decoded".into(),
+                "EQ + D for record is not supported on this backend".into(),
             ));
         }
-        delegate_flush!(self, self.inner.set_clock_source(source))
+        if self.inner.settings().eq_for_record == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_eq_for_record_ep0(self.product, on),
+            "EQ for record",
+        )?;
+        self.inner.settings_mut().eq_for_record = on;
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_single_speed == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_word_clock_single_speed_ep0(self.product, on),
+            "single-speed word clock",
+        )?;
+        self.inner.settings_mut().word_clock_single_speed = on;
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_termination == on {
+            return Ok(());
+        }
+        let Some((reg, value, mask)) = packed_word_clock_termination_ep0(self.product, on) else {
+            return Err(Error::InvalidChannel(
+                "word clock termination writes are not decoded for this backend".into(),
+            ));
+        };
+        self.send_settings_field(reg, Some((value, mask)), "word clock termination")?;
+        self.inner.settings_mut().word_clock_termination = on;
+        Ok(())
+    }
+
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().input_source_adat2 == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_input_source_ep0(self.product, on),
+            "input source",
+        )?;
+        self.inner.settings_mut().input_source_adat2 = on;
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_output == on {
+            return Ok(());
+        }
+        let Some((reg, value, mask)) = packed_word_clock_output_ep0(self.product, on) else {
+            return Err(Error::InvalidChannel(
+                "word clock output writes are not decoded for this backend".into(),
+            ));
+        };
+        self.send_settings_field(reg, Some((value, mask)), "word clock output")?;
+        self.inner.settings_mut().word_clock_output = on;
+        Ok(())
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().line_in_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_line_in_ref_ep0(self.product, code),
+            "line-input reference",
+        )?;
+        self.inner.settings_mut().line_in_ref = code;
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().line_out_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_line_out_ref_ep0(self.product, code),
+            "line-output reference",
+        )?;
+        self.inner.settings_mut().line_out_ref = code;
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().phones_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_phones_ref_ep0(self.product, code),
+            "phones reference",
+        )?;
+        self.inner.settings_mut().phones_ref = code;
+        Ok(())
     }
 
     fn set_matrix_cell(
@@ -1711,11 +2049,271 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn apply_scene(&mut self, scene: &crate::scene::Scene) -> Result<(), Error> {
+        let device_clock = self.inner.settings().clock_source.clone();
+        let device_settings = (
+            self.inner.settings().optical_out_spdif,
+            self.inner.settings().spdif_professional,
+            self.inner.settings().word_clock_single_speed,
+            self.inner.settings().word_clock_termination,
+            self.inner.settings().line_in_ref,
+            self.inner.settings().line_out_ref,
+            self.inner.settings().phones_ref,
+            self.inner.settings().input_source_adat2,
+            self.inner.settings().word_clock_output,
+            self.inner.settings().eq_for_record,
+        );
+        // The MADIface Pro switch states before the scene: phantom
+        // on inputs 0/1, pad on inputs 0/1, instrument on inputs
+        // 2/3. The flush carries none of them.
+        let device_switches = (
+            self.inner.inputs().first().is_some_and(|i| i.phantom),
+            self.inner.inputs().get(1).is_some_and(|i| i.phantom),
+            self.inner.inputs().first().is_some_and(|i| i.pad),
+            self.inner.inputs().get(1).is_some_and(|i| i.pad),
+            self.inner.inputs().get(2).is_some_and(|i| i.instrument),
+            self.inner.inputs().get(3).is_some_and(|i| i.instrument),
+        );
         self.inner.apply_scene(scene)?;
         // A scene load writes the complete state: clear the
         // flushed snapshot so the flush sends every cell.
         self.flushed = None;
-        self.flush_cells()
+        self.flush_cells()?;
+        // The flush carries no clock cell. On a product the Windows
+        // settings law covers, a scene clock change sends the EP0
+        // clock field; on every other packed product it cannot reach
+        // the unit, so keep the device-reported source and report
+        // the mismatch instead of claiming the scene applied.
+        let wanted_now = self.inner.settings().clock_source.clone();
+        if !wanted_now.is_empty()
+            && wanted_now != device_clock
+            && self
+                .inner
+                .settings()
+                .clock_sources
+                .iter()
+                .any(|s| s == &wanted_now)
+        {
+            let wanted = wanted_now;
+            match packed_clock_ep0(self.product, &wanted) {
+                Some((value, mask)) if self.transport.send_clock(value, mask) => {}
+                _ => {
+                    self.inner.settings_mut().clock_source = device_clock;
+                    return Err(Error::InvalidChannel(format!(
+                        "clock source writes are not decoded for this backend: {wanted}"
+                    )));
+                }
+            }
+        }
+        // The flush carries none of the settings-law fields either.
+        // A scene change to one sends its EP0 field; a field with
+        // no decoded law (or a failed send) keeps the
+        // device-reported value and reports the mismatch, exactly
+        // as the clock field above.
+        let wanted_settings = (
+            self.inner.settings().optical_out_spdif,
+            self.inner.settings().spdif_professional,
+            self.inner.settings().word_clock_single_speed,
+            self.inner.settings().word_clock_termination,
+            self.inner.settings().line_in_ref,
+            self.inner.settings().line_out_ref,
+            self.inner.settings().phones_ref,
+            self.inner.settings().input_source_adat2,
+            self.inner.settings().word_clock_output,
+            self.inner.settings().eq_for_record,
+        );
+        macro_rules! scene_field {
+            ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
+                if $wanted != $device {
+                    if let Err(e) = self.send_settings_field($reg, $pair, $what) {
+                        $revert(self.inner.settings_mut());
+                        return Err(e);
+                    }
+                }
+            };
+        }
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_optical_out_ep0(self.product, wanted_settings.0),
+            "Optical Out format",
+            wanted_settings.0,
+            device_settings.0,
+            |s: &mut DeviceSettings| s.optical_out_spdif = device_settings.0
+        );
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_spdif_professional_ep0(self.product, wanted_settings.1),
+            "S/PDIF format",
+            wanted_settings.1,
+            device_settings.1,
+            |s: &mut DeviceSettings| s.spdif_professional = device_settings.1
+        );
+        // Bit 6 carries single-speed word clock on every packed
+        // settings product except Babyface Pro FX (`0x2b`), where it
+        // carries EQ for Record inverted. On the UFX, Fireface 802,
+        // UC II and UCX II products EQ for Record stands on bit 8,
+        // beside the single-speed field; the shared helper returns
+        // no pair anywhere else, so the field sends only there.
+        if self.product == 0x2b {
+            scene_field!(
+                PACKED_CLOCK_REQUEST,
+                packed_eq_for_record_ep0(self.product, wanted_settings.9),
+                "EQ for record",
+                wanted_settings.9,
+                device_settings.9,
+                |s: &mut DeviceSettings| s.eq_for_record = device_settings.9
+            );
+        } else {
+            scene_field!(
+                PACKED_CLOCK_REQUEST,
+                packed_word_clock_single_speed_ep0(self.product, wanted_settings.2),
+                "single-speed word clock",
+                wanted_settings.2,
+                device_settings.2,
+                |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
+            );
+            if packed_eq_for_record_ep0(self.product, wanted_settings.9).is_some() {
+                scene_field!(
+                    PACKED_CLOCK_REQUEST,
+                    packed_eq_for_record_ep0(self.product, wanted_settings.9),
+                    "EQ for record",
+                    wanted_settings.9,
+                    device_settings.9,
+                    |s: &mut DeviceSettings| s.eq_for_record = device_settings.9
+                );
+            }
+        }
+        if wanted_settings.3 != device_settings.3 {
+            let pair = packed_word_clock_termination_ep0(self.product, wanted_settings.3);
+            let result = match pair {
+                Some((reg, value, mask)) => {
+                    self.send_settings_field(reg, Some((value, mask)), "word clock termination")
+                }
+                None => Err(Error::InvalidChannel(
+                    "word clock termination writes are not decoded for this backend".into(),
+                )),
+            };
+            if let Err(e) = result {
+                self.inner.settings_mut().word_clock_termination = device_settings.3;
+                return Err(e);
+            }
+        }
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_line_in_ref_ep0(self.product, wanted_settings.4),
+            "line-input reference",
+            wanted_settings.4,
+            device_settings.4,
+            |s: &mut DeviceSettings| s.line_in_ref = device_settings.4
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_line_out_ref_ep0(self.product, wanted_settings.5),
+            "line-output reference",
+            wanted_settings.5,
+            device_settings.5,
+            |s: &mut DeviceSettings| s.line_out_ref = device_settings.5
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_phones_ref_ep0(self.product, wanted_settings.6),
+            "phones reference",
+            wanted_settings.6,
+            device_settings.6,
+            |s: &mut DeviceSettings| s.phones_ref = device_settings.6
+        );
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_input_source_ep0(self.product, wanted_settings.7),
+            "input source",
+            wanted_settings.7,
+            device_settings.7,
+            |s: &mut DeviceSettings| s.input_source_adat2 = device_settings.7
+        );
+        if wanted_settings.8 != device_settings.8 {
+            let pair = packed_word_clock_output_ep0(self.product, wanted_settings.8);
+            let result = match pair {
+                Some((reg, value, mask)) => {
+                    self.send_settings_field(reg, Some((value, mask)), "word clock output")
+                }
+                None => Err(Error::InvalidChannel(
+                    "word clock output writes are not decoded for this backend".into(),
+                )),
+            };
+            if let Err(e) = result {
+                self.inner.settings_mut().word_clock_output = device_settings.8;
+                return Err(e);
+            }
+        }
+        // The MADIface Pro switches ride EP0 register `0x12`
+        // field-scoped. A scene change to one sends its field; a
+        // failed send keeps the device-reported value.
+        if self.product == 0x1d {
+            let wanted_switches = (
+                self.inner.inputs().first().is_some_and(|i| i.phantom),
+                self.inner.inputs().get(1).is_some_and(|i| i.phantom),
+                self.inner.inputs().first().is_some_and(|i| i.pad),
+                self.inner.inputs().get(1).is_some_and(|i| i.pad),
+                self.inner.inputs().get(2).is_some_and(|i| i.instrument),
+                self.inner.inputs().get(3).is_some_and(|i| i.instrument),
+            );
+            macro_rules! scene_switch {
+                ($pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
+                    if $wanted != $device {
+                        if let Err(e) = self.send_settings_field(
+                            MADIFACE_PRO_SWITCH_REQUEST,
+                            $pair,
+                            $what,
+                        ) {
+                            $revert(self.inner.inputs_mut());
+                            return Err(e);
+                        }
+                    }
+                };
+            }
+            scene_switch!(
+                madiface_pro_phantom_ep0(0, wanted_switches.0),
+                "MADIface Pro phantom",
+                wanted_switches.0,
+                device_switches.0,
+                |inputs: &mut [InputChannel]| inputs[0].phantom = device_switches.0
+            );
+            scene_switch!(
+                madiface_pro_phantom_ep0(1, wanted_switches.1),
+                "MADIface Pro phantom",
+                wanted_switches.1,
+                device_switches.1,
+                |inputs: &mut [InputChannel]| inputs[1].phantom = device_switches.1
+            );
+            scene_switch!(
+                madiface_pro_pad_ep0(0, wanted_switches.2),
+                "MADIface Pro pad",
+                wanted_switches.2,
+                device_switches.2,
+                |inputs: &mut [InputChannel]| inputs[0].pad = device_switches.2
+            );
+            scene_switch!(
+                madiface_pro_pad_ep0(1, wanted_switches.3),
+                "MADIface Pro pad",
+                wanted_switches.3,
+                device_switches.3,
+                |inputs: &mut [InputChannel]| inputs[1].pad = device_switches.3
+            );
+            scene_switch!(
+                madiface_pro_instrument_ep0(2, wanted_switches.4),
+                "MADIface Pro instrument",
+                wanted_switches.4,
+                device_switches.4,
+                |inputs: &mut [InputChannel]| inputs[2].instrument = device_switches.4
+            );
+            scene_switch!(
+                madiface_pro_instrument_ep0(3, wanted_switches.5),
+                "MADIface Pro instrument",
+                wanted_switches.5,
+                device_switches.5,
+                |inputs: &mut [InputChannel]| inputs[3].instrument = device_switches.5
+            );
+        }
+        Ok(())
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
@@ -1962,6 +2560,14 @@ pub struct FakePackedTransport {
     pub gains: Vec<(u32, u32)>,
     /// When true, every gain send fails.
     pub fail_gains: bool,
+    /// Every packed clock send `(value, mask)`, in order.
+    pub clocks: Vec<(u16, u16)>,
+    /// When true, every clock send fails.
+    pub fail_clocks: bool,
+    /// Every field-scoped register send `(reg, value, mask)`, in order.
+    pub registers: Vec<(u8, u16, u16)>,
+    /// When true, every register send fails.
+    pub fail_registers: bool,
 }
 
 impl FakePackedTransport {
@@ -1977,6 +2583,10 @@ impl FakePackedTransport {
             fail_output_levels: false,
             gains: Vec::new(),
             fail_gains: false,
+            clocks: Vec::new(),
+            fail_clocks: false,
+            registers: Vec::new(),
+            fail_registers: false,
         }
     }
 
@@ -2058,6 +2668,22 @@ impl PackedTransport for FakePackedTransport {
         self.gains.push((channel, gain));
         true
     }
+
+    fn send_clock(&mut self, value: u16, mask: u16) -> bool {
+        if self.fail_clocks {
+            return false;
+        }
+        self.clocks.push((value, mask));
+        true
+    }
+
+    fn send_register(&mut self, reg: u8, value: u16, mask: u16) -> bool {
+        if self.fail_registers {
+            return false;
+        }
+        self.registers.push((reg, value, mask));
+        true
+    }
 }
 
 #[cfg(test)]
@@ -2073,6 +2699,32 @@ mod tests {
             0x20,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn level_range_options_validate_and_write_field_four() {
+        let mut device = ucx_ii();
+        // UCX II inputs 3-8 offer +13/+19 dBu (codes 0/1).
+        assert_eq!(
+            device.input_level_options(3),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        // Inputs 1/2 carry no Level control in the inner model.
+        assert!(device.input_level_options(0).is_empty());
+        assert!(device.set_ref_level(0, 0).is_err());
+        // An unoffered code is refused before any write.
+        assert!(device.set_ref_level(3, 2).is_err());
+        device.flushed = Some(device.extract());
+        // Input 3 starts at code 1 (+19 dBu); code 0 changes field 4.
+        device.set_ref_level(3, 0).unwrap();
+        assert_eq!(device.inputs()[3].ref_level, 0);
+        assert!(!device.transport.written_words().is_empty());
+        device.transport.clear_writes();
+        // The enum setter routes through the same raw law.
+        device
+            .set_input_level(3, crate::channel::InputLevel::Plus4dBu)
+            .unwrap();
+        assert_eq!(device.inputs()[3].ref_level, 1);
     }
 
     #[test]
@@ -2298,13 +2950,201 @@ mod tests {
     }
 
     #[test]
-    fn a_madiface_pro_undecoded_sends_fail_loudly() {
+    fn a_madiface_pro_switch_sends_the_ep0_register() {
         let mut device = madiface_pro();
-        assert!(device.set_phantom(0, true).is_err());
+        device.transport.registers.clear();
+        device.set_phantom(0, true).unwrap();
+        assert_eq!(device.transport.registers, vec![(0x12, 0x0001, 0x0001)]);
+        assert!(device.inner.inputs()[0].phantom);
+        device.set_pad(1, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0020, 0x0020)));
+        device.set_instrument(2, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0008, 0x0008)));
+        device.set_instrument(3, true).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0x0004, 0x0004)));
+        assert!(device.inner.inputs()[2].instrument);
+        device.set_phantom(0, false).unwrap();
+        assert_eq!(device.transport.registers.last(), Some(&(0x12, 0, 0x0001)));
+        assert!(!device.inner.inputs()[0].phantom);
+        // Channels without the switch refuse without sending.
+        let sent = device.transport.registers.len();
+        assert!(device.set_phantom(2, true).is_err());
+        assert!(device.set_pad(2, true).is_err());
+        assert!(device.set_instrument(0, true).is_err());
+        assert_eq!(device.transport.registers.len(), sent);
+        // A failed send keeps the model value.
+        device.transport.fail_registers = true;
         assert!(device.set_pad(0, true).is_err());
-        assert!(device.set_instrument(2, true).is_err());
-        assert!(device.set_clock_source("Optical").is_err());
+        assert!(!device.inner.inputs()[0].pad);
+        device.transport.fail_registers = false;
         assert!(device.transport.gains.is_empty());
+        // The MADIface-driver clock law covers this product:
+        // Optical packs as 3 under mask 0x0007.
+        device.set_clock_source("Optical").unwrap();
+        assert_eq!(device.transport.clocks, vec![(3, 0x0007)]);
+        assert_eq!(device.settings().clock_source, "Optical");
+    }
+
+    #[test]
+    fn a_madiface_clock_change_sends_the_ep0_field_once() {
+        let mut device = digiface_usb();
+        assert_eq!(device.settings().clock_source, "Internal");
+        device.set_clock_source("Internal").unwrap();
+        assert!(device.transport.clocks.is_empty());
+        device.set_clock_source("Input 1").unwrap();
+        assert_eq!(device.transport.clocks, vec![(1, 0x0007)]);
+        assert_eq!(device.settings().clock_source, "Input 1");
+        assert!(device.set_clock_source("Not A Source").is_err());
+        assert_eq!(device.settings().clock_source, "Input 1");
+        assert_eq!(device.transport.clocks, vec![(1, 0x0007)]);
+    }
+
+    #[test]
+    fn a_settings_law_clock_change_sends_the_ep0_field_once() {
+        let mut device = ucx_ii();
+        assert_eq!(device.settings().clock_source, "Internal");
+        device.set_clock_source("Internal").unwrap();
+        assert!(device.transport.clocks.is_empty());
+        device.set_clock_source("Word Clock").unwrap();
+        assert_eq!(device.transport.clocks, vec![(2, 0x000f)]);
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        assert!(device.set_clock_source("Not A Source").is_err());
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        // A failed send keeps the current source.
+        device.transport.fail_clocks = true;
+        assert!(device.set_clock_source("Optical In").is_err());
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        device.transport.fail_clocks = false;
+        // A scene clock change sends the same field and applies.
+        let mut scene = device.capture_scene();
+        scene.settings.clock_source = "AES In".into();
+        device.apply_scene(&scene).unwrap();
+        assert_eq!(device.settings().clock_source, "AES In");
+        assert_eq!(device.transport.clocks, vec![(2, 0x000f), (6, 0x000f)]);
+    }
+
+    #[test]
+    fn a_settings_law_change_sends_the_ep0_field_once_and_adopts_on_success() {
+        let mut device = ucx_ii();
+        // No-change calls send nothing.
+        device.set_optical_out_format(false).unwrap();
+        device.set_spdif_professional(false).unwrap();
+        device.set_word_clock_single_speed(false).unwrap();
+        device.set_word_clock_termination(false).unwrap();
+        device.set_line_in_ref(0).unwrap();
+        assert!(device.transport.registers.is_empty());
+        device.set_optical_out_format(true).unwrap();
+        device.set_spdif_professional(true).unwrap();
+        device.set_word_clock_single_speed(true).unwrap();
+        device.set_word_clock_termination(true).unwrap();
+        device.set_line_in_ref(1).unwrap();
+        device.set_line_out_ref(3).unwrap();
+        device.set_phones_ref(3).unwrap();
+        assert_eq!(
+            device.transport.registers,
+            vec![
+                (0x10, 0x0400, 0x0400),
+                (0x10, 0x0080, 0x0080),
+                (0x10, 0x0040, 0x0040),
+                (0x17, 1, 0x0001),
+                (0x17, 3 << 8, 0x0300),
+                (0x17, 3 << 6, 0x00c0),
+                (0x17, 3 << 10, 0x0c00),
+            ]
+        );
+        let settings = device.settings();
+        assert!(settings.optical_out_spdif);
+        assert!(settings.spdif_professional);
+        assert!(settings.word_clock_single_speed);
+        assert!(settings.word_clock_termination);
+        assert_eq!(settings.line_in_ref, 1);
+        assert_eq!(settings.line_out_ref, 3);
+        assert_eq!(settings.phones_ref, 3);
+        // An invalid GUI code is refused with no send.
+        assert!(device.set_line_in_ref(2).is_err());
+        assert_eq!(device.settings().line_in_ref, 1);
+        // A failed send keeps the current value.
+        device.transport.fail_registers = true;
+        assert!(device.set_optical_out_format(false).is_err());
+        assert!(device.settings().optical_out_spdif);
+        device.transport.fail_registers = false;
+        // A scene change sends the same fields and applies.
+        let mut scene = device.capture_scene();
+        scene.settings.optical_out_spdif = false;
+        scene.settings.line_in_ref = 3;
+        device.apply_scene(&scene).unwrap();
+        assert!(!device.settings().optical_out_spdif);
+        assert_eq!(device.settings().line_in_ref, 3);
+        assert_eq!(
+            device.transport.registers.last().copied(),
+            Some((0x17, 1 << 8, 0x0300))
+        );
+    }
+
+    #[test]
+    fn a_settings_change_without_a_law_is_refused_and_the_value_kept() {
+        // UFX (product 0x04) has no decoded termination position:
+        // bits 0-1 of register 0x17 carry microphone power there.
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Ufx,
+            0x04,
+            0x20,
+        )
+        .unwrap();
+        assert!(device.set_word_clock_termination(true).is_err());
+        assert!(!device.settings().word_clock_termination);
+        // A Df product states no settings law at all.
+        let mut df = digiface_usb();
+        assert!(df.set_optical_out_format(true).is_err());
+        assert!(df.set_line_out_ref(3).is_err());
+        assert!(!df.settings().optical_out_spdif);
+        assert!(df.transport.registers.is_empty());
+    }
+
+    #[test]
+    fn input_source_and_word_clock_output_send_their_ep0_fields_once() {
+        // UFX (product 0x04): the input-source field sends and
+        // adopts on success; no word-clock-output law stands there.
+        let mut ufx = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Ufx,
+            0x04,
+            0x20,
+        )
+        .unwrap();
+        ufx.set_input_source(false).unwrap();
+        assert!(ufx.transport.registers.is_empty());
+        ufx.set_input_source(true).unwrap();
+        assert_eq!(ufx.transport.registers, vec![(0x10, 0x0200, 0x0200)]);
+        assert!(ufx.settings().input_source_adat2);
+        assert!(ufx.set_word_clock_output(true).is_err());
+        assert!(!ufx.settings().word_clock_output);
+        // A failed send keeps the current value.
+        ufx.transport.fail_registers = true;
+        assert!(ufx.set_input_source(false).is_err());
+        assert!(ufx.settings().input_source_adat2);
+        ufx.transport.fail_registers = false;
+        // A scene change sends the same field and applies.
+        let mut scene = ufx.capture_scene();
+        scene.settings.input_source_adat2 = false;
+        ufx.apply_scene(&scene).unwrap();
+        assert!(!ufx.settings().input_source_adat2);
+        assert_eq!(
+            ufx.transport.registers.last().copied(),
+            Some((0x10, 0, 0x0200))
+        );
+
+        // UCX II (product 0x25): the word-clock-output field at
+        // register 0x17 bit 1; no input-source law stands there.
+        let mut device = ucx_ii();
+        device.set_word_clock_output(false).unwrap();
+        assert!(device.transport.registers.is_empty());
+        device.set_word_clock_output(true).unwrap();
+        assert_eq!(device.transport.registers, vec![(0x17, 0x0002, 0x0002)]);
+        assert!(device.settings().word_clock_output);
+        assert!(device.set_input_source(true).is_err());
+        assert!(!device.settings().input_source_adat2);
     }
 
     #[test]

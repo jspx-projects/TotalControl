@@ -114,6 +114,11 @@ The user guide driver dialog lists the clock source options USB Interface and De
 USB Interface makes the USB.MADI the clock master.
 Device uses the clock of the host device.
 The profile lists USB Interface and Device in that order.
+EP0 register `0x10` carries SyncRef packed identity in bits 0-2 (values 0-5 identity, 6-7
+pack as 6, any other value packs as 0). TotalControl sends the clock
+field field-scoped under mask `0x0007`; bit 3 belongs to the rate
+field (bits 3-6) in this driver.
+The wire values are USB Interface 0 and Device 3.
 
 ## 8. Metering
 
@@ -127,4 +132,3 @@ The full meter geometry for this product is open (open item 2).
 2. Meter geometry and reader law for this product beyond the 512-byte fetch.
 3. Capability word of this product.
 4. Streaming format and sample-rate encoding on the kernel binding. Hardware stream-open confirmation is open.
-5. Clock wire codes for the USB Interface and Device options.

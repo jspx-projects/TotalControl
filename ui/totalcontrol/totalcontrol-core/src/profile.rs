@@ -1356,10 +1356,179 @@ impl DeviceProfile {
             // per-pair stereo link expressed by Operation::Link. No backend
             // implements it yet.
             input_link: false,
-            eq_for_record: has_global(GlobalControl::EqForRecord),
-            optical_out: has_global(GlobalControl::OpticalFormat),
-            word_clock_termination: has_global(GlobalControl::WordClockTermination),
+            // EQ for Record, inverted, stands on register `0x10`
+            // bit 6 on the Babyface types (internal types 1, 13
+            // and 43) and on bit 8 on the UFX, Fireface 802, UC II
+            // and UCX II (internal types 2, 8, 32 and 33); the UCX
+            // word-pair profiles carry it through their options
+            // word. The Babyface profiles offer that row instead
+            // of the single-speed row. No other profile has a
+            // decoded EQ-for-Record write, so the global alone
+            // never offers the row.
+            eq_for_record: matches!(
+                self.id,
+                ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcIi
+                    | ProfileId::UcxIi
+            ),
+            // No decoded optical-out write position exists for the
+            // MADIface-driver UFX products (UFX II, UFX III and
+            // UFX+) in the MADIface driver or applet, so the
+            // OpticalFormat global alone does not offer the row
+            // there.
+            optical_out: has_global(GlobalControl::OpticalFormat)
+                && !matches!(
+                    self.id,
+                    ProfileId::UfxIi
+                        | ProfileId::UfxIii
+                        | ProfileId::UfxIiiUsb2
+                        | ProfileId::UfxPlus
+                        | ProfileId::UfxPlusUsb2
+                ),
+            spdif_professional: has_global(GlobalControl::SpdifProfessional),
+            // Bit 6 carries single-speed word clock on every profile
+            // except the Babyface types, where it carries EQ for
+            // Record (see `eq_for_record` above).
+            word_clock_single_speed: has_global(GlobalControl::WordClock)
+                && !matches!(
+                    self.id,
+                    ProfileId::BabyfaceClassic | ProfileId::BabyfacePro | ProfileId::BabyfaceProFx
+                ),
+            global_line_refs: self.global_line_refs(),
+            // A decoded termination position exists on the UC/UCX
+            // word-pair profiles, on UCX II / UC II (register `0x17`
+            // bit 0) and on the MADIface-driver UFX products (UFX II,
+            // UFX III, UFX+; register `0x10` bit 9). On UFX, Fireface
+            // 802 and Babyface Pro FX bits 0-1 of register `0x17`
+            // carry microphone power, so the WordClockTermination
+            // global alone does not offer the row there.
+            word_clock_termination: has_global(GlobalControl::WordClockTermination)
+                && matches!(
+                    self.id,
+                    ProfileId::UcPc
+                        | ProfileId::UcAp
+                        | ProfileId::UcxIf0
+                        | ProfileId::UcxIf5
+                        | ProfileId::UcxIi
+                        | ProfileId::UcIi
+                        | ProfileId::UfxIi
+                        | ProfileId::UfxIii
+                        | ProfileId::UfxIiiUsb2
+                        | ProfileId::UfxPlus
+                        | ProfileId::UfxPlusUsb2
+                ),
+            clock_writable: self.clock_writable(),
+            phones_paths: self.phones_paths,
+            // The input-source selector stands on the UFX and the
+            // Fireface 802 only (register `0x10` bit 9, internal
+            // types 2 and 8:
+            // FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 5).
+            input_source: matches!(self.id, ProfileId::Ufx | ProfileId::Fireface802),
+            // The word-clock output switch stands on the UCX II and
+            // UC II only (register `0x17` bit 1, internal types 32
+            // and 33: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC
+            // sections 3 and 6).
+            word_clock_output: matches!(self.id, ProfileId::UcxIi | ProfileId::UcIi),
         }
+    }
+
+    /// Whether this profile carries the global line-in, line-out
+    /// and phones reference rows. The UC profile offers them
+    /// through its word-pair backend; the five packed settings-law
+    /// profiles (UFX, Fireface 802, UCX II, UC II, Babyface Pro FX)
+    /// offer them through register `0x17`
+    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6). The UCX
+    /// keeps its per-group line-in reference instead.
+    pub fn global_line_refs(&self) -> bool {
+        matches!(
+            self.id,
+            ProfileId::UcPc
+                | ProfileId::UcAp
+                | ProfileId::Ufx
+                | ProfileId::Fireface802
+                | ProfileId::UcxIi
+                | ProfileId::UcIi
+                | ProfileId::BabyfaceProFx
+        )
+    }
+
+    /// The input-source option labels in field order (field 0,
+    /// field 1): `None` on every profile without the selector. The
+    /// UFX selector chooses between its AES input and ADAT2; the
+    /// Fireface 802 selector chooses between its XLR input and
+    /// Optical 2 (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 3).
+    pub fn input_source_options(&self) -> Option<&'static [&'static str]> {
+        match self.id {
+            ProfileId::Ufx => Some(&["AES", "ADAT2"]),
+            ProfileId::Fireface802 => Some(&["XLR", "Optical 2"]),
+            _ => None,
+        }
+    }
+
+    /// The label for the SPDIF side of the optical-out picker. On
+    /// the UFX and the Fireface 802 the SPDIF settings value is the
+    /// AES/SPDIF connector format; every other profile names the
+    /// plain SPDIF output (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC
+    /// section 3).
+    pub fn optical_spdif_label(&self) -> &'static str {
+        match self.id {
+            ProfileId::Ufx | ProfileId::Fireface802 => "AES/SPDIF",
+            _ => "SPDIF",
+        }
+    }
+
+    /// Whether the backend serving this profile can write the clock
+    /// source to the unit. The word-pair UC/UCX backend and the
+    /// Babyface vendor backend write the options word. The packed
+    /// backend writes the clock field for the UFX, Fireface 802,
+    /// UCX II, UC II and Babyface Pro FX profiles, whose EP0 law the
+    /// Windows settings decode states
+    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5), and for the
+    /// MADIface-driver profiles (MADIface XT, MADIface USB,
+    /// MADIface Pro, Digiface USB, Digiface AES, Multiface III,
+    /// UFX II, UFX III, UFX+, USB.MADI and RME USB.IO), whose EP0
+    /// law the MADIface driver decode states in the per-device
+    /// clock sections, and Digiface AVB, whose network-driver
+    /// clock path the AVB protocol specification states; every
+    /// other packed profile has no decoded clock write, so the
+    /// picker must not offer a choice there.
+    /// A new profile must classify itself here explicitly.
+    pub fn clock_writable(&self) -> bool {
+        matches!(
+            self.id,
+            ProfileId::UcPc
+                | ProfileId::UcAp
+                | ProfileId::UcxIf0
+                | ProfileId::UcxIf5
+                | ProfileId::BabyfaceClassic
+                | ProfileId::BabyfacePro
+                | ProfileId::Ufx
+                | ProfileId::Fireface802
+                | ProfileId::UcxIi
+                | ProfileId::UcIi
+                | ProfileId::BabyfaceProFx
+                | ProfileId::MadifaceXt
+                | ProfileId::MadifaceXtUsb2
+                | ProfileId::MadifaceUsb
+                | ProfileId::MadifacePro
+                | ProfileId::DigifaceUsb
+                | ProfileId::DigifaceAes
+                | ProfileId::MultifaceIii
+                | ProfileId::UfxIi
+                | ProfileId::UfxIii
+                | ProfileId::UfxIiiUsb2
+                | ProfileId::UfxPlus
+                | ProfileId::UfxPlusUsb2
+                | ProfileId::UsbMadi
+                | ProfileId::RmeUsbIo
+                | ProfileId::DigifaceAvb
+        )
     }
 }
 

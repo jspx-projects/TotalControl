@@ -77,8 +77,30 @@ pub struct DeviceCapabilities {
     pub input_link: bool,
     pub eq_for_record: bool,
     pub optical_out: bool,
+    /// The backend can write the S/PDIF Consumer/Professional format.
+    pub spdif_professional: bool,
+    /// The backend can write the single-speed word-clock (Div Wclk)
+    /// option.
+    pub word_clock_single_speed: bool,
+    /// The backend can write the global line-in, line-out and phones
+    /// reference levels (register `0x17` fields).
+    pub global_line_refs: bool,
+    /// The backend can write the clock source to the unit. False hides
+    /// the editable picker: the packed backends accept the profile's
+    /// clock names but their clock-write encoding is not decoded yet,
+    /// so offering a choice would promise a write that never lands.
+    pub clock_writable: bool,
+    /// The profile's Phones path count. The Control Room assignment
+    /// lists derive their Phones entries from this count.
+    pub phones_paths: u8,
     /// The backend can switch the word-clock input termination in software.
     /// False hides the control: the earlier UC (Hw Rev 3) sets termination
     /// with a rear mechanical switch, and the unit has no software control.
     pub word_clock_termination: bool,
+    /// The backend can write the digital input-source selector
+    /// (register `0x10` bit 9 on the UFX and Fireface 802).
+    pub input_source: bool,
+    /// The backend can write the word-clock output switch (register
+    /// `0x17` bit 1 on the UCX II and UC II).
+    pub word_clock_output: bool,
 }

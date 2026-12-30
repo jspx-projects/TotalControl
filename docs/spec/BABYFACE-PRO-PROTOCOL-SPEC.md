@@ -185,13 +185,20 @@ The flush writes, for the Babyface Pro:
 The settings loop covers fields `0x2c..0x40`.
 Field `0x2d` codes above 3 are remapped: below 7 → +8, else −3.
 
-The Windows packer for driver model `0x0d` transforms its logical index
-with divisor `0x12`, pair stride 26 and odd-block bonus 12.
-Request `0x12` packing is the common form of the classic specification.
-The setter chain is shared with the classic (same settings class),
-so the composed wire law is:
+The cell packet for ioctl `0x226000` carries `{level, index, flag}`.
+For a crosspoint, `index = source + (family + 2·dest) · 18` with
+family 0 = hardware inputs and 1 = playback, and `flag` is 0.
+For an output master, `index = dest` and `flag` is 1.
+The driver-model `0x0d` packer takes `index = 18q + s` and emits the
+wire address `s + 26·floor(q/2) + (q odd ? 12 : 0)`, plus `0x3e0` for
+a master. Request `0x12` packing (`wValue = level >> 2`,
+`wIndex = ((level & 3) << 14) | address`) is the common form of the
+classic specification.
+The composed wire law is:
 inputs `26·dest + source`, playback `26·dest + 12 + source`, output
-master `0x3e0 + dest`. Hardware confirmation is outstanding.
+master `0x3e0 + dest`. The backend writes the wire address directly.
+Hardware confirmation of the composed form on this product remains
+open item 3.
 
 The backend follows the Windows driver flush path, not the ioctl
 path of §9.
@@ -200,11 +207,36 @@ Inputs 0..1 pack the dB value `v` (0..65) as `(v % 3) << 5 | v / 3`
 for `v < 63` and `(v - 60) << 5 | 20` for `v >= 63`.
 Inputs 2..3 send the half-dB count `trunc(2 * dB)` (0..18) verbatim.
 Switches send one request `0x17` word under mask `0x3f`:
-bit 0/1 = phantom on inputs 0/1, bit 2/3 = instrument on inputs 2/3,
-bit 4/5 = pad on inputs 0/1.
-A request `0x21` follow-up with value 0 follows every switch word.
-The `0x1e` channel-0 word of the flush table has no model field and
-is not sent.
+bit 0/1 = phantom on inputs 0/1.
+Bit 4/5 = pad on inputs 0/1.
+Bit 2/3 = the reference level on inputs 2/3.
+Bit 2 set selects +4 dBu on input 2.
+Bit 3 set selects +4 dBu on input 3.
+A cleared bit 2 or 3 with a cleared follow-up bit selects −10 dBV.
+A cleared bit 2 or 3 with its follow-up bit set selects Boost.
+Follow-up bit 0 belongs to input 2.
+Follow-up bit 1 belongs to input 3.
+The two front-panel phantom LEDs follow bits 0 and 1.
+A request `0x21` follow-up follows every switch word.
+The backend sends the follow-up value from the reference level
+of inputs 2/3, so it sends all three forms (−10 dBV, +4 dBu and
+Boost). Inputs 2/3 offer the three-entry reference picker
+(−10dBV code 0, +4dBu code 1, Boost code 2) and no instrument
+switch: no instrument write position is decoded for this product.
+Hardware verification on a Babyface Pro FS unit confirms the bit
+meanings of this paragraph.
+The flush sends one `0x1e` word on channel 0 only:
+`0x1e0000 | bit`.
+The word sets bit 12 (`0x1000`) of the direct request `0x17` word
+under mask `0x1000` (§9).
+Bit 12 is the AN 1>2 copy flag.
+The backend does not send it.
+Loopback rides request `0x15` (`wIndex` = channel 0..29,
+`wValue` 1/0). Every toggle writes the full 30-channel map: the
+selected output pair at 1 and every other channel at 0 when
+engaging, and all 30 channels at 0 when releasing. A partial map
+does not reliably disengage. The backend sends the full map on
+every loopback toggle.
 
 ## 7. Clock sources
 
@@ -218,7 +250,22 @@ Selecting Optical In writes SyncRef 2.
 Selecting Internal writes SyncRef 8.
 The applet writes no distinct ADAT or SPDIF value for this device type.
 The profile lists Internal and Optical In.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Optical In 4,
+Internal 1.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 Hardware lock confirmation is open item 1.
+
+The backend clock send is field-scoped: the encoded clock field
+under mask `0x000f`.
+Register `0x10` bit 10 is Optical Out (set = SPDIF output), bit 7 is
+Output Format (set = Professional) and bit 6 carries EQ for
+Record inverted (bit set = EQ for Record off); no single-speed
+field stands for this device. Each write sends one bit under its
+own mask (`0x0400`, `0x0080`, `0x0040`); the host model adopts the
+value only on a confirmed send. A scene change to one field
+sends the same field; a failed send keeps the device value. No
+termination or reference field stands for this device.
 
 ## 8. Metering
 
@@ -257,7 +304,7 @@ The classic is model 1.
 | Gain ioctl `0x226048` channel offset | +4 (classic: +2) |
 | Gain flush `0x1a` | channels < 2 remapped (`v/3`, `v%3` packed) |
 | Meter ioctl `0x226008` handler | §8 |
-| Cell packer ioctl `0x226000` | pair stride 26 |
+| Cell packer ioctl `0x226000` | pair stride 26, odd-block bonus 12 |
 
 All EP0 writes are skipped in class-compliant mode.
 
@@ -295,29 +342,41 @@ That path sends `wIndex = (dword >> 16) & 0xffc0`.
 `wIndex` bits 0..5 are masked out by `0xffc0`.
 
 The request `0x17` IN readback for model `0x0d` is a 4-byte read.
-`wValue` is 0.
+`wValue` is 0 and `wIndex` is 0.
 The driver stores the returned dword raw at query output `+0xa8`.
+The settings load (ioctl `0x22600c`) carries the dword at buffer
+offset `+0xa8`.
 No driver code parses its bits for model `0x0d`.
+Byte 0 mirrors the switch word of §6.
+Bit 0 is phantom on input 0.
+Bit 1 is phantom on input 1.
+Bits 2..3 are the instrument reference-level bits of §6.
+Bit 4 is pad on input 0.
+Bit 5 is pad on input 1.
 Bits 6..7 are the rate field.
 Bits 8..9 carry the input reference code.
-Bits 16..19 carry the output reference code.
-Bits 0, 1, 25, 26, 28 and 29 are switch bits.
+Byte 2 (bits 16..23) echoes the front-panel selection.
+Byte 3 (bits 24..31) echoes the clock source: bit 30 set =
+Internal, bit 31 set = Optical.
+Bits 25 and 28 are front-panel SELECT transients.
+Bits 26 and 29 are switch bits without a decoded meaning.
 
 ## 10. Open items
 
 1. Clock hardware lock confirmation for the two applet entries.
-2. Reference-level codes and groups.
-3. Device-side meaning of the request `0x17` IN dword bits.
-   The driver stores the dword raw.
-   Bit meanings are stated in §9.
-4. Device-object packing of `(src, family, dest, level)` into the driver dword.
-5. Hardware stream-open confirmation on both kernel personalities.
-6. The 18-bit playback-mask form on this product. The kernel carries
+2. Device-side meaning of bits 26 and 29 of the request `0x17` IN
+   dword, and seeding the host model from the readback. Bits 25
+   and 28 are front-panel SELECT transients (§9). The driver
+   stores the dword raw and the backend performs no readback.
+   Bit 6 sits in both the rate field of §9 and the post-FX meter
+   switch position of the direct request `0x17` word.
+   A unit capture decides bit 6.
+3. Hardware confirmation of the composed stride-26 wire law of §6.
+4. Hardware stream-open confirmation on both kernel personalities.
+   The kernel stream start sends the `0x10` trigger word and the
+   `0x1d` word. The latency words on requests `0x14` and `0x13`
+   stand in the driver stream-open path without a decoded binding
+   to the host period size; a unit capture decides the binding
+   before the kernel sends them.
+5. The 18-bit playback-mask form on this product. The kernel carries
    the Babyface-classic form; a unit capture decides it.
-7. Hardware confirmation of the backend switch-word semantics:
-   phantom to bits 0/1, pad to bits 4/5, instrument to bits 2/3,
-   with the `0x21` follow-up value 0. The driver flush also carries
-   a follow-up value 2 form for instrument inputs; no model field
-   produces it.
-8. The device-side meaning of the `0x1e` channel-0 word.
-   The backend does not send it.

@@ -6,17 +6,24 @@
 //! to the queued setter for this product only. Channel names: the
 //! first four follow the Babyface Pro tables (AN 1/2, Instr. 3/4 in;
 //! PH 3/4 out), the remaining 64 channels take the generated MADI
-//! names (M1-1..M1-64 at 1x). Preamp rows are the Babyface Pro rows
-//! (same gain-law case). Operations are the Babyface Pro sibling
-//! set: no EQ and no Dynamics in this class. Record arm is false.
+//! names (M1-1..M1-64 at 1x). Preamp rows share the Babyface Pro
+//! gain law, but inputs 2/3 carry the instrument switch this
+//! product decodes. Operations are the Babyface Pro sibling set
+//! plus that instrument operation: no EQ and no Dynamics in this
+//! class. Record arm is false.
 //! The kernel driver binds this product; the packed backend serves
 //! it on the queued cell law, send-only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
-    ReadPolicy, Requirements, RoutingMode,
+    ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
+    Operation, OperationSet, PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode,
 };
-use super::babyface_pro::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::babyface_pro::PLAYBACK_OPS;
+
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("AN 1", Mic), ("AN 2", Mic), ("Instr. 3", Instrument), ("Instr. 4", Instrument),
@@ -76,6 +83,91 @@ const REQUIRES: Requirements = Requirements {
     meter_len: None,
 };
 
+/// MADIface Pro input operations. Unlike the Babyface Pro, this
+/// product carries a decoded instrument write position (register
+/// `0x12` bits 2/3), so it keeps the instrument operation the
+/// Babyface Pro profile dropped.
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Pad,
+        Operation::Instrument,
+    ],
+    &[Operation::Gain],
+);
+
+/// MADIface Pro output operations (the Babyface Pro set without
+/// loopback: the loopback flag map is a Babyface Pro law).
+const OUTPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Volume,
+        Operation::Balance,
+        Operation::Mute,
+        Operation::Name,
+    ],
+    &[Operation::Volume],
+);
+
+/// MADIface Pro preamp rows: the Babyface Pro gain law, but inputs
+/// 2/3 carry the instrument switch and no reference-level picker.
+const PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
+        gain_step: 1.0,
+        phantom: true,
+        pad: true,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
+        gain_step: 1.0,
+        phantom: true,
+        pad: true,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::Fixed(9.0),
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: crate::profile::GainMax::Fixed(9.0),
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+];
+
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::MadifacePro,
     model_name: "MADIface Pro",
@@ -87,7 +179,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
     clock_sources: &["Internal", "Optical"],
-    preamps: super::babyface_pro::PREAMPS,
+    preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
     device_layout: None,

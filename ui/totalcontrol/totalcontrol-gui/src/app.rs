@@ -17,8 +17,8 @@ use totalcontrol_core::fireface::UcxDump;
 #[cfg(feature = "alsa")]
 use totalcontrol_core::{BabyfaceClassic, Fireface, FirefaceModel};
 use totalcontrol_core::{
-    ChannelId, ChannelType, Dynamics, Echo, InputLevel, InputSyncState, MockDevice, Reverb,
-    RmeDevice, Scene, Sensitivity, SyncInput, TalkbackConfig,
+    ChannelId, ChannelType, Dynamics, Echo, InputLevel, InputSyncState, MockDevice, OutputLevel,
+    Reverb, RmeDevice, Scene, Sensitivity, SyncInput, TalkbackConfig,
 };
 
 use crate::about;
@@ -824,6 +824,9 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_input_level(idx, level))
     }
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        delegate!(self, input_level_options(idx))
+    }
     fn set_autoset(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_autoset(idx, on))
     }
@@ -960,6 +963,12 @@ impl RmeDevice for DeviceHandle {
     }
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
+    }
+    fn set_input_source(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_input_source(on))
+    }
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_word_clock_output(on))
     }
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_cue(idx, on))
@@ -2557,9 +2566,37 @@ pub const ASSIGN_DESTS: [&str; 7] = [
     "Cue/PFL to",
 ];
 
-/// Monitoring outputs the Cue/PFL signal can follow. Phones 4 is selectable
-/// as a Control Room channel but is not a Cue target on the UCX.
-pub const CUE_TARGETS: [usize; 4] = [0, 2, 3, 4];
+/// The Assign destinations the served unit offers, in menu order. The
+/// destination indices are a fixed space (0 Main, 1 Speaker B, 2.. Phones,
+/// 6 Cue/PFL); the profile capabilities decide which entries exist:
+/// Speaker B follows `speaker_b`, and the Phones entries follow the
+/// profile's `phones_paths` count. `ASSIGN_DESTS` stays the name lookup
+/// by destination index; this list is the population.
+pub fn assign_dests_for(caps: &totalcontrol_core::DeviceCapabilities) -> Vec<usize> {
+    let mut dests = vec![MAIN_DEST];
+    if caps.speaker_b {
+        dests.push(SPEAKER_B_DEST);
+    }
+    let phones = (caps.phones_paths as usize).min(OUTPUT_DESTS - 2);
+    for i in 0..phones {
+        dests.push(2 + i);
+    }
+    dests.push(CUE_DEST);
+    dests
+}
+
+/// The monitoring outputs the Cue/PFL signal can follow on the served
+/// unit: Main, plus every Phones destination except the last Phones path.
+/// On a four-Phones-path unit that is Main, Phones 1, Phones 2, Phones 3:
+/// Phones 4 is selectable as a Control Room channel but is not a Cue target.
+pub fn cue_targets_for(caps: &totalcontrol_core::DeviceCapabilities) -> Vec<usize> {
+    let phones_end = 2 + (caps.phones_paths as usize).min(OUTPUT_DESTS - 2);
+    let mut targets = vec![MAIN_DEST];
+    for dest in 2..phones_end.saturating_sub(1) {
+        targets.push(dest);
+    }
+    targets
+}
 
 /// One add or clear transition between the Hardware Outputs row and the
 /// Control Room. A same-count change (destination move or replace) does not
@@ -2736,6 +2773,8 @@ pub enum Message {
     Instrument(usize, bool),
     /// UCX three-value input Level (`-10 dBV` / `+4 dBu` / `LoGain`).
     LevelChanged(usize, InputLevel),
+    /// One raw Level Range code from the input's offered list.
+    LevelCodeChanged(usize, u16),
     /// UCX AutoSet on inputs 1/2.
     Autoset(usize, bool),
     /// Raw preamp gain units (0..=`InputChannel::gain_max`), not dB —
@@ -2854,6 +2893,8 @@ pub enum Message {
     SpdifProfessionalChanged(bool),
     WordClockSingleSpeedChanged(bool),
     WordClockTerminationChanged(bool),
+    InputSourceChanged(bool),
+    WordClockOutputChanged(bool),
     /// The CUE button on an Output strip — exclusive across every
     /// output (see `RmeDevice::set_cue`'s own doc comment), so this
     /// always carries the *target* state, not a relative toggle.
@@ -4313,19 +4354,26 @@ impl TotalControl {
             .collect()
     }
 
-    /// The output pairs assigned to the Control Room. The seventh `assign`
-    /// slot is the Cue/PFL target, not an output pair, so it is excluded.
+    /// The output pairs assigned to the Control Room, over the
+    /// destinations the served unit offers. The Cue/PFL slot is not an
+    /// output pair, so it is excluded.
     pub fn assigned_pairs(&self) -> impl Iterator<Item = usize> + '_ {
-        self.assign[..OUTPUT_DESTS].iter().flatten().copied()
+        let dests = assign_dests_for(&self.device.capabilities());
+        dests
+            .into_iter()
+            .filter_map(|dest| (dest < OUTPUT_DESTS).then(|| self.assign[dest]).flatten())
     }
 
     pub fn is_output_assigned(&self, pair: usize) -> bool {
         self.assigned_pairs().any(|p| p == pair)
     }
 
-    /// The monitoring output that carries Cue/PFL. `0` is Main.
+    /// The monitoring output that carries Cue/PFL. `0` is Main. A stored
+    /// target the served unit does not offer falls back to Main.
     pub fn cue_target(&self) -> usize {
-        self.assign[CUE_DEST].unwrap_or(0)
+        self.assign[CUE_DEST]
+            .filter(|target| cue_targets_for(&self.device.capabilities()).contains(target))
+            .unwrap_or(0)
     }
 }
 
@@ -5819,7 +5867,7 @@ fn apply_workspace_mixer(state: &mut TotalControl, workspace: &Workspace) {
     state.assign = workspace.assign;
     ensure_main_assigned(state);
     let cue = state.assign[CUE_DEST]
-        .filter(|target| CUE_TARGETS.contains(target))
+        .filter(|target| cue_targets_for(&state.device.capabilities()).contains(target))
         .unwrap_or(0);
     state.assign[CUE_DEST] = Some(cue);
     state.surround_51 = workspace.surround_51;
@@ -11978,6 +12026,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SpdifProfessionalChanged(_)
             | Message::WordClockSingleSpeedChanged(_)
             | Message::WordClockTerminationChanged(_)
+            | Message::InputSourceChanged(_)
+            | Message::WordClockOutputChanged(_)
             | Message::OpenRepoUrl
             | Message::Undo
             | Message::Redo
@@ -12042,6 +12092,8 @@ fn keep_device_settings(scene: &mut Scene, current: &Scene) {
     s.spdif_professional = d.spdif_professional;
     s.word_clock_single_speed = d.word_clock_single_speed;
     s.word_clock_termination = d.word_clock_termination;
+    s.input_source_adat2 = d.input_source_adat2;
+    s.word_clock_output = d.word_clock_output;
     s.eq_for_record = d.eq_for_record;
     s.line_in_ref = d.line_in_ref;
     s.line_in_ref_58 = d.line_in_ref_58;
@@ -12154,6 +12206,8 @@ fn changes_mix(message: &Message) -> bool {
         | Message::SpdifProfessionalChanged(_)
         | Message::WordClockSingleSpeedChanged(_)
         | Message::WordClockTerminationChanged(_)
+        | Message::InputSourceChanged(_)
+        | Message::WordClockOutputChanged(_)
         | Message::Dim(_) => true,
         other => is_undoable(other),
     }
@@ -12237,6 +12291,7 @@ fn needs_protocol_features(message: &Message) -> bool {
     matches!(
         message,
         Message::LevelChanged(..)
+            | Message::LevelCodeChanged(..)
             | Message::Autoset(..)
             | Message::DynamicsEnabled(..)
             | Message::DynamicsChanged(..)
@@ -15000,6 +15055,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 vec![OscType::Int(level.code() as i32)],
             );
         }
+        Message::LevelCodeChanged(idx, code) => {
+            if let Err(e) = state.device.set_ref_level(idx, code) {
+                fail(state, "set_ref_level", &e);
+            }
+            notify_osc_raw(
+                state,
+                format!("/input/{idx}/level"),
+                vec![OscType::Int(code as i32)],
+            );
+        }
         Message::Autoset(idx, on) => {
             if let Err(e) = state.device.set_autoset(idx, on) {
                 fail(state, "set_autoset", &e);
@@ -15921,6 +15986,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             notify_osc_bool(state, "/word_clock_termination", on);
         }
+        Message::InputSourceChanged(on) => {
+            if let Err(e) = state.device.set_input_source(on) {
+                fail(state, "set_input_source", &e);
+            }
+        }
+        Message::WordClockOutputChanged(on) => {
+            if let Err(e) = state.device.set_word_clock_output(on) {
+                fail(state, "set_word_clock_output", &e);
+            }
+        }
         Message::CueChanged(cid, on) => {
             // An output's CUE button sits in the Solo position: during
             // a mute/solo edit session its click counts as that
@@ -16779,8 +16854,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return open_settings_window(state, tab);
         }
         Message::SettingsWindowTab(tab) => {
-            state.settings_tab = tab;
-            prepare_settings_tab(state, tab);
+            if settings_tab_available(state, tab) {
+                state.settings_tab = tab;
+                prepare_settings_tab(state, tab);
+            }
         }
         Message::CloseSettingsWindow => {
             return close_settings_window(state);
@@ -16809,6 +16886,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.assign_pinned = false;
         }
         Message::AssignDestinations(dest) => {
+            if !assign_dests_for(&state.device.capabilities()).contains(&dest) {
+                return Task::none();
+            }
             // Speaker B needs an assigned Main; without one its row is grayed
             // and inert, so clicking it does nothing (GUI spec §12).
             if dest == SPEAKER_B_DEST
@@ -16825,6 +16905,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::AssignHover(dest) => {
+            if !assign_dests_for(&state.device.capabilities()).contains(&dest) {
+                return Task::none();
+            }
             if dest == SPEAKER_B_DEST
                 && state.assign.get(MAIN_DEST).copied().flatten().is_none()
             {
@@ -16841,7 +16924,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::AssignCueTarget(target) => {
             state.assign_menu = AssignMenu::Closed;
             state.assign_pinned = false;
-            if CUE_TARGETS.contains(&target) {
+            if cue_targets_for(&state.device.capabilities()).contains(&target) {
                 state.assign[CUE_DEST] = Some(target);
             }
             sync_control_room_runtime(state);
@@ -16850,7 +16933,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Choosing an output ends the menu, like TotalMix's.
             state.assign_menu = AssignMenu::Closed;
             state.assign_pinned = false;
-            if dest >= OUTPUT_DESTS {
+            if dest >= OUTPUT_DESTS
+                || !assign_dests_for(&state.device.capabilities()).contains(&dest)
+            {
                 return Task::none();
             }
             // Main Out always keeps a pair, as in TotalMix; it cannot be
@@ -19526,8 +19611,6 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let text_size = state.dialog_text_size;
     let settings = state.device.settings();
     let caps = state.device.capabilities();
-    let uc = state.device.is_uc_model();
-    let ucx = state.device.is_ucx_model();
     // The label stack is as wide as its widest determining label — never
     // the section heading and never a fixed constant (GUI-SPEC §16.11.1).
     // Measuring every left-column label that pairs with a second-stack
@@ -19736,14 +19819,18 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .width(Length::Fixed(left_col_w))
         .section("DEVICE SETTINGS");
 
-    let clock_control: Element<'static, Message> = if audio_running {
-        readonly_field(
-            settings.clock_source.clone(),
-            "Stop audio to change the clock source.",
-            scale,
-            text_size,
-            stack_pick_w,
-        )
+    let clock_readonly = if audio_running {
+        Some("Stop audio to change the clock source.")
+    } else if !caps.clock_writable {
+        // The packed backends offer the profile's clock names but
+        // cannot write them yet; a picker there would promise a
+        // write that never lands.
+        Some("Clock source writes are not decoded for this unit yet.")
+    } else {
+        None
+    };
+    let clock_control: Element<'static, Message> = if let Some(hint) = clock_readonly {
+        readonly_field(settings.clock_source.clone(), hint, scale, text_size, stack_pick_w)
     } else {
         field(pick_list(
             settings.clock_sources.clone(),
@@ -19754,7 +19841,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     };
     if device_controls {
         left = left.push(
-            row![caption("Clock source", !audio_running), clock_control]
+            row![caption("Clock source", clock_readonly.is_none()), clock_control]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center)
                 .into(),
@@ -19888,7 +19975,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .into(),
     );
 
-    if uc || ucx {
+    if caps.word_clock_single_speed {
         if device_controls {
             left = left.push(
                 check_toggle(
@@ -19907,21 +19994,40 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             );
         }
     }
+    let served_profile = state
+        .device
+        .profile_id()
+        .map(totalcontrol_core::profiles::profile);
+    let optical_spdif_label = served_profile
+        .map(|p| p.optical_spdif_label())
+        .unwrap_or("SPDIF");
     if caps.optical_out {
         left = left.push(choice_row(
             "Optical",
-            ["ADAT", "SPDIF"],
+            ["ADAT", optical_spdif_label],
             settings.optical_out_spdif,
             Message::OpticalOutFormatChanged,
         ));
     }
-    if uc || ucx {
+    if caps.spdif_professional {
         left = left.push(choice_row(
             "SPDIF",
             ["Consumer", "Professional"],
             settings.spdif_professional,
             Message::SpdifProfessionalChanged,
         ));
+    }
+    if caps.input_source {
+        if let Some(options) = served_profile.and_then(|p| p.input_source_options()) {
+            if options.len() == 2 {
+                left = left.push(choice_row(
+                    "Input source",
+                    [options[0], options[1]],
+                    settings.input_source_adat2,
+                    Message::InputSourceChanged,
+                ));
+            }
+        }
     }
     if caps.word_clock_termination {
         if device_controls {
@@ -19938,6 +20044,25 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
                 ]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center)
+                .into(),
+            );
+        } else {
+            left = left.push(
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .into(),
+            );
+        }
+    }
+    if caps.word_clock_output {
+        if device_controls {
+            left = left.push(
+                check_toggle(
+                    "Word clock output",
+                    settings.word_clock_output,
+                    Message::WordClockOutputChanged(!settings.word_clock_output),
+                )
                 .into(),
             );
         } else {
@@ -19983,7 +20108,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             .into(),
         );
     }
-    if uc {
+    if caps.global_line_refs {
         left = left
             .push(ref_row(
                 "Line In",
@@ -20628,12 +20753,19 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
     // The window chrome follows the dialog text size, not the mixer zoom.
     let scale = state.dialog_text_size / 14.0;
     let text_size = state.dialog_text_size;
-    let tab = state.settings_tab;
+    let tab = if settings_tab_available(state, state.settings_tab) {
+        state.settings_tab
+    } else {
+        SettingsTab::Audio
+    };
 
     // The selected tab shares the page colour and sits directly on the
     // page, so the two read as one surface (as the tray settings app).
     let mut strip = row![].spacing(2);
-    for t in SettingsTab::ALL {
+    for t in SettingsTab::ALL
+        .into_iter()
+        .filter(|t| settings_tab_available(state, *t))
+    {
         let label = text(t.title()).size(text_size);
         let mut button = iced::widget::button(label)
             .padding([theme::SPACE_LG * scale, theme::SPACE_XL * scale])
@@ -20745,6 +20877,9 @@ fn dialog_content<'a>(
 /// on that tab. The Audio Config tab needs a connected unit; the other
 /// tabs open regardless.
 fn open_settings_window(state: &mut TotalControl, tab: SettingsTab) -> Task<Message> {
+    if !settings_tab_available(state, tab) {
+        return Task::none();
+    }
     if tab == SettingsTab::Audio && (!state.connected || state.device.is_mock()) {
         state.notice = Some((
             "Connect a Fireface to open audio configuration.".into(),
@@ -21084,6 +21219,18 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// menu and section out of the UI.
 fn control_room_available(state: &TotalControl) -> bool {
     state.device.capabilities().control_room
+}
+
+/// Whether a settings tab exists for the served unit. The Control Room
+/// page follows the same capability law as its Options menu entry; the
+/// host pages (OSC, MIDI, Remote, layout, ARC, app settings) exist on
+/// every unit. The Audio page keeps its connected-and-real-unit guard
+/// in `open_settings_window`.
+fn settings_tab_available(state: &TotalControl, tab: SettingsTab) -> bool {
+    match tab {
+        SettingsTab::ControlRoom => control_room_available(state),
+        _ => true,
+    }
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
@@ -25048,6 +25195,7 @@ fn strip_params<'a>(
         sensitivity_plus4: false,
         has_level: false,
         level: InputLevel::Plus4dBu,
+        level_code: 0,
         has_autoset: false,
         autoset: false,
         has_dynamics: false,
@@ -25216,6 +25364,7 @@ fn strip_params<'a>(
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
                 has_level: caps.input_level && (2..4).contains(&i),
                 level: ch.level.unwrap_or(InputLevel::Plus4dBu),
+                level_code: ch.ref_level,
                 has_autoset: caps.input_autoset && i < 2,
                 autoset: ch.autoset,
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
@@ -26057,24 +26206,26 @@ fn settings_pair<'a>(
 /// One reference-level dropdown for the channel panels.  The option order
 /// is the panel's, the codes are the register's.
 fn settings_reference_pick(
-    options: [&'static str; 3],
-    codes: [u16; 3],
+    options: &[&'static str],
+    codes: &[u16],
     current: u16,
     scale: f32,
     message: impl Fn(u16) -> Message + 'static,
 ) -> Element<'static, Message> {
     let opts: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+    let codes: Vec<u16> = codes.to_vec();
     let selected = options
         .iter()
-        .zip(codes)
-        .find(|(_, c)| *c == current)
+        .zip(codes.iter())
+        .find(|(_, c)| **c == current)
         .map(|(s, _)| s.to_string())
         .unwrap_or_else(|| options[0].to_string());
     let opts_for_pick = opts.clone();
+    let codes_for_pick = codes.clone();
     let selected_label = selected.clone();
     let pick = pick_list(opts, Some(selected), move |s| {
         let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
-        message(codes[idx])
+        message(codes_for_pick[idx])
     })
     .style(theme::pick_list_no_text)
     .menu_style(theme::menu)
@@ -26305,8 +26456,12 @@ fn settings_popover(
         col = col.push(settings_slot(Some(stereo), SETTINGS_ROW_CTRL, scale));
 
         // Row 2 — the reference readout, only when the row below actually
-        // has a reference dropdown.
-        let has_dropdown = has_refs && (p.has_level || (4..=7).contains(&idx));
+        // has a reference dropdown. A per-input Level Range list stands
+        // where the device offers one; the 5–8 group register stands
+        // only where no per-input list does (the UCX word pair).
+        let level_options = state.device.input_level_options(idx);
+        let has_dropdown =
+            !level_options.is_empty() || (has_refs && (4..=7).contains(&idx));
         let ref_label = has_dropdown.then_some("ref.");
         col = col.push(settings_label_slot(
             ref_label.map(|label| {
@@ -26368,33 +26523,26 @@ fn settings_popover(
             );
             pre_ctrl = true;
         }
-        if has_refs {
-            if p.has_level {
-                let options = ["-10dBV", "+4dBu", "LoGain"];
-                let codes = [0u16, 1, 2];
-                pre = pre.push(settings_reference_pick(
-                    options,
-                    codes,
-                    p.level.code(),
-                    scale,
-                    move |code| {
-                        Message::LevelChanged(
-                            idx,
-                            InputLevel::from_code(code).unwrap_or(InputLevel::Plus4dBu),
-                        )
-                    },
-                ));
-                pre_ctrl = true;
-            } else if (4..=7).contains(&idx) {
-                pre = pre.push(settings_reference_pick(
-                    ["-10dBV", "+4dBu", "LoGain"],
-                    [0, 1, 2],
-                    state.device.settings().line_in_ref_58,
-                    scale,
-                    Message::LineInRef58Selected,
-                ));
-                pre_ctrl = true;
-            }
+        if !level_options.is_empty() {
+            let labels: Vec<&'static str> = level_options.iter().map(|(l, _)| *l).collect();
+            let codes: Vec<u16> = level_options.iter().map(|(_, c)| *c).collect();
+            pre = pre.push(settings_reference_pick(
+                &labels,
+                &codes,
+                p.level_code,
+                scale,
+                move |code| Message::LevelCodeChanged(idx, code),
+            ));
+            pre_ctrl = true;
+        } else if has_refs && (4..=7).contains(&idx) {
+            pre = pre.push(settings_reference_pick(
+                &InputLevel::ALL.map(|level| level.label()),
+                &InputLevel::ALL.map(|level| level.code()),
+                state.device.settings().line_in_ref_58,
+                scale,
+                Message::LineInRef58Selected,
+            ));
+            pre_ctrl = true;
         }
         col = col.push(settings_slot(
             pre_ctrl.then_some(pre.into()),
@@ -26422,9 +26570,9 @@ fn settings_popover(
         }
         if p.has_sensitivity && state.device.has_sensitivity_control() {
             let label = if p.sensitivity_plus4 {
-                "+4dBu"
+                Sensitivity::Plus4dBu.label()
             } else {
-                "-10dBV"
+                Sensitivity::Minus10dBV.label()
             };
             auto = auto.push(
                 button(strip::centered_label(label, theme::TEXT_SM * scale))
@@ -26733,8 +26881,8 @@ fn settings_popover(
     col = col.push(settings_slot(
         ref_group.filter(|_| has_refs).map(|(current, phones)| {
             settings_reference_pick(
-                ["-10dBV", "+4dBu", "HiGain"],
-                [0, 1, 2],
+                &OutputLevel::ALL.map(|level| level.label()),
+                &OutputLevel::ALL.map(|level| level.code()),
                 current,
                 scale,
                 if phones {
@@ -27364,8 +27512,9 @@ fn eq_type_short(kind: EqBandType) -> &'static str {
 /// The full type name in the type dropdown: the RME decode names
 /// (`NN41`/`NN48`: Bell, Shelf — low on band 1, high on band 3 —
 /// and Low Pass; UCX-PROTOCOL-SPEC §8.1, OSC-SPEC §7.2). The
-/// dropdown lists only register types (`eq_available_types`), so
-/// `Off` never appears here.
+/// dropdown lists only selector types (`eq_available_types`), so
+/// `Off` never appears here; Low Pass names a band the device
+/// reported, on its button.
 fn eq_type_name(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
@@ -27376,18 +27525,25 @@ fn eq_type_name(kind: EqBandType) -> &'static str {
     }
 }
 
-/// The types a type dropdown lists for `band`: the band's device
-/// type register values (`EqBandType::for_band` — `NN41`: band 1
-/// Bell/Low Shelf; `NN48`: band 3 Bell/High Shelf/Low Pass; band 2
-/// has no type register and is fixed Bell), the same shared law
-/// every per-band setter applies. Off is not a register value and
-/// is never listed. Band 2's single member Bell is the one the
-/// button already shows, so it opens no dropdown; a legacy band
-/// carrying the host alias Off still opens band 2's list (the one
-/// register member differs from the alias) and band 1/3's lists,
-/// where choosing a register type replaces the alias.
+/// The types a type dropdown lists for `band`: the selector law,
+/// shared by every backend that has EQ and every product — band 1
+/// Bell/Low Shelf, band 2 fixed Bell, band 3 Bell/High Shelf. The
+/// band 3 register also carries Low Pass (value 2,
+/// `EqBandType::for_band`); a band the device reports with that
+/// value shows it on its button, but no selector offers it, and
+/// the per-band setters still accept it where a scene or a remote
+/// command carries it. Off is not a register value and is never
+/// listed. Band 2's single member Bell is the one the button
+/// already shows, so it opens no dropdown; a legacy band carrying
+/// the host alias Off still opens band 2's list (the one register
+/// member differs from the alias) and band 1/3's lists, where
+/// choosing a register type replaces the alias.
 fn eq_available_types(band: usize) -> &'static [EqBandType] {
-    EqBandType::for_band(band)
+    match band {
+        0 => &[EqBandType::Bell, EqBandType::LowShelf],
+        1 => &[EqBandType::Bell],
+        _ => &[EqBandType::Bell, EqBandType::HighShelf],
+    }
 }
 
 /// One knob stack cell: the knob centred in its fixed stack width.
@@ -29416,7 +29572,7 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
         }
         AssignMenu::CueTargets => {
             let current = state.cue_target();
-            let items: Vec<MenuItem> = CUE_TARGETS
+            let items: Vec<MenuItem> = cue_targets_for(&state.device.capabilities())
                 .iter()
                 .map(|target| {
                     MenuItem::new(
@@ -29440,14 +29596,15 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
     // level appearing beside it carries the meaning. Only the
     // second level's selected assignment is marked active.
     let has_main = state.assign.get(MAIN_DEST).copied().flatten().is_some();
-    let items: Vec<MenuItem> = ASSIGN_DESTS
+    let items: Vec<MenuItem> = assign_dests_for(&state.device.capabilities())
         .iter()
-        .enumerate()
-        .map(|(dest, name)| {
+        .map(|dest| {
+            let dest = *dest;
+            let name = ASSIGN_DESTS[dest];
             // Speaker B needs an assigned Main, as in TotalMix. Without one the
             // row stays visible but grayed and inert.
             let gated = dest == SPEAKER_B_DEST && !has_main;
-            let item = MenuItem::new(*name, Message::AssignDestinations(dest));
+            let item = MenuItem::new(name, Message::AssignDestinations(dest));
             if gated {
                 item.disabled().color(theme::disabled_text())
             } else {
@@ -29498,7 +29655,11 @@ fn control_room_width(state: &TotalControl, scale: f32) -> f32 {
 /// left with the panel instead of leaving the header behind.
 fn control_room_visual_width(state: &TotalControl, scale: f32, now: Instant) -> f32 {
     let mut extra = 0.0f32;
+    let caps = state.device.capabilities();
     for dest in [2usize, 3, 4, 5, 1, 0] {
+        if !assign_dests_for(&caps).contains(&dest) {
+            continue;
+        }
         let Some(pair) = state.assign[dest] else {
             continue;
         };
@@ -29806,6 +29967,9 @@ fn control_room_panel(
     let mut slot_index = 0usize;
     let slot = (strip::STRIP_W + theme::SPACE_MD) * scale;
     for dest in [2usize, 3, 4, 5, 1, 0] {
+        if !assign_dests_for(&caps).contains(&dest) {
+            continue;
+        }
         let Some(pair) = state.assign.get(dest).copied().flatten() else {
             continue;
         };
@@ -31632,7 +31796,7 @@ mod tests {
         let uc_caps = uc.capabilities();
         assert!(uc_caps.word_clock_termination && !uc_caps.eq_for_record);
         let bf_caps = bf.capabilities();
-        assert!(!bf_caps.word_clock_termination && !bf_caps.eq_for_record);
+        assert!(!bf_caps.word_clock_termination && bf_caps.eq_for_record);
     }
 
     #[test]
@@ -33852,6 +34016,49 @@ mod tests {
     }
 
     #[test]
+    fn assign_and_cue_lists_derive_from_the_served_capabilities() {
+        use super::{assign_dests_for, cue_targets_for};
+        use totalcontrol_core::DeviceCapabilities;
+        let caps = DeviceCapabilities {
+            speaker_b: true,
+            phones_paths: 4,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0, 2, 3, 4]);
+        let caps = DeviceCapabilities {
+            speaker_b: false,
+            phones_paths: 2,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 2, 3, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0, 2]);
+        let caps = DeviceCapabilities {
+            speaker_b: false,
+            phones_paths: 0,
+            ..Default::default()
+        };
+        assert_eq!(assign_dests_for(&caps), vec![0, 6]);
+        assert_eq!(cue_targets_for(&caps), vec![0]);
+    }
+
+    #[test]
+    fn the_control_room_settings_tab_follows_the_capability_law() {
+        use super::settings_tab_available;
+        let mut state = new(true, None, None);
+        state.device = DeviceHandle::open_mock_classic();
+        assert!(!control_room_available(&state));
+        assert!(!settings_tab_available(&state, SettingsTab::ControlRoom));
+        assert!(settings_tab_available(&state, SettingsTab::Osc));
+        let before = state.settings_tab;
+        let _ = update(
+            &mut state,
+            Message::SettingsWindowTab(SettingsTab::ControlRoom),
+        );
+        assert_eq!(state.settings_tab, before);
+    }
+
+    #[test]
     fn control_room_default_resets_without_closing() {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::OpenSettingsWindow(SettingsTab::ControlRoom));
@@ -35335,25 +35542,28 @@ mod tests {
     #[test]
     fn eq_type_dropdown_lists_every_type_the_band_can_take() {
         use totalcontrol_core::channel::EqBandType as T;
-        // The list is the band's device register values, the one
-        // shared core law — no Off: the registers carry no such
-        // value (`NN41`: band 1 Bell/Low Shelf; `NN48`: band 3
-        // Bell/High Shelf/Low Pass; band 2 fixed Bell, whose single
-        // member the button already shows, so it opens no dropdown
-        // — the caller checks for another member).
+        // The selector law: band 1 Bell/Low Shelf, band 3
+        // Bell/High Shelf, band 2 fixed Bell — no Off (the
+        // registers carry no such value). Band 3's register also
+        // carries Low Pass (a `for_band` value the setters accept);
+        // the selector does not offer it, matching the shared
+        // descriptor maximum of 1.0 on both selector bands.
         assert_eq!(eq_available_types(1), &[T::Bell]);
         assert_eq!(eq_available_types(0), &[T::Bell, T::LowShelf]);
-        assert_eq!(
-            eq_available_types(2),
-            &[T::Bell, T::HighShelf, T::LowPass]
-        );
+        assert_eq!(eq_available_types(2), &[T::Bell, T::HighShelf]);
         for band in 0..3 {
             assert!(
                 !eq_available_types(band).contains(&T::Off),
                 "band {band} offers the host alias Off"
             );
-            assert_eq!(eq_available_types(band), T::for_band(band));
+            assert!(
+                T::for_band(band)
+                    .iter()
+                    .all(|t| *t == T::LowPass || eq_available_types(band).contains(t)),
+                "band {band} selector omits a register type other than Low Pass"
+            );
         }
+        assert!(T::for_band(2).contains(&T::LowPass));
     }
 
     #[test]
