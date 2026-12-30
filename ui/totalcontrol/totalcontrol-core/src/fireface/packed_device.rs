@@ -1858,9 +1858,11 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
         // Babyface Pro FX carries EQ for Record inverted on bit 6
-        // of register `0x10`. Every other packed product keeps the
-        // trait default (no decoded packed EQ-for-Record send).
-        if self.product != 0x2b {
+        // of register `0x10`; the UFX, Fireface 802, UC II and UCX II
+        // carry it inverted on bit 8. Every other packed product
+        // keeps the trait default (no decoded packed EQ-for-Record
+        // send).
+        if packed_eq_for_record_ep0(self.product, on).is_none() {
             return Err(Error::InvalidChannel(
                 "EQ + D for record is not supported on this backend".into(),
             ));
@@ -2147,7 +2149,10 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         );
         // Bit 6 carries single-speed word clock on every packed
         // settings product except Babyface Pro FX (`0x2b`), where it
-        // carries EQ for Record inverted.
+        // carries EQ for Record inverted. On the UFX, Fireface 802,
+        // UC II and UCX II products EQ for Record stands on bit 8,
+        // beside the single-speed field; the shared helper returns
+        // no pair anywhere else, so the field sends only there.
         if self.product == 0x2b {
             scene_field!(
                 PACKED_CLOCK_REQUEST,
@@ -2166,6 +2171,16 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 device_settings.2,
                 |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
             );
+            if packed_eq_for_record_ep0(self.product, wanted_settings.9).is_some() {
+                scene_field!(
+                    PACKED_CLOCK_REQUEST,
+                    packed_eq_for_record_ep0(self.product, wanted_settings.9),
+                    "EQ for record",
+                    wanted_settings.9,
+                    device_settings.9,
+                    |s: &mut DeviceSettings| s.eq_for_record = device_settings.9
+                );
+            }
         }
         if wanted_settings.3 != device_settings.3 {
             let pair = packed_word_clock_termination_ep0(self.product, wanted_settings.3);

@@ -725,7 +725,9 @@ Pro, Digiface USB, Digiface AES, Digiface AVB, Multiface III, UFX II,
 UFX III, UFX+, USB.MADI and RME USB.IO. On the first five units the panel also carries the
 `Optical` picker (ADAT or SPDIF), the `SPDIF` picker (Consumer or
 Professional), the `Single speed word clock` checkbox, and the `Line In`,
-`Line Out` and `Phones` reference pickers; the Babyface Pro FX carries
+`Line Out` and `Phones` reference pickers. The UFX, Fireface 802,
+UCX II and UC II also carry the `EQ + D for record` checkbox beside
+the single-speed checkbox; the Babyface Pro FX carries
 the `EQ + D for record` checkbox instead of the single-speed checkbox.
 On the UFX the panel also
 carries an `Input source` picker (AES or ADAT2); on the Fireface 802

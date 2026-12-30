@@ -456,14 +456,14 @@ mod tests {
                         | ProfileId::BabyfaceProFx
                 );
             assert_eq!(caps.word_clock_single_speed, single, "{id:?}");
-            // EQ for Record: the three Babyface profiles whose
-            // bit 6 carries it (inverted) through the vendor and
-            // packed setters, plus the UCX profiles carrying the
-            // global through the word-pair options word. Every
-            // other profile sharing a globals set with these
-            // (packed UFX, Fireface 802, UCX II, UC II, UFX II,
-            // UFX III, UFX+) has single-speed on that bit and no
-            // decoded EQ write, so the row must not stand there.
+            // EQ for Record (inverted everywhere): the three
+            // Babyface profiles on bit 6 through the vendor and
+            // packed setters, the UCX profiles through the
+            // word-pair options word, and the packed UFX, Fireface
+            // 802, UC II and UCX II on bit 8 beside single-speed.
+            // The MADIface-driver UFX profiles carry no decoded
+            // EQ write (bit 8 is SPDIF professional there), so the
+            // row must not stand there or on any other profile.
             let eq_for_record = matches!(
                 id,
                 ProfileId::BabyfaceClassic
@@ -471,6 +471,10 @@ mod tests {
                     | ProfileId::BabyfaceProFx
                     | ProfileId::UcxIf0
                     | ProfileId::UcxIf5
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcIi
+                    | ProfileId::UcxIi
             );
             assert_eq!(caps.eq_for_record, eq_for_record, "{id:?}");
             // Global references: UC plus the five packed
@@ -554,6 +558,7 @@ mod tests {
         assert!(caps.spdif_professional, "UC II SPDIF format");
         assert!(caps.word_clock_single_speed, "UC II single speed");
         assert!(caps.global_line_refs, "UC II global references");
+        assert!(caps.eq_for_record, "UC II EQ for Record");
 
         // UFX family: spec Pad = no and input rows carry no Pad or
         // Level switch evidence, so the input operation set offers

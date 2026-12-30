@@ -69,7 +69,7 @@ is busy.
 | `+0x40` | Output Format (SPDIF professional) | `+0x130` | Output Format |
 | `+0x44` | SyncRef | `+0x134` | Sync Ref |
 | `+0x48` | Optical Out | `+0x138` | Optical Out |
-| `+0x4c` | ADC Gain reference enum | `+0x13c` | ADC Gain |
+| `+0x4c` | ADC Gain reference enum; on types 2, 3, 8, 32 and 33 the EQ+D for Record field, inverted; on type 43 the EQ for Record field, inverted | `+0x13c` | ADC Gain |
 | `+0x50` (word) | DAC Gain reference enum | `+0x140` | DAC Gain |
 | `+0x52` (byte) | Word-clock termination | `+0x142` | WckTerm |
 | `+0x53` (byte) | Word-clock output | `+0x143` | WckOut |
@@ -147,6 +147,12 @@ only for types 32 and 33. Checkbox `0x614` (TMS) is present in all
 seven main pages and absent from the Gain, LTC, password and About
 pages; reading it writes the TMS field. NoRegistryWrite has no
 control; the About-page lock toggle sets it for every device.
+Checkbox control `0x616` (EQ+D for Record) stands in templates `0x2e`,
+`0x2f`, `0x35`, `0x36` and `0x37` (types 3, 2 and 8, 32, 33 and type 8
+FS). Its checked state writes the buffer field at `+0x4c` inverted:
+checked writes 0, unchecked writes 1; the populate path reads the
+field back inverted. On type 43 control `0x615` writes the same
+field inverted.
 
 On type 8 FS (template `0x37`) the Optical 1 combo `0x61a` index
 0→1, 1→0 writes the buffer field at `+0x58`, and the Optical 2 combo
@@ -216,7 +222,7 @@ bits:
 | bits 0–3 | SyncRef: 0→0, 1→2, 2→4, 3→6, 4→8, 5→10, 6→12, 7→12, 8→1 (type 10 with firmware word store `+0x128` below `0x85` still sends 1 and skips the type-2/8 extra block) |
 | bit 6 (`0x40`) | Div Wclk (store `+0x1a0`) nonzero; on types 1, 13 and 43 the same store field carries EQ for Record inverted (bit set = EQ for Record off), and the applet checkbox there is EQ for Record |
 | bit 7 (`0x80`) | Output Format (store `+0x130`) nonzero |
-| bit 8 (`0x100`) | ADC Gain (store `+0x13c`) nonzero; on types 2 and 8, and on types 32, 33 and 43; on type 3 the field bit 3 is cleared first and bit 8 takes the ADC term |
+| bit 8 (`0x100`) | ADC Gain (store `+0x13c`) nonzero; on types 2 and 8, and on types 32, 33 and 43; on type 3 the field bit 3 is cleared first and bit 8 takes the ADC term. On types 2, 3, 8, 32 and 33 that field is the EQ+D for Record checkbox field (§3), written inverted, so bit 8 stands set when the checkbox is unchecked; on type 43 the same field is the EQ for Record field, also inverted |
 | bit 9 (`0x200`) | Input Source nonzero; types 2 and 8 only |
 | bit 10 (`0x400`) | Optical Out (store `+0x138`) equals 1; on type 8 FS the Optical 2 selection AES carries field value 1, ADAT carries 0 and SPDIF carries 2, so bit 10 stands for AES only there |
 | bit 3 (`0x08`) | Word-clock termination (store `+0x142`) nonzero; type 3 only, and type 10 with firmware `0x128` at least `0x85` sets bit 0 instead |
@@ -304,7 +310,10 @@ model adopts the value only on a confirmed send; a scene change to
 one of these fields sends the same field. Register `0x10` fields:
 Optical Out (bit 10, mask `0x0400`, set for SPDIF output), Output
 Format (bit 7, mask `0x0080`, set for Professional) and Div Wclk
-(bit 6, mask `0x0040`) on UFX, Fireface 802, UCX II and UC II. On
+(bit 6, mask `0x0040`) on UFX, Fireface 802, UCX II and UC II.
+EQ for Record (inverted) also stands on register `0x10` bit 8
+(mask `0x0100`, set = EQ for Record off) on UFX, Fireface 802,
+UCX II and UC II, beside the single-speed field. On
 Babyface Pro FX bit 6 carries EQ for Record inverted instead (set
 = EQ for Record off), and no single-speed field stands there. On
 the UFX and the Fireface 802 the Input

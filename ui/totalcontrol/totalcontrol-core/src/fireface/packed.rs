@@ -1391,15 +1391,27 @@ pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16
     }
 }
 
+/// The update mask of the packed EQ-for-Record send on the UFX,
+/// Fireface 802, UCX II and UC II: bit 8 of register `0x10`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_EQ_FOR_RECORD_UFX_MASK: u16 = 0x0100;
+
 /// The `(wValue, wIndex)` pair of one packed EQ-for-Record send on
-/// register `0x10`: bit 6 carries the setting inverted (EQ for
-/// Record on sends the bit clear). Babyface Pro FX (`0x2b`) only;
+/// register `0x10`, inverted everywhere (EQ for Record on sends
+/// the bit clear). Babyface Pro FX (`0x2b`) carries it on bit 6;
 /// its internal type 43 carries the EQ for Record checkbox in the
-/// shared Babyface dialog template. Laws:
+/// shared Babyface dialog template. The UFX (`0x04`), Fireface 802
+/// (`0x0a`), UC II (`0x24`) and UCX II (`0x25`) carry it on bit 8,
+/// the dialog's EQ+D checkbox field. Laws:
 /// FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
 pub fn packed_eq_for_record_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
     if product == 0x2b {
         Some((if on { 0 } else { PACKED_SINGLE_SPEED_MASK }, PACKED_SINGLE_SPEED_MASK))
+    } else if matches!(product, 0x04 | 0x0a | 0x24 | 0x25) {
+        Some((
+            if on { 0 } else { PACKED_EQ_FOR_RECORD_UFX_MASK },
+            PACKED_EQ_FOR_RECORD_UFX_MASK,
+        ))
     } else {
         None
     }
@@ -2801,7 +2813,15 @@ mod tests {
         assert!(packed_word_clock_single_speed_ep0(0x2b, true).is_none());
         assert_eq!(packed_eq_for_record_ep0(0x2b, true), Some((0, 0x0040)));
         assert_eq!(packed_eq_for_record_ep0(0x2b, false), Some((0x0040, 0x0040)));
-        assert!(packed_eq_for_record_ep0(0x04, true).is_none());
+        // UFX, Fireface 802, UC II and UCX II: EQ for Record rides
+        // bit 8 inverted (the dialog EQ+D checkbox field).
+        for product in [0x04, 0x0a, 0x24, 0x25] {
+            assert_eq!(packed_eq_for_record_ep0(product, true), Some((0, 0x0100)));
+            assert_eq!(packed_eq_for_record_ep0(product, false), Some((0x0100, 0x0100)));
+        }
+        // The MADIface-driver UFX products carry SPDIF professional
+        // on bit 8: no EQ-for-Record position stands there.
+        assert!(packed_eq_for_record_ep0(0x1c, true).is_none());
         // MADIface-driver UFX products: SPDIF professional is bit 8,
         // single-speed is bit 7, and no optical-out position exists.
         for product in [0x1c, 0x1f, 0x28] {

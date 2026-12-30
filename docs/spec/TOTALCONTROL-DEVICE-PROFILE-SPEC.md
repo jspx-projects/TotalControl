@@ -228,10 +228,10 @@ The `word_clock_single_speed` flag derives from the word-clock global
 except on the Babyface-classic, Babyface Pro and Babyface Pro FX
 profiles, where it is false: register `0x10` bit 6 carries EQ for
 Record inverted there instead. The `eq_for_record` flag is true on
-those three profiles and on the UCX profiles, which carry the
-EQ-for-Record global and write it through the word-pair backend.
-No other profile carries the flag: the packed profiles share no
-EQ-for-Record write position on that bit.
+those three profiles, on the UCX profiles (which write it through
+the word-pair backend), and on the UFX, Fireface 802, UCX II and
+UC II profiles, where register `0x10` bit 8 carries it inverted
+beside the single-speed field. No other profile carries the flag.
 The `input_source` flag is true on the UFX and Fireface 802 profiles
 only; the selector stands at register `0x10` bit 9 there
 ([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) sections 3 and 5).

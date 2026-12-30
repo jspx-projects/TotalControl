@@ -1356,16 +1356,27 @@ impl DeviceProfile {
             // per-pair stereo link expressed by Operation::Link. No backend
             // implements it yet.
             input_link: false,
-            // Register `0x10` bit 6 is EQ for Record, inverted, on the
-            // Babyface types (internal types 1, 13 and 43): the applet
-            // dialog carries the EQ for Record checkbox there, not a
-            // single-speed checkbox. The three Babyface profiles offer
-            // that row instead of the single-speed row.
-            eq_for_record: has_global(GlobalControl::EqForRecord)
-                || matches!(
-                    self.id,
-                    ProfileId::BabyfaceClassic | ProfileId::BabyfacePro | ProfileId::BabyfaceProFx
-                ),
+            // EQ for Record, inverted, stands on register `0x10`
+            // bit 6 on the Babyface types (internal types 1, 13
+            // and 43) and on bit 8 on the UFX, Fireface 802, UC II
+            // and UCX II (internal types 2, 8, 32 and 33); the UCX
+            // word-pair profiles carry it through their options
+            // word. The Babyface profiles offer that row instead
+            // of the single-speed row. No other profile has a
+            // decoded EQ-for-Record write, so the global alone
+            // never offers the row.
+            eq_for_record: matches!(
+                self.id,
+                ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcIi
+                    | ProfileId::UcxIi
+            ),
             // No decoded optical-out write position exists for the
             // MADIface-driver UFX products (UFX II, UFX III and
             // UFX+) in the MADIface driver or applet, so the
