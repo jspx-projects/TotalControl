@@ -25,7 +25,6 @@ MADI pitch transport; hardware stream-open confirmation is pending.
 - [7. Flush differences](#7-flush-differences)
 - [8. Clock sources](#8-clock-sources)
 - [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
 
 ## 1. Terms
 
@@ -44,8 +43,12 @@ MADI pitch transport; hardware stream-open confirmation is pending.
 | Capability word | `0x40000bc`, OR `0x1000` when version > 9 |
 | Record arm | yes |
 | USB product ID | `0x3f83` and `0x3f84` |
+| Windows driver model code | `0x23` (USB `0x3f83`), `0x24` (USB `0x3f84`) |
 | Host connection | USB |
 
+The ioctl dispatch handlers are shared across driver models.
+Ioctl `0x226014` takes the generic path for these models.
+Ioctl `0x226058` takes the direct-send path for these models.
 The two USB product IDs name the same model.
 
 Record arm is yes by the three gates.
@@ -248,7 +251,3 @@ The `LevelFX` setting selects the alternative groups.
 `LevelFX` at or below 0.5 selects input group 3 and output group 2.
 Groups 0 and 4 carry the post-effects signal.
 Groups 3 and 2 carry the pre-effects signal.
-
-## 10. Open items
-
-1. Windows driver model code and handler bodies for this product.

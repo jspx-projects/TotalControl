@@ -185,13 +185,20 @@ The flush writes, for the Babyface Pro:
 The settings loop covers fields `0x2c..0x40`.
 Field `0x2d` codes above 3 are remapped: below 7 → +8, else −3.
 
-The Windows packer for driver model `0x0d` transforms its logical index
-with divisor `0x12`, pair stride 26 and odd-block bonus 12.
-Request `0x12` packing is the common form of the classic specification.
-The setter chain is shared with the classic (same settings class),
-so the composed wire law is:
+The cell packet for ioctl `0x226000` carries `{level, index, flag}`.
+For a crosspoint, `index = source + (family + 2·dest) · 18` with
+family 0 = hardware inputs and 1 = playback, and `flag` is 0.
+For an output master, `index = dest` and `flag` is 1.
+The driver-model `0x0d` packer takes `index = 18q + s` and emits the
+wire address `s + 26·floor(q/2) + (q odd ? 12 : 0)`, plus `0x3e0` for
+a master. Request `0x12` packing (`wValue = level >> 2`,
+`wIndex = ((level & 3) << 14) | address`) is the common form of the
+classic specification.
+The composed wire law is:
 inputs `26·dest + source`, playback `26·dest + 12 + source`, output
-master `0x3e0 + dest`. Hardware confirmation is outstanding.
+master `0x3e0 + dest`. The backend writes the wire address directly.
+Hardware confirmation of the composed form on this product remains
+open item 4.
 
 The backend follows the Windows driver flush path, not the ioctl
 path of §9.
@@ -203,8 +210,12 @@ Switches send one request `0x17` word under mask `0x3f`:
 bit 0/1 = phantom on inputs 0/1, bit 2/3 = instrument on inputs 2/3,
 bit 4/5 = pad on inputs 0/1.
 A request `0x21` follow-up with value 0 follows every switch word.
-The `0x1e` channel-0 word of the flush table has no model field and
-is not sent.
+The flush sends one `0x1e` word on channel 0 only:
+`0x1e0000 | bit`.
+The word sets bit 12 (`0x1000`) of the direct request `0x17` word
+under mask `0x1000` (§9).
+The backend does not send it.
+The device-side meaning of bit 12 is open item 8.
 
 ## 7. Clock sources
 
@@ -269,7 +280,7 @@ The classic is model 1.
 | Gain ioctl `0x226048` channel offset | +4 (classic: +2) |
 | Gain flush `0x1a` | channels < 2 remapped (`v/3`, `v%3` packed) |
 | Meter ioctl `0x226008` handler | §8 |
-| Cell packer ioctl `0x226000` | pair stride 26 |
+| Cell packer ioctl `0x226000` | pair stride 26, odd-block bonus 12 |
 
 All EP0 writes are skipped in class-compliant mode.
 
@@ -307,8 +318,10 @@ That path sends `wIndex = (dword >> 16) & 0xffc0`.
 `wIndex` bits 0..5 are masked out by `0xffc0`.
 
 The request `0x17` IN readback for model `0x0d` is a 4-byte read.
-`wValue` is 0.
+`wValue` is 0 and `wIndex` is 0.
 The driver stores the returned dword raw at query output `+0xa8`.
+The settings load (ioctl `0x22600c`) carries the dword at buffer
+offset `+0xa8`.
 No driver code parses its bits for model `0x0d`.
 Bits 6..7 are the rate field.
 Bits 8..9 carry the input reference code.
@@ -322,7 +335,7 @@ Bits 0, 1, 25, 26, 28 and 29 are switch bits.
 3. Device-side meaning of the request `0x17` IN dword bits.
    The driver stores the dword raw.
    Bit meanings are stated in §9.
-4. Device-object packing of `(src, family, dest, level)` into the driver dword.
+4. Hardware confirmation of the composed stride-26 wire law of §6.
 5. Hardware stream-open confirmation on both kernel personalities.
 6. The 18-bit playback-mask form on this product. The kernel carries
    the Babyface-classic form; a unit capture decides it.
@@ -331,5 +344,6 @@ Bits 0, 1, 25, 26, 28 and 29 are switch bits.
    with the `0x21` follow-up value 0. The driver flush also carries
    a follow-up value 2 form for instrument inputs; no model field
    produces it.
-8. The device-side meaning of the `0x1e` channel-0 word.
+8. The device-side meaning of bit 12 of the direct request `0x17`
+   word (the `0x1e` channel-0 flush word).
    The backend does not send it.

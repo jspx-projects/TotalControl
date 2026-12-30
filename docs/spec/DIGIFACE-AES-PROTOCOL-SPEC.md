@@ -40,7 +40,11 @@ DSP loop and settings tail.
 | Model class | UsbH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100000bc` (the class default, retained) |
 | Record arm | no |
+| Windows driver model code | `0x22` |
 
+The ioctl dispatch handlers are shared across driver models.
+Ioctl `0x226014` takes the generic path for this model.
+Ioctl `0x226058` takes the direct-send path for this model.
 Record arm is no.
 Gate A passes: the capability word clears gate A.
 Gate B fails: product `0x26` receives no synthetic bit 35.
@@ -276,6 +280,5 @@ Groups 3 and 2 carry the pre-effects signal.
 
 ## 9. Open items
 
-1. Windows driver model code and handler bodies for this product.
-2. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
-3. Hardware stream-open verification of the transport facts in §2.
+1. Wire sample format. The kernel resolves the wire format from the transport (isochronous carries float32). Hardware confirmation for this product is pending.
+2. Hardware stream-open verification of the transport facts in §2.
