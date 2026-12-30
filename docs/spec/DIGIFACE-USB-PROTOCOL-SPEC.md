@@ -165,7 +165,9 @@ While the renumbering gate is set and the transport mode is
 above 2, a source or destination field in `0x40..0x80` loses
 `0x20`, and at mode 6 and above loses a further `0x10`.
 The gate is set only on product `0x27`, only while its status
-word bit 20 is clear and its zero flag word reads zero.
+word bit 20 is clear and its setup word reads zero.
+The setup word reads zero on one of the two product `0x27`
+transport variants.
 The value keeps 15 bits while the scaled level lies in
 -16384..16383; outside that range it shifts right by 3
 (arithmetic) and carries bit 15 set.
@@ -207,6 +209,10 @@ wValue is the packed level, zero while muted, wIndex is
 `0x100` plus the renumbered output index low byte.
 An output index below 6 sends nothing while the transport
 gate word reads zero.
+The gate word is set at device open on products `0x09`, `0x1d`,
+`0x1e`, `0x20`, `0x21`, `0x27`, `0x29` and `0x2c`, and reads zero
+on products `0x08`, `0x1c`, `0x1f`, `0x22`, `0x23`, `0x26` and
+`0x28`.
 
 | Family | Behaviour |
 |---|---|
@@ -528,8 +534,3 @@ Groups 3 and 2 carry the pre-effects signal.
    The mode nibble and the renumbering gate inputs are stated
    in §6.
    The kernel info structure carries no mode-nibble field yet.
-5. The output-level gate word writer.
-   Output indexes below 6 send nothing while the gate word
-   reads zero (§6).
-   Deciding evidence is the writer of the gate word in the
-   reference host transport object.
