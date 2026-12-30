@@ -43,12 +43,21 @@ use totalcontrol_core::RmeDevice;
 use iced::window;
 use iced::{Font, Size};
 
-/// Inter (SIL OFL 1.1, see assets/fonts/Inter-LICENSE) replaces whatever
-/// sans-serif the host system happens to default to — a plain-looking UI is
-/// the single biggest thing separating this from a "finished" app, for very
-/// little effort.
+/// The bundled faces (below) replace whatever sans-serif the host
+/// system happens to default to — a plain-looking UI is the single
+/// biggest thing separating this from a "finished" app, for very
+/// little effort. Inter (SIL OFL 1.1, see assets/fonts/Inter-LICENSE)
+/// is the shaping fallback.
 const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const INTER_ITALIC: &[u8] = include_bytes!("../assets/fonts/Inter-Italic.ttf");
+
+/// Noto Sans Condensed (Apache-2.0, see assets/fonts/Noto-LICENSE) is
+/// the mixer's text face: slightly narrower than Inter, so every
+/// mixer label reads a little tighter without any layout change.
+/// Inter stays embedded as the shaping fallback for glyphs the
+/// condensed faces do not carry.
+const NOTO_CONDENSED_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansCondensed-Regular.ttf");
+const NOTO_CONDENSED_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansCondensed-Bold.ttf");
 
 /// The application id, matching the basename of `totalcontrol.desktop`, so the
 /// desktop environment associates the window with the app entry (icon
@@ -268,7 +277,9 @@ fn main() -> iced::Result {
     .theme(|_state: &app::TotalControl, _id: window::Id| iced::Theme::Dark)
     .font(INTER_REGULAR)
     .font(INTER_ITALIC)
-    .default_font(Font::with_name("Inter"))
+    .font(NOTO_CONDENSED_REGULAR)
+    .font(NOTO_CONDENSED_BOLD)
+    .default_font(Font::with_name("Noto Sans Condensed"))
     .run()
 }
 
