@@ -393,12 +393,16 @@ Writing room scale updates the current algorithm's remembered room
 scale.
 Writing high cut updates the current algorithm's remembered high cut.
 
-Initial remembered values on the UCX, by leaf algorithm 0..14.
-The legacy generation reaches leaves 0..6 only.
+Initial remembered values, by leaf algorithm 0..14 and by reverb
+generation. The legacy generation reaches leaves 0..6 only.
+The dump seed reseeds the whole room-scale table for the unit's
+generation before the dumped word overwrites the current
+algorithm's entry.
 
 | Algorithm | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Room scale | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 3.0 | 1.5 | 2.0 |
+| Room scale, current | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 2.0 | 1.5 | 2.0 |
+| Room scale, legacy | 1.5 | 2.5 | 3.0 | 1.5 | 2.0 | 1.5 | 1.7 | 3.0 | 2.0 | 1.0 | 1.0 | 3.0 | 3.0 | 1.5 | 2.0 |
 | High cut (Hz) | 8000 | 8000 | 6000 | 10000 | 10000 | 8000 | 12000 | 12000 | 16000 | 18000 | 18000 | 18000 | 10000 | 14000 | 12000 |
 
 Leaf 4 is Envelope.
@@ -2431,14 +2435,17 @@ working sub-law names, not `LawId` values.
 | Sub-law | Trigger | Writes | Postcondition | Evidence |
 |---|---|---|---|---|
 | `SetDimMainFader` | Dim `0x001a` | Main Out fader-column level; pre-dim cache | the Main Out fader reflects Dim on/off with the stored Dim level | `set_dim_with` tests |
-| `SetMuteFxMainReturn` | Mute FX `0x0020` | Main A FX-return leaf; saved level | the Main A FX return is -65 dB while Mute FX is on and returns exactly on off | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `set_mute_fx` tests |
-| `SetExternalInMuteFx` | External Input `0x0024` | Main A FX-return leaf | External Input drives the same single-Main FX-return write as Mute FX, gated on Mute FX off | `cr-extin-2.pcap`; `set_external_input` tests |
+| `SetMuteFxMainReturn` | Mute FX `0x0020` | Main A FX-return leaf; saved level | every monitor FX return is -65 dB while Mute FX is on; only the Main pair levels are saved, and on off the Main pair returns its saved levels while both Main B sides take the saved Main-left level | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `ucx_mute_fx_mutes_both_monitor_pairs` |
+| `SetExternalInMuteFx` | External Input `0x0024` | Main A FX-return leaf | External Input drives the same single-Main FX-return write as Mute FX, gated on Mute FX off; the release restores the Main pair from its saved levels and writes the saved Main-left level to both Main B sides | `cr-extin-2.pcap`; `ucx_external_input_routes_the_source_pair_and_sets_the_monitor_flag` |
+| `SetMonitorAssignmentCopy` | Main Out `0x0011`; Main B `0x0012` | Main B destination-group cells; Main B FX-return strip | with both assignments set, the Main B cells equal the Main row cells and the Main B FX returns equal the Main strip; with either assignment unset, Speaker B is off | `assigning_main_b_copies_the_main_row_cells_and_fx_return`; `clearing_main_b_turns_speaker_b_off` |
 | `SetCuePflListen` | Cue `0x0018` in DAW Mode | input PF Listen field `0x0a` | exactly one input keeps PF Listen after the cue change | cue tests |
 | `SetTalkSourceCells` | Talk source `0x0028` | old and new source cells; both Main rows | the old Talk source has no routing and the new source is at unity | talkback tests |
 | `SetListenSourceCells` | Listen source `0x0029` | old Main row; new source Main cell | the Listen source starts with a clean Main display | listenback tests |
 
 `SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
-implemented by the core device setters. `SetCuePflListen` applies only in
+implemented by the core device setters. `SetMonitorAssignmentCopy`
+runs in the backend Monitor link law on assignments and does not
+run on a scene load or apply. `SetCuePflListen` applies only in
 TotalMix DAW Mode and is not a TCS mode. DAW Mode is a
 straight-playback routing mode: software playback routes straight to the
 hardware outputs instead of through an input mix. In DAW Mode the served
