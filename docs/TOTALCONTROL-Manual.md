@@ -715,8 +715,10 @@ the device group, `Clock source` picks one of the unit's own clock options
 (Internal, SPDIF coax., Optical, Word clock). Change the clock source only
 while audio is stopped; while a stream runs, the row is a read-only report of
 the actual source. `Sample rate` is the nominal-rate picker. While nothing is
-playing you can set the rate, and the device keeps it.
-When an audio stream runs — a PipeWire client, `jackd`, or a DAW opening the
+playing you can set the rate, and the device keeps it. PipeWire holds the
+device open on its own while idle; that alone does not gray the picker, so
+you can still set the rate and the graph's default buffer with nothing playing.
+When a client forces the rate — a PipeWire conductor, `jackd`, or a DAW opening the
 device directly — the picker stays visible but grayed: it shows the rate the
 device is actually running, you cannot change it there, and its tooltip names
 the owner (`Controlled by <owner>`). On an external clock the rate is not yours
@@ -833,16 +835,18 @@ or direct-ALSA owner the picker is a grayed report of the owner's period. The pa
 "Pitch needs N+ samples at this rate; raise the buffer." only when a value
 stored before the rule is still below the minimum while pitch is active.
 
-The `Rate` row is the desired/default rate. It is editable while no playback
-stream runs and no client conducts the rate; it is a grayed report while a
-stream or an external owner sets the rate. `Actual rate` is the rate the unit
+The `Rate` row is the desired/default rate. It is editable while no client
+forces the rate, including while PipeWire's own driver stream holds the
+device open with nothing playing; it is a grayed report while a forcing
+conductor or an external owner sets the rate. `Actual rate` is the rate the unit
 is actually clocking: the open PCM rate while a stream runs, else the device
 readback. `Graph rate` is the graph rate; while a stream plays it is the same
 as the running PCM rate. The `Period` and `Ring buffer` rows show the ALSA
 geometry PipeWire opened the card with. The unit's converters follow that
 rate.
 
-The AUDIO ENGINE group also shows `Latency out` and `Latency in`. `Latency out`
+The AUDIO ENGINE group also shows `Latency out` and `Latency in`, sized by
+the **Dialog text size** like the neighbouring rows. `Latency out`
 is the queued playback audio plus the device output path; while idle the graph
 quantum is the host term. `Latency in` is the capture queue plus the device
 input path; it shows `—` when nothing captures. Section [Latency](#14-latency)
@@ -1620,7 +1624,9 @@ main EQ; you can edit it while it is off, and it is only heard when
 enabled.
 
 Double-clicking an EQ handle on the plot resets that handle. The response
-line stays visible through the handle circles while you drag one.
+line stays visible through the handle circles while you drag one. No value
+readout appears inside the plot while you drag; the band knobs below the
+plot show the values.
 
 ## 8. Dynamics
 
@@ -2057,7 +2063,10 @@ The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
 default. The choice sets the text size in every settings page — the
 settings window's tabs, ARC and Channel Layout — and
-takes effect at once. It does not change the mixer zoom. The choice is
+takes effect at once. It does not change the mixer zoom. The mixer window's
+top bar follows this setting instead of the mixer zoom: its labels run
+2 pt larger than the chosen size, and the bar itself grows and shrinks
+with the setting. The choice is
 saved in the GUI config, so each window keeps its own size.
 
 `Reset Mix` lists the standard mixes:

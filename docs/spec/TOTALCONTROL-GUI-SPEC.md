@@ -283,6 +283,11 @@ that same height. The standard height is 350 px at scale 1.0.
 
 ### 1.1 Options menu
 
+The top bar's labels use the dialog text size plus 2 pt. The top bar's
+geometry — padding, the wordmark and the bar height — uses the dialog
+scale (dialog text size over its 14 pt default). The top bar never uses
+the UI scale: a mixer resize or zoom leaves it unchanged, and a dialog
+text size change resizes it.
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
 `ARC`, `Control Room` and `Reset Mix`.
@@ -317,9 +322,12 @@ GUI scale. This covers every menu: the Options menu, the Workspace
 (Scene) menu, the EQ hamburger menu and its submenus, the EQ type
 dropdown, the Assign menu, the device picker's popup, and the startup
 sync dialog's text (defined by its parity with the menus). The Options
-menu, the Workspace menu, the EQ hamburger menu and its submenus, the
-EQ type dropdown and both levels of the Assign menu are cards from
-the one central menu widget (`widgets::menu`) at that size. Each card
+menu, the Workspace menu, the device menu, the EQ hamburger menu and
+its submenus, the EQ type dropdown and both levels of the Assign menu
+are cards from the one central menu widget (`widgets::menu`) at that
+size. The device picker's button shows the selected label at the top
+bar's text size and opens the device menu under it; the menu card's
+right edge aligns with the button's right edge. Each card
 is only as wide as its widest item's measured text — an expandable
 item's `▸` marker measured as part of its label — plus item and card
 padding and one small slack, so no label wraps. One item's height is
@@ -1183,6 +1191,8 @@ UI scale; the strip's aspect ratio is invariant.
 The vertical row gaps, the page padding and the scrollbar widths are fixed
 at every scale.
 The fit scale is derived from the window height and the row mode.
+The top bar's height is a fixed term in the fit budget, sized by the
+dialog text size (§1.1); it does not scale with the fit scale.
 The fit scale makes the mixer rows fill the available vertical space
 exactly.
 The fit scale is clamped to `0.375..3.0`.
@@ -1212,8 +1222,9 @@ Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
 The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
-The workspace, Options and Assign popup menus draw at the fit
-scale without the zoom floor.
+The workspace, Options, device and Assign popup menus draw at the
+dialog text size; their placement follows the top bar's dialog scale.
+They do not follow the fit scale or the zoom floor.
 Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
 Wheel over the strip dB readout adjusts nothing.
@@ -1534,6 +1545,10 @@ its local drag position immediately, and the next confirmed model snapshot
 settles it.
 
 The device picker lists the served unit first, as the current value.
+The picker button shows the served unit's label at the top bar's text
+size (§1.1). It opens the standard menu card (§1.1); choosing an entry
+closes the menu and requests the switch. The menu card's right edge
+aligns with the button's right edge.
 In TC client operation the remaining entries come from TCS: every other present unit plus the mock unit.
 Selecting an entry requests a unit switch from TCS.
 Every session closes at the switch. Every client reconnects on the new served unit.
@@ -1801,15 +1816,18 @@ with three states, derived from the detected audio path and the host stream:
 
 | State | Condition | Presentation |
 |---|---|---|
-| Active | Internal clock, no host stream, PipeWire owns the PCM or nobody does | an editable picker of the device-supported rates; sets `clock.rate` |
-| Grayed | a host stream runs (PipeWire client, JACK or direct ALSA) | the actual rate as a grayed read-only value, no menu opens; tooltip names the owner |
+| Active | Internal clock, no conductor forces the rate, PipeWire owns the PCM or nobody does | an editable picker of the device-supported rates; sets `clock.rate` |
+| Grayed | a conductor forces the rate, or another process owns the PCM (JACK or direct ALSA) | the actual rate as a grayed read-only value, no menu opens; tooltip names the owner |
 | Filler | the clock source is external | a nonvisible placeholder of the same height |
 
 In the Active state, selecting a rate sets the graph default `clock.rate` while
 PipeWire owns the PCM, or writes the device clock server-free while idle (no
-owner), with no sound server. A running host stream overrides the default: the
-picker is grayed then. In the Grayed state the stream sets the rate, so the
-picker reports the device truth. Under a PipeWire client the owner is the
+owner), with no sound server. PipeWire's own driver stream holding the PCM
+open with no client playing and no forcing conductor does not gray the
+picker: the picker sets the graph default while that stream is open.
+A forcing conductor overrides the default: the picker is grayed then.
+In the Grayed state the conductor sets the rate, so the picker reports
+the device truth. Under a forcing PipeWire conductor the owner is the
 conducting node; under JACK or direct ALSA it is the owning process. The
 tooltip reads `Controlled by <owner>`. A grayed control never shows an
 "applying…" state. The `Current rate` row directly below is a read-only readout
@@ -1898,12 +1916,15 @@ lowers the playback meters by the same amount; the interface's own faders
 remain the monitoring level.
 
 The engine group always shows `Graph`, the graph rate: the running PCM rate
-while a stream plays, else the graph default. A host stream sets the rate; when
-no stream runs the rate picker sets the graph default and the server-free idle
-write sets the device rate. When
+while a stream plays, else the graph default. A forcing conductor sets the
+rate; otherwise the rate picker sets the graph default and the server-free
+idle write sets the device rate. PipeWire's own driver stream holding the
+PCM open, with no client playing and no forcing conductor, does not gray
+either picker. When
 another process owns the PCM — `jackd` or a DAW opening the card directly —
 the heading names the owner and the pickers are grayed read-only reports. The
-quantum picker is active whenever the path is not an external owner. A
+quantum picker is active whenever no conductor forces the quantum and the
+path is not an external owner. A
 running stream without a quantum conductor still allows a value change: TCS
 writes the default and asks the graph to re-prepare. Under a conductor or a
 source with its own quantum the picker stores a pending default and reports
@@ -1941,8 +1962,10 @@ another rate produces a persistent mismatch line; setting the host rate is the
 user's responsibility. The clock source is writable only while audio is
 stopped.
 
-While a stream runs, the rate and quantum have one authority: the stream. The
-pickers are grayed reports and no pending state is shown. A rate or quantum
+While a conductor forces the rate or the quantum, that conductor is the
+authority. The corresponding picker is a grayed report and no pending
+state is shown for that value. PipeWire's own idle driver stream is not
+an authority. A rate or quantum
 change made while no stream runs applies asynchronously. While the desired
 default differs from the running value the panel shows one pending state per
 value, by colour only: the Graph
@@ -2084,8 +2107,8 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
   the line, in the strip-button text size (`TEXT_STRIP_BUTTON`).
   Drawn for every band, Off included, in the band colour under the
   one muting law (further dimmed for an Off band).
-- While a handle is dragged, its readout (`2  1k  +6.5 dB  Q 1.00`,
-  or `LC  63`) stands at the plot's top-right corner.
+- No numerical readout stands inside the plot while a handle is dragged.
+  The scale numbers, the band numbers and the frequency readings stay.
 - Every knob in a band's stack carries that stack's band colour on its arc:
   the gain, frequency and Q knobs alike.
 - A band handle is an unfilled circle carrying no number: the band
@@ -2107,8 +2130,7 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The low cut's colour is the standard orange (`PHANTOM`): its
   button lights in the stereo button's manner while enabled: an
   orange outline and orange label on the dark face, with no filled
-  face — its knob arc carries the orange too, and the graph draws
-  its dashed cutoff line in it. While the low cut itself is off, the same law
+  face — its knob arc carries the orange too. While the low cut itself is off, the same law
   applies to its row: the knob arc and readout desaturate, the
   graph line and handle mute, and the selected slope button grays
   to the muted orange (the unselected slope buttons are unchanged,
@@ -2263,7 +2285,8 @@ between stacks is the panel guard width (`FLYOUT_PAD`). Every row
 except row 2 sits inside the guard padding. Row 2, the response plot,
 spans the full panel width edge to edge. Row 1's EQ button sits in
 the label stack and overflows into stack 2; the hamburger button
-sits in stack 4. Row 1's labels use the channel strip nameplate's
+sits in stack 4. Both header button faces have the same width: the
+label stack, its guard and one knob stack. Row 1's labels use the channel strip nameplate's
 text size — the one definition (`TEXT_STRIP_NAME`) the strip name
 uses — at the default line height in button faces one line-height
 tall (`EQ_HEADER_H` = 1.3 × `TITLE_H`), the row centred on the
@@ -2284,14 +2307,17 @@ tooltips.
 
 The panel is exactly the standard strip height (350 px at scale 1,
 `STRIP_H`). The top inset is the header top (`EQ_TOP`), the
-bottom guard is `FLYOUT_PAD`, all six inter-row
-gaps (`SPACE_SM`: header, plot, type, gain, freq, Q, low cut), the
+bottom guard is `FLYOUT_PAD`, the six inter-row gaps, the
 header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
 natural heights), and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits its fixed
-height exactly and the bottom guard stays inside the panel. Every
-vertical distance is the same law: guard to first row, between
-every pair of rows, and last row to bottom guard.
+height exactly and the bottom guard stays inside the panel. The gap
+below the plot (plot to type row) is twice the standard row gap
+(`2 × SPACE_SM`), so the plot stands clear of the first knob row.
+The three gaps between the knob rows (gain, freq, Q, low cut) are
+half the standard row gap (`SPACE_TIGHT`); the wider plot gap is
+paid for there. The header-to-plot and type-to-gain gaps are the
+standard row gap (`SPACE_SM`).
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -3127,7 +3153,9 @@ in (analog input to host)". Both are
 fixed blocks in the value column, aligned with the pickers: the caption
 column carries the label, the first line the total (`x.x ms`, one decimal,
 secondary grey), and the contributions in milliseconds below. The formulas
-and terms are in the manual §14.
+and terms are in the manual §14. Both readouts use the dialog text size
+and its scale, like every neighbouring settings row (§16.11.1); they do
+not use the UI scale.
 
 `Latency out` is shown when the device has a measured latency personality:
 
@@ -4008,7 +4036,9 @@ The space above the footer is one dialog-text line height.
 The footer space is separate from the row and section spaces.
 
 Menu text uses the iced default font.
-That is the system sans font.
+The default face is the bundled Noto Sans Condensed (Regular and Bold),
+narrower than the standard font; Inter stays embedded as the shaping
+fallback for glyphs the condensed faces do not carry.
 The tray settings window uses the same font.
 Menu text is the dialog text size.
 The dialog text size is GUI config (STATE-SPEC §6).
