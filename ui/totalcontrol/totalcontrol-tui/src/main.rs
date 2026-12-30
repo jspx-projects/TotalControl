@@ -594,8 +594,8 @@ fn db_text(vol: f32) -> String {
 /// Matches `totalcontrol-gui`'s `strip::full_strip` pan readout formatting.
 fn pan_text(pan: i8) -> String {
     match pan.cmp(&0) {
-        std::cmp::Ordering::Less => format!("L{}", -pan),
-        std::cmp::Ordering::Greater => format!("R{}", pan),
+        std::cmp::Ordering::Less => format!("L{:02}", -pan),
+        std::cmp::Ordering::Greater => format!("R{:02}", pan),
         std::cmp::Ordering::Equal => "C".to_string(),
     }
 }
@@ -2070,6 +2070,14 @@ fn adjust_eq_field(dev: &mut DeviceHandle, idx: usize, row: usize, dir: i32, coa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pan_text_is_centre_or_zero_padded() {
+        assert_eq!(pan_text(0), "C");
+        assert_eq!(pan_text(-1), "L01");
+        assert_eq!(pan_text(9), "R09");
+        assert_eq!(pan_text(100), "R100");
+    }
 
     #[test]
     fn output_meters_reads_the_right_pair_for_every_individual_channel() {

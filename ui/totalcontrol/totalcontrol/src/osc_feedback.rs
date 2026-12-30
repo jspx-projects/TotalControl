@@ -94,8 +94,8 @@ fn rme_db_string(gain: f32) -> String {
 fn rme_pan_string(pan: i8) -> String {
     match pan {
         0 => "C".into(),
-        p if p < 0 => format!("L{}", -p),
-        p => format!("R{p}"),
+        p if p < 0 => format!("L{:02}", -p),
+        p => format!("R{:02}", p),
     }
 }
 
@@ -614,6 +614,15 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pan_string_is_centre_or_zero_padded() {
+        assert_eq!(rme_pan_string(0), "C");
+        assert_eq!(rme_pan_string(-1), "L01");
+        assert_eq!(rme_pan_string(-100), "L100");
+        assert_eq!(rme_pan_string(1), "R01");
+        assert_eq!(rme_pan_string(100), "R100");
+    }
 
     fn ctx_out(scene: &Scene, rme: &RmeState) -> Vec<(String, OscType)> {
         let mut ctx = FbCtx {
