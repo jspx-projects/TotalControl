@@ -1837,7 +1837,8 @@ The termination row follows `word_clock_termination`, which is derived only
 where a termination position is decoded (UC, UCX, UCX II, UC II, UFX II,
 UFX III and UFX+).
 On the UFX, Fireface 802, UCX II and UC II profiles the Optical,
-SPDIF, single-speed and reference rows stand. On the Babyface Pro
+SPDIF, single-speed, Pitch and reference rows stand; no EQ + D for
+record row stands there. On the Babyface Pro
 FX profile the Optical, SPDIF, EQ + D for record and reference rows
 stand; no single-speed row stands there.
 On the Babyface-classic and Babyface Pro profiles the Optical,

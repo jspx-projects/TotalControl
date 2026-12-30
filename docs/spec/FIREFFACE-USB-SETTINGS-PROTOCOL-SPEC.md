@@ -74,8 +74,8 @@ is busy.
 | `+0x52` (byte) | Word-clock termination | `+0x142` | WckTerm |
 | `+0x53` (byte) | Word-clock output | `+0x143` | WckOut |
 | `+0x54` | Phones Gain reference enum | `+0x144` | Phones Gain |
-| `+0x58`, `+0x5c` | Mic 0/1 power | `+0x148`, `+0x14c` | Mic 0/1 Power |
-| `+0x98`, `+0x9c` | Pad 0/1 | `+0x188`, `+0x18c` | Pad 0/1 |
+| `+0x58`, `+0x5c` | Mic 0/1 power; on type 8 FS Optical 1 out, Optical 2 out | `+0x148`, `+0x14c` | Mic 0/1 Power |
+| `+0x98`, `+0x9c` | Pad 0/1; on type 8 FS `+0x9c` is the word-clock termination | `+0x188`, `+0x18c` | Pad 0/1 |
 | `+0xac` | Div Wclk | `+0x1a0` | Div Wclk |
 | `+0xd4` | TMS | `+0x23c` | TMS |
 | `+0xd8` | NoRegistryWrite | `+0x240` | NoRegistryWrite |
@@ -148,6 +148,14 @@ seven main pages and absent from the Gain, LTC, password and About
 pages; reading it writes the TMS field. NoRegistryWrite has no
 control; the About-page lock toggle sets it for every device.
 
+On type 8 FS (template `0x37`) the Optical 1 combo `0x61a` index
+0→1, 1→0 writes the buffer field at `+0x58`, and the Optical 2 combo
+`0x61f` writes both the Optical Out field and the buffer field at
+`+0x5c` with the same index mapping (0→1, 1→0, 2→2). The termination
+checkbox `0x619` on type 8 FS writes the buffer field at `+0x9c`. The
+buffer field at `+0x98` round-trips between the settings struct and
+the store on type 8 and has no dialog control.
+
 Enum writes: optical out combo index 0→1, 1→0, 2→2 into the Optical
 Out field; SPDIF format combo index 0→0, 1→1 into Output Format;
 input source combo index 0→0, 1→1 into Input Source; clock combo
@@ -210,7 +218,7 @@ bits:
 | bit 7 (`0x80`) | Output Format (store `+0x130`) nonzero |
 | bit 8 (`0x100`) | ADC Gain (store `+0x13c`) nonzero; on types 2 and 8, and on types 32, 33 and 43; on type 3 the field bit 3 is cleared first and bit 8 takes the ADC term |
 | bit 9 (`0x200`) | Input Source nonzero; types 2 and 8 only |
-| bit 10 (`0x400`) | Optical Out (store `+0x138`) equals 1 |
+| bit 10 (`0x400`) | Optical Out (store `+0x138`) equals 1; on type 8 FS the Optical 2 selection AES carries field value 1, ADAT carries 0 and SPDIF carries 2, so bit 10 stands for AES only there |
 | bit 3 (`0x08`) | Word-clock termination (store `+0x142`) nonzero; type 3 only, and type 10 with firmware `0x128` at least `0x85` sets bit 0 instead |
 
 Combined per-name field values (bits 0–3): type 0/10: SPDIF 2,
@@ -234,7 +242,12 @@ microphone power. The `wIndex` masks:
 `0xf03f` for switches and references together, `0x0fc0` for
 references only, `0xfc3` for types 32 and 33 (references), `0x3f` for
 types 2, 8, 32 and 33 in switch mode, with type 8 adding `|0xf`.
-Types 1 and 13 send no reference bits.
+Types 1 and 13 send no reference bits. On type 8 FS bit 0 is the
+Optical 1 selection (store `+0x148` nonzero = SPDIF), bit 1 is the
+Optical 2 selection (store `+0x14c` nonzero = AES or SPDIF), and bit 2
+is the word-clock termination (store `+0x18c` nonzero). The
+references-mode mask on type 8 is `0xfcf`, so bits 0–3 are sent
+together with the references.
 
 Reference enum→code mapping in the same send: line-in 0→0, 1→3,
 2→1 (shifted to bits 8–9); line-out 0→2, 1→3, 2→1 (bits 6–7);
@@ -307,6 +320,20 @@ Fireface 802 and Babyface Pro FX bits 0-1 of register `0x17` carry
 microphone power, so no termination write exists there.
 `set_line_in_ref_58` stays unimplemented on the packed backend: the
 UCX word-pair group law is its only decoded form.
+
+TotalControl has one Fireface 802 profile for FS and non-FS units and
+no decoded source for the FS status dword in its packed dump. The
+type 8 FS fields of §2, §3, §5 and §6 therefore have no TotalControl
+row and no setter: sending register `0x17` bits 0–2 to a non-FS unit
+has no decoded precedent.
+
+## Open items
+
+- Fireface 802 FS detection in TotalControl: the settings path gates
+  the FS dialog on the status dword at device `+0x10` being at least
+  200 (§1). The deciding evidence is the packed-dump word that carries
+  the same status dword, identified on an FS unit; until then the FS
+  Optical 1, Optical 2 and termination rows stay unoffered.
 
 The Babyface-classic and Babyface Pro profiles are served through
 the vendor backend and carry register `0x10` fields Optical Out

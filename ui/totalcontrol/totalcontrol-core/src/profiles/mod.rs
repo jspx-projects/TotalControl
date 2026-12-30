@@ -456,15 +456,22 @@ mod tests {
                         | ProfileId::BabyfaceProFx
                 );
             assert_eq!(caps.word_clock_single_speed, single, "{id:?}");
-            // EQ for Record: profiles carrying the global, plus the
-            // three Babyface profiles whose bit 6 carries it.
-            let eq_for_record = p.globals.contains(GlobalControl::EqForRecord)
-                || matches!(
-                    id,
-                    ProfileId::BabyfaceClassic
-                        | ProfileId::BabyfacePro
-                        | ProfileId::BabyfaceProFx
-                );
+            // EQ for Record: the three Babyface profiles whose
+            // bit 6 carries it (inverted) through the vendor and
+            // packed setters, plus the UCX profiles carrying the
+            // global through the word-pair options word. Every
+            // other profile sharing a globals set with these
+            // (packed UFX, Fireface 802, UCX II, UC II, UFX II,
+            // UFX III, UFX+) has single-speed on that bit and no
+            // decoded EQ write, so the row must not stand there.
+            let eq_for_record = matches!(
+                id,
+                ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+            );
             assert_eq!(caps.eq_for_record, eq_for_record, "{id:?}");
             // Global references: UC plus the five packed
             // settings-law profiles.
@@ -536,7 +543,10 @@ mod tests {
         assert!(!caps.fx, "UC II fx");
         assert!(caps.input_level, "UC II level");
         assert!(!caps.talkback, "UC II talkback");
-        assert!(!caps.pitch, "UC II pitch");
+        // Template `0x36` (internal type 33) carries the pitch
+        // combo and slider; the DDS law is type-generic, as on
+        // the UCX II sibling template.
+        assert!(caps.pitch, "UC II pitch");
         // UC II carries the decoded termination position (register
         // `0x17` bit 0, internal type 33).
         assert!(caps.word_clock_termination, "UC II termination");
