@@ -179,10 +179,11 @@ No input/output-cell replay runs for this product.
 
 ## 7. Clock sources
 
-No per-product clock table is assigned to USB product `0x3f87`.
-No clock-source list exists for this class.
-The clock word mirrors the device upload only.
 The Windows Settings applet assigns this PID to device type `0x2b`.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Internal 0,
+Optical In 8.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 The applet log name for the type is Babyface Pro II.
 The driver 1.277 INF names the same PID Babyface Pro II.
 The driver 1.284 INF renames the same PID to Babyface Pro FX.

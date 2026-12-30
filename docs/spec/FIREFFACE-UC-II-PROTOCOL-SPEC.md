@@ -217,6 +217,10 @@ Wire 1 selects Word.
 Wire 2 selects SPDIF coax.
 Wire 3 selects Optical In.
 Any other wire selects no entry.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Internal 0,
+Word 2, SPDIF coax. 4, Optical In 6.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 The Settings applet carries a Termination checkbox for this
 product.
 The checkbox refresh reads bit 0 of the termination state.

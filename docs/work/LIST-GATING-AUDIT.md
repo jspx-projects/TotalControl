@@ -2,7 +2,12 @@
 
 Status: open items remain. Audit date 2026-12-30. The clock gating, settings
 tab gating, Assign/Cue derivation and reference-label derivations landed on
-branch `fix/device-choice-lists`. The needs-capture items below stay open.
+branch `fix/device-choice-lists`. Decode answers (no captures) then settled
+the packed clock encoding, the reverb generation law, the dynamics ranges,
+the OSC radio gating, the echo kind mapping and the reference grouping;
+the packed clock write and the full settings law landed with them
+(`FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md`). The remaining open items below
+stay open.
 
 ## Scope
 
@@ -23,19 +28,28 @@ capability derivation, and the per-device protocol specifications.
   list before encoding. Every UC and UCX profile name encodes.
 - The packed backend's inner model is the mock. The mock validates
   names against the profile list. The packed flush carries no clock
-  cell, so a packed write never reached the unit while reporting
-  success. The packed setter now accepts only the no-change case and
-  errors on every listed change. A packed scene apply keeps the
-  device-reported source and errors on a scene clock mismatch.
+  cell. Decode answer, implemented: the settings law's clock send is
+  register `0x10` (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md §5). The
+  packed setter sends the clock field for the UFX, Fireface 802, UCX
+  II, UC II and Babyface Pro FX profiles and adopts the source only
+  on a confirmed send. Every other packed product keeps the
+  no-change rule and errors on every listed change, and a packed
+  scene apply keeps the device-reported source and errors on a scene
+  clock mismatch there.
 - The `clock_writable` capability flag gates the picker. It is true
-  only on the UC, UCX and Babyface classic/Pro profiles. Every packed
-  profile is false, so the picker is read-only there.
+  on the UC, UCX, Babyface classic/Pro profiles and on the packed
+  UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles.
+  Every other packed profile is false, so the picker is read-only
+  there.
 - MADIface Pro clock send is explicitly undecided and returns an error.
-- Open item: the packed EP0 clock-write encoding behind the SyncRef
-  values (`DIGIFACE-USB-PROTOCOL-SPEC.md` open item 1). The applet
-  reverse setters are not isolated for the MADIface applet types.
-  Evidence to decide: that decode, plus a capture on one packed unit
-  per class (UcxUfx packed, UfxP, UsbH19, Hm, Df).
+  The settings law has no MADIface Pro internal type; the encoding
+  stays undecoded.
+- Closed: the packed EP0 clock-write encoding behind the SyncRef
+  values. Per-name field values and masks are stated in
+  FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md §5 and in each device
+  specification's clock section. Hardware confirmation on one packed
+  unit per covered class remains a verification item, not a capture
+  request.
 
 ## Verified: populations that already vary per device
 
@@ -103,10 +117,10 @@ capability derivation, and the per-device protocol specifications.
 - Reset Mix submenu: ten entries, no gating. Entries rewrite the whole
   mixer through device setters. Which entries are no-ops on units
   without EQ/FX is not stated. Status: open.
-- OSC protocol radios `RME 1.96, RME Global`: hardcoded. The UC OSC
-  surface is documented as reduced (no EQ/dynamics/FX/RoomEQ). Whether
-  Global OSC is offered per unit is not stated per profile.
-  Needs-capture.
+- OSC protocol radios `RME 1.96, RME Global`: hardcoded. Decode
+  answer: no per-product Global-vs-1.96 gate exists; the dialect is a
+  session preference, so the GUI radios correctly stay global.
+  Closed without captures.
 - EQ factory preset names and the 16 preset slots: host-side preset
   tables, not device registers. Global population is defensible.
   Recall onto a unit without EQ is already gated by the EQ panel
@@ -116,10 +130,21 @@ capability derivation, and the per-device protocol specifications.
 
 - Dynamics and Auto Level ranges: UCX manual values, applied to every
   Dynamics-capable profile (UCX, UFX family, FF802, UCX II, Babyface
-  Pro FX). No per-family range table exists in the specifications.
-  Needs-capture per family before splitting.
+  Pro FX). Decode answer: one shared descriptor template serves every
+  class and no per-class patcher rewrites the dynamics min/max/step,
+  so the UCX-shaped ranges are the law on all Dynamics-capable
+  profiles. Closed without captures.
+- Reverb generation: decode answer. Products `0x22, 0x23, 0x24, 0x25,
+  0x26, 0x2b` are omitted from the threshold law and take the current
+  fifteen-name generation by the default branch. The core law already
+  matches exactly. Closed without captures.
+- Echo kind mapping: decode answer. `0 Stereo Echo, 1 Stereo Cross,
+  2 Pong Echo`. Closed without captures.
 - InputLevel codes and Instrument sensitivity seeding: UCX register
   law, applied generically. Babyface backend rejects sensitivity.
+  Reference grouping beyond UCX stays open: needs the shared-tail
+  flush decode for UCX II/UC II plus the field-4 picker item-list
+  builder for the LoGain label mapping.
 - Low-cut slopes 6/12/18/24 dB/oct: fixed table in the specifications.
 - Sample rates: nine rates 32–192 kHz stated for every supported
   device in the GUI specification. Df and CHM patcher hardware rates
@@ -171,8 +196,13 @@ capability derivation, and the per-device protocol specifications.
 ## Order of work
 
 1. Clock source gating: done (above). The packed EP0 write encoding
-   stays open as a capture request.
+   is decoded and implemented; unit confirmation per covered class
+   stays a verification item.
 2. Settings tab gating and Assign/Cue derivation: done.
-3. Strip EQ type conflict and Room EQ surface. Needs-capture first.
-4. Sample rates, dynamics ranges, OSC surface per profile.
+3. Strip EQ type conflict and Room EQ surface. Decode first: the
+   Windows GUI combo-population functions for properties `0x22`/`0x23`
+   (band-1 High Pass) and the Room EQ editor combo for `0x52..0x54`.
+4. Sample rates per profile (Df/CHM rate-list builder decode), Reset
+   Mix menu-entry gating (host menu builder decode). Dynamics ranges
+   and the OSC surface are closed by decode (above).
    Needs-capture first.

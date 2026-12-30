@@ -247,6 +247,10 @@ The index 2 entry writes wire 3.
 The index 3 entry writes wire 4.
 The index 4 entry writes wire 8.
 An index of 5 or more writes wire -1.
+The clock send writes register `0x10` with
+`wIndex 0x7cf`. The clock field (bits 0–3) values are: Word 2, AES
+4, ADAT1 6, ADAT2 8, Internal 1.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 
 ## 9. Metering
 

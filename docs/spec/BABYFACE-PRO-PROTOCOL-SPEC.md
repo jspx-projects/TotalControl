@@ -218,6 +218,10 @@ Selecting Optical In writes SyncRef 2.
 Selecting Internal writes SyncRef 8.
 The applet writes no distinct ADAT or SPDIF value for this device type.
 The profile lists Internal and Optical In.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Optical In 4,
+Internal 1.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 Hardware lock confirmation is open item 1.
 
 ## 8. Metering

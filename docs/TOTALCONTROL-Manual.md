@@ -715,7 +715,9 @@ the device group, `Clock source` picks one of the unit's own clock options
 (Internal, SPDIF coax., Optical, Word clock). Change the clock source only
 while audio is stopped; while a stream runs, the row is a read-only report of
 the actual source. On units whose clock write is not decoded yet, the row
-stays a read-only report at all times and says so. `Sample rate` is the nominal-rate picker. While nothing is
+stays a read-only report at all times and says so. The UFX, Fireface 802,
+UCX II, UC II and Babyface Pro FX clock rows are writable while audio is
+stopped. `Sample rate` is the nominal-rate picker. While nothing is
 playing you can set the rate, and the device keeps it. PipeWire holds the
 device open on its own while idle; that alone does not gray the picker, so
 you can still set the rate and the graph's default buffer with nothing playing.

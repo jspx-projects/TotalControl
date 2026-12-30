@@ -237,6 +237,10 @@ Wire 2 selects SPDIF coax.
 Wire 3 selects AES.
 Wire 4 selects Optical In.
 Any other wire selects no entry.
+The clock send writes register `0x10` with
+`wIndex 0x5cf`. The clock field (bits 0–3) values are: Internal 0,
+Word 2, SPDIF coax. 4, AES 6, Optical In 8.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 
 ## 8. Metering
 

@@ -206,6 +206,8 @@ Authoritative files:
   patcher, flush law, open items.
 - `docs/spec/RME-USB-IO-PROTOCOL-SPEC.md` — RME USB.IO (CDF)
   patcher, flush law, open items.
+- `docs/spec/FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md` — Windows USB
+  Settings applet and driver settings law for all internal types.
 - `docs/spec/USB-MADI-PROTOCOL-SPEC.md` — USB.MADI (CHM)
   topology, clocks, open items.
 - `docs/DEVELOPMENT-TOOLS.md` — development-only backends and tools.

@@ -90,6 +90,12 @@ pub trait PackedTransport {
     fn send_gain(&mut self, _channel: u32, _value: u32) -> bool {
         false
     }
+    /// Send one packed clock source through EP0: register `0x10`,
+    /// wValue the clock-source field, wIndex the field mask.
+    /// Reports device success.
+    fn send_clock(&mut self, _value: u16, _mask: u16) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -182,6 +188,18 @@ impl PackedTransport for HwdepPackedTransport {
                 crate::fireface::hwdep::Direction::Out,
                 value,
                 windex,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_clock(&mut self, value: u16, mask: u16) -> bool {
+        self.dev
+            .vendor(
+                PACKED_CLOCK_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                mask,
                 &[],
             )
             .is_ok()
@@ -1631,23 +1649,36 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 "MADIface Pro clock send is not decoded".into(),
             ));
         }
-        // The packed flush carries no clock cell: the profile's clock
-        // names validate against the inner model, but no word reaches
-        // the unit. Accepting a change here would report a write that
-        // never lands, so only the no-change case succeeds. The GUI
-        // gates the picker on `clock_writable` for the same reason.
+        // The profile owns the offered names; the packed law owns
+        // their encoding. Products the Windows settings law covers
+        // send the clock field on EP0 (see `packed_clock_ep0`); the
+        // model adopts the source only on a confirmed send. Every
+        // other packed product keeps the no-change rule: accepting a
+        // change there would report a write that never lands. The
+        // GUI gates the picker on `clock_writable` for the same
+        // reason.
         let settings = self.inner.settings();
         if source == settings.clock_source {
             return Ok(());
         }
-        if settings.clock_sources.iter().any(|s| s == source) {
+        if !settings.clock_sources.iter().any(|s| s == source) {
+            return Err(Error::InvalidChannel(format!(
+                "Unknown clock source: {source}"
+            )));
+        }
+        let Some((value, mask)) = packed_clock_ep0(self.product, source) else {
             return Err(Error::InvalidChannel(format!(
                 "clock source writes are not decoded for this backend: {source}"
             )));
+        };
+        if !self.transport.send_clock(value, mask) {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "packed clock send failed",
+            )));
         }
-        Err(Error::InvalidChannel(format!(
-            "Unknown clock source: {source}"
-        )))
+        self.inner.settings_mut().clock_source = source.to_string();
+        Ok(())
     }
 
     fn set_matrix_cell(
@@ -1733,9 +1764,11 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         // flushed snapshot so the flush sends every cell.
         self.flushed = None;
         self.flush_cells()?;
-        // The flush carries no clock cell, so a scene clock change
-        // cannot reach the unit. Keep the device-reported source and
-        // report the mismatch instead of claiming the scene applied.
+        // The flush carries no clock cell. On a product the Windows
+        // settings law covers, a scene clock change sends the EP0
+        // clock field; on every other packed product it cannot reach
+        // the unit, so keep the device-reported source and report
+        // the mismatch instead of claiming the scene applied.
         let wanted_now = self.inner.settings().clock_source.clone();
         if !wanted_now.is_empty()
             && wanted_now != device_clock
@@ -1747,10 +1780,15 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 .any(|s| s == &wanted_now)
         {
             let wanted = wanted_now;
-            self.inner.settings_mut().clock_source = device_clock;
-            return Err(Error::InvalidChannel(format!(
-                "clock source writes are not decoded for this backend: {wanted}"
-            )));
+            match packed_clock_ep0(self.product, &wanted) {
+                Some((value, mask)) if self.transport.send_clock(value, mask) => {}
+                _ => {
+                    self.inner.settings_mut().clock_source = device_clock;
+                    return Err(Error::InvalidChannel(format!(
+                        "clock source writes are not decoded for this backend: {wanted}"
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -1999,6 +2037,10 @@ pub struct FakePackedTransport {
     pub gains: Vec<(u32, u32)>,
     /// When true, every gain send fails.
     pub fail_gains: bool,
+    /// Every packed clock send `(value, mask)`, in order.
+    pub clocks: Vec<(u16, u16)>,
+    /// When true, every clock send fails.
+    pub fail_clocks: bool,
 }
 
 impl FakePackedTransport {
@@ -2014,6 +2056,8 @@ impl FakePackedTransport {
             fail_output_levels: false,
             gains: Vec::new(),
             fail_gains: false,
+            clocks: Vec::new(),
+            fail_clocks: false,
         }
     }
 
@@ -2093,6 +2137,14 @@ impl PackedTransport for FakePackedTransport {
             return false;
         }
         self.gains.push((channel, gain));
+        true
+    }
+
+    fn send_clock(&mut self, value: u16, mask: u16) -> bool {
+        if self.fail_clocks {
+            return false;
+        }
+        self.clocks.push((value, mask));
         true
     }
 }
@@ -2350,22 +2402,38 @@ mod tests {
         assert_eq!(device.settings().clock_source, "Internal");
         device.set_clock_source("Internal").unwrap();
         assert_eq!(device.settings().clock_source, "Internal");
-        // A listed name still cannot be written: the packed flush
-        // carries no clock cell, so accepting it would report a
+        // A listed name still cannot be written on a Df product: no
+        // clock law is decoded there, so accepting it would report a
         // write that never lands.
         assert!(device.set_clock_source("Input 1").is_err());
         assert_eq!(device.settings().clock_source, "Internal");
         assert!(device.set_clock_source("Not A Source").is_err());
         assert_eq!(device.settings().clock_source, "Internal");
-        // A scene clock change reports the mismatch and keeps the
-        // device-reported source. The linear UCX II transport carries
-        // the full flush the scene apply sends.
+        assert!(device.transport.clocks.is_empty());
+    }
+
+    #[test]
+    fn a_settings_law_clock_change_sends_the_ep0_field_once() {
         let mut device = ucx_ii();
         assert_eq!(device.settings().clock_source, "Internal");
+        device.set_clock_source("Internal").unwrap();
+        assert!(device.transport.clocks.is_empty());
+        device.set_clock_source("Word Clock").unwrap();
+        assert_eq!(device.transport.clocks, vec![(2, 0x000f)]);
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        assert!(device.set_clock_source("Not A Source").is_err());
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        // A failed send keeps the current source.
+        device.transport.fail_clocks = true;
+        assert!(device.set_clock_source("Optical In").is_err());
+        assert_eq!(device.settings().clock_source, "Word Clock");
+        device.transport.fail_clocks = false;
+        // A scene clock change sends the same field and applies.
         let mut scene = device.capture_scene();
-        scene.settings.clock_source = "Word Clock".into();
-        assert!(device.apply_scene(&scene).is_err());
-        assert_eq!(device.settings().clock_source, "Internal");
+        scene.settings.clock_source = "AES In".into();
+        device.apply_scene(&scene).unwrap();
+        assert_eq!(device.settings().clock_source, "AES In");
+        assert_eq!(device.transport.clocks, vec![(2, 0x000f), (6, 0x000f)]);
     }
 
     #[test]

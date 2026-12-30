@@ -1124,6 +1124,12 @@ mask  = 0x0006
 The unit has no LTC source. The clock field is bits 0–2, encoded as the
 source index shifted left one: 0, 2, 4 and 6.
 
+The settings-path form (internal type 3) sends
+register `0x10` with `wIndex 0x5cf` and encodes Internal as field
+value 1 (bit 0 set, index 0); SPDIF coaxial 2, Optical 4 and Word
+Clock 6 agree with the table above.
+Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
+
 ### 11.3 Connect initialisation
 
 1. `SET_CONFIGURATION`

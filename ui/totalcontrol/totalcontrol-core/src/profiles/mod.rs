@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_writable_names_exactly_the_word_pair_and_babyface_profiles() {
+    fn clock_writable_names_exactly_the_word_pair_babyface_and_settings_law_profiles() {
         use crate::profile::ProfileId;
         for id in ProfileId::ALL {
             let expected = matches!(
@@ -335,6 +335,11 @@ mod tests {
                     | ProfileId::UcxIf5
                     | ProfileId::BabyfaceClassic
                     | ProfileId::BabyfacePro
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
             );
             assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
             assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");

@@ -1366,11 +1366,14 @@ impl DeviceProfile {
 
     /// Whether the backend serving this profile can write the clock
     /// source to the unit. The word-pair UC/UCX backend and the
-    /// Babyface vendor backend write the options word. Every packed
-    /// backend (UcxUfx packed products, UfxP, UsbH19, Hm, Df) accepts
-    /// the profile's names into its model but has no decoded clock
-    /// write, so the picker must not offer a choice there. A new
-    /// profile must classify itself here explicitly.
+    /// Babyface vendor backend write the options word. The packed
+    /// backend writes the clock field for the UFX, Fireface 802,
+    /// UCX II, UC II and Babyface Pro FX profiles, whose EP0 law the
+    /// Windows settings decode states
+    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5); every other
+    /// packed profile has no decoded clock write, so the picker must
+    /// not offer a choice there. A new profile must classify itself
+    /// here explicitly.
     pub fn clock_writable(&self) -> bool {
         matches!(
             self.id,
@@ -1380,6 +1383,11 @@ impl DeviceProfile {
                 | ProfileId::UcxIf5
                 | ProfileId::BabyfaceClassic
                 | ProfileId::BabyfacePro
+                | ProfileId::Ufx
+                | ProfileId::Fireface802
+                | ProfileId::UcxIi
+                | ProfileId::UcIi
+                | ProfileId::BabyfaceProFx
         )
     }
 }

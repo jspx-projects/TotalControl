@@ -1107,6 +1107,49 @@ pub fn df_one_shot_ep0() -> (u16, u16) {
     (0x400, 0x400)
 }
 
+/// The EP0 request of the packed clock-source send: register
+/// `0x10`, the settings word of the Windows driver clock flush.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_CLOCK_REQUEST: u8 = 0x10;
+
+/// The update mask of the packed clock-source send: bits 0..3, the
+/// clock-source field. The Windows driver sends the full settings
+/// word from its shadow; this backend holds no shadow for the other
+/// settings bits, so the send updates the clock field only.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_CLOCK_MASK: u16 = 0x000f;
+
+/// The `(wValue, wIndex)` pair of one packed clock-source send for
+/// the reference-host `product` and a profile clock-source `source`
+/// name. `None` on every product the Windows settings law does not
+/// cover. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_clock_ep0(product: u32, source: &str) -> Option<(u16, u16)> {
+    let bits = match (product, source) {
+        // Fireface UFX and 802: Internal is field value 1.
+        (0x04 | 0x0a, "Internal") => 1,
+        (0x04 | 0x0a, "Word Clock") => 2,
+        (0x04 | 0x0a, "AES") => 4,
+        (0x04 | 0x0a, "ADAT 1") => 6,
+        (0x04 | 0x0a, "ADAT 2") => 8,
+        // UCX II: Internal is field value 0.
+        (0x25, "Internal") => 0,
+        (0x25, "Word Clock") => 2,
+        (0x25, "SPDIF In") => 4,
+        (0x25, "AES In") => 6,
+        (0x25, "Optical In") => 8,
+        // UC II: Internal is field value 0, no AES source.
+        (0x24, "Internal") => 0,
+        (0x24, "Word Clock") => 2,
+        (0x24, "SPDIF In") => 4,
+        (0x24, "Optical In") => 6,
+        // Babyface Pro FX: Internal is field value 0.
+        (0x2b, "Internal") => 0,
+        (0x2b, "Optical In") => 8,
+        _ => return None,
+    };
+    Some((bits, PACKED_CLOCK_MASK))
+}
+
 /// The playback submit parameters of one packed class and
 /// product: the plane and the two destinations of the host-pan
 /// sends. Only UsbH19 products `0x25` and `0x2b` state them:
@@ -2226,6 +2269,28 @@ mod tests {
         assert!(!df_one_shot_present(0x29));
         assert_eq!(df_one_shot_ep0(), (0x400, 0x400));
         assert_eq!(DF_ONE_SHOT_REQUEST, 0x10);
+    }
+
+    #[test]
+    fn the_packed_clock_law_states_each_product_field() {
+        // UFX / Fireface 802: Internal is field value 1.
+        assert_eq!(packed_clock_ep0(0x04, "Internal"), Some((1, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x04, "Word Clock"), Some((2, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x0a, "AES"), Some((4, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x04, "ADAT 1"), Some((6, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x0a, "ADAT 2"), Some((8, 0x000f)));
+        // UCX II / UC II / Babyface Pro FX: Internal is field value 0.
+        assert_eq!(packed_clock_ep0(0x25, "Internal"), Some((0, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x25, "Optical In"), Some((8, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x24, "Optical In"), Some((6, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x2b, "Optical In"), Some((8, 0x000f)));
+        assert_eq!(packed_clock_ep0(0x2b, "Internal"), Some((0, 0x000f)));
+        // No law outside the settings products or their name lists.
+        assert!(packed_clock_ep0(0x1f, "Internal").is_none());
+        assert!(packed_clock_ep0(0x25, "ADAT 1").is_none());
+        assert!(packed_clock_ep0(0x24, "AES In").is_none());
+        assert_eq!(PACKED_CLOCK_REQUEST, 0x10);
+        assert_eq!(PACKED_CLOCK_MASK, 0x000f);
     }
 
     #[test]
