@@ -1924,7 +1924,8 @@ pub fn scrollable(
 /// pick-list menu (`menu`).
 pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(surface())),
+        // A menu is never transparent.
+        background: Some(Background::Color(Color { a: 1.0, ..surface() })),
         border: Border {
             color: border(),
             width: 1.0,
@@ -1938,7 +1939,8 @@ pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
 
 pub fn menu(_theme: &iced::Theme) -> menu::Style {
     menu::Style {
-        background: Background::Color(surface()),
+        // A menu is never transparent.
+        background: Background::Color(Color { a: 1.0, ..surface() }),
         border: Border {
             color: border(),
             width: 1.0,

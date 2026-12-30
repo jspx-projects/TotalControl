@@ -11,7 +11,7 @@ use crate::core::widget::tree::{self, Tree};
 use crate::core::window;
 use crate::core::{
     Background, Clipboard, Color, Event, Length, Padding, Pixels, Point,
-    Rectangle, Shadow, Size, Theme, Vector,
+    Rectangle, Shadow, Size, Theme,
 };
 use crate::core::{Element, Shell, Widget};
 use crate::scrollable::{self, Scrollable};
@@ -128,6 +128,7 @@ where
         position: Point,
         viewport: Rectangle,
         target_height: f32,
+        target_width: f32,
         menu_height: Length,
     ) -> overlay::Element<'a, Message, Theme, Renderer> {
         overlay::Element::new(Box::new(Overlay::new(
@@ -135,6 +136,7 @@ where
             viewport,
             self,
             target_height,
+            target_width,
             menu_height,
         )))
     }
@@ -172,6 +174,7 @@ where
     list: Scrollable<'a, Message, Theme, Renderer>,
     width: f32,
     target_height: f32,
+    target_width: f32,
     class: &'a <Theme as Catalog>::Class<'b>,
 }
 
@@ -187,6 +190,7 @@ where
         viewport: Rectangle,
         menu: Menu<'a, 'b, T, Message, Theme, Renderer>,
         target_height: f32,
+        target_width: f32,
         menu_height: Length,
     ) -> Self
     where
@@ -230,6 +234,7 @@ where
             list,
             width,
             target_height,
+            target_width,
             class,
         }
     }
@@ -249,13 +254,16 @@ where
         let (space_below, space_above) =
             menu_spaces(self.viewport, self.position, self.target_height);
 
-        // The natural menu height, before the side's space caps it.
+        // The natural menu height, before the side's space caps it. The
+        // width cap is the whole window width: a menu near the right
+        // edge keeps its full width and shifts left (see `menu_x`)
+        // instead of being truncated to the room beside the button.
         let natural = self.list.layout(
             self.tree,
             renderer,
             &layout::Limits::new(
                 Size::ZERO,
-                Size::new(bounds.width - self.position.x, f32::INFINITY),
+                Size::new(bounds.width, f32::INFINITY),
             )
             .width(self.width),
         );
@@ -264,7 +272,7 @@ where
         let limits = layout::Limits::new(
             Size::ZERO,
             Size::new(
-                bounds.width - self.position.x,
+                bounds.width,
                 if below { space_below } else { space_above },
             ),
         )
@@ -273,11 +281,20 @@ where
         let node = self.list.layout(self.tree, renderer, &limits);
         let size = node.size();
 
-        node.move_to(if below {
-            self.position + Vector::new(0.0, self.target_height)
-        } else {
-            self.position - Vector::new(0.0, size.height)
-        })
+        let x = menu_x(
+            self.position.x,
+            self.target_width,
+            size.width,
+            bounds.width,
+        );
+        node.move_to(Point::new(
+            x,
+            if below {
+                self.position.y + self.target_height
+            } else {
+                self.position.y - size.height
+            },
+        ))
     }
 
     fn update(
@@ -331,7 +348,7 @@ where
                 shadow: style.shadow,
                 ..renderer::Quad::default()
             },
-            style.background,
+            opaque(style.background),
         );
 
         self.list.draw(
@@ -359,6 +376,38 @@ fn menu_spaces(
 /// opens downward when there is room.
 fn menu_side(natural_height: f32, space_below: f32, space_above: f32) -> bool {
     natural_height <= space_below || space_below >= space_above
+}
+
+/// The menu's left edge. A menu that fits to the right of the target's
+/// left edge expands rightward from there. A menu that would run past
+/// the window's right edge keeps its full width and right-aligns its
+/// right edge with the target's right edge instead. The result is
+/// clamped inside the window; a menu wider than the window starts at
+/// the window's left edge.
+fn menu_x(
+    position_x: f32,
+    target_width: f32,
+    menu_width: f32,
+    window_width: f32,
+) -> f32 {
+    let width = menu_width.min(window_width);
+    if position_x + width <= window_width {
+        position_x.max(0.0)
+    } else {
+        (position_x + target_width - width)
+            .clamp(0.0, (window_width - width).max(0.0))
+    }
+}
+
+/// A menu background with its alpha forced opaque. A menu is never
+/// transparent, whatever the style says.
+fn opaque(background: Background) -> Background {
+    match background {
+        Background::Color(color) => {
+            Background::Color(Color { a: 1.0, ..color })
+        }
+        gradient => gradient,
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +451,35 @@ mod tests {
     fn a_menu_that_fits_below_opens_below_even_in_the_lower_half() {
         // Field below the viewport midline, but the menu fits underneath.
         assert!(menu_side(300.0, 360.0, 600.0));
+    }
+
+    #[test]
+    fn a_menu_with_room_expands_right_from_the_targets_left_edge() {
+        // Target at x=300 (width 80) in an 800-wide window; a 200-wide
+        // menu fits to the right.
+        assert_eq!(menu_x(300.0, 80.0, 200.0, 800.0), 300.0);
+    }
+
+    #[test]
+    fn a_menu_without_room_right_aligns_with_the_target() {
+        // Target at x=650 (width 80, right edge 730) in an 800-wide
+        // window; a 200-wide menu would end at 850, so its right edge
+        // aligns with the target's right edge at 730.
+        assert_eq!(menu_x(650.0, 80.0, 200.0, 800.0), 530.0);
+    }
+
+    #[test]
+    fn a_menu_wider_than_the_window_starts_at_the_left_edge() {
+        assert_eq!(menu_x(650.0, 80.0, 900.0, 800.0), 0.0);
+    }
+
+    #[test]
+    fn a_menu_forces_a_transparent_background_opaque() {
+        let faded = Background::Color(Color { a: 0.25, r: 0.1, g: 0.2, b: 0.3 });
+        assert_eq!(
+            opaque(faded),
+            Background::Color(Color { a: 1.0, r: 0.1, g: 0.2, b: 0.3 })
+        );
     }
 
     #[test]
@@ -637,7 +715,7 @@ where
                             border: border::rounded(style.border.radius),
                             ..renderer::Quad::default()
                         },
-                        style.selected_background,
+                        opaque(style.selected_background),
                     );
                 }
             }

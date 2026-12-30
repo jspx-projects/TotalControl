@@ -733,6 +733,7 @@ where
                 layout.position() + translation,
                 *viewport,
                 bounds.height,
+                bounds.width,
                 self.menu_height,
             ))
         } else {

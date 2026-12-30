@@ -365,6 +365,12 @@ or bottom edge. Menu backgrounds are always opaque: every row, including the
 first row of an upward-opened menu and the hovered or selected row, paints the
 menu background; transparency is never permitted in a menu or listbox.
 
+Horizontally, a menu keeps its full width. Its left edge stands at the
+field's left edge, so it expands rightward. When its right edge would pass
+the window's right edge, the menu's right edge right-aligns with the field's
+right edge instead. A menu wider than the window starts at the window's left
+edge.
+
 A settings section that is not enabled is **grayed out**: every control
 below its enable switch is disabled and rendered muted, and only the
 enable switch stays active. The gray-out effect is defined once, in
