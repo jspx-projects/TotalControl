@@ -304,8 +304,7 @@ are mapped. `Workspace` is a submenu that flies out beside its item on
 hover, the main menu staying visible; hovering another item closes it
 again. Its entries are `Open Workspace…`, `Save Workspace`,
 `Save Workspace As…`, then the factory layouts `5.1 Direct`,
-`5.1 → 4.0` and `5.1 Surround`. The item reads `Workspace * ▸` while the
-workspace has unsaved changes. `Reset Mix` is likewise a submenu that
+`5.1 → 4.0` and `5.1 Surround`. `Reset Mix` is likewise a submenu that
 flies out beside its item on hover, the main menu staying visible;
 hovering another item closes it again. Choosing an entry closes the menu, rewrites
 the whole mixer and pushes it in a single scene apply:
@@ -492,8 +491,7 @@ and redo history, open dialogs, transient selections, app preferences, the
 unit's six device setups and the device serial number. Selecting a snapshot
 slot exposes a name field below its Store action.
 
-The `Workspace` item shows `*` while the current mix differs from the
-saved file (§1.1). Menus
+Menus
 start below the top bar, so clicking the other top-bar menu switches to it
 immediately on the first press; an expandable item's submenu opens on
 hover, beside the item, without covering the main menu.
@@ -2195,32 +2193,37 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Frequency | 20 Hz..20 kHz |
 | Q | 0.7..5.0 |
 
-Band 1 and band 3 can be Bell or Shelf. Band 2 is Bell. Band 3 can also be a
-Low Pass.
+Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High Shelf
+or Low Pass.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
 #### Type selection
 
-A type button shows the band number and a short type label (`1 Shelf`,
-`2 Bell`, `3 Shelf`, `LP`, `Off`). Pressing it never changes the filter
+A type button shows the band number and a short type label (`1 Low`,
+`2 Bell`, `3 High`, `3 LP`). Pressing it never changes the filter
 immediately. It opens a dropdown under the button listing every type
-the band can take, the current one included and marked selected
-(§1.1's selected face); each member is shown once. The dropdown is an
-overlay layer over the knobs below it; it does not push any row down.
-Selecting one writes that type and closes the dropdown; selecting the
-already-current member changes nothing. A band whose only selectable
-member is the one the button already shows — band 2 as Bell — has no
-dropdown, and pressing its button does nothing: a list whose single
-member is already on the button would show that member twice.
+the band's register can take, the current one included and marked
+selected (§1.1's selected face); each member is shown once. The
+dropdown is an overlay layer over the knobs below it; it does not push
+any row down. Selecting one writes that type and closes the dropdown;
+selecting the already-current member changes nothing. A band whose
+only selectable member is the one the button already shows — band 2
+as Bell — has no dropdown, and pressing its button does nothing: a
+list whose single member is already on the button would show that
+member twice.
 
-Dropdown names are the RME decode names (FIREFFACE-UCX-PROTOCOL-SPEC
-§8.1): Off, Bell, Shelf, Low Pass. The shelf's side comes from the
-band's position. Off is the model's band-off state, not a device type
-code. The lists are the device type registers: band 1 Bell and Shelf
-(`NN41`), band 3 Bell, Shelf and Low Pass (`NN48`), both plus Off;
-band 2 has no type register and is fixed Bell, so as Off it lists Off
-and Bell.
+Dropdown names are the RME register names: Bell, Low Shelf,
+High Shelf, Low Pass (FIREFFACE-UCX-PROTOCOL-SPEC §8.1,
+TOTALCONTROL-OSC-SPEC §7.2). There is no Off type: the registers
+carry no such value, so no list offers it and no per-band write
+accepts it. The lists are the device type registers: band 1 Bell and
+Low Shelf (`NN41`), band 3 Bell, High Shelf and Low Pass (`NN48`);
+band 2 has no type register and is fixed Bell. The lists are the
+same on every backend that has EQ. A band must already have ended
+its filter to stop its effect: a Bell or Shelf at 0 dB is flat, and
+a Low Pass band stops filtering by changing type (the channel EQ
+enable, `NN40`, still gates all three bands together).
 
 #### Hamburger menu
 

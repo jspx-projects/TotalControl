@@ -2218,8 +2218,7 @@ warns that loading a scene will overwrite the current mix; the buttons are
 current mix unchanged. A scene written for a different device model is
 refused.
 
-The `Workspace` entry shows `*` while the current mix has changes since the last
-explicit Save. Saving clears the marker. TCS-state is saved by TCS; the GUI
+TCS-state is saved by TCS; the GUI
 config is saved by the GUI. There is no combined workspace file.
 
 Opening one top-bar menu closes the other at once. Submenus open on the first click.
