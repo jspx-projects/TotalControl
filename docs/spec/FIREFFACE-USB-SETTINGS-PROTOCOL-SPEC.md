@@ -398,14 +398,21 @@ setter on an FS unit names Optical 2 (SPDIF or ADAT). A non-FS
 microphone power and termination there, so every FS send refuses
 and the profile surface stands unchanged.
 
+The error counter of §7 stands in TotalControl's diagnostics. The
+kernel counts on the status endpoint under the same gates: a
+non-tick frame with byte 3 bit 6 set and bit 7 clear increments the
+notice counter while the engine runs, and the restart counter
+increments once at the output-error latch recovery trigger. Both
+counters are cumulative since driver load and ride the hwdep
+diagnostics transport (`status_restarts`, `status_notices` in place
+of two reserved dwords, layout unchanged). The GUI Scheduling
+`errors` row shows restarts / notices since driver attach or the
+last diagnostics reset.
+
 ## Open items
 
 - LTC page display in TotalControl: §7 decodes the transfer. No
   LTC row is offered.
-- Error-counter row in TotalControl: §7 decodes both counters and
-  their increment events. The kernel counts status frames on the
-  same endpoint today but keeps no per-bit counters; the row needs
-  those two counts in the diagnostics transport.
 
 The Babyface-classic and Babyface Pro profiles are served through
 the vendor backend and carry register `0x10` fields Optical Out

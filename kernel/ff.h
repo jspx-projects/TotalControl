@@ -108,6 +108,10 @@
 
 #define FF_STATUS_LEN		4
 #define FF_STATUS_OUT_LATCHED	0x80
+/* Status byte 3 bit 6 (dword bit 30): output-error notice frame. The
+ * Windows driver counts these (second Errors number) only in
+ * non-tick packets while a stream slot is active. */
+#define FF_STATUS_NOTICE	0x40
 /* Status byte 3 bit 5 (dword bit 29): set marks a tick packet.  The
  * Windows driver tests the error bits 31/30 only when this bit is
  * clear; in tick packets the top bits carry tick data. */
@@ -728,6 +732,8 @@ struct ff {
 	atomic_t family_writes;   /* successful family 0x10/0x30 writes */
 	atomic_t rate_commits;    /* engine/idle rate commits */
 	atomic_t option_writes;   /* successful options 0x10/0x5cf writes */
+	atomic_t status_restarts; /* device-requested restarts (byte3 bit7) */
+	atomic_t status_notices;  /* byte3 bit6 notice frames, no restart */
 	atomic_t in_frames_overflow; /* packet frames above the top bin */
 	atomic_t pcm_prepare_err;
 	atomic_t pcm_trigger_err;

@@ -253,7 +253,9 @@ pub struct HwdepDiagnostics {
     pub family_writes: u32,
     pub rate_commits: u32,
     pub option_writes: u32,
-    pub reserved: [u32; 3],
+    pub status_restarts: u32,
+    pub status_notices: u32,
+    pub reserved: [u32; 1],
 }
 
 /// Historical name kept for the device/diagnostics call sites.

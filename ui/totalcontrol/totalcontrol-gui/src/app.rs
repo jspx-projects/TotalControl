@@ -19711,6 +19711,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         "Format",
         "Channels",
         "underrun / overrun",
+        "errors",
         "max stall",
         "usb",
         "bad packets",
@@ -20681,12 +20682,20 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             (
                 "Scheduling",
                 "Underrun/overrun are cumulative and cleared by reset: the metric for tuning quantum and host load. Never cleared by a stream restart.",
-                vec![(
-                    "underrun / overrun",
-                    format!("{} / {}", delta.out_underruns, delta.in_overruns),
-                    delta.out_underruns + delta.in_overruns,
-                    "Cumulative. Playback ring ran dry / capture ring overflowed.",
-                )],
+                vec![
+                    (
+                        "underrun / overrun",
+                        format!("{} / {}", delta.out_underruns, delta.in_overruns),
+                        delta.out_underruns + delta.in_overruns,
+                        "Cumulative. Playback ring ran dry / capture ring overflowed.",
+                    ),
+                    (
+                        "errors",
+                        format!("{} / {}", delta.status_restarts, delta.status_notices),
+                        delta.status_restarts + delta.status_notices,
+                        "Cumulative. Device-requested stream restarts after output-error status frames / output-error notice frames with no restart.",
+                    ),
+                ],
             ),
             (
                 "This stream",
@@ -24352,6 +24361,8 @@ fn transport_delta(
         out_fb_stale: now.out_fb_stale.saturating_sub(base.out_fb_stale),
         hw_ptr_mismatch: now.hw_ptr_mismatch.saturating_sub(base.hw_ptr_mismatch),
         delta_zero: now.delta_zero.saturating_sub(base.delta_zero),
+        status_restarts: now.status_restarts.saturating_sub(base.status_restarts),
+        status_notices: now.status_notices.saturating_sub(base.status_notices),
         run_seq: now.run_seq,
         ..Default::default()
     }
@@ -32388,6 +32399,8 @@ mod tests {
             urb_errors: 4,
             recoveries: 5,
             events_dropped: 6,
+            status_restarts: 2,
+            status_notices: 7,
             ..HwdepCounters::default()
         };
         let now = HwdepCounters {
@@ -32398,6 +32411,8 @@ mod tests {
             urb_errors: 4,
             recoveries: 5,
             events_dropped: 9,
+            status_restarts: 4,
+            status_notices: 7,
             ..HwdepCounters::default()
         };
         let d = transport_delta(&now, &base);
@@ -32409,9 +32424,12 @@ mod tests {
             d.out_gaps + d.out_shorts + d.out_status_errors + d.urb_errors + d.recoveries,
             4
         );
+        assert_eq!(d.status_restarts, 2);
+        assert_eq!(d.status_notices, 0);
         // A reset/restart baseline can be newer than the reading.
         let back = transport_delta(&base, &now);
         assert_eq!(back.out_gaps, 0);
+        assert_eq!(back.status_restarts, 0);
     }
 
     #[test]

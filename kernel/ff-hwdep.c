@@ -488,6 +488,8 @@ static int ff_hwdep_diagnostics(struct ff *chip,
 	c.family_writes = atomic_read(&chip->family_writes);
 	c.rate_commits = atomic_read(&chip->rate_commits);
 	c.option_writes = atomic_read(&chip->option_writes);
+	c.status_restarts = atomic_read(&chip->status_restarts);
+	c.status_notices = atomic_read(&chip->status_notices);
 	if (copy_to_user(arg, &c, sizeof(c)))
 		return -EFAULT;
 	return 0;

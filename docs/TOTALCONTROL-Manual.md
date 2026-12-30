@@ -2574,8 +2574,9 @@ clears the counted rows without changing the device or the audio graph.
 
 The counters are grouped into three sections by **when they clear**:
 
-- **Scheduling** — `underrun / overrun`. Cumulative: counts since the driver
-  attached or the last reset, never cleared by a stream restart.
+- **Scheduling** — `underrun / overrun` and `errors` (device-requested
+  stream restarts / output-error notice frames). Cumulative: counts since
+  the driver attached or the last reset, never cleared by a stream restart.
 - **This stream** — `max stall`, `usb`, `bad packets`, `feedback`. Per-run:
   clears when the audio stream restarts (see below).
 - **Session** — `recover`, `gaps`, `rate mismatch`, `pointer`,
@@ -2671,6 +2672,7 @@ detail.
 | Section | Row | Meaning | What to do |
 |---|---|---|---|
 | Scheduling | underrun / overrun | The host playback ring ran dry (underrun) or the capture ring overflowed (overrun). On an underrun the driver sends silence for the dry chunk; a single late write is heard as a brief gap. At stream start and after a rate change the startup mute window (see above) holds the output muted while the host fills the ring; starvation inside that window is intended and is not counted here. If the ring stays dry for two consecutive chunks outside that window the driver stops the playback stream and the audio graph restarts it. A dry ring is never heard as stale audio. An underrun is the usual cause of a periodic tick or dropout at a small quantum. | Raise the quantum or buffer size, or reduce system load (CPU spikes, other USB traffic, interrupt storms). |
+| Scheduling | errors | Device-requested stream restarts after output-error status frames / output-error notice frames that caused no restart. The device flags an output error in its status frames; a notice is counted when the driver keeps streaming, a restart when the driver stops and restarts the streams. | An occasional notice is harmless. Restarts rising while audio plays mean the device is repeatedly flagging output errors; check the clock source and rate, USB cabling and bus load. |
 | This stream | max stall | The longest the host took to feed the playback ring during the current stream, after the startup mute window. It shows `—` while no stream runs. The row is red when it exceeds the current stream's playable ring cushion, `buffer − period` frames at the stream's rate; it is gray otherwise. It resets when the stream restarts. | If max stall is red, reduce the stall or increase the cushion: raise the quantum, use a local file, use the performance governor, or use real-time scheduling. If it stays gray, the ring absorbed the stall; compare with underrun / overrun to see whether it actually dropped out. |
 | This stream | usb | USB packet status errors in the current stream. | Try another USB port or cable; avoid hubs; check for bandwidth contention. |
 | This stream | bad packets | Short, malformed, misaligned or dropped packets in the current stream. The startup and rate-switch burst is excluded by the per-run reset. | Usually accompanies a USB link problem; see `usb` and `gaps`. |

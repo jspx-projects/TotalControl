@@ -2130,7 +2130,9 @@ level-3 headers in italic, without underline.
 `reset` clears the cumulative and per-run counted rows. Counting runs on every
 tick, independent of whether the drawer is open.
 
-- **Scheduling** — `underrun / overrun` (host ring). Cumulative, cleared only
+- **Scheduling** — `underrun / overrun` (host ring) and `errors`
+  (device-requested stream restarts after output-error status frames /
+  output-error notice frames with no restart). Cumulative, cleared only
   by `reset`; never cleared by a stream restart. The metric for tuning
   quantum and host load.
 - **This stream** — `max stall` (the longest host write stall), `usb` (packet
@@ -2149,8 +2151,8 @@ tick, independent of whether the drawer is open.
   pointer divergence) and `events dropped` (hwdep event overflow).
   Cumulative, cleared only by `reset`.
 
-`underrun / overrun`, `gaps` and `bad packets` show `in / out`; the rest
-are totals. `in` is device-to-host (capture), `out` is host-to-device
+`underrun / overrun`, `gaps` and `bad packets` show `in / out`;
+`errors` shows restarts / notices; the rest are totals. `in` is device-to-host (capture), `out` is host-to-device
 (playback); the host is the computer. A non-zero error row is red;
 `max stall` is red only when it exceeds the current stream's playable
 cushion. Row labels

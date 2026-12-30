@@ -4214,6 +4214,19 @@ static void ff_status_complete(struct urb *urb)
 	latched = (chip->desc->quirks & FF_QUIRK_STATUS_LATCH) &&
 		  (chip->last_status[3] & FF_STATUS_OUT_LATCHED) &&
 		  !(chip->last_status[3] & FF_STATUS_TICK);
+
+	/* Error counters, mirroring the Windows dispatch
+	 * (FUN_14000c5d0): tick frames are never counted; a bit 6
+	 * notice frame (bit 7 clear) counts while the engine runs
+	 * (the Windows stream-slot gate; its rate-change guard is
+	 * the stopped engine here). The bit 7 restart count stands
+	 * at the recovery trigger below, once per restart. */
+	if (urb->actual_length >= FF_STATUS_LEN &&
+	    !(chip->last_status[3] & FF_STATUS_TICK) &&
+	    !(chip->last_status[3] & FF_STATUS_OUT_LATCHED) &&
+	    (chip->last_status[3] & FF_STATUS_NOTICE) &&
+	    READ_ONCE(chip->engine_running))
+		atomic_inc(&chip->status_notices);
 	if (latched != READ_ONCE(chip->out_latched)) {
 		WRITE_ONCE(chip->out_latched, latched);
 		ff_event_put(chip, FF_EV_LATCH, NULL, 0,
@@ -4226,6 +4239,7 @@ static void ff_status_complete(struct urb *urb)
 	    READ_ONCE(chip->streams[SNDRV_PCM_STREAM_PLAYBACK].running) &&
 	    !READ_ONCE(chip->engine_broken)) {
 		WRITE_ONCE(chip->engine_broken, true);
+		atomic_inc(&chip->status_restarts);
 		queue_work(system_unbound_wq, &chip->recover_work);
 		return;
 	}
