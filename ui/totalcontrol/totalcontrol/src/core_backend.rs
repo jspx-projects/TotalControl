@@ -22393,6 +22393,60 @@ mod tests {
     }
 
     #[test]
+    fn every_input_pair_joins_whatever_talk_or_listen_source_it_holds() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        // Against the decode: the Talk/Listen source arrives as a
+        // block-3 record (0x0028/0x0029), the join as a link record.
+        // For every input pair, for a source on either member of the
+        // pair, held as Talk or as Listen: the decoded join links the
+        // pair on load, and both link directions then run through a
+        // direct apply. No pair is special.
+        let pair_count = {
+            let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            (backend.device().inputs().len() + 1) / 2
+        };
+        for pair in 0..pair_count {
+            for property in [0x0028u16, 0x0029] {
+                for channel in [pair * 2, pair * 2 + 1] {
+                    let mut backend =
+                        CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+                    backend
+                        .device_mut()
+                        .set_input_pair_linked(pair, false)
+                        .expect("split the pair");
+                    let join = channel_key(0, (pair * 2) as u8, 0, 0);
+                    backend.load_state(&[
+                        (serialize::block3_key(property), f32_value(channel as f32)),
+                        (join, f32_value(1.0)),
+                    ]);
+                    assert!(
+                        backend.is_monitor_input_pair(pair),
+                        "pair {pair} holds the decoded source on channel {channel}"
+                    );
+                    assert!(
+                        backend.device().input_pair_linked(pair),
+                        "decoded join links pair {pair} (source property {property:#x}, channel {channel})"
+                    );
+                    assert_eq!(backend.load_failure(), None);
+                    backend.apply(&[(join, f32_value(0.0))]);
+                    assert!(
+                        !backend.device().input_pair_linked(pair),
+                        "direct split splits pair {pair}"
+                    );
+                    backend.apply(&[(join, f32_value(1.0))]);
+                    assert!(
+                        backend.device().input_pair_linked(pair),
+                        "direct join joins pair {pair}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_saved_split_of_a_monitor_pair_adopts_the_linked_pair() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
