@@ -1432,8 +1432,10 @@ impl DeviceProfile {
     /// MADIface Pro, Digiface USB, Digiface AES, Multiface III,
     /// UFX II, UFX III, UFX+, USB.MADI and RME USB.IO), whose EP0
     /// law the MADIface driver decode states in the per-device
-    /// clock sections; every other packed profile has no decoded
-    /// clock write, so the picker must not offer a choice there.
+    /// clock sections, and Digiface AVB, whose network-driver
+    /// clock path the AVB protocol specification states; every
+    /// other packed profile has no decoded clock write, so the
+    /// picker must not offer a choice there.
     /// A new profile must classify itself here explicitly.
     pub fn clock_writable(&self) -> bool {
         matches!(
@@ -1463,6 +1465,7 @@ impl DeviceProfile {
                 | ProfileId::UfxPlusUsb2
                 | ProfileId::UsbMadi
                 | ProfileId::RmeUsbIo
+                | ProfileId::DigifaceAvb
         )
     }
 }

@@ -234,6 +234,9 @@ It is true on the packed MADIface XT, MADIface USB, MADIface Pro, Digiface USB,
 Digiface AES, Multiface III, UFX II, UFX III, UFX+, USB.MADI and RME USB.IO
 profiles: the packed backend sends register `0x10` with the clock field and mask
 `0x0007` (the per-device clock sections of the owning protocol specifications).
+It is true on the packed Digiface AVB profile: the packed backend sends register
+`0x10` with the network-driver clock form and mask `0x00f8`
+([DIGIFACE-AVB-PROTOCOL-SPEC.md](DIGIFACE-AVB-PROTOCOL-SPEC.md) §7).
 It is false on every other packed profile.
 Those units report their clock source without offering a change.
 The `phones_paths` flag carries the profile Phones path count.

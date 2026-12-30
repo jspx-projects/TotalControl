@@ -363,6 +363,7 @@ mod tests {
                     | ProfileId::UfxPlusUsb2
                     | ProfileId::UsbMadi
                     | ProfileId::RmeUsbIo
+                    | ProfileId::DigifaceAvb
             );
             assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
             assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");

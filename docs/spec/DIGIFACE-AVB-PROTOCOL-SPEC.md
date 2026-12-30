@@ -110,21 +110,20 @@ This product takes no one-shot send.
 
 ## 7. Clock sources
 
-The network driver carries a clock-source write for this product:
-ioctl `0x226014` sends EP0 register `0x10` with update mask `0x00f8`
-(bits 3-7); `wValue` is eight times the source argument for
-arguments `0..0x11`, and bit 7 alone (`0x80`) above that range.
-The persisted clock-mode values 0-15 map to the source argument: mode 0 to `0x11`, mode 1 to `0x10`,
-mode `k` at 2 and above to `k-2`; any other mode maps to `0x11`.
-The per-name source mapping (which mode names which input) is
-open item 6.
+The clock-source write for this product sends EP0 register `0x10`
+with update mask `0x00f8` (bits 3-7); `wValue` is eight times the
+source argument for arguments `0..0x11`, and bit 7 alone (`0x80`)
+above that range.
+The clock modes 0-15 map to the source argument: mode 0 to `0x11`,
+mode 1 to `0x10`, mode `k` at 2 and above to `k-2`; any other mode
+maps to `0x11`.
+The mode names are: mode 0 Internal Clock, mode 1 Word Clock,
+modes 2-15 Input Stream 1 to Input Stream 14 in order.
+The profile lists these sixteen names in mode order.
 
 The network clock domain is separate from the device clock word:
 sampling-rate and clock-source selection over the network path
 (AVDECC) offers 44100, 48000, 88200, 96000, 176400 and 192000 Hz.
-
-The profile lists Internal only.
-No named source is offered until open item 6 is decoded.
 
 ## 8. Metering
 
@@ -145,7 +144,5 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 2. Count-word writes for product `0x1e`.
 3. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
 5. GUI supply of the `LevelFX` selection. No code supplies it today.
-6. The per-name mapping of clock modes 0-15 to source names.
-   Deciding evidence: the dialog populate decode for the mode list.
-7. The names of register `0x10` bits `0x0200`, `0x0400` and `0x0800`,
+6. The names of register `0x10` bits `0x0200`, `0x0400` and `0x0800`,
    for which fixed single-bit sends exist in the network driver.

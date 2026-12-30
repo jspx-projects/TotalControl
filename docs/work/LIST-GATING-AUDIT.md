@@ -44,14 +44,16 @@ capability derivation, and the per-device protocol specifications.
   USB.IO. The same law settles SPDIF professional (bit 8),
   single-speed (bit 7) and termination (bit 9) for UFX II, UFX III
   and UFX+; no optical-out position exists for those products, so
-  their Optical row is gated off. Digiface AVB, Digiface Dante,
-  Digiface Ravenna and Multiface Dante keep the no-change rule:
-  no clock-source setter is decoded for them (AVB has an unnamed
-  network-driver clock path, DIGIFACE-AVB-PROTOCOL-SPEC.md §7).
+  their Optical row is gated off. Digiface Dante, Digiface
+  Ravenna and Multiface Dante keep the no-change rule: no
+  clock-source setter is decoded for them. Digiface AVB sends its
+  clock field through the network-driver form (mask `0x00f8`,
+  DIGIFACE-AVB-PROTOCOL-SPEC.md §7).
 - The `clock_writable` capability flag gates the picker. It is true
   on the UC, UCX, Babyface classic/Pro profiles, on the packed
   UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles,
-  and on the eleven MADIface-driver packed profiles above.
+  on the eleven MADIface-driver packed profiles above, and on
+  Digiface AVB.
   Every other packed profile is false, so the picker is read-only
   there.
 - Closed: the packed EP0 clock-write encoding behind the SyncRef
@@ -223,9 +225,14 @@ capability derivation, and the per-device protocol specifications.
 1. Clock source gating: done (above). The packed EP0 write encoding
    is decoded and implemented on both driver families; unit
    confirmation per covered class stays a verification item.
-   Remaining clock open items: Digiface AVB per-name clock modes,
-   network-driver register `0x10` bit names, MADIface DDS divider
-   send location.
+   Remaining clock open items: network-driver register `0x10` bit
+   names. Closed by decode: the Digiface AVB per-name clock modes
+   (0 Internal Clock, 1 Word Clock, 2-15 Input Stream 1-14; the
+   profile now lists them and the picker is writable there), and the
+   MADIface DDS divider send location — neither the MADIface
+   driver nor its applet computes or sends a divider; the stored
+   DDS frequencies are persistence-only state (scratch verdict in
+   `madiface-usb-driver/NOTES.md`).
 2. Settings tab gating and Assign/Cue derivation: done.
 3. Strip EQ type conflict and Room EQ surface. Decode first: the
    Windows GUI combo-population functions for properties `0x22`/`0x23`

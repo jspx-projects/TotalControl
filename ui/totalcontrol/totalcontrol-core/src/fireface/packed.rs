@@ -1127,6 +1127,12 @@ pub const PACKED_CLOCK_MASK: u16 = 0x000f;
 /// Multiface, UFX II, UFX III, UFX+ and USB-device protocol specs.
 pub const PACKED_CLOCK_MASK_MADI: u16 = 0x0007;
 
+/// The update mask of the packed clock-source send on Digiface
+/// AVB: bits 3..7 of register `0x10`, the network-driver clock
+/// path form.
+/// Laws: DIGIFACE-AVB-PROTOCOL-SPEC section 7.
+pub const PACKED_CLOCK_MASK_AVB: u16 = 0x00f8;
+
 /// The `(wValue, wIndex)` pair of one packed clock-source send for
 /// the reference-host `product` and a profile clock-source `source`
 /// name. `None` on every product no decoded settings law covers.
@@ -1134,6 +1140,36 @@ pub const PACKED_CLOCK_MASK_MADI: u16 = 0x0007;
 /// Fireface products; the per-device clock sections for the
 /// MADIface-driver products.
 pub fn packed_clock_ep0(product: u32, source: &str) -> Option<(u16, u16)> {
+    // Digiface AVB rides the network-driver clock path, not a
+    // SyncRef field: persisted clock modes 0..15 name the sources
+    // (0 Internal Clock, 1 Word Clock, 2..15 Input Stream 1..14),
+    // mode 0 maps to source argument `0x11`, mode 1 to `0x10` and
+    // mode `k` at 2 and above to `k - 2`; the send is register
+    // `0x10` under update mask `0x00f8` (bits 3..7) with `wValue`
+    // eight times the argument.
+    // Laws: DIGIFACE-AVB-PROTOCOL-SPEC section 7.
+    if product == 0x1e {
+        let mode: u16 = match source {
+            "Internal Clock" => 0,
+            "Word Clock" => 1,
+            s if s.starts_with("Input Stream ") => {
+                let n: u16 = s["Input Stream ".len()..].parse().ok()?;
+                if !(1..=14).contains(&n) {
+                    return None;
+                }
+                n + 1
+            }
+            _ => return None,
+        };
+        let arg = if mode == 0 {
+            0x11
+        } else if mode == 1 {
+            0x10
+        } else {
+            mode - 2
+        };
+        return Some((arg * 8, PACKED_CLOCK_MASK_AVB));
+    }
     let (bits, mask) = match (product, source) {
         // Fireface UFX and 802: Internal is field value 1.
         (0x04 | 0x0a, "Internal") => (1, PACKED_CLOCK_MASK),
@@ -2547,6 +2583,14 @@ mod tests {
         assert_eq!(packed_clock_ep0(0x2c, "Device"), Some((3, 0x0007)));
         assert_eq!(packed_clock_ep0(0x29, "USB Interface"), Some((0, 0x0007)));
         assert_eq!(packed_clock_ep0(0x29, "Device"), Some((1, 0x0007)));
+        // Digiface AVB: modes 0..15 map to arguments 0x11, 0x10,
+        // 0..13; wValue is eight times the argument, mask 0x00f8.
+        assert_eq!(packed_clock_ep0(0x1e, "Internal Clock"), Some((0x88, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Word Clock"), Some((0x80, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Input Stream 1"), Some((0, 0x00f8)));
+        assert_eq!(packed_clock_ep0(0x1e, "Input Stream 14"), Some((13 * 8, 0x00f8)));
+        assert!(packed_clock_ep0(0x1e, "Input Stream 15").is_none());
+        assert!(packed_clock_ep0(0x1e, "Internal").is_none());
         // No law outside the decoded products or their name lists.
         assert!(packed_clock_ep0(0x21, "Internal").is_none());
         assert!(packed_clock_ep0(0x27, "Internal").is_none());

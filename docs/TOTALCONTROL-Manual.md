@@ -721,8 +721,8 @@ the actual source. On units whose clock write is not decoded yet, the row
 stays a read-only report at all times and says so. The UFX, Fireface 802,
 UCX II, UC II and Babyface Pro FX clock rows are writable while audio is
 stopped, as are the clock rows on the MADIface XT, MADIface USB, MADIface
-Pro, Digiface USB, Digiface AES, Multiface III, UFX II, UFX III, UFX+,
-USB.MADI and RME USB.IO. On the first five units the panel also carries the
+Pro, Digiface USB, Digiface AES, Digiface AVB, Multiface III, UFX II,
+UFX III, UFX+, USB.MADI and RME USB.IO. On the first five units the panel also carries the
 `Optical` picker (ADAT or SPDIF), the `SPDIF` picker (Consumer or
 Professional), the `Single speed word clock` checkbox, and the `Line In`,
 `Line Out` and `Phones` reference pickers. On the UFX II, UFX III and UFX+
