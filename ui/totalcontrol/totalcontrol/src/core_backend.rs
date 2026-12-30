@@ -14964,17 +14964,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     } else {
                         (even.pan + odd.pan) * 0.5
                     };
-                    self.set_cell(block, source, dest, level, pan, even.flags);
+                    // The folded cell takes the odd destination row's
+                    // flags (`model_setter` M2 copies `[r15+0x190]` to the
+                    // even cell).
+                    self.set_cell(block, source, dest, level, pan, odd.flags);
                 } else {
                     // A mono source folds the two destination rows through
                     // the stereo combiner `FUN_140006840`.  Two silent rows
-                    // give the -65 dB display default and keep the pan; a
-                    // single routed side keeps that side's pan; two routed
-                    // sides give the energy sum and the equal-power pan.
+                    // give the -65 dB display default and keep the pan
+                    // (ResetBalPan centres it); a single routed side keeps
+                    // that side's pan; two routed sides give the energy
+                    // sum and the equal-power pan.
                     let amp_even = Self::cell_amp(even.level);
                     let amp_odd = Self::cell_amp(odd.level);
                     let (level, pan) = if amp_even <= 0.0 && amp_odd <= 0.0 {
-                        (-65.0, even.pan)
+                        (
+                            -65.0,
+                            if reset_balance_pan { 0.0 } else { even.pan },
+                        )
                     } else {
                         (
                             Self::level_from_amp(
@@ -21337,6 +21344,61 @@ mod tests {
             backend.main_cell(input, 0, 0)
         );
         assert!((backend.cell(input, 0, 2).level + 3.01).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_reset_balance_join_of_two_silent_rows_centres_the_pan() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Playback pair 0 is split so
+        // the two destination rows fold through the mono combiner.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split playback pair 0");
+        backend
+            .device_mut()
+            .settings_mut()
+            .reset_balance_pan = true;
+        // Both destination rows are silent; the even row carries a hard pan.
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 2, -300.0, 0.7, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 3, -300.0, -0.2, 0.0);
+
+        backend.normalise_output_pair(2, true);
+
+        // The fold keeps the -65 dB display default, and ResetBalPan
+        // centres the pan instead of keeping the even row's old pan.
+        let folded = backend.cell(1, 0, 2);
+        assert!((folded.level + 65.0).abs() < 0.01, "level {}", folded.level);
+        assert!(folded.pan.abs() < 0.01, "pan {}", folded.pan);
+    }
+
+    #[test]
+    fn a_linked_fold_copies_the_odd_destination_flags() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Input pair 0 is linked, so
+        // its two destination rows fold as one stereo send.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link input pair 0");
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, -6.0, 0.0, 0.0);
+        backend.set_cell(input, 0, 3, -6.0, 0.0, 8.0);
+
+        backend.normalise_output_pair(2, true);
+
+        // The folded even cell takes the odd destination row's flags.
+        assert_eq!(backend.cell(input, 0, 2).flags, 8.0);
     }
 
     #[test]
