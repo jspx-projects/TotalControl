@@ -27,6 +27,12 @@
 //!   also carries field 1; stored settings may still name it.
 //!   Request `0x1c` is the firmware-revision IN read, not a
 //!   clock write.
+//! - settings fields: the same options word carries Optical Out
+//!   (bit 10, set for SPDIF output), Output Format (bit 7, set for
+//!   Professional) and Div Wclk (bit 6, set for single-speed word
+//!   clock). Each setter sends its one bit under its own update
+//!   mask and adopts the value only on a confirmed send, exactly
+//!   as the clock write does.
 //!
 //! Nothing is written at open.  The first full write (matrix, masters, mic
 //! gain and +48 V) happens when the saved scene is applied, or at
@@ -158,6 +164,15 @@ impl Variant {
 const REQ_MIXER: u8 = 0x12;
 /// Options/rate-family word. The clock source is bits 1..2 here.
 const REQ_OPTIONS: u8 = 0x10;
+/// Optical-out field of the options word: bit 10, set for SPDIF
+/// output. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+const OPTICAL_OUT_MASK: u16 = 0x0400;
+/// SPDIF-professional field of the options word: bit 7 (Output
+/// Format). Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+const SPDIF_PROFESSIONAL_MASK: u16 = 0x0080;
+/// Single-speed word-clock field of the options word: bit 6
+/// (Div Wclk). Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+const SINGLE_SPEED_MASK: u16 = 0x0040;
 const REQ_PGA: u8 = 0x1a;
 /// Settings register: `wValue` = new bits, `wIndex` = mask.
 const REQ_SETTINGS: u8 = 0x17;
@@ -741,6 +756,15 @@ impl BabyfaceClassic {
             .unwrap()
             .vendor(request, Direction::Out, value, index, &[])
             .map(|_| ())
+    }
+
+    /// Send one field-scoped options-word value: `wValue` carries
+    /// the field bit when `on` is set, `wIndex` is the field mask
+    /// alone, so no other options bit changes.
+    fn send_options_field(&self, on: bool, mask: u16) -> Result<(), Error> {
+        let value = if on { mask } else { 0 };
+        self.vendor_out(REQ_OPTIONS, value, mask)?;
+        Ok(())
     }
 
     /// The level every `0x12` address should hold for the current model.
@@ -1504,8 +1528,31 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported(self.variant.model(), "set_eq_for_record"))
     }
 
-    fn set_optical_out_format(&mut self, _spdif: bool) -> Result<(), Error> {
-        Err(unsupported(self.variant.model(), "set_optical_out_format"))
+    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
+        if self.state.settings().optical_out_spdif == spdif {
+            return Ok(());
+        }
+        self.send_options_field(spdif, OPTICAL_OUT_MASK)?;
+        self.state.settings_mut().optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        if self.state.settings().spdif_professional == on {
+            return Ok(());
+        }
+        self.send_options_field(on, SPDIF_PROFESSIONAL_MASK)?;
+        self.state.settings_mut().spdif_professional = on;
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        if self.state.settings().word_clock_single_speed == on {
+            return Ok(());
+        }
+        self.send_options_field(on, SINGLE_SPEED_MASK)?;
+        self.state.settings_mut().word_clock_single_speed = on;
+        Ok(())
     }
 
     fn set_cue(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
@@ -1751,6 +1798,14 @@ impl RmeDevice for BabyfaceClassic {
     }
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        // The device-reported settings fields, kept so a failed
+        // scene field send reverts to them instead of claiming the
+        // scene value.
+        let device_settings = (
+            self.state.settings().optical_out_spdif,
+            self.state.settings().spdif_professional,
+            self.state.settings().word_clock_single_speed,
+        );
         // The mock compatibility check compares against its suffixed
         // model name; present the name it expects.
         let mut scene = scene.clone();
@@ -1759,7 +1814,38 @@ impl RmeDevice for BabyfaceClassic {
         self.snap_mic_gains();
         self.refresh_rate();
         match r {
-            Ok(()) => self.arm(),
+            Ok(()) => {
+                // The mix flush carries none of the options-word
+                // settings fields. A scene change to one sends its
+                // field; a failed send reverts that field and
+                // reports the mismatch, as on the packed backend.
+                let wanted = (
+                    self.state.settings().optical_out_spdif,
+                    self.state.settings().spdif_professional,
+                    self.state.settings().word_clock_single_speed,
+                );
+                let fields = [
+                    (wanted.0, device_settings.0, OPTICAL_OUT_MASK),
+                    (wanted.1, device_settings.1, SPDIF_PROFESSIONAL_MASK),
+                    (wanted.2, device_settings.2, SINGLE_SPEED_MASK),
+                ];
+                for (index, (want, device, mask)) in fields.iter().enumerate() {
+                    if want != device {
+                        if let Err(error) = self.send_options_field(*want, *mask) {
+                            let s = self.state.settings_mut();
+                            match index {
+                                0 => s.optical_out_spdif = *device,
+                                1 => s.spdif_professional = *device,
+                                _ => s.word_clock_single_speed = *device,
+                            }
+                            self.silence_model();
+                            self.arm();
+                            return Err(error);
+                        }
+                    }
+                }
+                self.arm()
+            }
             Err(error) => {
                 // Never leave a half-applied or default 0 dB mix on the
                 // outputs when the saved scene cannot be restored.
@@ -1791,6 +1877,19 @@ mod tests {
         assert_eq!(mixer_word(0x8000), (0x2000, 0));
         assert_eq!(mixer_word(0x10000), (0x4000, 0));
         assert_eq!(mixer_word(0x8001), (0x2000, 0x4000));
+    }
+
+    #[test]
+    fn settings_field_masks_are_single_bits_off_the_clock_field() {
+        // Each field-scoped send updates one options-word bit and
+        // never touches the clock field bits 1..2 (mask 0x0006).
+        for mask in [OPTICAL_OUT_MASK, SPDIF_PROFESSIONAL_MASK, SINGLE_SPEED_MASK] {
+            assert_eq!(mask.count_ones(), 1);
+            assert_eq!(mask & 0x0006, 0);
+        }
+        assert_eq!(OPTICAL_OUT_MASK, 0x0400);
+        assert_eq!(SPDIF_PROFESSIONAL_MASK, 0x0080);
+        assert_eq!(SINGLE_SPEED_MASK, 0x0040);
     }
 
     #[test]

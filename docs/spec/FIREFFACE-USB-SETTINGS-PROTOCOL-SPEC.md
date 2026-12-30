@@ -289,6 +289,13 @@ microphone power, so no termination write exists there.
 `set_line_in_ref_58` stays unimplemented on the packed backend: the
 UCX word-pair group law is its only decoded form.
 
+The Babyface-classic and Babyface Pro profiles are served through
+the vendor backend and carry the same three register `0x10` fields
+(Optical Out, Output Format, Div Wclk) in the same field-scoped
+form: one bit per send under its own mask, the model adopting the
+value only on a confirmed send, a scene change sending the same
+field. No termination or reference field stands on either profile.
+
 ## 9. Open items
 
 1. The consumer, if any, of load-output dwords at `+0x10` and

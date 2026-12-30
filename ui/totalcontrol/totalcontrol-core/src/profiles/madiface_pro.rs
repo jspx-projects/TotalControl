@@ -13,10 +13,15 @@
 //! it on the queued cell law, send-only.
 
 use crate::profile::{
-    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
-    ReadPolicy, Requirements, RoutingMode,
+    ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
+    PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode,
 };
-use super::babyface_pro::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+use super::babyface_pro::{INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("AN 1", Mic), ("AN 2", Mic), ("Instr. 3", Instrument), ("Instr. 4", Instrument),

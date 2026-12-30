@@ -37,6 +37,13 @@ capability derivation, and the per-device protocol specifications.
   packed setter sends the clock field for the UFX, Fireface 802, UCX
   II, UC II and Babyface Pro FX profiles and adopts the source only
   on a confirmed send.
+- Babyface classic/Pro settings fields, implemented: their profiles
+  now carry the OpticalFormat, SpdifProfessional and WordClock
+  globals. The vendor backend sends each field-scoped on register
+  `0x10` (bit 10 optical, bit 7 SPDIF professional, bit 6
+  single-speed), adopts only on a confirmed send, and a scene
+  change sends the same field with revert on failure. No
+  termination or reference row stands on either profile.
 - MADIface-driver decode answer, implemented: register `0x10` bits
   0-2 carry SyncRef identity (mask `0x0007`; bit 3 is rate) for
   MADIface XT, MADIface USB, MADIface Pro, Digiface USB, Digiface

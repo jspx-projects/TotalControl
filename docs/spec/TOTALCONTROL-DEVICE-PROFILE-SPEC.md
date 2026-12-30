@@ -223,6 +223,8 @@ UFX II, UFX III and UFX+ profiles, which carry that global without a decoded
 optical-out write position, so the flag is false there.
 The `spdif_professional` flag derives from the SPDIF format global.
 The `word_clock_single_speed` flag derives from the word-clock global.
+The Babyface-classic and Babyface Pro profiles carry the
+optical-format, SPDIF-format and word-clock globals.
 The `global_line_refs` flag is true on the UC and Babyface Pro FX profiles and
 on the UFX, Fireface 802, UCX II and UC II profiles.
 It is false on every other profile.

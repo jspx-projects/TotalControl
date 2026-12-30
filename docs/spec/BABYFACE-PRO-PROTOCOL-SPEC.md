@@ -224,6 +224,14 @@ Internal 1.
 Full law: [FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5.
 Hardware lock confirmation is open item 1.
 
+Register `0x10` bit 10 is Optical Out (set = SPDIF output), bit 7 is
+Output Format (set = Professional) and bit 6 is Div Wclk (set =
+single-speed word clock). Each write sends one bit under its own
+mask (`0x0400`, `0x0080`, `0x0040`); the host model adopts the value
+only on a confirmed send. A scene change to one field sends the
+same field; a failed send keeps the device value. No termination or
+reference field stands for this device.
+
 ## 8. Metering
 
 The meter endpoint is bulk IN `0x85`.

@@ -86,7 +86,17 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
 );
 
 const GLOBALS: GlobalSet = GlobalSet::new(
-    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[
+        GlobalControl::ClockSource,
+        GlobalControl::SampleRate,
+        // The settings law for internal types 1 and 13 carries the
+        // optical-out, SPDIF-format and word-clock fields beside
+        // clock and sample rate
+        // (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 5).
+        GlobalControl::OpticalFormat,
+        GlobalControl::SpdifProfessional,
+        GlobalControl::WordClock,
+    ],
     &[],
 );
 

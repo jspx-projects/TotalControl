@@ -1831,6 +1831,8 @@ where a termination position is decoded (UC, UCX, UCX II, UC II, UFX II,
 UFX III and UFX+).
 On the UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles the
 Optical, SPDIF, single-speed and reference rows stand.
+On the Babyface-classic and Babyface Pro profiles the Optical, SPDIF and
+single-speed rows stand; no reference or termination row stands there.
 On the UFX II, UFX III and UFX+ profiles the SPDIF, single-speed and
 termination rows stand; no Optical row stands there.
 On the UFX, Fireface 802 and Babyface Pro FX profiles no termination row stands.

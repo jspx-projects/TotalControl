@@ -321,9 +321,9 @@ mod tests {
             an12: false,
             input_link: false,
             eq_for_record: false,
-            optical_out: false,
-            spdif_professional: false,
-            word_clock_single_speed: false,
+            optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: true,
             global_line_refs: false,
             word_clock_termination: false,
             clock_writable: true,
@@ -405,6 +405,8 @@ mod tests {
                     | ProfileId::UcAp
                     | ProfileId::UcxIf0
                     | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
                     | ProfileId::Ufx
                     | ProfileId::Fireface802
                     | ProfileId::UcxIi
@@ -412,6 +414,33 @@ mod tests {
                     | ProfileId::BabyfaceProFx
             );
             assert_eq!(caps.optical_out, optical, "{id:?}");
+            // SPDIF professional and single-speed word clock: the
+            // SpdifProfessional / WordClock-global profiles. The
+            // MADIface-driver UFX products carry both globals; only
+            // their optical row is gated off above. Babyface
+            // classic and Pro carry both fields in the same
+            // settings law (internal types 1 and 13).
+            let spdif_and_single = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::BabyfaceClassic
+                    | ProfileId::BabyfacePro
+                    | ProfileId::BabyfaceProFx
+                    | ProfileId::Ufx
+                    | ProfileId::UfxIi
+                    | ProfileId::UfxIii
+                    | ProfileId::UfxPlus
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::UfxIiiUsb2
+                    | ProfileId::UfxPlusUsb2
+            );
+            assert_eq!(caps.spdif_professional, spdif_and_single, "{id:?}");
+            assert_eq!(caps.word_clock_single_speed, spdif_and_single, "{id:?}");
             // Global references: UC plus the five packed
             // settings-law profiles.
             let refs = matches!(

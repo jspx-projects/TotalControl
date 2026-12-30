@@ -608,6 +608,14 @@ The backend exposes no loopback operation for this model.
   The backend still resolves the legacy stored names SPDIF In
   (field 1) and ADAT In (field 2) so older settings keep working.
   The backend writes only the clock bits (mask `0x0006`).
+- Settings fields: register `0x10` bit 10 is Optical Out (set =
+  SPDIF output), bit 7 is Output Format (set = Professional) and
+  bit 6 is Div Wclk (set = single-speed word clock). Each write
+  sends one bit under its own mask (`0x0400`, `0x0080`, `0x0040`);
+  the host model adopts the value only on a confirmed send.
+  A scene change to one field sends the same field; a failed send
+  keeps the device value. No termination or reference field stands
+  for this device ([FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md](FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC.md) §5).
 
 Open item: hardware verification of the clock field on this device is
 outstanding.
