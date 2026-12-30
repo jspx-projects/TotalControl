@@ -567,14 +567,14 @@ literal dB value. The authoritative RME OSC table is
 | `/2/lowcutFreq` | input/output | `NN21` | Hz |
 | `/2/lowcutGrade` | input/output | `NN22` | 0/1/2/3 = 6/12/18/24 dB/oct |
 | `/2/eqEnable` | input/output | `NN40` | 0/1 |
-| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Low Shelf |
+| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Shelf |
 | `/2/eqGain1` | input/output | `NN42` | 0.1 dB, signed |
 | `/2/eqFreq1` | input/output | `NN43` | Hz |
 | `/2/eqQ1` | input/output | `NN44` | Q × 10 |
 | `/2/eqGain2` | input/output | `NN45` | 0.1 dB, signed |
 | `/2/eqFreq2` | input/output | `NN46` | Hz |
 | `/2/eqQ2` | input/output | `NN47` | Q × 10 |
-| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 High Shelf, 2 Low Pass |
+| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 Shelf, 2 Low Pass |
 | `/2/eqGain3` | input/output | `NN49` | 0.1 dB, signed |
 | `/2/eqFreq3` | input/output | `NN4A` | Hz |
 | `/2/eqQ3` | input/output | `NN4B` | Q × 10 |

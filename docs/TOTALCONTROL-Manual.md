@@ -715,8 +715,10 @@ the device group, `Clock source` picks one of the unit's own clock options
 (Internal, SPDIF coax., Optical, Word clock). Change the clock source only
 while audio is stopped; while a stream runs, the row is a read-only report of
 the actual source. `Sample rate` is the nominal-rate picker. While nothing is
-playing you can set the rate, and the device keeps it.
-When an audio stream runs — a PipeWire client, `jackd`, or a DAW opening the
+playing you can set the rate, and the device keeps it. PipeWire holds the
+device open on its own while idle; that alone does not gray the picker, so
+you can still set the rate and the graph's default buffer with nothing playing.
+When a client forces the rate — a PipeWire conductor, `jackd`, or a DAW opening the
 device directly — the picker stays visible but grayed: it shows the rate the
 device is actually running, you cannot change it there, and its tooltip names
 the owner (`Controlled by <owner>`). On an external clock the rate is not yours
@@ -833,16 +835,18 @@ or direct-ALSA owner the picker is a grayed report of the owner's period. The pa
 "Pitch needs N+ samples at this rate; raise the buffer." only when a value
 stored before the rule is still below the minimum while pitch is active.
 
-The `Rate` row is the desired/default rate. It is editable while no playback
-stream runs and no client conducts the rate; it is a grayed report while a
-stream or an external owner sets the rate. `Actual rate` is the rate the unit
+The `Rate` row is the desired/default rate. It is editable while no client
+forces the rate, including while PipeWire's own driver stream holds the
+device open with nothing playing; it is a grayed report while a forcing
+conductor or an external owner sets the rate. `Actual rate` is the rate the unit
 is actually clocking: the open PCM rate while a stream runs, else the device
 readback. `Graph rate` is the graph rate; while a stream plays it is the same
 as the running PCM rate. The `Period` and `Ring buffer` rows show the ALSA
 geometry PipeWire opened the card with. The unit's converters follow that
 rate.
 
-The AUDIO ENGINE group also shows `Latency out` and `Latency in`. `Latency out`
+The AUDIO ENGINE group also shows `Latency out` and `Latency in`, sized by
+the **Dialog text size** like the neighbouring rows. `Latency out`
 is the queued playback audio plus the device output path; while idle the graph
 quantum is the host term. `Latency in` is the capture queue plus the device
 input path; it shows `—` when nothing captures. Section [Latency](#14-latency)
@@ -1582,15 +1586,15 @@ Three bands, each with gain, frequency and width:
 | Width (Q) | 0.7–5.0 |
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
-  3 can instead be a low pass (hi cut).
+  3 can instead be a low pass.
 - The knobs of each band carry the colour of its segment.
 - Every band keeps its frequency even when the band is off, so the plot
   never jumps.
 
 Pressing a band's type button does not change the filter straight away. It
-opens a list of the band's other types over the knobs below, and the change
-happens when you pick one. Band 2 is always a bell, so its button opens no
-list.
+opens a list of the band's types over the knobs below — the current type is
+marked in the list — and the change happens when you pick one. Band 2 is
+always a bell, so its button opens no list.
 
 While EQ is bypassed, all the band colours in the panel — plot, handles,
 knobs and type buttons — are muted. They are bright while EQ is enabled.
@@ -1609,14 +1613,20 @@ opens a small dialog where you can type a new name for that slot
 name is kept on the server, so every connected TotalControl sees it.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
-slope buttons (6/12/18/24 dB per octave). The low cut is orange
-throughout: its button lights with an orange outline and orange
-label, like the stereo button, while enabled, and the plot
-draws its cutoff line in orange. Low cut is independent of the main
-EQ; you can edit it while it is off, and it is only heard when enabled.
+slope buttons (6/12/18/24 dB per octave). The low cut is orange:
+its button lights with an orange outline and orange label, like the
+stereo button, while enabled, and while it is on the part of the
+plotted response below its frequency is orange. While it is off, no
+orange segment is drawn. There is no dotted line at the low-cut
+frequency: drag at the bottom edge of the plot, or use the
+frequency knob, to move the cutoff. Low cut is independent of the
+main EQ; you can edit it while it is off, and it is only heard when
+enabled.
 
 Double-clicking an EQ handle on the plot resets that handle. The response
-line stays visible through the handle circles while you drag one.
+line stays visible through the handle circles while you drag one. No value
+readout appears inside the plot while you drag; the band knobs below the
+plot show the values.
 
 ## 8. Dynamics
 
@@ -2035,12 +2045,12 @@ front-panel equivalent controls of the unit.
 
 ## 12. Scene and Options menus
 
-The top bar has a `SCENE` menu before `OPTIONS`. `SCENE` opens and saves the
-mixer scene described in section 13, and contains the built-in `Factory
-Scenes` layouts.
+The top bar's `OPTIONS` menu contains a `Workspace` entry that opens
+and saves the mixer scene described in section 13, and lists the
+built-in factory layouts in the same submenu.
 
 The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
-`Remote`, `Channel Layout`, `ARC`, `Control Room` and
+`Remote`, `Channel Layout`, `ARC`, `Control Room`, `Workspace` and
 `Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`,
 `Control Room`, `Channel Layout` and `ARC` open their tab in the settings window — a separate window with
 one tab per settings area. The mixer window stays usable while it is open.
@@ -2053,7 +2063,10 @@ The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
 default. The choice sets the text size in every settings page — the
 settings window's tabs, ARC and Channel Layout — and
-takes effect at once. It does not change the mixer zoom. The choice is
+takes effect at once. It does not change the mixer zoom. The mixer window's
+top bar follows this setting instead of the mixer zoom: its labels run
+2 pt larger than the chosen size, and the bar itself grows and shrinks
+with the setting. The choice is
 saved in the GUI config, so each window keeps its own size.
 
 `Reset Mix` lists the standard mixes:
@@ -2114,15 +2127,14 @@ presentation state. “Scene” is the user name for a saved mixer state.
 
 ### Scenes
 
-`SCENE` opens a menu:
+The Options menu's `Workspace` submenu contains:
 
-- `Open Scene…`
-- `Save Scene`
-- `Factory Scenes  ▸`
-- `Save Scene As…`
-
-The Factory Scenes child menu contains `5.1 Direct`, `5.1 → 4.0` and
-`5.1 Surround` (in this order, `5.1 Surround` last).
+- `Open Workspace…`
+- `Save Workspace`
+- `Save Workspace As…`
+- `5.1 Direct`
+- `5.1 → 4.0`
+- `5.1 Surround`
 
 The file dialogs start in the last folder you used, or in your `Documents`
 folder when there is no remembered folder. A scene is one JSON file with the
@@ -2206,12 +2218,10 @@ warns that loading a scene will overwrite the current mix; the buttons are
 current mix unchanged. A scene written for a different device model is
 refused.
 
-The `SCENE` label shows `*` while the current mix has changes since the last
-explicit Save. Saving clears the marker. TCS-state is saved by TCS; the GUI
+TCS-state is saved by TCS; the GUI
 config is saved by the GUI. There is no combined workspace file.
 
-Clicking `OPTIONS` while the Scene menu is open switches to the Options menu
-immediately, and the reverse. Submenus open on the first click.
+Opening one top-bar menu closes the other at once. Submenus open on the first click.
 
 ### Snapshots
 

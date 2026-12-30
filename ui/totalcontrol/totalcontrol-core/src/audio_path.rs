@@ -130,10 +130,11 @@ pub fn classify(owner: PcmOwner, pro_nodes_present: Option<bool>) -> AudioPath {
 }
 
 /// The presentation of a rate/quantum picker, derived from the detected path
-/// and the host stream. `Active`: TotalControl sets the value. `Grayed`:
-/// visible but read-only — a host stream or an external owner sets it, and the
-/// picker reports the actual value. `Filler`: the row keeps its slot as a
-/// nonvisible placeholder (the rate under an external clock).
+/// and whether a conductor forces the value. `Active`: TotalControl sets
+/// the value. `Grayed`: visible but read-only — a forcing conductor or an
+/// external owner sets it, and the picker reports the actual value.
+/// `Filler`: the row keeps its slot as a nonvisible placeholder (the rate
+/// under an external clock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerState {
     Active,
@@ -141,32 +142,35 @@ pub enum PickerState {
     Filler,
 }
 
-/// The DEVICE sample-rate picker state. Editable on the internal clock while
-/// no stream runs: it sets the graph default `clock.rate` (and the device rate
-/// server-free while idle). A host stream — a PipeWire conductor, a JACK client
-/// or a direct-ALSA DAW — sets the rate while it runs, so the picker is a
-/// grayed read-only report. Under an external clock the rate is not the user's
-/// to set and the row is a filler.
+/// The DEVICE sample-rate picker state. Editable on the internal clock
+/// while no conductor forces the rate: it sets the graph default
+/// `clock.rate` (and the device rate server-free while idle). PipeWire's
+/// own driver stream holding the PCM open does not force the rate, so
+/// the picker stays active while it is open and no client plays. A
+/// forcing conductor, a JACK client or a direct-ALSA DAW sets the rate
+/// while it runs, so the picker is a grayed read-only report. Under an
+/// external clock the rate is not the user's to set and the row is a
+/// filler.
 pub fn rate_picker_state(
     path: AudioPath,
     clock_source_external: bool,
-    host_stream: bool,
+    rate_forced: bool,
 ) -> PickerState {
     if clock_source_external {
         return PickerState::Filler;
     }
-    if path.is_external() || host_stream {
+    if path.is_external() || rate_forced {
         return PickerState::Grayed;
     }
     PickerState::Active
 }
 
-/// The engine-group quantum picker state. A host stream sets the quantum
-/// while it runs, so the picker is a grayed read-only report; under an
-/// external owner it is the owner's period. Otherwise TotalControl sets the
-/// graph default `clock.quantum`.
-pub fn quantum_picker_state(path: AudioPath, host_stream: bool) -> PickerState {
-    if path.is_external() || host_stream {
+/// The engine-group quantum picker state. A forcing conductor sets the
+/// quantum while it runs, so the picker is a grayed read-only report;
+/// under an external owner it is the owner's period. Otherwise
+/// TotalControl sets the graph default `clock.quantum`.
+pub fn quantum_picker_state(path: AudioPath, quantum_forced: bool) -> PickerState {
+    if path.is_external() || quantum_forced {
         PickerState::Grayed
     } else {
         PickerState::Active
@@ -880,11 +884,9 @@ mod tests {
     // ── Picker state (gray-when-owned) ──────────────────────────────
 
     #[test]
-    fn rate_picker_is_active_while_no_stream_runs() {
-        assert_eq!(
-            rate_picker_state(AudioPath::PipeWire, false, false),
-            PickerState::Active
-        );
+    fn rate_picker_is_active_while_nothing_forces_the_rate() {
+        // PipeWire's own driver stream open with no client playing and
+        // no forcing conductor: TotalControl sets the graph default.
         assert_eq!(
             rate_picker_state(AudioPath::PipeWire, false, false),
             PickerState::Active
@@ -893,8 +895,8 @@ mod tests {
     }
 
     #[test]
-    fn rate_picker_is_grayed_under_a_stream_or_an_external_owner() {
-        // A host stream sets the rate; the picker reports it.
+    fn rate_picker_is_grayed_under_a_forcing_conductor_or_an_external_owner() {
+        // A forcing conductor sets the rate; the picker reports it.
         assert_eq!(
             rate_picker_state(AudioPath::PipeWire, false, true),
             PickerState::Grayed
@@ -922,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn quantum_picker_is_grayed_under_a_stream_or_an_external_owner() {
+    fn quantum_picker_is_grayed_under_a_forcing_conductor_or_an_external_owner() {
         assert_eq!(
             quantum_picker_state(AudioPath::External(ExternalOwner::Jack), false),
             PickerState::Grayed

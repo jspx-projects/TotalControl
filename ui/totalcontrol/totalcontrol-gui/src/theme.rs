@@ -1559,6 +1559,53 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
     }
 }
 
+/// One menu item's face (`widgets::menu`): the single hover and
+/// selected law for every menu in the app. A hovered item lights a
+/// step brighter than the shared ghost hover — the pointer's item
+/// is unmistakable inside a card. A selected (active) item takes a
+/// desaturated accent face — light, but greyed toward the surface,
+/// so it marks the selection without shouting over the hovered
+/// item beside it. An item's own text colour (a band colour, say)
+/// still overrides the text colour here.
+pub fn menu_item_button(
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        // Hover always wins, at the same brightness for every item:
+        // a hovered expandable (or selected) item reads exactly as
+        // bright as any other hovered item, never brighter. The
+        // selected face shows only while the item is not hovered.
+        let (background, text_color) = match status {
+            button::Status::Hovered => (
+                Background::Color(blend(SURFACE_HI, Color::WHITE, 0.07)),
+                text_primary(),
+            ),
+            button::Status::Pressed => (
+                Background::Color(blend(SURFACE_HI, Color::BLACK, PRESS_DARKEN)),
+                text_primary(),
+            ),
+            button::Status::Disabled => {
+                (Background::Color(Color::TRANSPARENT), disabled_text())
+            }
+            _ if active => (
+                Background::Color(blend(ACCENT, SURFACE_HI, 0.30)),
+                ON_ACTIVE,
+            ),
+            _ => (Background::Color(Color::TRANSPARENT), text_primary()),
+        };
+        button::Style {
+            background: Some(background),
+            text_color,
+            border: Border {
+                radius: RADIUS_SM.into(),
+                ..Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
 /// The Undo/Redo pair: a persistent slot-like face, like the mixer's
 /// snapshot buttons, so the pair always reads as buttons rather than bare
 /// text. Available carries the snapshot's selected surface (`SURFACE_HI`),
@@ -1924,7 +1971,8 @@ pub fn scrollable(
 /// pick-list menu (`menu`).
 pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(surface())),
+        // A menu is never transparent.
+        background: Some(Background::Color(Color { a: 1.0, ..surface() })),
         border: Border {
             color: border(),
             width: 1.0,
@@ -1938,7 +1986,8 @@ pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
 
 pub fn menu(_theme: &iced::Theme) -> menu::Style {
     menu::Style {
-        background: Background::Color(surface()),
+        // A menu is never transparent.
+        background: Background::Color(Color { a: 1.0, ..surface() }),
         border: Border {
             color: border(),
             width: 1.0,

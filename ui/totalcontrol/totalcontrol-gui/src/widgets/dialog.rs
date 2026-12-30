@@ -1638,7 +1638,17 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
             .content
             .as_widget_mut()
             .layout(&mut self.tree, renderer, &limits);
-        node.move_to(self.position)
+        // The generic menu law: a menu with no room to the right keeps
+        // its width and right-aligns its right edge with the field's
+        // right edge, instead of running past the window edge.
+        let size = node.size();
+        let x = if self.position.x + size.width <= bounds.width {
+            self.position.x
+        } else {
+            (self.position.x + self.width - size.width)
+                .clamp(0.0, (bounds.width - size.width).max(0.0))
+        };
+        node.move_to(Point::new(x, self.position.y))
     }
 
     fn draw(

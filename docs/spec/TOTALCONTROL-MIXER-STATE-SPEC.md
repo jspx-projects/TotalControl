@@ -2114,8 +2114,10 @@ publishes the actual state with a divergence report. It is not persisted or
 served as the requested target. A scene apply keeps the applied prefix; it does
 not roll back the device.
 
-A refused Monitor-pair split and a refused Talk/Listen input-pair join are
-reported as load failures. They are not silent successes.
+A refused Monitor-pair split is reported as a load failure. It is not a
+silent success. A Talk/Listen input pair joins on a direct link write like
+every other pair; only the reset link pass leaves the two monitor input
+pairs untouched.
 
 The server cell store is the authority for `write_full_mixer`. The action
 replays the complete source × destination matrix through the same cell rows
@@ -2374,7 +2376,7 @@ same identities.
 | `SourceLinkNormalise` | Event | linked-source cell levels, pans, flags | a source join/split leaves both source cells and every destination cell consistent | link rebuild tests |
 | `OutputLinkNormalise` | Event | linked-destination cell levels and pans | an output join/split folds or unfolds the pair at every source | split/join differential |
 | `MirrorLinkedSource` | Derivation | odd-source cells of every linked pair | the hidden odd cell equals the even cell at every served destination | typed-load mirror test |
-| `MonitorLinkRefusal` | Validation | none | a Monitor output-pair split and a Talk/Listen input join are refused and reported | refusal tests |
+| `MonitorLinkRefusal` | Validation | none | a Monitor output-pair split is refused and reported | refusal tests |
 | `CellLevelStore` | Event | one cell level | an off value removes the route; a live value writes the send and stores the display leaf | differential tests |
 | `CellPanStore` | Event | one cell pan | a linked destination writes one pair balance; a split destination stores the pan only | differential tests |
 | `CellFlagsStore` | Event | one cell flag word | solo and fader-group bits keep their stored positions | group tests |

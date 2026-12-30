@@ -2125,19 +2125,7 @@ impl RmeDevice for MockDevice {
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
-        let supported = match band {
-            0 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
-            ),
-            1 => matches!(band_type, EqBandType::Off | EqBandType::Bell),
-            2 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::HighShelf | EqBandType::LowPass
-            ),
-            _ => false,
-        };
-        if !supported {
+        if !EqBandType::for_band(band).contains(&band_type) {
             return Err(Error::InvalidChannel(format!(
                 "EQ band {} has no {band_type} type",
                 band + 1
@@ -2145,9 +2133,6 @@ impl RmeDevice for MockDevice {
         }
         let eq = self.input_eq_mut(idx)?;
         eq.bands[band].band_type = band_type;
-        if band_type == EqBandType::Off {
-            eq.bands[band].gain_db = 0.0;
-        }
         Ok(())
     }
 

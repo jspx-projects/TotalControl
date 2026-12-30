@@ -283,9 +283,14 @@ that same height. The standard height is 350 px at scale 1.0.
 
 ### 1.1 Options menu
 
+The top bar's labels use the dialog text size plus 2 pt. The top bar's
+geometry — padding, the wordmark and the bar height — uses the dialog
+scale (dialog text size over its 14 pt default). The top bar never uses
+the UI scale: a mixer resize or zoom leaves it unchanged, and a dialog
+text size change resizes it.
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
-`ARC`, `Control Room` and `Reset Mix`.
+`ARC`, `Control Room`, `Workspace` and `Reset Mix`.
 `Audio Config` opens the settings window's Audio tab (§16.10) and is
 disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 `Remote` open their tabs in the settings window (§16.10).
@@ -295,9 +300,13 @@ disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 tab (§1.4.1, §16.10). `Control Room` opens the settings window's Control Room tab when the
 active backend has a mapped Control Room path; it is currently present for the
 UCX and omitted for the UC and Babyface-classic until their monitoring writes
-are mapped. `Reset Mix` is a submenu that flies out beside its item on
+are mapped. `Workspace` is a submenu that flies out beside its item on
 hover, the main menu staying visible; hovering another item closes it
-again. Choosing an entry closes the menu, rewrites
+again. Its entries are `Open Workspace…`, `Save Workspace`,
+`Save Workspace As…`, then the factory layouts `5.1 Direct`,
+`5.1 → 4.0` and `5.1 Surround`. `Reset Mix` is likewise a submenu that
+flies out beside its item on hover, the main menu staying visible;
+hovering another item closes it again. Choosing an entry closes the menu, rewrites
 the whole mixer and pushes it in a single scene apply:
 
 | Entry | Effect |
@@ -313,21 +322,52 @@ the whole mixer and pushes it in a single scene apply:
 | Total reset | straight playback to Main, nothing else routed, effects off and output volumes set |
 
 Menu text uses the one font setting (the dialog text size), never the
-GUI scale. This covers every menu: the Options menu, the Workspace
-(Scene) menu, the EQ hamburger menu and its submenus, the EQ type
-dropdown, the Assign menu, the device picker's popup, and the startup
-sync dialog's text (defined by its parity with the menus). The Options
-menu, the Workspace menu, the EQ hamburger menu and its submenus, the
-EQ type dropdown and both levels of the Assign menu are cards from
-the one central menu widget (`widgets::menu`) at that size. Each card
+GUI scale. This covers every menu: the Options menu (including its
+Workspace and Reset Mix submenus), the EQ hamburger menu and its
+submenus, the EQ type dropdown, the Assign menu, the device picker's
+popup, and the startup sync dialog's text (defined by its parity with
+the menus). The Options menu and its submenus, the device menu, the
+EQ hamburger menu and its submenus, the EQ type dropdown and both
+levels of the Assign menu are cards from the one central menu widget
+(`widgets::menu`) at that size. The device picker's button shows the
+selected label at the top bar's text size and opens the device menu
+under it; the menu card's left edge aligns with the picker's left
+edge, expanding right. The current target is not listed: the picker
+face already shows it, and no item is shown twice. Each card
 is only as wide as its widest item's measured text — an expandable
 item's `▸` marker measured as part of its label — plus item and card
 padding and one small slack, so no label wraps. One item's height is
 the dialog line law: 1.3 × the text size plus its vertical padding;
 a submenu aligns with its parent item by that height, and a scrolling
 submenu's height derives from it. A top-bar menu's left edge aligns
-with its button's left edge. Dialog body text uses the same font
-setting. Settings use standard controls:
+with its button's left edge.
+
+Every menu item shares one face law (`theme::menu_item_button`). A
+hovered item lights a step brighter than the shared ghost hover, at
+the same brightness for every item. A selected item — an open
+submenu's parent, or the current value in a single-level list — takes
+a desaturated accent face: light, greyed toward the surface, so the
+selection is marked without shouting over the hover. The selected
+face shows only while the item is not hovered: a hovered selected
+item takes the hover face. A submenu sits beside its main card in one row,
+aligned with its parent item, through the widget's one composition
+(`widgets::menu::with_submenu`); it is never nested inside a stack
+whose base layer is the main card, because a stack lays every layer
+out within its base layer's size and a submenu offset by the main
+card's width would have no room to appear.
+
+A menu opens above everything else and never interacts with the
+content beneath it: it is the topmost layer, it is never transparent,
+and opening it moves or covers nothing by shifting it — content
+underneath stays where it is. A child menu's first item stands level
+with its parent item, beside the main card. The child shifts only
+when its level position would leave the visible area: up by the
+least amount that keeps it inside, and it scrolls only when the list
+alone is taller than the area that can paint it. A menu's left edge
+stands at its button's left edge, expanding right at full width;
+only when that would carry it past the window's right edge do the
+right edges align and it expands left instead. Dialog body text uses
+the same font setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
 buttons, and buttons are reserved for actions.
 
@@ -365,6 +405,12 @@ or bottom edge. Menu backgrounds are always opaque: every row, including the
 first row of an upward-opened menu and the hovered or selected row, paints the
 menu background; transparency is never permitted in a menu or listbox.
 
+Horizontally, a menu keeps its full width. Its left edge stands at the
+field's left edge, so it expands rightward. When its right edge would pass
+the window's right edge, the menu's right edge right-aligns with the field's
+right edge instead. A menu wider than the window starts at the window's left
+edge.
+
 A settings section that is not enabled is **grayed out**: every control
 below its enable switch is disabled and rendered muted, and only the
 enable switch stays active. The gray-out effect is defined once, in
@@ -385,14 +431,15 @@ action in one word (`Open`, `Load`, `Discard`, `Delete`); the other button is
 
 ### 1.2 Scene menu
 
-The top bar has `SCENE` immediately before `OPTIONS`. Its menu contains:
+The Options menu's `Workspace` submenu (§1.1) carries the scene file
+actions. It contains:
 
 | Item | Action |
 |---|---|
-| `Open Scene…` | choose a `.tcscene` file and ask TCS to apply it |
-| `Save Scene` | save to the current file, or open Save As when there is no file |
-| `Factory Scenes  ▸` | open the built-in direct surround layouts |
-| `Save Scene As…` | choose a new `.tcscene` file |
+| `Open Workspace…` | choose a `.tcscene` file and ask TCS to apply it |
+| `Save Workspace` | save to the current file, or open Save As when there is no file |
+| `Save Workspace As…` | choose a new `.tcscene` file |
+| `5.1 Direct`, `5.1 → 4.0`, `5.1 Surround` | open the built-in direct surround layouts |
 
 The file dialogs remember the last used folder in the GUI config. With no
 saved folder they start in `Documents`, falling back to the home directory. A
@@ -400,11 +447,11 @@ scene written for another device model is refused. Opening or loading a scene
 first shows an in-app confirmation: loading a scene will overwrite the current
 mix, with `Cancel` and the action word (`Open` or `Load`).
 
-The GUI config is saved automatically and is not part of the Scene menu. The
+The GUI config is saved automatically and is not part of the workspace submenu. The
 GUI config holds only presentation state. It does not contain a copy of
 TCS-state.
 
-The Factory Scenes submenu lists `5.1 Direct`, `5.1 → 4.0`
+The factory layout entries list `5.1 Direct`, `5.1 → 4.0`
 and `5.1 Surround`, in this order. A factory scene starts from a clean mixer rather than
 the current one: routing, FX sends and returns, Reverb/Echo, EQ, dynamics,
 mutes, solos and labels are initialised. Device clock, sample rate, references
@@ -444,7 +491,7 @@ and redo history, open dialogs, transient selections, app preferences, the
 unit's six device setups and the device serial number. Selecting a snapshot
 slot exposes a name field below its Store action.
 
-`SCENE` shows `*` while the current mix differs from the saved file. Menus
+Menus
 start below the top bar, so clicking the other top-bar menu switches to it
 immediately on the first press; an expandable item's submenu opens on
 hover, beside the item, without covering the main menu.
@@ -1177,6 +1224,8 @@ UI scale; the strip's aspect ratio is invariant.
 The vertical row gaps, the page padding and the scrollbar widths are fixed
 at every scale.
 The fit scale is derived from the window height and the row mode.
+The top bar's height is a fixed term in the fit budget, sized by the
+dialog text size (§1.1); it does not scale with the fit scale.
 The fit scale makes the mixer rows fill the available vertical space
 exactly.
 The fit scale is clamped to `0.375..3.0`.
@@ -1206,8 +1255,9 @@ Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
 The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
-The workspace, Options and Assign popup menus draw at the fit
-scale without the zoom floor.
+The Options, device and Assign popup menus draw at the
+dialog text size; their placement follows the top bar's dialog scale.
+They do not follow the fit scale or the zoom floor.
 Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
 Wheel over the strip dB readout adjusts nothing.
@@ -1527,7 +1577,13 @@ and §6. This specification only describes the visible result: a control shows
 its local drag position immediately, and the next confirmed model snapshot
 settles it.
 
-The device picker lists the served unit first, as the current value.
+The picker button shows the served unit's label at the top bar's text
+size (§1.1), with its open/closed marker as a separate element beside
+the name. It opens the standard menu card (§1.1); choosing an entry
+closes the menu and requests the switch. The menu card's left edge
+aligns with the picker's left edge, expanding right. The served unit
+is not listed: the picker face already shows it, and no item is
+shown twice (§1.1).
 In TC client operation the remaining entries come from TCS: every other present unit plus the mock unit.
 Selecting an entry requests a unit switch from TCS.
 Every session closes at the switch. Every client reconnects on the new served unit.
@@ -1795,15 +1851,18 @@ with three states, derived from the detected audio path and the host stream:
 
 | State | Condition | Presentation |
 |---|---|---|
-| Active | Internal clock, no host stream, PipeWire owns the PCM or nobody does | an editable picker of the device-supported rates; sets `clock.rate` |
-| Grayed | a host stream runs (PipeWire client, JACK or direct ALSA) | the actual rate as a grayed read-only value, no menu opens; tooltip names the owner |
+| Active | Internal clock, no conductor forces the rate, PipeWire owns the PCM or nobody does | an editable picker of the device-supported rates; sets `clock.rate` |
+| Grayed | a conductor forces the rate, or another process owns the PCM (JACK or direct ALSA) | the actual rate as a grayed read-only value, no menu opens; tooltip names the owner |
 | Filler | the clock source is external | a nonvisible placeholder of the same height |
 
 In the Active state, selecting a rate sets the graph default `clock.rate` while
 PipeWire owns the PCM, or writes the device clock server-free while idle (no
-owner), with no sound server. A running host stream overrides the default: the
-picker is grayed then. In the Grayed state the stream sets the rate, so the
-picker reports the device truth. Under a PipeWire client the owner is the
+owner), with no sound server. PipeWire's own driver stream holding the PCM
+open with no client playing and no forcing conductor does not gray the
+picker: the picker sets the graph default while that stream is open.
+A forcing conductor overrides the default: the picker is grayed then.
+In the Grayed state the conductor sets the rate, so the picker reports
+the device truth. Under a forcing PipeWire conductor the owner is the
 conducting node; under JACK or direct ALSA it is the owning process. The
 tooltip reads `Controlled by <owner>`. A grayed control never shows an
 "applying…" state. The `Current rate` row directly below is a read-only readout
@@ -1892,12 +1951,15 @@ lowers the playback meters by the same amount; the interface's own faders
 remain the monitoring level.
 
 The engine group always shows `Graph`, the graph rate: the running PCM rate
-while a stream plays, else the graph default. A host stream sets the rate; when
-no stream runs the rate picker sets the graph default and the server-free idle
-write sets the device rate. When
+while a stream plays, else the graph default. A forcing conductor sets the
+rate; otherwise the rate picker sets the graph default and the server-free
+idle write sets the device rate. PipeWire's own driver stream holding the
+PCM open, with no client playing and no forcing conductor, does not gray
+either picker. When
 another process owns the PCM — `jackd` or a DAW opening the card directly —
 the heading names the owner and the pickers are grayed read-only reports. The
-quantum picker is active whenever the path is not an external owner. A
+quantum picker is active whenever no conductor forces the quantum and the
+path is not an external owner. A
 running stream without a quantum conductor still allows a value change: TCS
 writes the default and asks the graph to re-prepare. Under a conductor or a
 source with its own quantum the picker stores a pending default and reports
@@ -1935,8 +1997,10 @@ another rate produces a persistent mismatch line; setting the host rate is the
 user's responsibility. The clock source is writable only while audio is
 stopped.
 
-While a stream runs, the rate and quantum have one authority: the stream. The
-pickers are grayed reports and no pending state is shown. A rate or quantum
+While a conductor forces the rate or the quantum, that conductor is the
+authority. The corresponding picker is a grayed report and no pending
+state is shown for that value. PipeWire's own idle driver stream is not
+an authority. A rate or quantum
 change made while no stream runs applies asynchronously. While the desired
 default differs from the running value the panel shows one pending state per
 value, by colour only: the Graph
@@ -2054,27 +2118,32 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 
 ### 4.1 Response plot
 
-- The plot spans the full panel width, edge to edge. The vertical scale
-  (`+24`, `0`, `-24`) is drawn inside the plot's left border.
+<- The plot spans the full panel width, edge to edge. The vertical scale
+  (`+24`, `0`, `-24`) is drawn inside the plot's left border, raised
+  off its grid lines.
 - Frequency readings are drawn only at interior positions (`100`,
-  `1k`, `10k`). The readings at the very edges (20 Hz, 20 kHz) are
-  not drawn: centred on the border they would be cut off.
+  `1k`, `10k`), set below the plot's bottom edge. The readings at the
+  very edges (20 Hz, 20 kHz) are not drawn: centred on the border
+  they would be cut off.
 - The response line is drawn in segments: red low, green mid, blue
-  high — and the part below the low-cut cutoff frequency is orange
-  (`PHANTOM`, muted while the low cut is off, independent of the EQ
-  bypass), the low cut's own segment, as in TotalMix FX.
+  high. While the low cut is on, the part below the low-cut cutoff
+  frequency is orange (`PHANTOM`, independent of the EQ bypass), the
+  low cut's own segment, as in TotalMix FX. While the low cut is off,
+  no orange segment is drawn.
+- No vertical dotted or dashed line is drawn at the low-cut
+  frequency, in either state. The low-cut hit area stays at the
+  plot's bottom edge.
 - The boundaries are `sqrt(f1*f2)` and `sqrt(f2*f3)`, where the three band
   frequencies are sorted.
 - The three band frequencies are always present, including when a band is off.
 - Each band's frequency is marked on the plot: a thin dotted vertical
-  line at its centre frequency — thinner than the low cut's dashed
-  line — starting under the band number (`1`, `2`, `3`) at the plot
-  top, in the strip-button text size (`TEXT_STRIP_BUTTON`). Drawn
-  for every band, Off included, in the band colour under the one
-  muting law (further dimmed for an Off band). The low-cut dashed
-  line carries no marker at its foot.
-- While a handle is dragged, its readout (`2  1k  +6.5 dB  Q 1.00`,
-  or `LC  63`) stands at the plot's top-right corner.
+  line at its centre frequency, starting under the band number
+  (`1`, `2`, `3`) at the plot top with a gap between the number and
+  the line, in the strip-button text size (`TEXT_STRIP_BUTTON`).
+  Drawn for every band, Off included, in the band colour under the
+  one muting law (further dimmed for an Off band).
+- No numerical readout stands inside the plot while a handle is dragged.
+  The scale numbers, the band numbers and the frequency readings stay.
 - Every knob in a band's stack carries that stack's band colour on its arc:
   the gain, frequency and Q knobs alike.
 - A band handle is an unfilled circle carrying no number: the band
@@ -2096,8 +2165,7 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The low cut's colour is the standard orange (`PHANTOM`): its
   button lights in the stereo button's manner while enabled: an
   orange outline and orange label on the dark face, with no filled
-  face — its knob arc carries the orange too, and the graph draws
-  its dashed cutoff line in it. While the low cut itself is off, the same law
+  face — its knob arc carries the orange too. While the low cut itself is off, the same law
   applies to its row: the knob arc and readout desaturate, the
   graph line and handle mute, and the selected slope button grays
   to the muted orange (the unselected slope buttons are unchanged,
@@ -2125,23 +2193,37 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Frequency | 20 Hz..20 kHz |
 | Q | 0.7..5.0 |
 
-Band 1 and band 3 can be Bell or Shelf. Band 2 is Bell. Band 3 can also be a
-Low Pass (Hi Cut).
+Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High Shelf
+or Low Pass.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
 #### Type selection
 
 A type button shows the band number and a short type label (`1 Low`,
-`2 Bell`, `3 High`, `Hi Cut`, `Off`). Pressing it never changes the filter
-immediately. It opens a dropdown under the button listing the band's
-other available types. The dropdown is an overlay layer over the knobs
-below it; it does not push any row down. Selecting one writes that type
-and closes the dropdown. A band with no other available type — band 2
-as Bell — has no dropdown, and pressing its button does nothing.
+`2 Bell`, `3 High`, `3 LP`). Pressing it never changes the filter
+immediately. It opens a dropdown under the button listing every type
+the band's register can take, the current one included and marked
+selected (§1.1's selected face); each member is shown once. The
+dropdown is an overlay layer over the knobs below it; it does not push
+any row down. Selecting one writes that type and closes the dropdown;
+selecting the already-current member changes nothing. A band whose
+only selectable member is the one the button already shows — band 2
+as Bell — has no dropdown, and pressing its button does nothing: a
+list whose single member is already on the button would show that
+member twice.
 
-Dropdown names come from the TotalMix FX type strings: Off, Bell, Low
-Shelf, High Shelf, Low Pass. The shelf is qualified by its band side.
+Dropdown names are the RME register names: Bell, Low Shelf,
+High Shelf, Low Pass (FIREFFACE-UCX-PROTOCOL-SPEC §8.1,
+TOTALCONTROL-OSC-SPEC §7.2). There is no Off type: the registers
+carry no such value, so no list offers it and no per-band write
+accepts it. The lists are the device type registers: band 1 Bell and
+Low Shelf (`NN41`), band 3 Bell, High Shelf and Low Pass (`NN48`);
+band 2 has no type register and is fixed Bell. The lists are the
+same on every backend that has EQ. A band must already have ended
+its filter to stop its effect: a Bell or Shelf at 0 dB is flat, and
+a Low Pass band stops filtering by changing type (the channel EQ
+enable, `NN40`, still gates all three bands together).
 
 #### Hamburger menu
 
@@ -2165,16 +2247,17 @@ Room there is no overlay host (the section is pinned to the
 window's right edge); the cards draw in place at the panel's left
 guard, under row 1.
 
-A submenu flies out to the right of the main card, aligned with its
-parent item, which stays highlighted; the main menu stays visible and
-is never covered. Near the right edge the submenu flies out to the
-main card's left instead. The preset slot lists (Recall, Save,
-Factory, Rename) render compact — absolute line height and tight
-vertical padding — so all sixteen slots fit vertically inside the
-panel height without scrolling: the list top-aligns under row 1
-when parent alignment would run it past the bottom guard, and
-scrolls only at text sizes where even the compact list outgrows
-the panel. Recall and Save list the sixteen
+A submenu flies out to the right of the main card, its first item
+level with its parent item, which stays highlighted; the main menu
+stays visible and is never covered. Near the right edge the submenu
+flies out to the main card's left instead. The preset slot lists
+(Recall, Save, Factory, Rename) render compact — absolute line
+height and tight vertical padding — so all sixteen slots fit
+vertically inside the panel height without scrolling. The list
+shifts up from its level position only as far as the bound that
+paints it requires (the panel's bottom guard in a panel-bounded
+host, the window's bottom edge for the mixer-row overlay), and
+scrolls only when the list alone is taller than that bound (§1.1). Recall and Save list the sixteen
 `EQ Preset N` slots. Factory lists the factory preset names from the
 TotalMix FX factory name table. Rename lists the sixteen served
 preset names — the default `EQ Preset N` label where a slot has
@@ -2252,7 +2335,11 @@ between stacks is the panel guard width (`FLYOUT_PAD`). Every row
 except row 2 sits inside the guard padding. Row 2, the response plot,
 spans the full panel width edge to edge. Row 1's EQ button sits in
 the label stack and overflows into stack 2; the hamburger button
-sits in stack 4. Row 1's labels use the channel strip nameplate's
+sits in stack 4. The EQ button hugs its label (§4.5): it is as
+wide as `EQ` plus its padding and nothing more. The hamburger is
+a unique element with its own size, a little wider than the
+header height (`EQ_HAM_W` = 1.3 × `EQ_HEADER_H`); it does not
+take the EQ button's width. Row 1's labels use the channel strip nameplate's
 text size — the one definition (`TEXT_STRIP_NAME`) the strip name
 uses — at the default line height in button faces one line-height
 tall (`EQ_HEADER_H` = 1.3 × `TITLE_H`), the row centred on the
@@ -2273,14 +2360,17 @@ tooltips.
 
 The panel is exactly the standard strip height (350 px at scale 1,
 `STRIP_H`). The top inset is the header top (`EQ_TOP`), the
-bottom guard is `FLYOUT_PAD`, all six inter-row
-gaps (`SPACE_SM`: header, plot, type, gain, freq, Q, low cut), the
+bottom guard is `FLYOUT_PAD`, the six inter-row gaps, the
 header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
 natural heights), and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits its fixed
-height exactly and the bottom guard stays inside the panel. Every
-vertical distance is the same law: guard to first row, between
-every pair of rows, and last row to bottom guard.
+height exactly and the bottom guard stays inside the panel. The gap
+below the plot (plot to type row) is twice the standard row gap
+(`2 × SPACE_SM`), so the plot stands clear of the first knob row.
+The three gaps between the knob rows (gain, freq, Q, low cut) are
+half the standard row gap (`SPACE_TIGHT`); the wider plot gap is
+paid for there. The header-to-plot and type-to-gain gaps are the
+standard row gap (`SPACE_SM`).
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2289,6 +2379,54 @@ heights. Opening either moves no row. Opening one closes the other.
 The EQ panel carries no scrollable wrapper at all: its grid fits
 its fixed height exactly, so there is nothing to scroll, at any
 zoom. No slideout shows a scrollbar at normal size.
+
+### 4.5 Slideout sections and grid
+
+A slideout panel is a set of **sections**: each section is a group
+of rows governed by one enable. The EQ slideout's EQ section is
+the response plot, the type row and the three band knob rows
+(gain, freq, Q) under it; the low-cut row is its own section under
+the low-cut enable. A later Dynamics slideout follows the same
+shape: one section per function (compressor, expander, gate),
+each with its own enable.
+
+| Term | Definition |
+|---|---|
+| Section | The rows of a slideout governed by one enable switch. |
+| Enable button | The section's switch in the panel header. It hugs its label: as wide as its text plus its padding, never a column width. |
+| Knob stack | One column of the grid: a knob centred in a fixed stack width, with its readout. |
+
+The laws, for every slideout:
+
+- **One enable per section.** Everything in a section — its
+  indicator or plot, its type selectors, its knobs and their
+  readouts — takes that section's bright or dim state and no
+  other's. The EQ section is governed by the EQ enable alone;
+  the low-cut row by the low-cut enable alone, independent of
+  the EQ bypass.
+- **Enable buttons hug their label.** An enable button (EQ here,
+  Dynamics functions later) is exactly as wide as its text plus
+  its padding. A button that is its own element — the hamburger
+  — carries its own size instead of a neighbour's.
+- **Knobs form a square where the budget allows.** Within a
+  section, the horizontal distance between knob stacks and the
+  vertical distance between knob rows are the same distance: the
+  knob stack width plus one gap constant in both directions, so
+  the knobs stand on a square grid. Where a fixed panel height
+  binds instead — the EQ panel is exactly the strip height and
+  the plot absorbs the remainder — the vertical gaps may be
+  tighter than the horizontal ones, and the plot gives or takes
+  the difference. The horizontal pitch never changes to pay for
+  it, so columns never break.
+- **Rows outside a section align to the section's columns.** A
+  row belonging to another section (the low-cut row under the EQ
+  section) keeps its knobs in the section's knob stacks, so every
+  knob in every row shares the same column edges.
+- **Dropdowns list the selectable set, selected marked.** A
+  type or mode dropdown lists every member the control can take,
+  the current one included and marked selected, each member
+  once (§4.2). A control whose only selectable member is the one
+  it already shows opens no dropdown.
 
 A slideout has no close button; the strip tab that opened it closes it again.
 When vertical space is tight, a knob label may sit over the unused bottom
@@ -3116,7 +3254,9 @@ in (analog input to host)". Both are
 fixed blocks in the value column, aligned with the pickers: the caption
 column carries the label, the first line the total (`x.x ms`, one decimal,
 secondary grey), and the contributions in milliseconds below. The formulas
-and terms are in the manual §14.
+and terms are in the manual §14. Both readouts use the dialog text size
+and its scale, like every neighbouring settings row (§16.11.1); they do
+not use the UI scale.
 
 `Latency out` is shown when the device has a measured latency personality:
 
@@ -3997,7 +4137,9 @@ The space above the footer is one dialog-text line height.
 The footer space is separate from the row and section spaces.
 
 Menu text uses the iced default font.
-That is the system sans font.
+The default face is the bundled Noto Sans Condensed (Regular and Bold),
+narrower than the standard font; Inter stays embedded as the shaping
+fallback for glyphs the condensed faces do not carry.
 The tray settings window uses the same font.
 Menu text is the dialog text size.
 The dialog text size is GUI config (STATE-SPEC §6).
@@ -4133,7 +4275,7 @@ With view-only rights every strip is a report.
 Headers and menus carry only what the rights allow:
 
 - The device card names the user and the scope submixes, or `View only`.
-- The `SCENE` menu is absent.
+- The `Workspace` submenu is absent.
 - The `OPTIONS` menu carries no settings entries.
 - The unit picker is absent.
 - Audio Config is absent.

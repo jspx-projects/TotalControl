@@ -10064,19 +10064,7 @@ impl RmeDevice for Fireface {
         if self.is_uc() || idx >= self.inputs.len() || band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ input {idx} band {band}")));
         }
-        let supported = match band {
-            0 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
-            ),
-            1 => matches!(band_type, EqBandType::Off | EqBandType::Bell),
-            2 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::HighShelf | EqBandType::LowPass
-            ),
-            _ => false,
-        };
-        if !supported {
+        if !EqBandType::for_band(band).contains(&band_type) {
             return Err(Error::InvalidChannel(format!(
                 "EQ input {idx} band {} has no {band_type} type",
                 band + 1
@@ -10086,9 +10074,6 @@ impl RmeDevice for Fireface {
             return Err(Error::InvalidChannel(format!("input {idx} has no EQ")));
         };
         eq.bands[band].band_type = band_type;
-        if band_type == EqBandType::Off {
-            eq.bands[band].gain_db = 0.0;
-        }
         self.sync_input_eq(idx);
         let s = self.input_settings[idx];
         self.ucx_write_channel_settings(idx, false, &s)
@@ -13953,6 +13938,11 @@ mod tests {
         };
         dev.set_dynamics(ChannelId::Input(0), &dynamics).unwrap();
 
+        // The bands the test EQ never set carried the host alias
+        // Off; applying it normalized them to Bell (the register
+        // encoding of the alias), and the link copy carries that.
+        eq.bands[1].band_type = EqBandType::Bell;
+        eq.bands[2].band_type = EqBandType::Bell;
         dev.set_input_pair_linked(0, true).unwrap();
         assert_eq!(dev.inputs()[1].fx_send_db, -30.0);
         assert_eq!(dev.inputs()[1].eq, Some(eq));

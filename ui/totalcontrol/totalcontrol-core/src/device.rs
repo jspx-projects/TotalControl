@@ -1968,7 +1968,16 @@ pub trait RmeDevice {
         self.set_eq_low_cut_freq(idx, eq.low_cut_freq_hz)?;
         self.set_eq_low_cut_slope(idx, eq.low_cut_slope_db_oct)?;
         for (band, settings) in eq.bands.iter().enumerate() {
-            self.set_eq_band_type(idx, band, settings.band_type)?;
+            // The host alias Off encodes as Bell: a whole-EQ apply
+            // (link copies, preset recall) can carry it from a
+            // default or legacy band, and the per-band setter
+            // accepts only register types.
+            let band_type = if settings.band_type == EqBandType::Off {
+                EqBandType::Bell
+            } else {
+                settings.band_type
+            };
+            self.set_eq_band_type(idx, band, band_type)?;
             self.set_eq_band_freq(idx, band, settings.freq_hz)?;
             self.set_eq_band_q(idx, band, settings.q)?;
             self.set_eq_band_gain(idx, band, settings.gain_db)?;

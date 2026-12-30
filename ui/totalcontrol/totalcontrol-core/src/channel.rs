@@ -433,8 +433,12 @@ fn default_fx_return_db() -> f32 {
     -65.0
 }
 
-/// One EQ band's type (`mixer.c`'s `bf_eq_type_texts`: "Off"/"Bell"/
-/// "Low Shelf"/"High Shelf" — enum items 0-3).
+/// One EQ band's type. The UCX-family device type registers carry
+/// Bell and Shelf on band 1 (`NN41`), Bell, Shelf and Low Pass on
+/// band 3 (`NN48`), and fix band 2 to Bell (no type register).
+/// `Off` is not a device type: it is the host model's alias for a
+/// Bell band at 0 dB, kept so scenes written with it still load; no
+/// selector offers it and no per-band setter accepts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, Default)]
 pub enum EqBandType {
     #[default]
@@ -444,6 +448,20 @@ pub enum EqBandType {
     HighShelf,
     /// Band 3 only: low-pass (the manual's Hi Cut). Device value 2.
     LowPass,
+}
+
+impl EqBandType {
+    /// The types the band's device register can carry, in register
+    /// order — the one list behind every EQ type selector and every
+    /// per-band type setter, on every backend that has EQ. Band 2
+    /// has no type register and is fixed Bell.
+    pub fn for_band(band: usize) -> &'static [EqBandType] {
+        match band {
+            0 => &[EqBandType::Bell, EqBandType::LowShelf],
+            1 => &[EqBandType::Bell],
+            _ => &[EqBandType::Bell, EqBandType::HighShelf, EqBandType::LowPass],
+        }
+    }
 }
 
 /// One of the 3 parametric bands in an [`InputEq`] strip.
