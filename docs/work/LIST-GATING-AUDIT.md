@@ -69,11 +69,23 @@ capability derivation, and the per-device protocol specifications.
 ## Presence-gated rows with hardcoded lists
 
 - Optical output format `ADAT/SPDIF`: row gated by `caps.optical_out`.
-  List is a fixed two-way table. Population correct where present.
-- SPDIF Consumer/Professional: row gated to UC and UCX models. Fixed
-  two-way table. Population correct where present.
-- Device-sheet reference rows (Line In/Line Out/Phones): rows gated to
-  UC. Lists and codes are UC code maps. UCX uses different maps.
+  List is a fixed two-way table. Population correct where present. The
+  packed backend writes bit 10 of register `0x10` on the five
+  settings-law products.
+- Single-speed word clock and word-clock termination: rows gated by
+  `caps.word_clock_single_speed` and `caps.word_clock_termination`.
+  The packed backend writes bit 6 of register `0x10` for
+  single-speed. Termination writes register `0x17` bit 0 on UCX II
+  and UC II only; no termination row stands on UFX, Fireface 802 or
+  Babyface Pro FX.
+- SPDIF Consumer/Professional: row gated by `caps.spdif_professional`.
+  Fixed two-way table. Population correct where present. The packed
+  backend writes bit 7 of register `0x10` on the five settings-law
+  products.
+- Device-sheet reference rows (Line In/Line Out/Phones): rows gated by
+  `caps.global_line_refs` (UC plus the five packed settings-law
+  products). Lists and codes are the UC code maps. UCX uses different
+  maps. The packed backend writes the `0x17` reference fields.
 - Channel reference pickers: shown under `caps.input_level`. The list
   `LoGain/+4dBu/-10dBV` is hardcoded. Which served units have a LoGain
   position is not stated per profile. Needs-capture for UCX II and

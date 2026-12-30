@@ -1358,10 +1358,48 @@ impl DeviceProfile {
             input_link: false,
             eq_for_record: has_global(GlobalControl::EqForRecord),
             optical_out: has_global(GlobalControl::OpticalFormat),
-            word_clock_termination: has_global(GlobalControl::WordClockTermination),
+            spdif_professional: has_global(GlobalControl::SpdifProfessional),
+            word_clock_single_speed: has_global(GlobalControl::WordClock),
+            global_line_refs: self.global_line_refs(),
+            // A decoded termination position exists on the UC/UCX
+            // word-pair profiles and on UCX II / UC II (register
+            // `0x17` bit 0). On UFX, Fireface 802 and Babyface Pro FX
+            // bits 0-1 of register `0x17` carry microphone power, so
+            // the WordClockTermination global alone does not offer
+            // the row there.
+            word_clock_termination: has_global(GlobalControl::WordClockTermination)
+                && matches!(
+                    self.id,
+                    ProfileId::UcPc
+                        | ProfileId::UcAp
+                        | ProfileId::UcxIf0
+                        | ProfileId::UcxIf5
+                        | ProfileId::UcxIi
+                        | ProfileId::UcIi
+                ),
             clock_writable: self.clock_writable(),
             phones_paths: self.phones_paths,
         }
+    }
+
+    /// Whether this profile carries the global line-in, line-out
+    /// and phones reference rows. The UC profile offers them
+    /// through its word-pair backend; the five packed settings-law
+    /// profiles (UFX, Fireface 802, UCX II, UC II, Babyface Pro FX)
+    /// offer them through register `0x17`
+    /// (FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6). The UCX
+    /// keeps its per-group line-in reference instead.
+    pub fn global_line_refs(&self) -> bool {
+        matches!(
+            self.id,
+            ProfileId::UcPc
+                | ProfileId::UcAp
+                | ProfileId::Ufx
+                | ProfileId::Fireface802
+                | ProfileId::UcxIi
+                | ProfileId::UcIi
+                | ProfileId::BabyfaceProFx
+        )
     }
 
     /// Whether the backend serving this profile can write the clock

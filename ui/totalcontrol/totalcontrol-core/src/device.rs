@@ -719,6 +719,9 @@ pub trait RmeDevice {
             input_link: true,
             eq_for_record: true,
             optical_out: true,
+            spdif_professional: false,
+            word_clock_single_speed: false,
+            global_line_refs: false,
             word_clock_termination: false,
             clock_writable: self.protocol_features(),
             phones_paths: self

@@ -1150,6 +1150,122 @@ pub fn packed_clock_ep0(product: u32, source: &str) -> Option<(u16, u16)> {
     Some((bits, PACKED_CLOCK_MASK))
 }
 
+/// The update mask of the packed optical-out send: bit 10 of
+/// register `0x10`. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_OPTICAL_MASK: u16 = 0x0400;
+
+/// The update mask of the packed SPDIF-professional send: bit 7 of
+/// register `0x10`. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_SPDIF_PROFESSIONAL_MASK: u16 = 0x0080;
+
+/// The update mask of the packed single-speed word-clock send:
+/// bit 6 of register `0x10` (Div Wclk).
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub const PACKED_SINGLE_SPEED_MASK: u16 = 0x0040;
+
+/// Whether a product carries the Windows settings law for the
+/// packed register-`0x10` bit fields and the register-`0x17`
+/// reference fields: UFX `0x04`, Fireface 802 `0x0a`,
+/// UCX II `0x25`, UC II `0x24` and Babyface Pro FX `0x2b`.
+fn packed_settings_product(product: u32) -> bool {
+    matches!(product, 0x04 | 0x0a | 0x24 | 0x25 | 0x2b)
+}
+
+/// The `(wValue, wIndex)` pair of one packed optical-out send on
+/// register `0x10`: wValue bit 10 set for SPDIF output, clear for
+/// ADAT. `None` outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_optical_out_ep0(product: u32, spdif: bool) -> Option<(u16, u16)> {
+    packed_settings_product(product)
+        .then_some((if spdif { PACKED_OPTICAL_MASK } else { 0 }, PACKED_OPTICAL_MASK))
+}
+
+/// The `(wValue, wIndex)` pair of one packed SPDIF-professional
+/// send on register `0x10`. `None` outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_spdif_professional_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    packed_settings_product(product).then_some((
+        if on { PACKED_SPDIF_PROFESSIONAL_MASK } else { 0 },
+        PACKED_SPDIF_PROFESSIONAL_MASK,
+    ))
+}
+
+/// The `(wValue, wIndex)` pair of one packed single-speed
+/// word-clock send on register `0x10`. `None` outside the settings
+/// products. Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 5.
+pub fn packed_word_clock_single_speed_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    packed_settings_product(product).then_some((
+        if on { PACKED_SINGLE_SPEED_MASK } else { 0 },
+        PACKED_SINGLE_SPEED_MASK,
+    ))
+}
+
+/// The EP0 request of the packed reference sends: register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_REF_REQUEST: u8 = 0x17;
+
+/// The `(wValue, wIndex)` pair of one packed line-in reference
+/// send on register `0x17` for a stored GUI code (0 Lo Gain,
+/// 1 +4 dBu, 3 -10 dBV): bits 8-9 carry 0, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_line_in_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        0 => 0,
+        1 => 3,
+        3 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 8, 0x0300))
+}
+
+/// The `(wValue, wIndex)` pair of one packed line-out reference
+/// send on register `0x17` for a stored GUI code (2 Hi Gain,
+/// 3 +4 dBu, 1 -10 dBV): bits 6-7 carry 2, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_line_out_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        2 => 2,
+        3 => 3,
+        1 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 6, 0x00c0))
+}
+
+/// The `(wValue, wIndex)` pair of one packed phones reference
+/// send on register `0x17` for a stored GUI code (1 Hi Gain,
+/// 3 +4 dBu, 2 -10 dBV): bits 10-11 carry 2, 3 and 1 respectively.
+/// `None` for any other code or outside the settings products.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_phones_ref_ep0(product: u32, code: u16) -> Option<(u16, u16)> {
+    let bits = match code {
+        1 => 2,
+        3 => 3,
+        2 => 1,
+        _ => return None,
+    };
+    packed_settings_product(product).then_some(((bits as u16) << 10, 0x0c00))
+}
+
+/// The update mask of the packed word-clock termination send:
+/// bit 0 of register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_TERMINATION_MASK: u16 = 0x0001;
+
+/// The `(wValue, wIndex)` pair of one packed word-clock
+/// termination send on register `0x17`. A decoded termination
+/// position exists only on UCX II (`0x25`) and UC II (`0x24`);
+/// on UFX, Fireface 802 and Babyface Pro FX bits 0-1 of register
+/// `0x17` carry microphone power instead, so the result is `None`
+/// there and on every other product.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_word_clock_termination_ep0(product: u32, on: bool) -> Option<(u16, u16)> {
+    matches!(product, 0x24 | 0x25)
+        .then_some((u16::from(on), PACKED_TERMINATION_MASK))
+}
+
 /// The playback submit parameters of one packed class and
 /// product: the plane and the two destinations of the host-pan
 /// sends. Only UsbH19 products `0x25` and `0x2b` state them:
@@ -2291,6 +2407,51 @@ mod tests {
         assert!(packed_clock_ep0(0x24, "AES In").is_none());
         assert_eq!(PACKED_CLOCK_REQUEST, 0x10);
         assert_eq!(PACKED_CLOCK_MASK, 0x000f);
+    }
+
+    #[test]
+    fn the_packed_settings_bit_laws_state_fields_and_products() {
+        for product in [0x04, 0x0a, 0x24, 0x25, 0x2b] {
+            assert_eq!(packed_optical_out_ep0(product, true), Some((0x0400, 0x0400)));
+            assert_eq!(packed_optical_out_ep0(product, false), Some((0, 0x0400)));
+            assert_eq!(packed_spdif_professional_ep0(product, true), Some((0x0080, 0x0080)));
+            assert_eq!(packed_spdif_professional_ep0(product, false), Some((0, 0x0080)));
+            assert_eq!(packed_word_clock_single_speed_ep0(product, true), Some((0x0040, 0x0040)));
+            assert_eq!(packed_word_clock_single_speed_ep0(product, false), Some((0, 0x0040)));
+        }
+        assert!(packed_optical_out_ep0(0x1f, true).is_none());
+        assert!(packed_spdif_professional_ep0(0x1f, true).is_none());
+        assert!(packed_word_clock_single_speed_ep0(0x06, true).is_none());
+    }
+
+    #[test]
+    fn the_packed_reference_laws_map_gui_codes_to_driver_bits() {
+        // Line In: Lo Gain 0, +4 dBu 1 -> 3, -10 dBV 3 -> 1.
+        assert_eq!(packed_line_in_ref_ep0(0x25, 0), Some((0, 0x0300)));
+        assert_eq!(packed_line_in_ref_ep0(0x25, 1), Some((3 << 8, 0x0300)));
+        assert_eq!(packed_line_in_ref_ep0(0x25, 3), Some((1 << 8, 0x0300)));
+        assert!(packed_line_in_ref_ep0(0x25, 2).is_none());
+        // Line Out: Hi Gain 2 -> 2, +4 dBu 3 -> 3, -10 dBV 1 -> 1.
+        assert_eq!(packed_line_out_ref_ep0(0x04, 2), Some((2 << 6, 0x00c0)));
+        assert_eq!(packed_line_out_ref_ep0(0x04, 3), Some((3 << 6, 0x00c0)));
+        assert_eq!(packed_line_out_ref_ep0(0x04, 1), Some((1 << 6, 0x00c0)));
+        assert!(packed_line_out_ref_ep0(0x04, 0).is_none());
+        // Phones: Hi Gain 1 -> 2, +4 dBu 3 -> 3, -10 dBV 2 -> 1.
+        assert_eq!(packed_phones_ref_ep0(0x2b, 1), Some((2 << 10, 0x0c00)));
+        assert_eq!(packed_phones_ref_ep0(0x2b, 3), Some((3 << 10, 0x0c00)));
+        assert_eq!(packed_phones_ref_ep0(0x2b, 2), Some((1 << 10, 0x0c00)));
+        assert!(packed_phones_ref_ep0(0x2b, 0).is_none());
+        assert!(packed_line_in_ref_ep0(0x1f, 0).is_none());
+        assert_eq!(PACKED_REF_REQUEST, 0x17);
+    }
+
+    #[test]
+    fn the_packed_termination_law_exists_only_on_ucx_ii_and_uc_ii() {
+        assert_eq!(packed_word_clock_termination_ep0(0x25, true), Some((1, 0x0001)));
+        assert_eq!(packed_word_clock_termination_ep0(0x24, false), Some((0, 0x0001)));
+        for product in [0x04, 0x0a, 0x2b, 0x1f] {
+            assert!(packed_word_clock_termination_ep0(product, true).is_none());
+        }
     }
 
     #[test]

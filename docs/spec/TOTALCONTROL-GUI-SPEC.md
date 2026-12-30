@@ -1821,6 +1821,17 @@ page shows that value. A value is written when it changes there.
 | Firmware | yes | yes |
 | Serial | yes | yes |
 
+Row presence derives from the served profile's capability flags.
+The `Optical` row follows `optical_out`.
+The `SPDIF` row follows `spdif_professional`.
+The `Single speed word clock` row follows `word_clock_single_speed`.
+The Line In, Line Out and Phones reference rows follow `global_line_refs`.
+The termination row follows `word_clock_termination`, which is derived only
+where a termination position is decoded (UC, UCX, UCX II and UC II).
+On the UFX, Fireface 802, UCX II, UC II and Babyface Pro FX profiles the
+Optical, SPDIF, single-speed and reference rows stand.
+On the UFX, Fireface 802 and Babyface Pro FX profiles no termination row stands.
+
 On/off options are checkboxes with their label, except the word-clock
 termination checkbox, which stands after its caption. `Optical` and `SPDIF` are
 dropdowns (`ADAT`/`SPDIF`, `Consumer`/`Professional`). Every caption and
@@ -1846,9 +1857,10 @@ no reported input is absent. Rows appear and disappear as signals arrive, so
 the rows below them move.
 
 The `Single speed word clock` row and the `Word clock in` row with its
-`75 Ohm termination` label are clock-sync controls shown on every path. The
+`75 Ohm termination` label are clock-sync controls shown on every path
+where the served profile derives their flags. The
 label names the internal 75 Ohm resistor that terminates the word-clock
-input. The signal-path settings (Optical and SPDIF format, the UC
+input. The signal-path settings (Optical and SPDIF format, the global
 reference levels, EQ + D for record) and the Firmware/Serial readouts stay. The `Sample rate` row is the nominal-rate picker
 with three states, derived from the detected audio path and the host stream:
 
@@ -3887,7 +3899,8 @@ conductor, a grayed report while a stream or external owner sets the rate, and
 a read-only report of the device rate under an external clock; the pitch row
 is a white slider on the internal clock, inert while the running period has
 not adopted the selected buffer, and a gray 0 % report under an external clock.
-The UC adds the
+The profiles with `global_line_refs` (the UC and the five packed
+settings-law profiles) add the
 Line In, Line Out and Phones reference pickers at the bottom of DEVICE
 SETTINGS. Below it, GLOBAL carries the Width slider and the host-side flags:
 `AN 1>2` and `Input Link` are toggle buttons, and `EQ + D for record` is a

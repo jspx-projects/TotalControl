@@ -19571,8 +19571,6 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let text_size = state.dialog_text_size;
     let settings = state.device.settings();
     let caps = state.device.capabilities();
-    let uc = state.device.is_uc_model();
-    let ucx = state.device.is_ucx_model();
     // The label stack is as wide as its widest determining label — never
     // the section heading and never a fixed constant (GUI-SPEC §16.11.1).
     // Measuring every left-column label that pairs with a second-stack
@@ -19937,7 +19935,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .into(),
     );
 
-    if uc || ucx {
+    if caps.word_clock_single_speed {
         if device_controls {
             left = left.push(
                 check_toggle(
@@ -19964,7 +19962,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             Message::OpticalOutFormatChanged,
         ));
     }
-    if uc || ucx {
+    if caps.spdif_professional {
         left = left.push(choice_row(
             "SPDIF",
             ["Consumer", "Professional"],
@@ -20032,7 +20030,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             .into(),
         );
     }
-    if uc {
+    if caps.global_line_refs {
         left = left
             .push(ref_row(
                 "Line In",

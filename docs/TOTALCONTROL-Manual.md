@@ -422,7 +422,8 @@ and a Close action. The page body does not repeat the name.
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
   optical and S/PDIF format, word clock, pitch, and the engine in use with its
   graph rate, quantum, latency out and latency in, card stream, playing source
-  and source rate. The UC adds the Line In,
+  and source rate. The UC and the UFX, Fireface 802, UCX II, UC II and
+  Babyface Pro FX add the Line In,
   Line Out and Phones reference pickers. The UCX exposes those references on
   its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
   shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
@@ -707,7 +708,9 @@ support software termination. If it is not shown, your unit sets termination
 with a switch on the back panel. The UC exists in two hardware revisions: the
 earlier has a recessed mechanical switch (with a 75 Ω LED) and no software
 control; the later revision supports the software setting. On the UCX,
-termination is always software-controlled. TCS reads the setting from
+termination is always software-controlled. On the UCX II and UC II the
+termination row also appears. On the UFX, Fireface 802 and Babyface Pro FX it
+does not appear. TCS reads the setting from
 the unit when it connects.
 
 The panel separates what the device owns from what the host engine drives. In
@@ -717,7 +720,10 @@ while audio is stopped; while a stream runs, the row is a read-only report of
 the actual source. On units whose clock write is not decoded yet, the row
 stays a read-only report at all times and says so. The UFX, Fireface 802,
 UCX II, UC II and Babyface Pro FX clock rows are writable while audio is
-stopped. `Sample rate` is the nominal-rate picker. While nothing is
+stopped. On these five units the panel also carries the `Optical` picker
+(ADAT or SPDIF), the `SPDIF` picker (Consumer or Professional), the
+`Single speed word clock` checkbox, and the `Line In`, `Line Out` and
+`Phones` reference pickers. `Sample rate` is the nominal-rate picker. While nothing is
 playing you can set the rate, and the device keeps it. PipeWire holds the
 device open on its own while idle; that alone does not gray the picker, so
 you can still set the rate and the graph's default buffer with nothing playing.

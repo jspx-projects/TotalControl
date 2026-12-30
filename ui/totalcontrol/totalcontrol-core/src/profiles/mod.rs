@@ -232,6 +232,9 @@ mod tests {
             input_link: false,
             eq_for_record: false,
             optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: true,
+            global_line_refs: true,
             word_clock_termination: true,
             clock_writable: true,
             phones_paths: 4,
@@ -274,6 +277,9 @@ mod tests {
             input_link: false,
             eq_for_record: true,
             optical_out: true,
+            spdif_professional: true,
+            word_clock_single_speed: true,
+            global_line_refs: false,
             word_clock_termination: true,
             clock_writable: true,
             phones_paths: 4,
@@ -316,6 +322,9 @@ mod tests {
             input_link: false,
             eq_for_record: false,
             optical_out: false,
+            spdif_professional: false,
+            word_clock_single_speed: false,
+            global_line_refs: false,
             word_clock_termination: false,
             clock_writable: true,
             phones_paths: 4,
@@ -343,6 +352,42 @@ mod tests {
             );
             assert_eq!(profile(id).clock_writable(), expected, "{id:?}");
             assert_eq!(profile(id).capabilities().clock_writable, expected, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn settings_rows_name_exactly_the_decoded_profiles() {
+        use crate::profile::ProfileId;
+        for id in ProfileId::ALL {
+            let p = profile(id);
+            let caps = p.capabilities();
+            // Termination: word-pair UC/UCX plus UCX II and UC II.
+            // UFX, Fireface 802 and Babyface Pro FX carry the
+            // global but no decoded termination position.
+            let termination = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::UcxIf0
+                    | ProfileId::UcxIf5
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+            );
+            assert_eq!(caps.word_clock_termination, termination, "{id:?}");
+            // Global references: UC plus the five packed
+            // settings-law profiles.
+            let refs = matches!(
+                id,
+                ProfileId::UcPc
+                    | ProfileId::UcAp
+                    | ProfileId::Ufx
+                    | ProfileId::Fireface802
+                    | ProfileId::UcxIi
+                    | ProfileId::UcIi
+                    | ProfileId::BabyfaceProFx
+            );
+            assert_eq!(caps.global_line_refs, refs, "{id:?}");
+            assert_eq!(p.global_line_refs(), refs, "{id:?}");
         }
     }
 
@@ -389,7 +434,8 @@ mod tests {
         }
 
         // UC II: capability masks carry no Dynamics or FxSend bits;
-        // settings carry only clock source and sample rate.
+        // settings carry clock, sample rate and the decoded
+        // optical, SPDIF-format, word-clock and reference fields.
         let uc2 = profile(ProfileId::UcIi);
         let caps = uc2.capabilities();
         assert!(!uc2.input_ops.contains(Operation::Dynamics), "UC II dynamics op");
@@ -399,7 +445,13 @@ mod tests {
         assert!(caps.input_level, "UC II level");
         assert!(!caps.talkback, "UC II talkback");
         assert!(!caps.pitch, "UC II pitch");
-        assert!(!caps.word_clock_termination, "UC II termination");
+        // UC II carries the decoded termination position (register
+        // `0x17` bit 0, internal type 33).
+        assert!(caps.word_clock_termination, "UC II termination");
+        assert!(caps.optical_out, "UC II optical out");
+        assert!(caps.spdif_professional, "UC II SPDIF format");
+        assert!(caps.word_clock_single_speed, "UC II single speed");
+        assert!(caps.global_line_refs, "UC II global references");
 
         // UFX family: spec Pad = no and input rows carry no Pad or
         // Level switch evidence, so the input operation set offers

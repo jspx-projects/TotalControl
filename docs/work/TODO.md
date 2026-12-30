@@ -288,6 +288,25 @@ Baseline. The production cutover is done (H4/H30, #412). The GUI is a TCS link c
 | I2 | **OSC spec balpan range.** Global OSC balpan is `-1..+1` in code and spec. `TOTALCONTROL-OSC-SPEC.md` §13.3/§13.4 carries `-1..+1`, aligned with the code (`surfaces.rs`). | TCS OSC spec | done (spec aligned #446) |
 | I3 | **Server RME OSC pan string padding.** The GUI pan label prints zero-padded `L01`/`R01` and `C`. The server-side RME OSC pan string still prints unpadded `L1`/`R1`. Align it with the GUI form. Verified 2026-12-19: server site `osc_feedback.rs:94` is unpadded, GUI `strip.rs:578` is padded, and the TUI prints unpadded too (`totalcontrol-tui/src/main.rs:597`) — same class, decide scope together. | TCS OSC | open |
 
+## J. Mock-device menu test list
+
+Run each menu against the mock devices (one open mock per profile).
+Expected behaviour is stated per row.
+
+| # | Menu | Expected mock behaviour | Status |
+|---|---|---|---|
+| J1 | Audio Config clock-source picker, every profile | The picker lists exactly the served profile's clock sources. On a `clock_writable` profile a change stores the new source. On every other profile the row is a read-only report. | open |
+| J2 | Audio Config `Optical` picker (ADAT/SPDIF) | The row stands exactly when `optical_out` is derived. A change stores `optical_out_spdif` on the mock. | open |
+| J3 | Audio Config `SPDIF` picker (Consumer/Professional) | The row stands exactly when `spdif_professional` is derived. A change stores `spdif_professional` on the mock. | open |
+| J4 | `Single speed word clock` checkbox | The row stands exactly when `word_clock_single_speed` is derived. A change stores `word_clock_single_speed` on the mock. | open |
+| J5 | `Word clock in` 75 Ohm termination checkbox | The row stands exactly when `word_clock_termination` is derived. On the UFX, Fireface 802 and Babyface Pro FX mock profiles no termination row stands. A change stores `word_clock_termination` on the mock. | open |
+| J6 | Line In / Line Out / Phones reference pickers | The three rows stand together exactly when `global_line_refs` is derived. Each picker lists its three labels. A change stores the matching GUI code on the mock. | open |
+| J7 | Sample-rate picker states (active, grayed report, external-clock filler) | Each state presents as the GUI specification states. The row keeps its height in the filler state. | open |
+| J8 | Assign destination list and Cue target list, every profile | The lists derive from `speaker_b` and `phones_paths` of the served profile. No hardcoded destination or cue list appears. | open |
+| J9 | Settings-tab gating per profile | Every settings tab stands or is absent exactly as its capability law states for the served profile. | open |
+| J10 | Reset Mix menu entries | Entries stand or are absent per the served profile. A reset restores the mock to its profile seed state. | open |
+| J11 | OSC protocol radios | Both radios stand on every profile. The dialect is a session preference and never varies by product. | open |
+
 ## Work-note status
 
 | Note | Status |

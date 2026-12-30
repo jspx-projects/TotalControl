@@ -96,6 +96,12 @@ pub trait PackedTransport {
     fn send_clock(&mut self, _value: u16, _mask: u16) -> bool {
         false
     }
+    /// Send one field-scoped register value through EP0:
+    /// register, wValue the field value, wIndex the update mask.
+    /// Reports device success.
+    fn send_register(&mut self, _reg: u8, _value: u16, _mask: u16) -> bool {
+        false
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -197,6 +203,18 @@ impl PackedTransport for HwdepPackedTransport {
         self.dev
             .vendor(
                 PACKED_CLOCK_REQUEST,
+                crate::fireface::hwdep::Direction::Out,
+                value,
+                mask,
+                &[],
+            )
+            .is_ok()
+    }
+
+    fn send_register(&mut self, reg: u8, value: u16, mask: u16) -> bool {
+        self.dev
+            .vendor(
+                reg,
                 crate::fireface::hwdep::Direction::Out,
                 value,
                 mask,
@@ -885,6 +903,30 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// The reference-host product id of this unit.
     pub fn product(&self) -> u32 {
         self.product
+    }
+
+    /// Send one field-scoped settings value through EP0 and report
+    /// the outcome. `pair` is the law's `(wValue, wIndex)`; `None`
+    /// (no decoded law for this product or code) is an error, as is
+    /// a failed send. The caller adopts the value only on `Ok`.
+    fn send_settings_field(
+        &mut self,
+        reg: u8,
+        pair: Option<(u16, u16)>,
+        what: &str,
+    ) -> Result<(), Error> {
+        let Some((value, mask)) = pair else {
+            return Err(Error::InvalidChannel(format!(
+                "{what} writes are not decoded for this backend"
+            )));
+        };
+        if !self.transport.send_register(reg, value, mask) {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "packed settings send failed",
+            )));
+        }
+        Ok(())
     }
 
     /// Set the class capability bit `0x1000` input. The derivation
@@ -1681,6 +1723,97 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         Ok(())
     }
 
+    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
+        if self.inner.settings().optical_out_spdif == spdif {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_optical_out_ep0(self.product, spdif),
+            "Optical Out format",
+        )?;
+        self.inner.settings_mut().optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().spdif_professional == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_spdif_professional_ep0(self.product, on),
+            "S/PDIF format",
+        )?;
+        self.inner.settings_mut().spdif_professional = on;
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_single_speed == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_CLOCK_REQUEST,
+            packed_word_clock_single_speed_ep0(self.product, on),
+            "single-speed word clock",
+        )?;
+        self.inner.settings_mut().word_clock_single_speed = on;
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().word_clock_termination == on {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_word_clock_termination_ep0(self.product, on),
+            "word clock termination",
+        )?;
+        self.inner.settings_mut().word_clock_termination = on;
+        Ok(())
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().line_in_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_line_in_ref_ep0(self.product, code),
+            "line-input reference",
+        )?;
+        self.inner.settings_mut().line_in_ref = code;
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().line_out_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_line_out_ref_ep0(self.product, code),
+            "line-output reference",
+        )?;
+        self.inner.settings_mut().line_out_ref = code;
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        if self.inner.settings().phones_ref == code {
+            return Ok(());
+        }
+        self.send_settings_field(
+            PACKED_REF_REQUEST,
+            packed_phones_ref_ep0(self.product, code),
+            "phones reference",
+        )?;
+        self.inner.settings_mut().phones_ref = code;
+        Ok(())
+    }
+
     fn set_matrix_cell(
         &mut self,
         channel: ChannelId,
@@ -1759,6 +1892,15 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn apply_scene(&mut self, scene: &crate::scene::Scene) -> Result<(), Error> {
         let device_clock = self.inner.settings().clock_source.clone();
+        let device_settings = (
+            self.inner.settings().optical_out_spdif,
+            self.inner.settings().spdif_professional,
+            self.inner.settings().word_clock_single_speed,
+            self.inner.settings().word_clock_termination,
+            self.inner.settings().line_in_ref,
+            self.inner.settings().line_out_ref,
+            self.inner.settings().phones_ref,
+        );
         self.inner.apply_scene(scene)?;
         // A scene load writes the complete state: clear the
         // flushed snapshot so the flush sends every cell.
@@ -1790,6 +1932,86 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 }
             }
         }
+        // The flush carries none of the settings-law fields either.
+        // A scene change to one sends its EP0 field; a field with
+        // no decoded law (or a failed send) keeps the
+        // device-reported value and reports the mismatch, exactly
+        // as the clock field above.
+        let wanted_settings = (
+            self.inner.settings().optical_out_spdif,
+            self.inner.settings().spdif_professional,
+            self.inner.settings().word_clock_single_speed,
+            self.inner.settings().word_clock_termination,
+            self.inner.settings().line_in_ref,
+            self.inner.settings().line_out_ref,
+            self.inner.settings().phones_ref,
+        );
+        macro_rules! scene_field {
+            ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
+                if $wanted != $device {
+                    if let Err(e) = self.send_settings_field($reg, $pair, $what) {
+                        $revert(self.inner.settings_mut());
+                        return Err(e);
+                    }
+                }
+            };
+        }
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_optical_out_ep0(self.product, wanted_settings.0),
+            "Optical Out format",
+            wanted_settings.0,
+            device_settings.0,
+            |s: &mut DeviceSettings| s.optical_out_spdif = device_settings.0
+        );
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_spdif_professional_ep0(self.product, wanted_settings.1),
+            "S/PDIF format",
+            wanted_settings.1,
+            device_settings.1,
+            |s: &mut DeviceSettings| s.spdif_professional = device_settings.1
+        );
+        scene_field!(
+            PACKED_CLOCK_REQUEST,
+            packed_word_clock_single_speed_ep0(self.product, wanted_settings.2),
+            "single-speed word clock",
+            wanted_settings.2,
+            device_settings.2,
+            |s: &mut DeviceSettings| s.word_clock_single_speed = device_settings.2
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_word_clock_termination_ep0(self.product, wanted_settings.3),
+            "word clock termination",
+            wanted_settings.3,
+            device_settings.3,
+            |s: &mut DeviceSettings| s.word_clock_termination = device_settings.3
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_line_in_ref_ep0(self.product, wanted_settings.4),
+            "line-input reference",
+            wanted_settings.4,
+            device_settings.4,
+            |s: &mut DeviceSettings| s.line_in_ref = device_settings.4
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_line_out_ref_ep0(self.product, wanted_settings.5),
+            "line-output reference",
+            wanted_settings.5,
+            device_settings.5,
+            |s: &mut DeviceSettings| s.line_out_ref = device_settings.5
+        );
+        scene_field!(
+            PACKED_REF_REQUEST,
+            packed_phones_ref_ep0(self.product, wanted_settings.6),
+            "phones reference",
+            wanted_settings.6,
+            device_settings.6,
+            |s: &mut DeviceSettings| s.phones_ref = device_settings.6
+        );
         Ok(())
     }
 
@@ -2041,6 +2263,10 @@ pub struct FakePackedTransport {
     pub clocks: Vec<(u16, u16)>,
     /// When true, every clock send fails.
     pub fail_clocks: bool,
+    /// Every field-scoped register send `(reg, value, mask)`, in order.
+    pub registers: Vec<(u8, u16, u16)>,
+    /// When true, every register send fails.
+    pub fail_registers: bool,
 }
 
 impl FakePackedTransport {
@@ -2058,6 +2284,8 @@ impl FakePackedTransport {
             fail_gains: false,
             clocks: Vec::new(),
             fail_clocks: false,
+            registers: Vec::new(),
+            fail_registers: false,
         }
     }
 
@@ -2145,6 +2373,14 @@ impl PackedTransport for FakePackedTransport {
             return false;
         }
         self.clocks.push((value, mask));
+        true
+    }
+
+    fn send_register(&mut self, reg: u8, value: u16, mask: u16) -> bool {
+        if self.fail_registers {
+            return false;
+        }
+        self.registers.push((reg, value, mask));
         true
     }
 }
@@ -2434,6 +2670,85 @@ mod tests {
         device.apply_scene(&scene).unwrap();
         assert_eq!(device.settings().clock_source, "AES In");
         assert_eq!(device.transport.clocks, vec![(2, 0x000f), (6, 0x000f)]);
+    }
+
+    #[test]
+    fn a_settings_law_change_sends_the_ep0_field_once_and_adopts_on_success() {
+        let mut device = ucx_ii();
+        // No-change calls send nothing.
+        device.set_optical_out_format(false).unwrap();
+        device.set_spdif_professional(false).unwrap();
+        device.set_word_clock_single_speed(false).unwrap();
+        device.set_word_clock_termination(false).unwrap();
+        device.set_line_in_ref(0).unwrap();
+        assert!(device.transport.registers.is_empty());
+        device.set_optical_out_format(true).unwrap();
+        device.set_spdif_professional(true).unwrap();
+        device.set_word_clock_single_speed(true).unwrap();
+        device.set_word_clock_termination(true).unwrap();
+        device.set_line_in_ref(1).unwrap();
+        device.set_line_out_ref(3).unwrap();
+        device.set_phones_ref(3).unwrap();
+        assert_eq!(
+            device.transport.registers,
+            vec![
+                (0x10, 0x0400, 0x0400),
+                (0x10, 0x0080, 0x0080),
+                (0x10, 0x0040, 0x0040),
+                (0x17, 1, 0x0001),
+                (0x17, 3 << 8, 0x0300),
+                (0x17, 3 << 6, 0x00c0),
+                (0x17, 3 << 10, 0x0c00),
+            ]
+        );
+        let settings = device.settings();
+        assert!(settings.optical_out_spdif);
+        assert!(settings.spdif_professional);
+        assert!(settings.word_clock_single_speed);
+        assert!(settings.word_clock_termination);
+        assert_eq!(settings.line_in_ref, 1);
+        assert_eq!(settings.line_out_ref, 3);
+        assert_eq!(settings.phones_ref, 3);
+        // An invalid GUI code is refused with no send.
+        assert!(device.set_line_in_ref(2).is_err());
+        assert_eq!(device.settings().line_in_ref, 1);
+        // A failed send keeps the current value.
+        device.transport.fail_registers = true;
+        assert!(device.set_optical_out_format(false).is_err());
+        assert!(device.settings().optical_out_spdif);
+        device.transport.fail_registers = false;
+        // A scene change sends the same fields and applies.
+        let mut scene = device.capture_scene();
+        scene.settings.optical_out_spdif = false;
+        scene.settings.line_in_ref = 3;
+        device.apply_scene(&scene).unwrap();
+        assert!(!device.settings().optical_out_spdif);
+        assert_eq!(device.settings().line_in_ref, 3);
+        assert_eq!(
+            device.transport.registers.last().copied(),
+            Some((0x17, 1 << 8, 0x0300))
+        );
+    }
+
+    #[test]
+    fn a_settings_change_without_a_law_is_refused_and_the_value_kept() {
+        // UFX (product 0x04) has no decoded termination position:
+        // bits 0-1 of register 0x17 carry microphone power there.
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Ufx,
+            0x04,
+            0x20,
+        )
+        .unwrap();
+        assert!(device.set_word_clock_termination(true).is_err());
+        assert!(!device.settings().word_clock_termination);
+        // A Df product states no settings law at all.
+        let mut df = digiface_usb();
+        assert!(df.set_optical_out_format(true).is_err());
+        assert!(df.set_line_out_ref(3).is_err());
+        assert!(!df.settings().optical_out_spdif);
+        assert!(df.transport.registers.is_empty());
     }
 
     #[test]

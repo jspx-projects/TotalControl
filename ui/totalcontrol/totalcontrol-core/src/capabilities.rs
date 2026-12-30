@@ -77,6 +77,14 @@ pub struct DeviceCapabilities {
     pub input_link: bool,
     pub eq_for_record: bool,
     pub optical_out: bool,
+    /// The backend can write the S/PDIF Consumer/Professional format.
+    pub spdif_professional: bool,
+    /// The backend can write the single-speed word-clock (Div Wclk)
+    /// option.
+    pub word_clock_single_speed: bool,
+    /// The backend can write the global line-in, line-out and phones
+    /// reference levels (register `0x17` fields).
+    pub global_line_refs: bool,
     /// The backend can write the clock source to the unit. False hides
     /// the editable picker: the packed backends accept the profile's
     /// clock names but their clock-write encoding is not decoded yet,
