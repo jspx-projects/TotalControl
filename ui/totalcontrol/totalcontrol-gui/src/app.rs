@@ -3108,6 +3108,11 @@ pub enum Message {
     OptionsAudio,
     /// Closes the Options menu.
     CloseOptions,
+    /// Opens the top-bar device menu (the standard menu card),
+    /// or closes it.
+    ToggleDeviceMenu,
+    /// Closes the device menu.
+    CloseDeviceMenu,
     /// Start/stop the virtual 5.1 output.
     SetSurround51(bool),
     SetVuRelease(Option<u32>),
@@ -3921,6 +3926,9 @@ pub struct TotalControl {
     pub workspace_last_dir: Option<PathBuf>,
     /// Top-bar Options menu state.
     pub options_menu: OptionsMenu,
+    /// Whether the top-bar device menu (the standard menu card)
+    /// is open under the device picker.
+    pub device_menu_open: bool,
     /// Persisted intent for the virtual 5.1 output.
     pub surround_51: bool,
     /// Whether the helper process is currently running.
@@ -4892,6 +4900,7 @@ fn new_with_device_handle(
         workspace_pending: None,
         workspace_last_dir: None,
         options_menu: OptionsMenu::Closed,
+        device_menu_open: false,
         surround_51: false,
         surround_51_running: false,
         startup_mismatch: None,
@@ -5136,6 +5145,26 @@ fn external_clock_mismatch(state: &TotalControl) -> Option<(u32, u32)> {
 /// the clock is read-only and TotalControl steps aside.
 fn graph_writable(state: &TotalControl) -> bool {
     !detected_path(state).is_external()
+}
+
+/// Whether a graph node forces (or locks) the rate. PipeWire's own
+/// driver stream holding the PCM open does not count: with no client
+/// playing and no forcing conductor, TotalControl sets the graph
+/// default rate and the pickers stay active.
+fn rate_is_forced(state: &TotalControl) -> bool {
+    state
+        .conductor
+        .as_ref()
+        .is_some_and(|c| c.forces_rate() || c.lock_rate)
+}
+
+/// Whether a graph node forces (or locks) the quantum. The quantum
+/// twin of [`rate_is_forced`].
+fn quantum_is_forced(state: &TotalControl) -> bool {
+    state
+        .conductor
+        .as_ref()
+        .is_some_and(|c| c.forces_quantum() || c.lock_quantum)
 }
 
 /// Write the rate as the graph default (`clock.rate`), which a conducting
@@ -5703,7 +5732,11 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
     if let Some((_, h)) = state.window_size {
         if h > 0.0 {
             state.zoom_floor = 0.0;
-            state.ui_scale = mixer_fit_scale(h, state.row_mode);
+            state.ui_scale = mixer_fit_scale(
+                h,
+                state.row_mode,
+                top_bar_height(theme::dialog_text_size(config.dialog_text_size)),
+            );
         }
     }
     state.sel_out = view
@@ -5825,7 +5858,7 @@ fn apply_workspace_mixer(state: &mut TotalControl, workspace: &Workspace) {
         if let Some((_, h)) = state.window_size {
             if h > 0.0 {
                 state.zoom_floor = 0.0;
-                state.ui_scale = mixer_fit_scale(h, state.row_mode);
+                state.ui_scale = mixer_fit_scale(h, state.row_mode, top_bar_height(state.dialog_text_size));
             }
         }
     }
@@ -11920,6 +11953,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EqPresetRenameCancel
             | Message::WorkspaceHover(_)
             | Message::OptionsHover(_)
+            | Message::ToggleDeviceMenu
+            | Message::CloseDeviceMenu
             | Message::OscReady(_)
             | Message::OscLog(_)
             | Message::ToggleOscLog
@@ -14734,6 +14769,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.workspace_menu = WorkspaceMenu::Closed;
             } else if state.options_menu != OptionsMenu::Closed {
                 state.options_menu = OptionsMenu::Closed;
+            } else if state.device_menu_open {
+                state.device_menu_open = false;
             } else if state.settings_window.is_some() {
                 // The settings window is a peer surface, not a modal:
                 // close it after the main-window modals above.
@@ -16893,6 +16930,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::ToggleWorkspace => {
             state.options_menu = OptionsMenu::Closed;
+            state.device_menu_open = false;
             state.assign_menu = AssignMenu::Closed;
             state.workspace_menu = match state.workspace_menu {
                 WorkspaceMenu::Closed => WorkspaceMenu::Root,
@@ -16990,6 +17028,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::ToggleOptions => {
             state.workspace_menu = WorkspaceMenu::Closed;
+            state.device_menu_open = false;
             state.options_menu = match state.options_menu {
                 OptionsMenu::Closed => OptionsMenu::Root,
                 _ => OptionsMenu::Closed,
@@ -17017,6 +17056,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return open_settings_window(state, SettingsTab::Audio);
         }
         Message::CloseOptions => state.options_menu = OptionsMenu::Closed,
+        Message::ToggleDeviceMenu => {
+            let opening = !state.device_menu_open;
+            close_top_menus(state);
+            state.device_menu_open = opening;
+        }
+        Message::CloseDeviceMenu => state.device_menu_open = false,
         Message::SetSurround51(on) => {
             state.surround_51 = on;
             if state.tc_client.is_some() {
@@ -17061,6 +17106,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetDialogTextSize(size) => {
             state.dialog_text_size = theme::dialog_text_size(size);
             state.open_pick = None;
+            // The top bar's height follows the dialog size, so the
+            // fit scale re-derives against the new bar height.
+            refresh_mixer_scale(state);
         }
         Message::DialogPickToggle(id) => {
             if state.open_pick == Some(id) {
@@ -17258,7 +17306,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some((_, h)) = state.window_size {
                 if h > 0.0 {
                     state.zoom_floor = 0.0;
-                    state.ui_scale = mixer_fit_scale(h, mode);
+                    state.ui_scale = mixer_fit_scale(h, mode, top_bar_height(state.dialog_text_size));
                 }
             }
             row_scroll_restore = restore_row_scroll_task(state);
@@ -17345,14 +17393,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 ));
                 return Task::none();
             }
-            // A host stream owns the rate while it runs. Report the owner;
-            // never write a competing request.
-            if rate > 0 && (state.card_stream.is_some() || state.conductor.is_some()) {
+            // A forcing conductor owns the rate while it runs. Report
+            // the owner; never write a competing request. PipeWire's
+            // own idle driver stream does not own it: the graph
+            // default below is TotalControl's to set.
+            if rate > 0 && rate_is_forced(state) {
                 let owner = state
                     .conductor
                     .as_ref()
                     .map(|c| c.name.clone())
-                    .or_else(|| state.pcm_owner_comm.clone())
                     .unwrap_or_else(|| "the host stream".into());
                 state.notice = Some((
                     format!("The device rate is controlled by {owner}."),
@@ -17411,13 +17460,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 return Task::none();
             }
-            // A host stream sets the quantum while it runs.
-            if state.card_stream.is_some() || state.conductor.is_some() {
+            // A forcing conductor sets the quantum while it runs.
+            if quantum_is_forced(state) {
                 let owner = state
                     .conductor
                     .as_ref()
                     .map(|c| c.name.clone())
-                    .or_else(|| state.pcm_owner_comm.clone())
                     .unwrap_or_else(|| "the host stream".into());
                 if quantum > 0 {
                     state.notice = Some((
@@ -19090,6 +19138,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.device_menu_open {
+        base = stack(vec![base, device_menu_layer(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.show_about {
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
@@ -19634,11 +19688,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let rate_picker = if state.device.is_mock() {
         audio_path::PickerState::Active
     } else {
-        audio_path::rate_picker_state(
-            detected_path(state),
-            !internal,
-            state.card_stream.is_some() || state.conductor.is_some(),
-        )
+        audio_path::rate_picker_state(detected_path(state), !internal, rate_is_forced(state))
     };
     match rate_picker {
         audio_path::PickerState::Active => {
@@ -20048,9 +20098,10 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
         .text_size(text_size)
         .width(Length::Fixed(stack_pick_w));
-        let host_stream = state.card_stream.is_some() || state.conductor.is_some();
-        let quantum_control: Element<'static, Message> =
-            if audio_path::quantum_picker_state(detected_path(state), host_stream)
+        let quantum_control: Element<'static, Message> = if audio_path::quantum_picker_state(
+            detected_path(state),
+            quantum_is_forced(state),
+        )
                 == audio_path::PickerState::Grayed
             {
                 let value = if external_owner {
@@ -20699,7 +20750,7 @@ fn centered_dialog<'a>(
             .padding(theme::DIALOG_EDGE_PAD * scale)
             .width(Length::Fixed(width * scale)),
     );
-    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * scale;
+    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * top_bar_scale(state);
     let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
     let max_h = (window_h - top - theme::SPACE_XL * scale).max(200.0 * scale);
     let scroller = scrollable(card)
@@ -20757,6 +20808,7 @@ fn notice_toast(message: &str, scale: f32) -> Element<'_, Message> {
 fn close_top_menus(state: &mut TotalControl) {
     state.workspace_menu = WorkspaceMenu::Closed;
     state.options_menu = OptionsMenu::Closed;
+    state.device_menu_open = false;
 }
 
 /// Drop inline mixer edits and menus before a settings panel takes focus.
@@ -20785,7 +20837,10 @@ fn suspend_mixer_input(state: &mut TotalControl) {
 /// the bar row's `SPACE_XXL` gaps between them. Keep in sync with
 /// `top_bar` when its left-hand items change.
 fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
-    let scale = state.ui_scale;
+    // The bar's own law (`top_bar`): geometry at the dialog scale,
+    // labels at the bar's text size — never the mixer scale.
+    let scale = top_bar_scale(state);
+    let text_size = top_bar_text_size(state);
     let text_width = crate::widgets::dialog::text_width;
     // Brand lockup button: horizontal padding around the mark (when
     // the asset loads) plus the wordmark.
@@ -20799,7 +20854,7 @@ fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
     // QUICK / MIXER / MATRIX segmented toggle.
     let tab_w = ["QUICK", "MIXER", "MATRIX"]
         .iter()
-        .map(|label| text_width(label, theme::TEXT_MD * scale) + 2.0 * theme::SPACE_XL * scale)
+        .map(|label| text_width(label, text_size) + 2.0 * theme::SPACE_XL * scale)
         .sum::<f32>()
         + 2.0 * theme::SPACE_TIGHT;
     let workspace_w = text_width(
@@ -20810,7 +20865,7 @@ fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
         } else {
             "WORKSPACE"
         },
-        theme::TEXT_MD * scale,
+        text_size,
     ) + 2.0 * theme::SPACE_XL * scale;
     let gap = theme::SPACE_XXL;
     let workspace_left =
@@ -20827,6 +20882,49 @@ fn menu_below_top_bar<'a>(
     left_px: f32,
     close: Message,
     scale: f32,
+) -> Element<'a, Message> {
+    menu_below_top_bar_at(
+        card,
+        iced::Padding {
+            top: theme::TOP_BAR_H * scale + theme::SPACE_TIGHT * scale,
+            left: left_px,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        iced::Alignment::Start,
+        close,
+    )
+}
+
+/// The right-edge twin of [`menu_below_top_bar`]: the card's right
+/// edge sits `right_px` from the window's right edge — under the
+/// device picker, whose right edge is the bar's own right padding.
+/// A card wider than its button keeps that right edge and grows
+/// left, the same right-edge law as every dropdown (§1.1).
+fn menu_below_top_bar_right<'a>(
+    card: Element<'a, Message>,
+    right_px: f32,
+    close: Message,
+    scale: f32,
+) -> Element<'a, Message> {
+    menu_below_top_bar_at(
+        card,
+        iced::Padding {
+            top: theme::TOP_BAR_H * scale + theme::SPACE_TIGHT * scale,
+            left: 0.0,
+            right: right_px,
+            bottom: 0.0,
+        },
+        iced::Alignment::End,
+        close,
+    )
+}
+
+fn menu_below_top_bar_at<'a>(
+    card: Element<'a, Message>,
+    pad: iced::Padding,
+    align_x: iced::Alignment,
+    close: Message,
 ) -> Element<'a, Message> {
     // The catcher and the card are sibling layers of one stack,
     // never ancestor and descendant: a catcher `mouse_area`
@@ -20845,14 +20943,9 @@ fn menu_below_top_bar<'a>(
     )
     .on_press(close);
     let card_layer = container(opaque(card))
-        .align_x(iced::Alignment::Start)
+        .align_x(align_x)
         .align_y(iced::Alignment::Start)
-        .padding(iced::Padding {
-            top: theme::TOP_BAR_H * scale + theme::SPACE_TIGHT * scale,
-            left: left_px,
-            right: 0.0,
-            bottom: 0.0,
-        })
+        .padding(pad)
         .width(Length::Fill)
         .height(Length::Fill);
     iced::widget::Stack::new()
@@ -20951,7 +21044,7 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// its submenu out beside it — the main card stays visible —
 /// and hovering any other item closes the submenu again.
 fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = menu_scale(state);
+    let scale = top_bar_scale(state);
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     use crate::widgets::menu::MenuItem;
@@ -21020,7 +21113,7 @@ fn control_room_available(state: &TotalControl) -> bool {
 /// parent item stays highlighted — and hovering any other item
 /// closes the submenu again.
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = menu_scale(state);
+    let scale = top_bar_scale(state);
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     use crate::widgets::menu::MenuItem;
@@ -21092,6 +21185,29 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
         stack.into(),
         top_bar_button_left(state, true),
         Message::CloseOptions,
+        scale,
+    )
+}
+
+
+/// The top-bar device menu: the standard menu card
+/// (`widgets::menu`) under the device picker, right-aligned to
+/// the picker's right edge (the bar's right padding). Choosing a
+/// target sends `SelectDevice`, which closes every top menu.
+fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
+    let scale = top_bar_scale(state);
+    let text_size = state.dialog_text_size;
+    let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
+    use crate::widgets::menu::MenuItem;
+    let items: Vec<MenuItem> = device_targets(state)
+        .into_iter()
+        .map(|target| MenuItem::new(target.menu_label(), Message::SelectDevice(target)))
+        .collect();
+    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+    menu_below_top_bar_right(
+        card,
+        theme::SPACE_XXL * scale,
+        Message::CloseDeviceMenu,
         scale,
     )
 }
@@ -24061,7 +24177,10 @@ fn rtl_block_lines(
 /// is the output half A of the measured device span: the horizon split on ISO
 /// and UC, the symmetric unit half on UCX IF5. Every buffer is counted once.
 fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    // The settings rows follow the dialog point size, never the
+    // mixer zoom (GUI-SPEC §16.11.1) — the latency value and its
+    // formula lines included.
+    let scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
     if state.tc_client.is_some() {
         if let Some((summary, breakdown)) = &state.tc_latency_out {
             return rtl_block(summary.clone(), breakdown.clone(), theme::text_sec(), scale);
@@ -24139,7 +24258,7 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
 /// measured device span (ADC plus capture delivery); the live capture
 /// `snd_pcm_delay` is added on top. Unmeasured rates show no value.
 fn latency_in_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
     if state.tc_client.is_some() {
         return match &state.tc_latency_in {
             Some((summary, breakdown)) => {
@@ -24433,58 +24552,21 @@ fn page<'a>(body: impl Into<Element<'a, Message>>, right_pad: f32) -> Element<'a
     .into()
 }
 
-fn top_bar(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
-
-    // The device identity chip (name + connected/simulated status) used
-    // to live here — removed as a straight duplicate now that the
-    // sidebar's own device chip shows the same thing (see
-    // `sidebar::device_chip`, which absorbed the status dot/label this
-    // one used to carry). Everything else in this bar (view tabs, the
-    // Scene/Submix/Clock session tools) has no sidebar equivalent, so it
-    // stays — TotalMix's own control strip doesn't replace *this* bar's
-    // job, and neither does ours.
-
-    // View switch: a plain segmented toggle, not a chip — it's navigation,
-    // not a status readout, so it shouldn't carry the same visual weight
-    // as the identity chip. Both labels are always visible and clickable
-    // (previously only the active view's name showed, with no click
-    // target — Tab-key was the only way to switch).
-    let tab_toggle = row![
-        iced::widget::button(strip::centered_label_auto("QUICK", theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-            .style(theme::tab_toggle(state.view == View::Quick))
-            .on_press(Message::SetView(View::Quick)),
-        iced::widget::button(strip::centered_label_auto("MIXER", theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-            .style(theme::tab_toggle(state.view == View::Mixer))
-            .on_press(Message::SetView(View::Mixer)),
-        iced::widget::button(strip::centered_label_auto("MATRIX", theme::TEXT_MD * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-            .style(theme::tab_toggle(state.view == View::Matrix))
-            .on_press(Message::SetView(View::Matrix)),
-    ]
-    .spacing(theme::SPACE_TIGHT);
-
-    // Secondary session tool: the device picker. Scene save/load lives in
-    // the sidebar's Snapshots panel (see `sidebar::snapshots_panel`'s own
-    // comment); the slots are part of the current workspace.
-    // Flat fields, like everything else in the bar: this was the bar's
-    // only boxed element (a `chip`), and read as dropped into the corner.
+/// The device picker's targets, served unit first: the one list
+/// behind both the bar's picker button and its menu card. In TC
+/// mode the list comes from TCS (served unit, then every other
+/// present unit); standalone it is the open unit, then every other
+/// present unit, then the simulations.
+/// The device picker's targets, served unit first: the one list
+/// behind both the bar's picker button and its menu card. In TC
+/// mode the list comes from TCS (served unit, then every other
+/// present unit); standalone it is the open unit, then every other
+/// present unit, then the simulations.
+fn device_targets(state: &TotalControl) -> Vec<DeviceTarget> {
     let current_target = state
         .device_target
         .clone()
         .unwrap_or_else(|| state.device.target());
-    // The picker lists the active device first, then every
-    // alternative.  The list comes from TCS: the served unit
-    // first, then every other present unit plus the mock unit.
-    // In the test fixture path it lists the open device first,
-    // then present devices other than it, plus the simulations.
-    // The collapsed box shows the first entry, so the first entry
-    // is also the selected value passed to the widget below:
-    // passing a separately computed current label (the persisted
-    // target) could name a string that is not in the list at all,
-    // and the collapsed box then showed nothing recognisable.
     let identity_target = |u: &totalcontrol_link::payload::DeviceIdentity| DeviceTarget {
         // The served profile id decides when the peer sent one.
         // An older peer resolves by exact model name.
@@ -24494,7 +24576,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
                 .as_deref()
                 .and_then(totalcontrol_core::profile::ProfileId::from_label);
             if u.mock {
-                served_profile.map(DeviceKind::mock_kind_for_profile)
+                served_profile
+                    .map(DeviceKind::mock_kind_for_profile)
                     .unwrap_or(DeviceKind::MockUcx)
             } else if let Some(id) = served_profile {
                 DeviceKind::from_profile_id(id).unwrap_or(DeviceKind::Fireface)
@@ -24505,7 +24588,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
         incompatible: u.incompatible && !u.mock,
     };
-    let mut targets: Vec<DeviceTarget> = if state.tc_client.is_some() {
+    if state.tc_client.is_some() {
         let mut t: Vec<DeviceTarget> = state
             .tc_served
             .as_ref()
@@ -24522,14 +24605,12 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         t
     } else {
         let mut t: Vec<DeviceTarget> = vec![current_target.clone()];
-        t.extend(DeviceHandle::available_targets()
-            .into_iter()
-            .filter(|t| {
-                !matches!(
-                    t.kind,
-                    DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
-                ) && t != &current_target
-            }));
+        t.extend(DeviceHandle::available_targets().into_iter().filter(|t| {
+            !matches!(
+                t.kind,
+                DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
+            ) && t != &current_target
+        }));
         for kind in [
             DeviceKind::MockUcx,
             DeviceKind::MockUc,
@@ -24538,44 +24619,87 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
             t.push(DeviceTarget::kind_only(kind));
         }
         t
-    };
-    let device_labels: Vec<String> = targets.iter().map(DeviceTarget::menu_label).collect();
-    let targets_for_pick = targets.clone();
+    }
+}
+
+fn top_bar(state: &TotalControl) -> Element<'_, Message> {
+    // The bar follows the dialog text size, never the mixer scale:
+    // its labels run two points above the specified size
+    // (`top_bar_text_size`) and its geometry derives from the
+    // dialog scale (`top_bar_scale`), so a mixer zoom or resize
+    // leaves the bar untouched (GUI-SPEC §1.2).
+    let scale = top_bar_scale(state);
+    let text_size = top_bar_text_size(state);
+
+    // The device identity chip (name + connected/simulated status) used
+    // to live here — removed as a straight duplicate now that the
+    // sidebar's own device chip shows the same thing (see
+    // `sidebar::device_chip`, which absorbed the status dot/label this
+    // one used to carry). Everything else in this bar (view tabs, the
+    // Scene/Submix/Clock session tools) has no sidebar equivalent, so it
+    // stays — TotalMix's own control strip doesn't replace *this* bar's
+    // job, and neither does ours.
+
+    // View switch: a plain segmented toggle, not a chip — it's navigation,
+    // not a status readout, so it shouldn't carry the same visual weight
+    // as the identity chip. Both labels are always visible and clickable
+    // (previously only the active view's name showed, with no click
+    // target — Tab-key was the only way to switch).
+    let tab_toggle = row![
+        iced::widget::button(strip::centered_label_auto("QUICK", text_size))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .style(theme::tab_toggle(state.view == View::Quick))
+            .on_press(Message::SetView(View::Quick)),
+        iced::widget::button(strip::centered_label_auto("MIXER", text_size))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .style(theme::tab_toggle(state.view == View::Mixer))
+            .on_press(Message::SetView(View::Mixer)),
+        iced::widget::button(strip::centered_label_auto("MATRIX", text_size))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
+            .style(theme::tab_toggle(state.view == View::Matrix))
+            .on_press(Message::SetView(View::Matrix)),
+    ]
+    .spacing(theme::SPACE_TIGHT);
+
+    // Secondary session tool: the device picker. Scene save/load lives in
+    // the sidebar's Snapshots panel (see `sidebar::snapshots_panel`'s own
+    // comment); the slots are part of the current workspace.
+    // Flat fields, like everything else in the bar: this was the bar's
+    // only boxed element (a `chip`), and read as dropped into the corner.
+    let targets = device_targets(state);
     // In TC mode the served head is the truth (the persisted local
-    // target is stale); standalone uses the open unit's own flag.
-    let current_incompatible = if state.tc_client.is_some() {
-        targets.first().is_some_and(|t| t.incompatible)
-    } else {
-        current_target.incompatible
-    };
+    // target is stale); standalone the head is the open unit itself.
+    // Either way the head's incompatible flag is the one to show.
+    let current_incompatible = targets.first().is_some_and(|t| t.incompatible);
     // The served (or open) unit heads the list, and it is the
     // selected value: the collapsed box shows it, and the opened
     // list shows it first. With no unit served, the box says so —
     // never presenting the first present unit as current (E19 F9).
-    // The pick list renders a selected label absent from its options.
     let selected_label = if state.tc_client.is_some() && state.tc_served.is_none() {
         "No device".to_string()
     } else {
-        device_labels
+        targets
             .first()
-            .cloned()
-            .unwrap_or_else(|| current_target.menu_label())
+            .map(DeviceTarget::menu_label)
+            .unwrap_or_else(|| state.device.target().menu_label())
     };
-    let picker = pick_list(device_labels, Some(selected_label), move |label| {
-        let target = targets_for_pick
-            .iter()
-            .find(|target| target.menu_label() == label)
-            .cloned()
-            .unwrap_or_else(|| current_target.clone());
-        Message::SelectDevice(target)
-    },)
-    .style(theme::pick_list)
-    .menu_style(theme::menu)
-    .padding([
-        theme::SPACE_SM * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT),
-        theme::SPACE_MD * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT),
-    ])
-    .text_size(state.dialog_text_size);
+    // The device picker is a button opening the standard menu card
+    // (`device_menu_layer`), like every other top-bar menu. Its face
+    // shows the selected label at the bar's text size, sized from
+    // the rendered font so the face hugs its text.
+    let picker_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
+    let shown_label = format!(
+        "{selected_label} {}",
+        if state.device_menu_open { "\u{25b4}" } else { "\u{25be}" }
+    );
+    let picker_w = crate::widgets::dialog::text_width(&shown_label, text_size)
+        + 2.0 * theme::SPACE_MD * picker_scale;
+    let picker = iced::widget::button(strip::centered_label_auto(shown_label, text_size))
+        .padding([theme::SPACE_SM * picker_scale, theme::SPACE_MD * picker_scale])
+        .width(Length::Fill)
+        .style(theme::tab_toggle(state.device_menu_open))
+        .on_press(Message::ToggleDeviceMenu);
+    let picker = container(picker).width(Length::Fixed(picker_w));
     // A present-but-incompatible unit is flagged; hovering explains why.
     let picker: Element<'_, Message> = if current_incompatible {
         crate::widgets::strip::hint(picker, "incompatible driver", scale)
@@ -24638,7 +24762,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         } else {
             "WORKSPACE"
         },
-        theme::TEXT_MD * scale,
+        text_size,
     ))
     .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
     .style(theme::tab_toggle(
@@ -24654,7 +24778,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         } else {
             "OPTIONS ▴"
         },
-        theme::TEXT_MD * scale,
+        text_size,
     ))
     .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
     .style(theme::tab_toggle(state.options_menu != OptionsMenu::Closed))
@@ -25303,23 +25427,43 @@ fn mixer_row_height(scale: f32) -> f32 {
     SECTION_HEADER_H * scale + theme::SPACE_LG + strip::STRIP_H * scale
 }
 
+/// The top bar's height in pixels at a dialog text size: the bar
+/// follows the font setting, never the mixer scale, so its height
+/// is a fixed term in the fit budget, not a scaled one.
+pub(crate) fn top_bar_height(dialog_text_size: f32) -> f32 {
+    theme::TOP_BAR_H * dialog_text_size / theme::DIALOG_TEXT_DEFAULT
+}
+
+/// The top bar's text size: two points above the specified dialog
+/// size (GUI-SPEC §1.2). The bar never follows the mixer scale.
+pub(crate) fn top_bar_text_size(state: &TotalControl) -> f32 {
+    state.dialog_text_size + 2.0
+}
+
+/// The top bar's geometry scale: the dialog size over its default.
+/// Padding, the wordmark and the bar height derive from this, so
+/// the whole bar grows and shrinks with the font setting alone.
+pub(crate) fn top_bar_scale(state: &TotalControl) -> f32 {
+    state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT
+}
+
 /// The UI scale that makes the mixer fill `window_h` exactly: the
-/// scaled components (top bar, section headers, strip rows) grow with
-/// the scale, the gaps, page padding and per-row channel bands do
-/// not. Clamped to `SCALE_MIN..SCALE_MAX`; below the minimum full
-/// height the page scrolls vertically, above the maximum extra
-/// window height stays empty below the mixer.
-pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
+/// scaled components (section headers, strip rows) grow with the
+/// scale, the top bar (`top_bar_h`), the gaps, page padding and
+/// per-row channel bands do not. Clamped to `SCALE_MIN..SCALE_MAX`;
+/// below the minimum full height the page scrolls vertically, above
+/// the maximum extra window height stays empty below the mixer.
+pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode, top_bar_h: f32) -> f32 {
     let (scaled_at_one, fixed) = match row_mode {
         // Two vertical band slots: the side-by-side source rows share
         // one, the outputs row has its own.
         RowMode::Two => (
-            theme::TOP_BAR_H + 2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
-            6.0 * theme::SPACE_LG + 2.0 * ROW_BAND_H,
+            2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
+            top_bar_h + 6.0 * theme::SPACE_LG + 2.0 * ROW_BAND_H,
         ),
         RowMode::Three | RowMode::Auto => (
-            theme::TOP_BAR_H + 3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
-            8.0 * theme::SPACE_LG + 3.0 * ROW_BAND_H,
+            3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
+            top_bar_h + 8.0 * theme::SPACE_LG + 3.0 * ROW_BAND_H,
         ),
     };
     ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
@@ -25331,16 +25475,7 @@ pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
     state.sidebar_zoom
 }
 
-/// The scale menus draw at: the fit scale without the zoom floor.
-/// Menus neither grow nor shrink with wheel zoom; they still follow
-/// the window-fit scale. A user font setting replaces this derivation
-/// later.
-pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
-    match state.window_size {
-        Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
-        _ => theme::SCALE_DEFAULT,
-    }
-}
+
 
 /// Whether the Control and Shift keys are physically down right now,
 /// asked from the X server. Wheel events reach an unfocused window,
@@ -25431,7 +25566,7 @@ fn x11_ctrl_down() -> bool {
 fn refresh_mixer_scale(state: &mut TotalControl) {
     if let Some((_, h)) = state.window_size {
         if h > 0.0 {
-            let fit = mixer_fit_scale(h, state.row_mode);
+            let fit = mixer_fit_scale(h, state.row_mode, top_bar_height(state.dialog_text_size));
             if state.zoom_floor > 0.0 && fit >= state.zoom_floor {
                 state.zoom_floor = 0.0;
             }
@@ -25479,7 +25614,7 @@ fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
         let step = if y > 0.0 { 1.05 } else { 1.0 / 1.05 };
         let next = (state.ui_scale * step).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
         let fit = match state.window_size {
-            Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
+            Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode, top_bar_height(state.dialog_text_size)),
             _ => next,
         };
         if next <= fit {
@@ -27441,8 +27576,9 @@ fn eq_menu_cards(
 /// independent of the bypass and keeps its own colour.
 ///
 /// The panel is exactly the standard strip height. Top and bottom
-/// guards, all six inter-row gaps, the header and type rows and the
-/// four knob rows are equal-law spacings inside it, and the plot
+/// guards, the six inter-row gaps (the wider plot gap and the
+/// tighter knob-row gaps of `strip::EQ_GAPS_TOTAL`), the header and
+/// type rows and the four knob rows fit inside it, and the plot
 /// height is solved from the remainder (`eq_plot::PLOT_H`), so
 /// everything fits without scrolling and the bottom guard stays
 /// inside the panel. The frequency knobs are log-scaled, matching
@@ -27479,6 +27615,8 @@ fn eq_popover(
     // tight vertical padding). The overlay anchors below derive from
     // these, so a dropdown always lands under its button.
     let row_gap = theme::SPACE_SM * scale;
+    let plot_gap = strip::EQ_PLOT_GAP * scale;
+    let knob_gap = strip::EQ_KNOB_GAP * scale;
     let btn_h = strip::EQ_TYPE_ROW_H * scale;
     // Row 1's geometry: the header row is the nameplate text at
     // its default line height (`strip::EQ_HEADER_H` = 1.3 ×
@@ -27495,7 +27633,11 @@ fn eq_popover(
     let top_pad = strip::EQ_TOP * scale;
     let panel_h = strip::EQ_FLYOUT_H * scale;
 
-    let mut col = column![].spacing(row_gap);
+    // Zero column spacing: every inter-row gap is an explicit row,
+    // so the plot gap and the knob-row gaps carry their own heights
+    // (`strip::EQ_GAPS_TOTAL`, budgeted in `eq_plot::PLOT_H`).
+    let mut col = column![].spacing(0.0);
+    let gap_row = |h: f32| iced::widget::Space::new().height(Length::Fixed(h));
 
     // Row 1: EQ toggle in stacks 1-2, hamburger in stack 4. Both
     // labels use the strip nameplate's text size at the default
@@ -27526,15 +27668,21 @@ fn eq_popover(
     if menu_open {
         ham_text = ham_text.color(theme::ON_ACTIVE);
     }
+    // Both header faces take the same width: the label stack, its
+    // guard and one knob stack. The EQ button keeps that span and
+    // the hamburger takes it too, so the two faces match; the
+    // flexible space between them absorbs the difference.
+    let header_button_w = label_cell_w + guard + knob_w;
     let header = row![
         container(
             button(eq_text)
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
+                .width(Length::Fill)
                 .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
                 .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
-        .width(Length::Fixed(label_cell_w + guard + knob_w)),
+        .width(Length::Fixed(header_button_w)),
         iced::widget::Space::new().width(Length::Fill),
         container(
             button(
@@ -27550,10 +27698,11 @@ fn eq_popover(
             .style(theme::toggle_button(menu_open, theme::ACCENT))
             .on_press(Message::ToggleEqMenu(cid)),
         )
-        .width(Length::Fixed(knob_w)),
+        .width(Length::Fixed(header_button_w)),
     ]
     .align_y(iced::Alignment::Center);
     col = col.push(eq_guard_row(header.into(), pad));
+    col = col.push(gap_row(row_gap));
 
     // Row 2: the response plot, full panel width, edge to edge.
     col = col.push(eq_plot(
@@ -27568,6 +27717,7 @@ fn eq_popover(
             on_low_cut: Box::new(move |freq| Message::EqLowCutFreq(cid, freq)),
         },
     ));
+    col = col.push(gap_row(plot_gap));
 
     let label_text = |content: &'static str| text(content).size(text_xs).color(theme::text_sec());
     let label1 = |content: &'static str| {
@@ -27626,6 +27776,7 @@ fn eq_popover(
         type_row = type_row.push(container(btn).width(Length::Fixed(knob_w)));
     }
     col = col.push(eq_guard_row(type_row.into(), pad));
+    col = col.push(gap_row(row_gap));
 
     // Row 4: gain (two-line label) + the three gain knobs, arcs in
     // the stack colours.
@@ -27658,6 +27809,7 @@ fn eq_popover(
         }), knob_w));
     }
     col = col.push(eq_guard_row(gain_row.into(), pad));
+    col = col.push(gap_row(knob_gap));
 
     // Row 5: frequency (two-line label) + the three frequency knobs.
     let mut freq_row = row![label2("freq", "Hz")]
@@ -27691,6 +27843,7 @@ fn eq_popover(
         }), knob_w));
     }
     col = col.push(eq_guard_row(freq_row.into(), pad));
+    col = col.push(gap_row(knob_gap));
 
     // Row 6: Q + the three Q knobs.
     let mut q_row = row![label1("Q")].spacing(guard).align_y(iced::Alignment::Center);
@@ -27720,6 +27873,7 @@ fn eq_popover(
         }), knob_w));
     }
     col = col.push(eq_guard_row(q_row.into(), pad));
+    col = col.push(gap_row(knob_gap));
 
     // Last row: the low/cut button (label stack, toggle when the
     // device has a low cut, inert label otherwise), the frequency
@@ -27917,7 +28071,7 @@ fn eq_popover(
                 + header_h
                 + row_gap
                 + crate::widgets::eq_plot::PLOT_H * scale
-                + row_gap
+                + plot_gap
                 + btn_h
                 + row_gap;
             let mut drop_left = pad
@@ -31373,7 +31527,7 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle, eq_other_types, EqMenuSub,
+        ucx_urb_frames, update, mixer_fit_scale, top_bar_height, AssignMenu, ChannelId, DeviceHandle, eq_other_types, EqMenuSub,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         SettingsTab,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
@@ -33855,6 +34009,33 @@ mod tests {
     }
 
     #[test]
+    fn pipewire_driver_stream_alone_never_forces_rate_or_quantum() {
+        // PipeWire itself holds the PCM open while idle: that alone
+        // must not grey the rate/Buffer pickers or refuse their writes.
+        let mut state = new(true, None, None);
+        state.card_stream = Some(totalcontrol_core::pw_clock::CardStream {
+            rate: 96_000,
+            period: 256,
+            buffer: 8192,
+            channels: 18,
+            format: totalcontrol_core::pw_clock::PcmFormat::FloatLe,
+        });
+        assert!(!super::rate_is_forced(&state));
+        assert!(!super::quantum_is_forced(&state));
+        // A conductor forcing the rate and locking the quantum owns both.
+        state.conductor = Some(totalcontrol_core::pw_clock::Conductor {
+            node_id: 1,
+            name: "daw".into(),
+            force_rate: 96_000,
+            force_quantum: 0,
+            lock_rate: false,
+            lock_quantum: true,
+        });
+        assert!(super::rate_is_forced(&state));
+        assert!(super::quantum_is_forced(&state));
+    }
+
+    #[test]
     fn audio_performance_is_opt_in() {
         let mut state = new(true, None, None);
         assert!(!state.audio_performance);
@@ -33900,17 +34081,17 @@ mod tests {
 
     #[test]
     fn mixer_fit_scale_fills_the_window_height() {
-        // Three rows at scale 1: top bar 48 + 3 headers 51 + 3 strips
-        // 1050 = 1149 scaled units, plus 64 fixed gap/padding units
-        // and 3 channel bands of 6.
-        assert!((mixer_fit_scale(1231.0, RowMode::Three) - 1.0).abs() < 1e-6);
-        assert!((mixer_fit_scale(2380.0, RowMode::Three) - 2.0).abs() < 1e-6);
-        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 48 fixed
-        // gap/padding units and 2 channel bands of 6 (the side-by-side
-        // source rows share one vertical band slot).
-        assert!((mixer_fit_scale(842.0, RowMode::Two) - 1.0).abs() < 1e-6);
-        assert_eq!(mixer_fit_scale(420.0, RowMode::Three), theme::SCALE_MIN);
-        assert_eq!(mixer_fit_scale(9000.0, RowMode::Two), theme::SCALE_MAX);
+        // Three rows at scale 1: 3 headers 51 + 3 strips 1050 = 1101
+        // scaled units, plus the fixed top bar (48) and 64 fixed
+        // gap/padding units and 3 channel bands of 6.
+        assert!((mixer_fit_scale(1231.0, RowMode::Three, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2332.0, RowMode::Three, top_bar_height(14.0)) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 34 + 700 = 734 scaled, the fixed top
+        // bar 48, 48 fixed gap/padding units and 2 channel bands of 6
+        // (the side-by-side source rows share one vertical band slot).
+        assert!((mixer_fit_scale(842.0, RowMode::Two, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
+        assert_eq!(mixer_fit_scale(420.0, RowMode::Three, top_bar_height(14.0)), theme::SCALE_MIN);
+        assert_eq!(mixer_fit_scale(9000.0, RowMode::Two, top_bar_height(14.0)), theme::SCALE_MAX);
     }
 
     #[test]
@@ -33919,7 +34100,7 @@ mod tests {
         let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
         let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
-        let want = (1231.0 - 60.0) / 782.0;
+        let want = (1231.0 - 108.0) / 734.0;
         assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
         assert_eq!(state.window_width, 1600.0);
     }
@@ -33963,7 +34144,7 @@ mod tests {
         assert_eq!(state.zoom_floor, 0.0);
         // A growing window absorbs the zoom once fit reaches the floor.
         super::apply_wheel_zoom(&mut state, 1.0, true);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2380.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
         assert_eq!(state.zoom_floor, 0.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
         // Zooming out at fit changes nothing.
@@ -33977,32 +34158,32 @@ mod tests {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
         // Unzoomed: the fit scale follows the window live, up and down.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2380.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
         assert_eq!(state.zoom_floor, 0.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
         let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
         // Zoom in past fit so the content overflows.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2380.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
         super::apply_wheel_zoom(&mut state, 1.0, true);
         let zoomed = state.ui_scale;
         assert!((zoomed - 2.1).abs() < 1e-6, "{zoomed}");
         assert!((state.zoom_floor - zoomed).abs() < 1e-6);
         // A width-only resize keeps the content size; only the scrollbars
         // adjust.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2380.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2332.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Shrinking never scales zoomed content down.
         let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 1231.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Growing while fit stays below the floor keeps the content size.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2380.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2332.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Growing past the floor absorbs the zoom: fit takes over and the
         // floor clears.
         let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2500.0));
         assert_eq!(state.zoom_floor, 0.0);
-        let fit = super::mixer_fit_scale(2500.0, state.row_mode);
+        let fit = super::mixer_fit_scale(2500.0, state.row_mode, super::top_bar_height(14.0));
         assert!(fit > zoomed);
         assert!((state.ui_scale - fit).abs() < 1e-6, "{}", state.ui_scale);
         // After absorption a shrink follows fit down again.
@@ -37360,7 +37541,7 @@ mod tests {
         config.view.ui_scale = 1.0;
         apply_gui_config(&mut saved, &config);
         assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
-        let _ = update(&mut saved, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2380.0));
+        let _ = update(&mut saved, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
         assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 

@@ -33,8 +33,9 @@ use crate::theme;
 /// it is fixed — the header top inset (`strip::EQ_TOP`: the strip
 /// title's y shifted up by half the header overflow, so row 1
 /// stays centred on the title row) and the bottom guard
-/// (`FLYOUT_PAD`), six equal inter-row gaps (`SPACE_SM`; header,
-/// plot, type, gain, freq, Q, low cut), the header row
+/// (`FLYOUT_PAD`) and the six inter-row gaps (`EQ_GAPS_TOTAL`:
+/// the standard gap, the wider plot gap and the tighter knob-row
+/// gaps), the header row
 /// (`strip::EQ_HEADER_H` — the nameplate text at its default
 /// line height, the height row 1's button faces take so their
 /// glyphs centre on the face) and the type row
@@ -44,7 +45,7 @@ use crate::theme;
 /// panel.
 pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
     - (super::strip::EQ_TOP + theme::FLYOUT_PAD)
-    - 6.0 * theme::SPACE_SM
+    - super::strip::EQ_GAPS_TOTAL
     - super::strip::EQ_HEADER_H
     - super::strip::EQ_TYPE_ROW_H
     - 4.0 * super::strip::EQ_KNOB_BOX;
@@ -635,38 +636,6 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                     advanced_text::Alignment::Right,
                     iced::alignment::Vertical::Bottom,
                 );
-            }
-            if let Some(target) = state.drag {
-                let (content, x, color) = match target {
-                    Drag::Band(band) => {
-                        let b = self.eq.bands[band];
-                        (
-                            format!(
-                                "{}  {}  {:+.1} dB  Q {:.2}",
-                                band + 1,
-                                freq_label(b.freq_hz as f32),
-                                b.gain_db,
-                                b.q
-                            ),
-                            plot.x + plot.width - 4.0 * scale,
-                            self.handle_color(state, band),
-                        )
-                    }
-                    Drag::LowCut => (
-                        format!("LC  {}", freq_label(self.eq.low_cut_freq_hz as f32)),
-                        plot.x + plot.width - 4.0 * scale,
-                        theme::ACCENT,
-                    ),
-                };
-                frame.fill_text(Text {
-                    content,
-                    position: Point::new(x, plot.y + 3.0 * scale),
-                    color,
-                    size: (theme::TEXT_MICRO * scale).into(),
-                    align_x: advanced_text::Alignment::Right,
-                    align_y: iced::alignment::Vertical::Top,
-                    ..Text::default()
-                });
             }
         }
 
