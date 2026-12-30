@@ -2495,15 +2495,6 @@ impl SettingsTab {
     }
 }
 
-/// The top-bar Workspace menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WorkspaceMenu {
-    #[default]
-    Closed,
-    Root,
-    Factory,
-}
-
 /// What to do after the in-app unsaved-workspace confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspacePending {
@@ -2518,6 +2509,7 @@ pub enum OptionsMenu {
     #[default]
     Closed,
     Root,
+    Workspace,
     Reset,
 }
 
@@ -3070,29 +3062,18 @@ pub enum Message {
     ToggleFxPanel,
     /// Opens the Assign menu at its first level, or closes it.
     ToggleAssign,
-    /// Opens the top-bar Workspace menu, or closes it.
-    ToggleWorkspace,
     /// Opens a workspace file.
     WorkspaceOpen,
     /// Saves the current workspace, prompting for a path when it has none.
     WorkspaceSave,
     /// Saves the current workspace under a new path.
     WorkspaceSaveAs,
-    /// Opens the built-in surround layouts.
-    WorkspaceFactory,
-    /// Hover inside the Workspace menu: `true` opens the Factory
-    /// submenu, `false` (a plain item) closes it.
-    WorkspaceHover(bool),
-    /// Returns from the surround list to the Workspace root.
-    WorkspaceBack,
     /// Loads a built-in direct surround workspace.
     LoadSurroundWorkspace(crate::workspaces::SurroundLayout),
     /// Confirms the pending workspace replacement.
     WorkspaceConfirm,
     /// Cancels the pending workspace replacement.
     WorkspaceCancel,
-    /// Closes the Workspace menu.
-    CloseWorkspace,
     /// Opens the top-bar Options menu, or closes it.
     ToggleOptions,
     /// Opens the Reset Mix submenu.
@@ -3102,6 +3083,11 @@ pub enum Message {
     /// Hover inside the Options menu: `true` opens the Reset Mix
     /// submenu, `false` (a plain item) closes it.
     OptionsHover(bool),
+    /// Opens the Workspace submenu (above Reset Mix in Options).
+    OptionsWorkspace,
+    /// Hover inside the Options menu: `true` opens the Workspace
+    /// submenu, `false` (a plain item) closes it.
+    OptionsWorkspaceHover(bool),
     /// Opens the app-level TotalControl settings sheet from Options.
     OptionsSettings,
     /// Opens the device Audio Configuration panel from Options.
@@ -3897,8 +3883,6 @@ pub struct TotalControl {
     /// Whether the About modal is open: the version, the icon and the
     /// links, layered above the whole window (see `about::about_modal`).
     pub show_about: bool,
-    /// Top-bar Workspace menu state.
-    pub workspace_menu: WorkspaceMenu,
     /// The explicit workspace file, if one was opened or saved.  A
     /// recovered current workspace starts without one, so Save opens Save
     /// As.
@@ -4887,7 +4871,6 @@ fn new_with_device_handle(
         assign_pinned: false,
         assign_anim: None,
         show_about: false,
-        workspace_menu: WorkspaceMenu::Closed,
         workspace_path: None,
         current_workspace_path: None,
         current_unit_key: None,
@@ -6052,7 +6035,7 @@ fn apply_workspace_state(
     apply_workspace_mixer(state, workspace);
     state.workspace_path = path;
     state.workspace_dirty = false;
-    state.workspace_menu = WorkspaceMenu::Closed;
+    state.options_menu = OptionsMenu::Closed;
     state.snapshot_dirty = false;
     enforce_control_room_stereo(state);
     apply_control_room_assignments(state).map_err(|e| e.to_string())?;
@@ -11918,7 +11901,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::ControlRoomPflReplacesSolo(_)
             | Message::ControlRoomExclusiveSoloPfl(_)
             | Message::WorkspaceOpen
-            | Message::WorkspaceFactory
             | Message::MismatchUseTotalcontrol
             | Message::MismatchUseDevice
             | Message::MismatchAlwaysTotalcontrol
@@ -11951,7 +11933,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EqPresetRenameChanged(_)
             | Message::EqPresetRenameCommit
             | Message::EqPresetRenameCancel
-            | Message::WorkspaceHover(_)
+            | Message::OptionsWorkspaceHover(_)
             | Message::OptionsHover(_)
             | Message::ToggleDeviceMenu
             | Message::CloseDeviceMenu
@@ -11964,16 +11946,13 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SettingsWindowTab(_)
             | Message::CloseSettingsWindow
             | Message::ToggleAbout
-            | Message::ToggleWorkspace
             | Message::WorkspaceOpen
             | Message::WorkspaceSave
             | Message::WorkspaceSaveAs
-            | Message::WorkspaceFactory
-            | Message::WorkspaceBack
             | Message::WorkspaceConfirm
             | Message::WorkspaceCancel
-            | Message::CloseWorkspace
             | Message::ToggleOptions
+            | Message::OptionsWorkspace
             | Message::OptionsReset
             | Message::OptionsBack
             | Message::OptionsSettings
@@ -12213,7 +12192,6 @@ fn changes_workspace(message: &Message) -> bool {
             | Message::ControlRoomPflReplacesSolo(_)
             | Message::ControlRoomExclusiveSoloPfl(_)
             | Message::WorkspaceOpen
-            | Message::WorkspaceFactory
             | Message::LoadSurroundWorkspace(_)
     ) || changes_prefs(message)
         || changes_mix(message)
@@ -13273,12 +13251,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     if changes_workspace(&message)
         && !matches!(
             message,
-            Message::ToggleWorkspace
                 | Message::WorkspaceOpen
                 | Message::WorkspaceSave
                 | Message::WorkspaceSaveAs
                 | Message::LoadSurroundWorkspace(_)
-                | Message::CloseWorkspace
         )
     {
         state.workspace_dirty = true;
@@ -14765,8 +14741,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.workspace_pending = None;
             } else if state.show_about {
                 state.show_about = false;
-            } else if state.workspace_menu != WorkspaceMenu::Closed {
-                state.workspace_menu = WorkspaceMenu::Closed;
             } else if state.options_menu != OptionsMenu::Closed {
                 state.options_menu = OptionsMenu::Closed;
             } else if state.device_menu_open {
@@ -16928,28 +16902,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "assign", &e);
             }
         }
-        Message::ToggleWorkspace => {
-            state.options_menu = OptionsMenu::Closed;
-            state.device_menu_open = false;
-            state.assign_menu = AssignMenu::Closed;
-            state.workspace_menu = match state.workspace_menu {
-                WorkspaceMenu::Closed => WorkspaceMenu::Root,
-                WorkspaceMenu::Root | WorkspaceMenu::Factory => WorkspaceMenu::Closed,
-            };
-        }
-        Message::WorkspaceFactory => state.workspace_menu = WorkspaceMenu::Factory,
-        Message::WorkspaceHover(open) => {
-            if state.workspace_menu != WorkspaceMenu::Closed {
-                state.workspace_menu = if open {
-                    WorkspaceMenu::Factory
-                } else {
-                    WorkspaceMenu::Root
-                };
-            }
-        }
-        Message::WorkspaceBack => state.workspace_menu = WorkspaceMenu::Root,
         Message::LoadSurroundWorkspace(layout) => {
-            state.workspace_menu = WorkspaceMenu::Closed;
+            state.options_menu = OptionsMenu::Closed;
             state.workspace_pending = Some(WorkspacePending::Factory(layout));
             return Task::none();
         }
@@ -16965,9 +16919,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::WorkspaceCancel => state.workspace_pending = None,
-        Message::CloseWorkspace => state.workspace_menu = WorkspaceMenu::Closed,
         Message::WorkspaceOpen => {
-            state.workspace_menu = WorkspaceMenu::Closed;
+            state.options_menu = OptionsMenu::Closed;
             if state.tc_client.is_some() {
                 if let Some(path) = workspace_open_dialog(state) {
                     match std::fs::read_to_string(&path) {
@@ -16999,7 +16952,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return Task::none();
         }
         Message::WorkspaceSave => {
-            state.workspace_menu = WorkspaceMenu::Closed;
+            state.options_menu = OptionsMenu::Closed;
             if state.tc_client.is_some() {
                 tc_action(state, "export_scene", serde_json::json!({}));
                 return Task::none();
@@ -17015,7 +16968,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::WorkspaceSaveAs => {
-            state.workspace_menu = WorkspaceMenu::Closed;
+            state.options_menu = OptionsMenu::Closed;
             if state.tc_client.is_some() {
                 tc_action(state, "export_scene", serde_json::json!({}));
                 return Task::none();
@@ -17027,7 +16980,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::ToggleOptions => {
-            state.workspace_menu = WorkspaceMenu::Closed;
             state.device_menu_open = false;
             state.options_menu = match state.options_menu {
                 OptionsMenu::Closed => OptionsMenu::Root,
@@ -17036,6 +16988,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::OptionsReset => state.options_menu = OptionsMenu::Reset,
         Message::OptionsBack => state.options_menu = OptionsMenu::Root,
+        Message::OptionsWorkspace => state.options_menu = OptionsMenu::Workspace,
+        Message::OptionsWorkspaceHover(open) => {
+            if state.options_menu != OptionsMenu::Closed {
+                state.options_menu = if open {
+                    OptionsMenu::Workspace
+                } else {
+                    OptionsMenu::Root
+                };
+            }
+        }
         Message::OptionsHover(open) => {
             if state.options_menu != OptionsMenu::Closed {
                 state.options_menu = if open {
@@ -19004,22 +18966,143 @@ pub fn view(state: &TotalControl, window: window::Id) -> Element<'_, Message> {
         return settings_window_view(state);
     }
     let started = Instant::now();
-    let element = view_inner(state, window);
+    let (element, eq_anchor) = view_inner(state, window);
     if profiling() {
         profile_view_build(state, started.elapsed().as_secs_f32() * 1000.0);
     }
-    element
+    // The EQ hamburger menu rides above everything (GUI-SPEC
+    // §1.1): a window-level overlay anchored at its hamburger.
+    match eq_anchor {
+        Some((cid, ham_x, y_top))
+            if matches!(state.eq_menu, Some((c, _)) if c == cid) =>
+        {
+            match eq_menu_overlay_layer(state, cid, ham_x, y_top) {
+                Some(overlay) => stack(vec![element, overlay])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                None => element,
+            }
+        }
+        _ => element,
+    }
 }
 
-fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message> {
+/// The EQ hamburger menu as a window-level overlay (GUI-SPEC
+/// §1.1: a menu opens above everything else and never interacts
+/// with the content beneath it — it moves nothing, covers what
+/// it paints over, and is covered by nothing). Anchored at the
+/// hamburger (`ham_x` its left edge, `y_top` the main card's
+/// top, both window coordinates from `mixer_view`): the main
+/// card's left edge at the hamburger's, expanding right, the
+/// submenu beside it level with its parent item; near the
+/// window's right edge the pair flips — main card right-aligned
+/// with the hamburger's right edge, submenu to its left. The
+/// submenu shifts up only when it would leave the window.
+fn eq_menu_overlay_layer<'a>(
+    state: &'a TotalControl,
+    cid: ChannelId,
+    ham_x: f32,
+    y_top: f32,
+) -> Option<Element<'a, Message>> {
+    let scale = state.ui_scale;
+    let (win_w, win_h) = state
+        .window_size
+        .unwrap_or((state.window_width, state.window_width * 0.75));
+    let avail = (win_h - y_top).max(0.0);
+    let cards = eq_menu_cards(state, cid, scale, Some(avail))?;
+    let font_scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
+    let gap = theme::SPACE_TIGHT * font_scale;
+    let sub_w = cards.sub.as_ref().map_or(0.0, |(_, w, _, _)| *w);
+    let flipped = ham_x + cards.main_outer_w + gap + sub_w > win_w;
+    let main_left = if flipped {
+        (ham_x + strip::EQ_HAM_W * scale - cards.main_outer_w).max(0.0)
+    } else {
+        ham_x
+    };
+    let (row_left, row_cards) = match cards.sub {
+        Some((sub, _, dy, _)) if flipped => (
+            (main_left - gap - sub_w).max(0.0),
+            row![
+                container(opaque(sub)).padding(iced::Padding {
+                    top: dy,
+                    ..iced::Padding::ZERO
+                }),
+                opaque(cards.main),
+            ]
+            .spacing(gap)
+            .into(),
+        ),
+        sub => (
+            main_left,
+            crate::widgets::menu::with_submenu(
+                cards.main,
+                sub.map(|(elem, _, dy, _)| (elem, dy)),
+                gap,
+            ),
+        ),
+    };
+    // Sibling layers, the top-bar menus' pattern: the catcher
+    // below takes every press outside the cards; the card layer
+    // is opaque at its own bounds.
+    let catcher = mouse_area(
+        iced::widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(Message::ToggleEqMenu(cid));
+    let card_layer = container(opaque(row_cards))
+        .align_x(iced::Alignment::Start)
+        .align_y(iced::Alignment::Start)
+        .padding(iced::Padding {
+            left: row_left,
+            top: y_top,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    Some(
+        iced::widget::Stack::new()
+            .push(catcher)
+            .push(card_layer)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+    )
+}
+
+fn view_inner(
+    state: &TotalControl,
+    _window: window::Id,
+) -> (
+    Element<'_, Message>,
+    Option<(ChannelId, f32, f32)>,
+) {
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_cr_block) = match state.view {
+    let (content, fx_cr_block, eq_anchor) = match state.view {
         View::Quick => quick_view(state, fx_width),
         View::Mixer => mixer_view(state, fx_width),
-        View::Matrix => (matrix_view(state), None),
+        View::Matrix => (matrix_view(state), None, None),
     };
+    // The EQ hamburger anchor in window coordinates: the view
+    // reports Y relative to the page container's top; the top bar
+    // (and the disconnected banner, when shown) sit above it.
+    let banner_h = if state.connected {
+        0.0
+    } else {
+        2.0 * theme::SPACE_SM * state.ui_scale
+            + 1.3 * theme::TEXT_SM * state.ui_scale
+    };
+    let eq_anchor = eq_anchor.map(|(cid, x, y)| {
+        (
+            cid,
+            x,
+            y + top_bar_height(state.dialog_text_size) + banner_h,
+        )
+    });
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
     // child the real window height for layout/hit-testing, even though
@@ -19126,12 +19209,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
-    if state.workspace_menu != WorkspaceMenu::Closed {
-        base = stack(vec![base, workspace_menu_layer(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
     if state.options_menu != OptionsMenu::Closed {
         base = stack(vec![base, options_menu_layer(state)])
             .width(Length::Fill)
@@ -19168,12 +19245,15 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if state.startup_mismatch.is_some() {
         // RME's mismatch prompt is the topmost modal: it must be answered
         // before the mixer is used.
-        stack(vec![base, sync_dialog::mismatch_modal(state)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        (
+            stack(vec![base, sync_dialog::mismatch_modal(state)])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None,
+        )
     } else {
-        base
+        (base, eq_anchor)
     }
 }
 
@@ -20806,7 +20886,6 @@ fn notice_toast(message: &str, scale: f32) -> Element<'_, Message> {
 }
 
 fn close_top_menus(state: &mut TotalControl) {
-    state.workspace_menu = WorkspaceMenu::Closed;
     state.options_menu = OptionsMenu::Closed;
     state.device_menu_open = false;
 }
@@ -20826,17 +20905,17 @@ fn suspend_mixer_input(state: &mut TotalControl) {
 /// Place a menu card at `left` below the top bar.  The click catcher starts
 /// below the bar, so clicking another top-bar menu switches to it on the
 /// first press instead of being consumed by the open menu.
-/// The left edge, in window pixels, of the WORKSPACE (`options =
-/// false`) or OPTIONS button in the top bar — the anchor the menus
-/// below the bar align to, the standard menu convention (a menu's
-/// left edge is its button's left edge).
+/// The left edge, in window pixels, of the OPTIONS button in the
+/// top bar — the anchor its menu below the bar aligns to, the
+/// standard menu convention (a menu's left edge is its button's
+/// left edge).
 ///
 /// Mirrors `top_bar`'s own layout law, measured with the rendered
-/// font: the bar container's left padding, the brand lockup button,
-/// the QUICK/MIXER/MATRIX tab row and the WORKSPACE button, with
-/// the bar row's `SPACE_XXL` gaps between them. Keep in sync with
-/// `top_bar` when its left-hand items change.
-fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
+/// font: the bar container's left padding, the brand lockup button
+/// and the QUICK/MIXER/MATRIX tab row, with the bar row's
+/// `SPACE_XXL` gaps between them. Keep in sync with `top_bar`
+/// when its left-hand items change.
+fn top_bar_button_left(state: &TotalControl) -> f32 {
     // The bar's own law (`top_bar`): geometry at the dialog scale,
     // labels at the bar's text size — never the mixer scale.
     let scale = top_bar_scale(state);
@@ -20857,24 +20936,7 @@ fn top_bar_button_left(state: &TotalControl, options: bool) -> f32 {
         .map(|label| text_width(label, text_size) + 2.0 * theme::SPACE_XL * scale)
         .sum::<f32>()
         + 2.0 * theme::SPACE_TIGHT;
-    let workspace_w = text_width(
-        if state.workspace_menu != WorkspaceMenu::Closed {
-            "WORKSPACE ▴"
-        } else if state.workspace_dirty {
-            "WORKSPACE *"
-        } else {
-            "WORKSPACE"
-        },
-        text_size,
-    ) + 2.0 * theme::SPACE_XL * scale;
-    let gap = theme::SPACE_XXL;
-    let workspace_left =
-        theme::SPACE_XXL * scale + brand_w + gap + tab_w + gap;
-    if options {
-        workspace_left + workspace_w + gap
-    } else {
-        workspace_left
-    }
+    theme::SPACE_XXL * scale + brand_w + theme::SPACE_XXL + tab_w + theme::SPACE_XXL
 }
 
 fn menu_below_top_bar<'a>(
@@ -21011,62 +21073,6 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
     centered_dialog(state, body.into(), Message::WorkspaceCancel, 460.0)
 }
 
-/// The top-bar Workspace menu.  The file dialogs use the remembered
-/// workspace folder, defaulting to the user's Documents directory.
-///
-/// A central menu card (`widgets::menu`) at the font setting's size:
-/// the text follows `dialog_text_size`, never the GUI scale; GUI
-/// scale only places the card. Hovering `Factory Workspaces` flies
-/// its submenu out beside it — the main card stays visible —
-/// and hovering any other item closes the submenu again.
-fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = top_bar_scale(state);
-    let text_size = state.dialog_text_size;
-    let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
-    use crate::widgets::menu::MenuItem;
-    let plain_hover = Message::WorkspaceHover(false);
-    let mut items: Vec<MenuItem> = vec![
-        MenuItem::new("Open Workspace…", Message::WorkspaceOpen)
-            .on_hover(plain_hover.clone()),
-        MenuItem::new("Save Workspace", Message::WorkspaceSave)
-            .on_hover(plain_hover.clone()),
-        MenuItem::new("Factory Workspaces ▸", Message::WorkspaceFactory)
-            .on_hover(Message::WorkspaceHover(true))
-            .active(state.workspace_menu == WorkspaceMenu::Factory),
-        MenuItem::new("Save Workspace As…", Message::WorkspaceSaveAs)
-            .on_hover(plain_hover),
-    ];
-    let parent_index = 2usize;
-    let (main, _) =
-        crate::widgets::menu::menu_card(items.split_off(0), text_size, font_scale, None);
-    let sub = if state.workspace_menu == WorkspaceMenu::Factory {
-        let sub_items: Vec<MenuItem> = workspaces::SurroundLayout::ALL
-            .iter()
-            .map(|layout| {
-                MenuItem::new(
-                    layout.menu_label().to_string(),
-                    Message::LoadSurroundWorkspace(*layout),
-                )
-            })
-            .collect();
-        let (sub, _) =
-            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
-        let dy = crate::widgets::menu::card_padding(font_scale)
-            + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
-        Some((sub, dy))
-    } else {
-        None
-    };
-    // The submenu sits beside the main card in a row
-    // (`widgets::menu::with_submenu`), aligned with its parent item.
-    menu_below_top_bar(
-        crate::widgets::menu::with_submenu(main, sub, theme::SPACE_TIGHT * font_scale),
-        top_bar_button_left(state, false),
-        Message::CloseWorkspace,
-        scale,
-    )
-}
-
 /// Whether the Control Room menu and settings are meaningful for the active
 /// backend, gated on the dedicated Control Room capability.  A backend
 /// with no Control Room surface (Babyface-classic in TotalMix) keeps the
@@ -21076,14 +21082,15 @@ fn control_room_available(state: &TotalControl) -> bool {
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
-/// app-level settings, Control Room settings and the Reset Mix submenu.
+/// app-level settings, Control Room settings, the Workspace file
+/// submenu and the Reset Mix submenu.
 ///
 /// A central menu card (`widgets::menu`) at the font setting's size:
 /// the text follows `dialog_text_size`, never the GUI scale; GUI
-/// scale only places the card. Hovering `Reset Mix` flies its
-/// submenu out beside it — the main card stays visible and the
-/// parent item stays highlighted — and hovering any other item
-/// closes the submenu again.
+/// scale only places the card. Hovering `Workspace` or `Reset Mix`
+/// flies its submenu out beside it — the main card stays visible
+/// and the parent item stays highlighted — and hovering any other
+/// item closes the submenu again.
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let scale = top_bar_scale(state);
     let text_size = state.dialog_text_size;
@@ -21126,6 +21133,19 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                 .on_hover(plain_hover.clone()),
         );
     }
+    let workspace_parent_index = items.len();
+    items.push(
+        MenuItem::new(
+            if state.workspace_dirty {
+                "Workspace * ▸"
+            } else {
+                "Workspace ▸"
+            },
+            Message::OptionsWorkspace,
+        )
+        .on_hover(Message::OptionsWorkspaceHover(true))
+        .active(state.options_menu == OptionsMenu::Workspace),
+    );
     items.push(
         MenuItem::new("Reset Mix ▸", Message::OptionsReset)
             .on_hover(Message::OptionsHover(true))
@@ -21144,6 +21164,30 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
         let dy = crate::widgets::menu::card_padding(font_scale)
             + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
         Some((sub, dy))
+    } else if state.options_menu == OptionsMenu::Workspace {
+        // The workspace file actions, then the built-in factory
+        // layouts in the same submenu (no second level).
+        let mut sub_items: Vec<MenuItem> = vec![
+            MenuItem::new("Open Workspace…", Message::WorkspaceOpen),
+            MenuItem::new("Save Workspace", Message::WorkspaceSave),
+            MenuItem::new("Save Workspace As…", Message::WorkspaceSaveAs),
+        ];
+        sub_items.extend(
+            crate::workspaces::SurroundLayout::ALL
+                .iter()
+                .map(|layout| {
+                    MenuItem::new(
+                        layout.menu_label().to_string(),
+                        Message::LoadSurroundWorkspace(*layout),
+                    )
+                }),
+        );
+        let (sub, _) =
+            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
+        let dy = crate::widgets::menu::card_padding(font_scale)
+            + workspace_parent_index as f32
+                * crate::widgets::menu::item_height(text_size, font_scale);
+        Some((sub, dy))
     } else {
         None
     };
@@ -21151,7 +21195,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     // (`widgets::menu::with_submenu`), aligned with its parent item.
     menu_below_top_bar(
         crate::widgets::menu::with_submenu(main, sub, theme::SPACE_TIGHT * font_scale),
-        top_bar_button_left(state, true),
+        top_bar_button_left(state),
         Message::CloseOptions,
         scale,
     )
@@ -21162,9 +21206,9 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 /// (`widgets::menu`) under the device picker, left-aligned with
 /// the picker's left edge and expanding right — the same law as
 /// every other top-bar menu (GUI-SPEC §1.1, §3). The current
-/// target (the head of the list, unless no unit is served) is
-/// marked selected. Choosing a target sends `SelectDevice`,
-/// which closes every top menu.
+/// target is not listed: the picker face already shows it, and
+/// no element is shown twice. Choosing a target sends
+/// `SelectDevice`, which closes every top menu.
 fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let scale = top_bar_scale(state);
     let text_size = state.dialog_text_size;
@@ -21174,10 +21218,8 @@ fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let items: Vec<MenuItem> = device_targets(state)
         .into_iter()
         .enumerate()
-        .map(|(idx, target)| {
-            MenuItem::new(target.menu_label(), Message::SelectDevice(target))
-                .active(served && idx == 0)
-        })
+        .filter(|(idx, _)| !(served && *idx == 0))
+        .map(|(_, target)| MenuItem::new(target.menu_label(), Message::SelectDevice(target)))
         .collect();
     let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
     // The picker's left edge: the bar spans the mixer content
@@ -24615,12 +24657,27 @@ fn device_picker_w(state: &TotalControl) -> f32 {
             .map(DeviceTarget::menu_label)
             .unwrap_or_else(|| state.device.target().menu_label())
     };
-    let shown_label = format!(
-        "{selected_label} {}",
-        if state.device_menu_open { "\u{25b4}" } else { "\u{25be}" }
-    );
-    crate::widgets::dialog::text_width(&shown_label, text_size)
+    // The name and the marker are separate elements (`top_bar`'s
+    // picker face is a row of the two): the marker sits beside the
+    // name and can never wrap under it, so a measurement that is a
+    // little short cannot shift the name up out of alignment.
+    let arrow = device_picker_arrow(state);
+    crate::widgets::dialog::text_width(&selected_label, text_size)
+        + theme::SPACE_SM * picker_scale
+        + crate::widgets::dialog::text_width(arrow, text_size)
+        // A little margin over the measured width: the measurement
+        // font and the rendered font can differ by a few pixels.
+        + 2.0 * theme::SPACE_TIGHT * picker_scale
         + 2.0 * theme::SPACE_MD * picker_scale
+}
+
+/// The device picker's open/closed marker.
+fn device_picker_arrow(state: &TotalControl) -> &'static str {
+    if state.device_menu_open {
+        "\u{25b4}"
+    } else {
+        "\u{25be}"
+    }
 }
 
 fn top_bar(state: &TotalControl) -> Element<'_, Message> {
@@ -24687,14 +24744,33 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // The device picker is a button opening the standard menu card
     // (`device_menu_layer`), like every other top-bar menu. Its face
     // shows the selected label at the bar's text size, sized from
-    // the rendered font so the face hugs its text.
+    // the rendered font so the face hugs its text. The marker is a
+    // separate element beside the name, never part of the name's
+    // text: a single string whose measured width fell a little
+    // short wrapped the marker under the name and shifted the name
+    // up out of alignment with the bar.
     let picker_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
-    let shown_label = format!(
-        "{selected_label} {}",
-        if state.device_menu_open { "\u{25b4}" } else { "\u{25be}" }
-    );
     let picker_w = device_picker_w(state);
-    let picker = iced::widget::button(strip::centered_label_auto(shown_label, text_size))
+    let picker_face = container(
+        row![
+            text(selected_label)
+                .size(text_size)
+                .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+                    text_size,
+                )))
+                .wrapping(iced::advanced::text::Wrapping::None),
+            text(device_picker_arrow(state))
+                .size(text_size)
+                .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+                    text_size,
+                )))
+                .wrapping(iced::advanced::text::Wrapping::None),
+        ]
+        .spacing(theme::SPACE_SM * picker_scale)
+        .align_y(iced::Alignment::Center),
+    )
+    .center(Length::Fill);
+    let picker = iced::widget::button(picker_face)
         .padding([theme::SPACE_SM * picker_scale, theme::SPACE_MD * picker_scale])
         .width(Length::Fill)
         .style(theme::tab_toggle(state.device_menu_open))
@@ -24752,24 +24828,6 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         .style(theme::ghost_button)
         .on_press(Message::ToggleAbout);
 
-    // Workspace > Open/Save.  The file itself is the complete host-side
-    // configuration; the menu is deliberately separate from Options.
-    let workspace = iced::widget::button(strip::centered_label_auto(
-        if state.workspace_menu != WorkspaceMenu::Closed {
-            "WORKSPACE ▴"
-        } else if state.workspace_dirty {
-            "WORKSPACE *"
-        } else {
-            "WORKSPACE"
-        },
-        text_size,
-    ))
-    .padding([theme::SPACE_SM * scale, theme::SPACE_XL * scale])
-    .style(theme::tab_toggle(
-        state.workspace_menu != WorkspaceMenu::Closed,
-    ))
-    .on_press(Message::ToggleWorkspace);
-
     // Options > Reset Mix and Settings.  Reset Mix is a submenu; Settings
     // opens the app-level sheet.
     let options = iced::widget::button(strip::centered_label_auto(
@@ -24787,7 +24845,6 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     let mut bar = row![
         brand,
         tab_toggle,
-        workspace,
         options,
         // Everything right of here is the tool side of the bar: the
         // flexible space sits in the middle, so the session chip stays
@@ -27394,47 +27451,56 @@ fn eq_menu_top(scale: f32) -> f32 {
 struct EqMenuCards<'a> {
     main: Element<'a, Message>,
     main_outer_w: f32,
-    sub: Option<(Element<'a, Message>, f32, f32)>,
+    /// The submenu card, its outer width, its offset below the
+    /// main card's top, and its outer height.
+    sub: Option<(Element<'a, Message>, f32, f32, f32)>,
 }
 
 /// Where a preset submenu card lands and whether it scrolls.
-/// The sixteen-slot lists render compact (`menu::compact_item_height`)
-/// so the whole list fits the panel height from the menu's top at
-/// ordinary text sizes — no scrolling, nothing clipped (Rename,
-/// whose parent item is last, is the tightest case). Alignment
-/// prefers the parent item when the list fits below it, then the
-/// panel top; scrolling inside the panel height is only the
-/// fallback at text sizes where even the compact list is taller
-/// than the panel. Returns `(dy from the main card's top, height)`.
+/// The submenu's first item stands level with its parent item —
+/// the alignment law of every child menu (GUI-SPEC §1.1). `avail`
+/// is the room below the main card's top inside the host area
+/// that can paint the submenu (a row band, a panel): the submenu
+/// shifts up only as far as that bound requires, and scrolls
+/// inside the bound only when the list alone is taller than it.
+/// A host that can grow instead (the mixer rows extend their
+/// band by the overflow) passes `None` and the submenu always
+/// stands level with its parent. Returns `(dy from the main
+/// card's top, scroll height)`.
 fn eq_preset_submenu_layout(
     parent_index: usize,
     count: usize,
     text_size: f32,
     font_scale: f32,
-    scale: f32,
+    avail: Option<f32>,
 ) -> (f32, Option<f32>) {
     let card_pad = crate::widgets::menu::card_padding(font_scale);
     let parent_dy = card_pad
         + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
     let list_outer_h = count as f32 * crate::widgets::menu::compact_item_height(text_size, font_scale)
         + 2.0 * card_pad;
-    let avail_outer = (strip::EQ_FLYOUT_H * scale
-        - eq_menu_top(scale)
-        - theme::FLYOUT_PAD * scale)
-        .max(0.0);
-    if list_outer_h <= avail_outer {
-        (0.0, None)
-    } else if list_outer_h <= avail_outer - parent_dy {
-        (parent_dy, None)
-    } else {
-        (0.0, Some((avail_outer - 2.0 * card_pad).max(0.0)))
+    match avail {
+        None => (parent_dy, None),
+        Some(avail) if parent_dy + list_outer_h <= avail => (parent_dy, None),
+        Some(avail) if list_outer_h <= avail => (avail - list_outer_h, None),
+        Some(avail) => (0.0, Some((avail - 2.0 * card_pad).max(0.0))),
     }
+}
+
+/// The room below the EQ hamburger menu's main card top inside
+/// the slideout panel: from the menu top to the panel's bottom
+/// guard. The bound for hosts whose area ends at the panel
+/// (Quick view, Control Room in place); the mixer rows host
+/// grows instead and passes no bound.
+fn eq_preset_avail(scale: f32) -> f32 {
+    (strip::EQ_FLYOUT_H * scale - eq_menu_top(scale) - theme::FLYOUT_PAD * scale).max(0.0)
 }
 
 fn eq_menu_cards(
     state: &TotalControl,
     cid: ChannelId,
     scale: f32,
+    avail_below_main_top: Option<f32>,
 ) -> Option<EqMenuCards<'_>> {
     let open_sub = match state.eq_menu {
         Some((c, sub)) if c == cid => sub,
@@ -27442,8 +27508,8 @@ fn eq_menu_cards(
     };
     // Menu text follows the font setting, never the GUI scale:
     // glyphs are `dialog_text_size`, padding derives from it.
-    // `scale` (the slideout's GUI scale) only bounds the submenu
-    // list inside the panel height.
+    // `scale` is the slideout's GUI scale; the caller supplies
+    // any host-bound for the submenu's vertical placement.
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     use crate::widgets::menu::MenuItem;
@@ -27518,14 +27584,27 @@ fn eq_menu_cards(
             })
             .collect();
         // Compact preset items, placed by the one layout law
-        // above: the whole list fits the panel without scrolling
-        // at ordinary sizes.
+        // above: the submenu's first item stands level with its
+        // parent item unless the host bound requires a shift.
         let count = sub_items.len();
-        let (dy, height) =
-            eq_preset_submenu_layout(parent_index, count, text_size, font_scale, scale);
+        let (dy, height) = eq_preset_submenu_layout(
+            parent_index,
+            count,
+            text_size,
+            font_scale,
+            avail_below_main_top,
+        );
+        let card_pad = crate::widgets::menu::card_padding(font_scale);
+        let outer_h = match height {
+            Some(h) => h + 2.0 * card_pad,
+            None => {
+                count as f32 * crate::widgets::menu::compact_item_height(text_size, font_scale)
+                    + 2.0 * card_pad
+            }
+        };
         let (elem, outer_w) =
             crate::widgets::menu::menu_card(sub_items, text_size, font_scale, height);
-        (elem, outer_w, dy)
+        (elem, outer_w, dy, outer_h)
     });
 
     Some(EqMenuCards {
@@ -28026,11 +28105,13 @@ fn eq_popover(
     // submenu needs beyond the panel.
     let mut menu_extra_w = 0.0f32;
     if draw_menu {
-        if let Some(cards) = eq_menu_cards(state, cid, scale) {
+        if let Some(cards) =
+            eq_menu_cards(state, cid, scale, Some(eq_preset_avail(scale)))
+        {
             let menu_top = eq_menu_top(scale);
             let gap = theme::SPACE_TIGHT
                 * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
-            if let Some((_, sub_outer_w, _)) = &cards.sub {
+            if let Some((_, sub_outer_w, _, _)) = &cards.sub {
                 menu_extra_w = (pad + cards.main_outer_w + gap + sub_outer_w
                     - strip::EQ_FLYOUT_W * scale)
                     .max(0.0);
@@ -28042,7 +28123,7 @@ fn eq_popover(
                 right: 0.0,
                 bottom: 0.0,
             }));
-            if let Some((sub, _, dy)) = cards.sub {
+            if let Some((sub, _, dy, _)) = cards.sub {
                 stack = stack.push(container(sub).padding(iced::Padding {
                     left: sub_left,
                     top: menu_top + dy,
@@ -28175,7 +28256,6 @@ fn mixer_row_block<'a>(
     strips: Element<'a, Message>,
     content_w: f32,
     route: Option<(ChannelId, f32)>,
-    eq_menu: Option<(ChannelId, f32)>,
     view_w: f32,
 ) -> Element<'a, Message> {
     let scale = state.ui_scale;
@@ -28246,70 +28326,11 @@ fn mixer_row_block<'a>(
             }
         }
     }
-    if let Some((cid, ham_x)) = eq_menu {
-        if let Some(cards) = eq_menu_cards(state, cid, scale) {
-            // Standard menu behaviour: a press anywhere outside the
-            // cards closes the menu (the catcher below them), and
-            // the cards capture their own presses (`opaque` bounds).
-            layers.push(
-                mouse_area(
-                    iced::widget::Space::new()
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                )
-                .on_press(Message::ToggleEqMenu(cid))
-                .into(),
-            );
-            let scroll_x = state.row_scroll[row.index()].x;
-            let y_top =
-                SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale);
-            // The main card is left-aligned with the hamburger's
-            // left edge and expands right. Near the row's right
-            // edge it flips: right-aligned with the hamburger's
-            // right edge, expanding left, submenu to its left.
-            let gap = theme::SPACE_TIGHT
-                * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
-            let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _)| *w);
-            let mut main_left = ham_x - scroll_x;
-            let flipped = main_left + cards.main_outer_w > view_w;
-            if flipped {
-                main_left = ham_x - scroll_x + strip::EQ_HAM_W * scale
-                    - cards.main_outer_w;
-            }
-            let main_left = main_left.max(0.0);
-            let sub_left = if flipped {
-                (main_left - gap - sub_outer_w).max(0.0)
-            } else {
-                main_left + cards.main_outer_w + gap
-            };
-            layers.push(
-                container(opaque(cards.main))
-                    .padding(iced::Padding {
-                        left: main_left,
-                        top: y_top,
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-            );
-            if let Some((sub, _, dy)) = cards.sub {
-                layers.push(
-                    container(opaque(sub))
-                        .padding(iced::Padding {
-                            left: sub_left,
-                            top: y_top + dy,
-                            right: 0.0,
-                            bottom: 0.0,
-                        })
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into(),
-                );
-            }
-        }
-    }
+    // The EQ hamburger cards are not drawn here: a menu opens
+    // above everything and never moves content (GUI-SPEC §1.1), so
+    // they ride the window-level overlay anchored by `mixer_view`
+    // through `eq_menu_anchor`. The accumulator that found the
+    // hamburger's edge still runs there; this row only reports it.
     let scroll_part = iced::widget::Stack::with_children(layers)
         .width(Length::Fixed(view_w))
         .height(Length::Fixed(row_h));
@@ -30307,7 +30328,11 @@ fn control_room_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::Di
 fn mixer_view(
     state: &TotalControl,
     fx_width: Option<f32>,
-) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
+) -> (
+    Element<'_, Message>,
+    Option<Element<'_, Message>>,
+    Option<(ChannelId, f32, f32)>,
+) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
@@ -30800,7 +30825,6 @@ fn mixer_view(
         input_strips.into(),
         input_width,
         input_open_x,
-        input_eq_menu_x,
         inputs_view_w,
     );
     let pb_block = mixer_row_block(
@@ -30809,7 +30833,6 @@ fn mixer_view(
         pb_strips.into(),
         pb_width,
         pb_open_x,
-        None,
         pb_view_w,
     );
     let out_block = mixer_row_block(
@@ -30818,7 +30841,6 @@ fn mixer_view(
         out_strips.into(),
         out_width,
         None,
-        out_eq_menu_x,
         out_view_w,
     );
     let sources: Element<'_, Message> = if two_rows {
@@ -30944,10 +30966,38 @@ fn mixer_view(
         None
     };
 
-    (
-        page(page_body, right_pad),
-        fx_cr_block,
-    )
+    // The EQ hamburger menu's window anchor (GUI-SPEC §1.1: a menu
+    // opens above everything and never moves content, so the cards
+    // ride a window-level overlay, not the row band). X is already
+    // window-relative (page left padding, row scroll and page
+    // scroll accounted); Y is relative to the page container's top
+    // (`view_inner` adds the top bar and banner). Band tops follow
+    // the sources/outputs column stack in this view.
+    let block_h = mixer_row_height(scale) + ROW_BAND_H;
+    let out_top = if two_rows {
+        block_h + theme::SPACE_LG
+    } else {
+        2.0 * block_h + 2.0 * theme::SPACE_LG
+    };
+    let y_in_block =
+        SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale);
+    let eq_anchor = match (input_eq_menu_x, out_eq_menu_x) {
+        (Some((cid, ham_x)), _) => Some((
+            cid,
+            theme::SPACE_XL + ham_x - state.row_scroll[MixerRow::Inputs.index()].x
+                - state.workspace_scroll.0,
+            PAGE_TOP_PAD - state.workspace_scroll.1 + y_in_block,
+        )),
+        (_, Some((cid, ham_x))) => Some((
+            cid,
+            theme::SPACE_XL + ham_x - state.row_scroll[MixerRow::Outputs.index()].x
+                - state.workspace_scroll.0,
+            PAGE_TOP_PAD + out_top - state.workspace_scroll.1 + y_in_block,
+        )),
+        (None, None) => None,
+    };
+
+    (page(page_body, right_pad), fx_cr_block, eq_anchor)
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -31243,7 +31293,12 @@ fn quick_block<'a>(
             // flipping left at the panel's right edge; a press
             // outside the cards closes the menu (the catcher).
             if is_eq {
-                if let Some(cards) = eq_menu_cards(state, cid, big_scale) {
+                if let Some(cards) = eq_menu_cards(
+                    state,
+                    cid,
+                    big_scale,
+                    Some(eq_preset_avail(big_scale)),
+                ) {
                     layers.push(
                         mouse_area(
                             iced::widget::Space::new()
@@ -31263,7 +31318,7 @@ fn quick_block<'a>(
                     let y_top = eq_menu_top(big_scale);
                     let menu_gap = theme::SPACE_TIGHT
                         * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
-                    let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _)| *w);
+                    let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _, _)| *w);
                     let mut main_left = ham_left;
                     let flipped =
                         main_left + cards.main_outer_w > strip_w + gap + panel_w;
@@ -31289,7 +31344,7 @@ fn quick_block<'a>(
                             .height(Length::Fill)
                             .into(),
                     );
-                    if let Some((sub, _, dy)) = cards.sub {
+                    if let Some((sub, _, dy, _)) = cards.sub {
                         layers.push(
                             container(opaque(sub))
                                 .padding(iced::Padding {
@@ -31315,7 +31370,11 @@ fn quick_block<'a>(
 fn quick_view(
     state: &TotalControl,
     fx_width: Option<f32>,
-) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
+) -> (
+    Element<'_, Message>,
+    Option<Element<'_, Message>>,
+    Option<(ChannelId, f32, f32)>,
+) {
     let scale = state.ui_scale;
     let options = quick_channel_options(state);
     let labels: Vec<String> = options.iter().map(|(_, l)| l.clone()).collect();
@@ -31509,6 +31568,9 @@ fn quick_view(
         .on_press(Message::ClearSelection)
         .into(),
         fx_block,
+        // The Quick view's hamburger cards draw in place in
+        // `quick_block` (bounded by the panel); no window anchor.
+        None,
     )
 }
 
@@ -31541,7 +31603,7 @@ mod tests {
         SettingsTab,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
-        TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
+        TotalControl, View, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
         FX_FADER_W, FX_HEADER_H, FX_KNOBS_W, FX_REV_CONTROLS_H, FX_REV_TAIL_H, FX_ROW_H, FX_TYPE_H,
         FX_W, MAIN_DEST, METER_RELEASE_DB_S,
     };
@@ -33975,7 +34037,6 @@ mod tests {
             Message::ControlRoomPflReplacesSolo(true),
             Message::ControlRoomExclusiveSoloPfl(true),
             Message::WorkspaceOpen,
-            Message::WorkspaceFactory,
         ];
         for message in workspace {
             assert!(
@@ -35478,24 +35539,27 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_preset_slots_fit_the_eq_panel_without_scrolling() {
-        // Rename's parent is the last main item (index 6); its
-        // sixteen compact slots fit from the panel top at the
-        // default text size, so no scrolling height is imposed.
-        let (dy, height) = eq_preset_submenu_layout(6, 16, 14.0, 1.0, 1.0);
-        assert_eq!(dy, 0.0);
+    fn submenu_stands_level_with_its_parent_unless_the_host_bounds_it() {
+        // Rename's parent is the last main item (index 6). With no
+        // bound the sixteen compact slots stand level with it.
+        let pad = crate::widgets::menu::card_padding(1.0);
+        let parent_dy =
+            pad + 6.0 * crate::widgets::menu::item_height(14.0, 1.0);
+        let list = 16.0 * crate::widgets::menu::compact_item_height(14.0, 1.0)
+            + 2.0 * pad;
+        let (dy, height) = eq_preset_submenu_layout(6, 16, 14.0, 1.0, None);
+        assert!((dy - parent_dy).abs() < 0.01, "dy {dy} != level {parent_dy}");
         assert_eq!(height, None);
-        // At a text size where even the compact list outgrows the
-        // panel it falls back to a top-aligned scrolling bound.
-        let (dy, height) = eq_preset_submenu_layout(
-            6,
-            16,
-            28.0,
-            28.0 / theme::DIALOG_TEXT_DEFAULT,
-            1.0,
-        );
+        // A bound that the level position would leave shifts the
+        // list up by the least amount that fits it inside.
+        let avail = list + 100.0;
+        let (dy, height) = eq_preset_submenu_layout(6, 16, 14.0, 1.0, Some(avail));
+        assert!((dy + list - avail).abs() < 0.01, "dy {dy} list {list} avail {avail}");
+        assert_eq!(height, None);
+        // A bound shorter than the list itself scrolls from the top.
+        let (dy, height) = eq_preset_submenu_layout(6, 16, 14.0, 1.0, Some(100.0));
         assert_eq!(dy, 0.0);
-        assert!(height.is_some_and(|h| h > 0.0));
+        assert!(height.is_some_and(|h| (h - (100.0 - 2.0 * pad)).abs() < 0.01));
     }
 
     #[test]
@@ -38684,12 +38748,19 @@ mod tests {
     }
 
     #[test]
-    fn workspace_menu_opens_and_escape_closes_it() {
+    fn workspace_submenu_opens_under_options_and_escape_closes_it() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::ToggleWorkspace);
-        assert_eq!(state.workspace_menu, WorkspaceMenu::Root);
+        let _ = update(&mut state, Message::ToggleOptions);
+        assert_eq!(state.options_menu, OptionsMenu::Root);
+        let _ = update(&mut state, Message::OptionsWorkspace);
+        assert_eq!(state.options_menu, OptionsMenu::Workspace);
+        // Hovering a plain item closes the submenu again.
+        let _ = update(&mut state, Message::OptionsHover(false));
+        assert_eq!(state.options_menu, OptionsMenu::Root);
+        let _ = update(&mut state, Message::OptionsWorkspaceHover(true));
+        assert_eq!(state.options_menu, OptionsMenu::Workspace);
         let _ = update(&mut state, Message::EscapePressed);
-        assert_eq!(state.workspace_menu, WorkspaceMenu::Closed);
+        assert_eq!(state.options_menu, OptionsMenu::Closed);
     }
 
     #[test]
@@ -38704,14 +38775,14 @@ mod tests {
     #[test]
     fn the_two_top_bar_menus_switch_on_the_first_press() {
         let mut state = new(true, None, None);
-        state.workspace_menu = WorkspaceMenu::Root;
+        state.device_menu_open = true;
         let _ = update(&mut state, Message::ToggleOptions);
-        assert_eq!(state.workspace_menu, WorkspaceMenu::Closed);
+        assert!(!state.device_menu_open);
         assert_eq!(state.options_menu, OptionsMenu::Root);
 
-        let _ = update(&mut state, Message::ToggleWorkspace);
+        let _ = update(&mut state, Message::ToggleDeviceMenu);
         assert_eq!(state.options_menu, OptionsMenu::Closed);
-        assert_eq!(state.workspace_menu, WorkspaceMenu::Root);
+        assert!(state.device_menu_open);
     }
 
     #[test]
