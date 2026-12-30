@@ -146,5 +146,9 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 2. Count-word writes for product `0x1e`.
 3. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
 5. GUI supply of the `LevelFX` selection. No code supplies it today.
-6. The names of register `0x10` bits `0x0200`, `0x0400` and `0x0800`,
-   for which fixed single-bit sends exist in the network driver.
+6. The names of register `0x10` bits `0x0400` and `0x0800`.
+   Single-bit sends exist for both bits.
+   Bit `0x0200` is the Identify bit: a send carrying the bit as
+   both words requests device identification.
+   Deciding evidence for the remaining two bits is a sender in a
+   host binary or a bus capture.
