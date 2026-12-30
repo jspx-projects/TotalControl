@@ -349,7 +349,8 @@ The `UcBf` column is the UC (product `0x03`).
 | Record arm, play channel, DURec | Absent on the first-generation UCX | Absent |
 
 Each profile carries a `record_arm` capability stating whether the unit
-accepts record-enable writes on every family. The UCX profile carries
+accepts Record writes on any family. Without the feature, Record writes
+in both directions are refused. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
 The UFX, UFX II, UFX III, UFX+ and UCX II profiles carry `true`. The Babyface Pro,
 Babyface Pro FX, Fireface 802, UC II, MADIface Pro, MADIface USB, Digiface USB,
