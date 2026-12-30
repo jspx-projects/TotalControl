@@ -9225,24 +9225,21 @@ fn parse_eq_preset(text: &str) -> Result<totalcontrol_core::channel::InputEq, St
             document.family
         ));
     }
-    let eq: totalcontrol_core::channel::InputEq = serde_json::from_value(document.parameters)
-        .map_err(|e| format!("invalid EQ parameters: {e}"))?;
+    let mut eq: totalcontrol_core::channel::InputEq =
+        serde_json::from_value(document.parameters)
+            .map_err(|e| format!("invalid EQ parameters: {e}"))?;
+    // A preset file written by an older TotalControl can carry the
+    // host alias Off for a band; the device register has no such
+    // value, and the alias encodes as Bell — normalize it here so
+    // the shared type law below (and the setters) see only register
+    // types, at the gain the file carries.
+    for b in eq.bands.iter_mut() {
+        if b.band_type == EqBandType::Off {
+            b.band_type = EqBandType::Bell;
+        }
+    }
     for (band, b) in eq.bands.iter().enumerate() {
-        let supported = match band {
-            0 => matches!(
-                b.band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
-            ),
-            1 => matches!(b.band_type, EqBandType::Off | EqBandType::Bell),
-            _ => matches!(
-                b.band_type,
-                EqBandType::Off
-                    | EqBandType::Bell
-                    | EqBandType::HighShelf
-                    | EqBandType::LowPass
-            ),
-        };
-        if !supported {
+        if !EqBandType::for_band(band).contains(&b.band_type) {
             return Err(format!(
                 "band {} type {:?} is not available for that band",
                 band + 1,
@@ -9267,8 +9264,16 @@ fn parse_eq_preset(text: &str) -> Result<totalcontrol_core::channel::InputEq, St
 fn apply_eq_preset(
     state: &mut TotalControl,
     cid: ChannelId,
-    eq: totalcontrol_core::channel::InputEq,
+    mut eq: totalcontrol_core::channel::InputEq,
 ) {
+    // The host alias Off encodes as Bell (see `parse_eq_preset`):
+    // a preset table entry that never set a band carries it, and
+    // the per-band setter accepts only register types.
+    for b in eq.bands.iter_mut() {
+        if b.band_type == EqBandType::Off {
+            b.band_type = EqBandType::Bell;
+        }
+    }
     let (kind, id) = channel_slug(cid);
     let type_code = |t: EqBandType| match t {
         EqBandType::Off => 0,
@@ -21135,14 +21140,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     }
     let workspace_parent_index = items.len();
     items.push(
-        MenuItem::new(
-            if state.workspace_dirty {
-                "Workspace * ▸"
-            } else {
-                "Workspace ▸"
-            },
-            Message::OptionsWorkspace,
-        )
+        MenuItem::new("Workspace ▸", Message::OptionsWorkspace)
         .on_hover(Message::OptionsWorkspaceHover(true))
         .active(state.options_menu == OptionsMenu::Workspace),
     );
@@ -27349,56 +27347,47 @@ const EQ_FACTORY_NAMES: [&str; 15] = [
 ];
 
 /// The short type label a band button shows: number and side, as in
-/// `1 Low`, `2 Bell`, `3 High`.
+/// `1 Low`, `2 Bell`, `3 High`. `Off` is only the host model's legacy
+/// alias for a Bell band at 0 dB; no selector offers it (see
+/// `eq_available_types`), so it can show only on a band a legacy
+/// scene loaded with it.
 fn eq_type_short(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
         EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Shelf",
-        EqBandType::HighShelf => "Shelf",
+        EqBandType::LowShelf => "Low",
+        EqBandType::HighShelf => "High",
         EqBandType::LowPass => "LP",
     }
 }
 
 /// The full type name in the type dropdown: the RME decode names
 /// (`NN41`/`NN48`: Bell, Shelf — low on band 1, high on band 3 —
-/// and Low Pass; UCX-PROTOCOL-SPEC §8.1). Off is the model's
-/// band-off state, not a device type code.
+/// and Low Pass; UCX-PROTOCOL-SPEC §8.1, OSC-SPEC §7.2). The
+/// dropdown lists only register types (`eq_available_types`), so
+/// `Off` never appears here.
 fn eq_type_name(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
         EqBandType::Bell => "Bell",
-        EqBandType::LowShelf => "Shelf",
-        EqBandType::HighShelf => "Shelf",
+        EqBandType::LowShelf => "Low Shelf",
+        EqBandType::HighShelf => "High Shelf",
         EqBandType::LowPass => "Low Pass",
     }
 }
 
-/// The types a type dropdown lists for `band`: every type the band
-/// can take, current one included — the menu marks the selected
-/// member (§4.2). The lists are the device type registers
-/// (`NN41`: band 1 Bell/Shelf; `NN48`: band 3 Bell/Shelf/Low Pass;
-/// band 2 has no type register and is fixed Bell), plus Off, the
-/// model's band-off state. Band 2 as Bell has the single member
-/// Bell, which the button already shows, so it opens no dropdown;
-/// band 2 as Off lists Off and Bell.
-fn eq_available_types(band: usize, current: EqBandType) -> Vec<EqBandType> {
-    match band {
-        0 => vec![EqBandType::Off, EqBandType::Bell, EqBandType::LowShelf],
-        1 => {
-            if current == EqBandType::Off {
-                vec![EqBandType::Off, EqBandType::Bell]
-            } else {
-                vec![EqBandType::Bell]
-            }
-        }
-        _ => vec![
-            EqBandType::Off,
-            EqBandType::Bell,
-            EqBandType::HighShelf,
-            EqBandType::LowPass,
-        ],
-    }
+/// The types a type dropdown lists for `band`: the band's device
+/// type register values (`EqBandType::for_band` — `NN41`: band 1
+/// Bell/Low Shelf; `NN48`: band 3 Bell/High Shelf/Low Pass; band 2
+/// has no type register and is fixed Bell), the same shared law
+/// every per-band setter applies. Off is not a register value and
+/// is never listed. Band 2's single member Bell is the one the
+/// button already shows, so it opens no dropdown; a legacy band
+/// carrying the host alias Off still opens band 2's list (the one
+/// register member differs from the alias) and band 1/3's lists,
+/// where choosing a register type replaces the alias.
+fn eq_available_types(band: usize) -> &'static [EqBandType] {
+    EqBandType::for_band(band)
 }
 
 /// One knob stack cell: the knob centred in its fixed stack width.
@@ -27829,7 +27818,7 @@ fn eq_popover(
         // The button opens the dropdown only when another type is
         // selectable; a single-member band (band 2 as Bell) shows
         // its only member already and opens nothing (§4.2).
-        let has_other = eq_available_types(band, b.band_type)
+        let has_other = eq_available_types(band)
             .iter()
             .any(|kind| *kind != b.band_type);
         let active = eq.enabled && b.band_type != EqBandType::Off;
@@ -28144,7 +28133,7 @@ fn eq_popover(
             let menu_text = state.dialog_text_size;
             let font_scale = menu_text / theme::DIALOG_TEXT_DEFAULT;
             use crate::widgets::menu::MenuItem;
-            let items: Vec<MenuItem> = eq_available_types(band, current)
+            let items: Vec<MenuItem> = eq_available_types(band)
                 .iter()
                 .map(|kind| {
                     MenuItem::new(
@@ -29740,8 +29729,11 @@ fn off_eq(eq: &mut Option<totalcontrol_core::channel::InputEq>) {
     if let Some(eq) = eq.as_mut() {
         eq.enabled = false;
         eq.low_cut_enabled = false;
+        // A cleared band is a Bell with the EQ disabled — the device
+        // registers carry no Off type to write (see
+        // `EqBandType::for_band`).
         for band in eq.bands.iter_mut() {
-            band.band_type = totalcontrol_core::channel::EqBandType::Off;
+            band.band_type = totalcontrol_core::channel::EqBandType::Bell;
         }
     }
 }
@@ -35343,24 +35335,25 @@ mod tests {
     #[test]
     fn eq_type_dropdown_lists_every_type_the_band_can_take() {
         use totalcontrol_core::channel::EqBandType as T;
-        // The list is every type the band can take, current included
-        // (the menu marks it selected). Band 2 as Bell has the single
-        // member Bell — the button already shows it, so it opens no
-        // dropdown (the caller checks for another member).
-        assert_eq!(eq_available_types(1, T::Bell), vec![T::Bell]);
-        assert_eq!(eq_available_types(1, T::Off), vec![T::Off, T::Bell]);
+        // The list is the band's device register values, the one
+        // shared core law — no Off: the registers carry no such
+        // value (`NN41`: band 1 Bell/Low Shelf; `NN48`: band 3
+        // Bell/High Shelf/Low Pass; band 2 fixed Bell, whose single
+        // member the button already shows, so it opens no dropdown
+        // — the caller checks for another member).
+        assert_eq!(eq_available_types(1), &[T::Bell]);
+        assert_eq!(eq_available_types(0), &[T::Bell, T::LowShelf]);
         assert_eq!(
-            eq_available_types(0, T::Bell),
-            vec![T::Off, T::Bell, T::LowShelf]
+            eq_available_types(2),
+            &[T::Bell, T::HighShelf, T::LowPass]
         );
-        assert_eq!(
-            eq_available_types(2, T::Bell),
-            vec![T::Off, T::Bell, T::HighShelf, T::LowPass]
-        );
-        assert_eq!(
-            eq_available_types(2, T::LowPass),
-            vec![T::Off, T::Bell, T::HighShelf, T::LowPass]
-        );
+        for band in 0..3 {
+            assert!(
+                !eq_available_types(band).contains(&T::Off),
+                "band {band} offers the host alias Off"
+            );
+            assert_eq!(eq_available_types(band), T::for_band(band));
+        }
     }
 
     #[test]
