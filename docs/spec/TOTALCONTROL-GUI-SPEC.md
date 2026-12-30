@@ -290,7 +290,7 @@ the UI scale: a mixer resize or zoom leaves it unchanged, and a dialog
 text size change resizes it.
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
 `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`, `Channel Layout`,
-`ARC`, `Control Room` and `Reset Mix`.
+`ARC`, `Control Room`, `Workspace` and `Reset Mix`.
 `Audio Config` opens the settings window's Audio tab (§16.10) and is
 disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 `Remote` open their tabs in the settings window (§16.10).
@@ -300,9 +300,14 @@ disabled without a connected device. `TotalControl`, `MIDI`, `OSC` and
 tab (§1.4.1, §16.10). `Control Room` opens the settings window's Control Room tab when the
 active backend has a mapped Control Room path; it is currently present for the
 UCX and omitted for the UC and Babyface-classic until their monitoring writes
-are mapped. `Reset Mix` is a submenu that flies out beside its item on
+are mapped. `Workspace` is a submenu that flies out beside its item on
 hover, the main menu staying visible; hovering another item closes it
-again. Choosing an entry closes the menu, rewrites
+again. Its entries are `Open Workspace…`, `Save Workspace`,
+`Save Workspace As…`, then the factory layouts `5.1 Direct`,
+`5.1 → 4.0` and `5.1 Surround`. The item reads `Workspace * ▸` while the
+workspace has unsaved changes. `Reset Mix` is likewise a submenu that
+flies out beside its item on hover, the main menu staying visible;
+hovering another item closes it again. Choosing an entry closes the menu, rewrites
 the whole mixer and pushes it in a single scene apply:
 
 | Entry | Effect |
@@ -318,17 +323,18 @@ the whole mixer and pushes it in a single scene apply:
 | Total reset | straight playback to Main, nothing else routed, effects off and output volumes set |
 
 Menu text uses the one font setting (the dialog text size), never the
-GUI scale. This covers every menu: the Options menu, the Workspace
-(Scene) menu, the EQ hamburger menu and its submenus, the EQ type
-dropdown, the Assign menu, the device picker's popup, and the startup
-sync dialog's text (defined by its parity with the menus). The Options
-menu, the Workspace menu, the device menu, the EQ hamburger menu and
-its submenus, the EQ type dropdown and both levels of the Assign menu
-are cards from the one central menu widget (`widgets::menu`) at that
-size. The device picker's button shows the selected label at the top
-bar's text size and opens the device menu under it; the menu card's
-left edge aligns with the picker's left edge, expanding right, and
-the current target is marked selected. Each card
+GUI scale. This covers every menu: the Options menu (including its
+Workspace and Reset Mix submenus), the EQ hamburger menu and its
+submenus, the EQ type dropdown, the Assign menu, the device picker's
+popup, and the startup sync dialog's text (defined by its parity with
+the menus). The Options menu and its submenus, the device menu, the
+EQ hamburger menu and its submenus, the EQ type dropdown and both
+levels of the Assign menu are cards from the one central menu widget
+(`widgets::menu`) at that size. The device picker's button shows the
+selected label at the top bar's text size and opens the device menu
+under it; the menu card's left edge aligns with the picker's left
+edge, expanding right. The current target is not listed: the picker
+face already shows it, and no item is shown twice. Each card
 is only as wide as its widest item's measured text — an expandable
 item's `▸` marker measured as part of its label — plus item and card
 padding and one small slack, so no label wraps. One item's height is
@@ -338,16 +344,30 @@ submenu's height derives from it. A top-bar menu's left edge aligns
 with its button's left edge.
 
 Every menu item shares one face law (`theme::menu_item_button`). A
-hovered item lights a step brighter than the shared ghost hover. A
-selected item — an open submenu's parent, or the current value in a
-single-level list — takes a desaturated accent face: light, greyed
-toward the surface, so the selection is marked without shouting
-over the hover. A submenu sits beside its main card in one row,
+hovered item lights a step brighter than the shared ghost hover, at
+the same brightness for every item. A selected item — an open
+submenu's parent, or the current value in a single-level list — takes
+a desaturated accent face: light, greyed toward the surface, so the
+selection is marked without shouting over the hover. The selected
+face shows only while the item is not hovered: a hovered selected
+item takes the hover face. A submenu sits beside its main card in one row,
 aligned with its parent item, through the widget's one composition
 (`widgets::menu::with_submenu`); it is never nested inside a stack
 whose base layer is the main card, because a stack lays every layer
 out within its base layer's size and a submenu offset by the main
-card's width would have no room to appear. Dialog body text uses
+card's width would have no room to appear.
+
+A menu opens above everything else and never interacts with the
+content beneath it: it is the topmost layer, it is never transparent,
+and opening it moves or covers nothing by shifting it — content
+underneath stays where it is. A child menu's first item stands level
+with its parent item, beside the main card. The child shifts only
+when its level position would leave the visible area: up by the
+least amount that keeps it inside, and it scrolls only when the list
+alone is taller than the area that can paint it. A menu's left edge
+stands at its button's left edge, expanding right at full width;
+only when that would carry it past the window's right edge do the
+right edges align and it expands left instead. Dialog body text uses
 the same font setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
 buttons, and buttons are reserved for actions.
@@ -412,14 +432,15 @@ action in one word (`Open`, `Load`, `Discard`, `Delete`); the other button is
 
 ### 1.2 Scene menu
 
-The top bar has `SCENE` immediately before `OPTIONS`. Its menu contains:
+The Options menu's `Workspace` submenu (§1.1) carries the scene file
+actions. It contains:
 
 | Item | Action |
 |---|---|
-| `Open Scene…` | choose a `.tcscene` file and ask TCS to apply it |
-| `Save Scene` | save to the current file, or open Save As when there is no file |
-| `Factory Scenes  ▸` | open the built-in direct surround layouts |
-| `Save Scene As…` | choose a new `.tcscene` file |
+| `Open Workspace…` | choose a `.tcscene` file and ask TCS to apply it |
+| `Save Workspace` | save to the current file, or open Save As when there is no file |
+| `Save Workspace As…` | choose a new `.tcscene` file |
+| `5.1 Direct`, `5.1 → 4.0`, `5.1 Surround` | open the built-in direct surround layouts |
 
 The file dialogs remember the last used folder in the GUI config. With no
 saved folder they start in `Documents`, falling back to the home directory. A
@@ -427,11 +448,11 @@ scene written for another device model is refused. Opening or loading a scene
 first shows an in-app confirmation: loading a scene will overwrite the current
 mix, with `Cancel` and the action word (`Open` or `Load`).
 
-The GUI config is saved automatically and is not part of the Scene menu. The
+The GUI config is saved automatically and is not part of the workspace submenu. The
 GUI config holds only presentation state. It does not contain a copy of
 TCS-state.
 
-The Factory Scenes submenu lists `5.1 Direct`, `5.1 → 4.0`
+The factory layout entries list `5.1 Direct`, `5.1 → 4.0`
 and `5.1 Surround`, in this order. A factory scene starts from a clean mixer rather than
 the current one: routing, FX sends and returns, Reverb/Echo, EQ, dynamics,
 mutes, solos and labels are initialised. Device clock, sample rate, references
@@ -471,7 +492,8 @@ and redo history, open dialogs, transient selections, app preferences, the
 unit's six device setups and the device serial number. Selecting a snapshot
 slot exposes a name field below its Store action.
 
-`SCENE` shows `*` while the current mix differs from the saved file. Menus
+The `Workspace` item shows `*` while the current mix differs from the
+saved file (§1.1). Menus
 start below the top bar, so clicking the other top-bar menu switches to it
 immediately on the first press; an expandable item's submenu opens on
 hover, beside the item, without covering the main menu.
@@ -1235,7 +1257,7 @@ Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
 The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
-The workspace, Options, device and Assign popup menus draw at the
+The Options, device and Assign popup menus draw at the
 dialog text size; their placement follows the top bar's dialog scale.
 They do not follow the fit scale or the zoom floor.
 Wheel over a fader track, a knob, the pitch slider, a matrix cell
@@ -1557,11 +1579,13 @@ and §6. This specification only describes the visible result: a control shows
 its local drag position immediately, and the next confirmed model snapshot
 settles it.
 
-The device picker lists the served unit first, as the current value.
 The picker button shows the served unit's label at the top bar's text
-size (§1.1). It opens the standard menu card (§1.1); choosing an entry
-closes the menu and requests the switch. The menu card's right edge
-aligns with the button's right edge.
+size (§1.1), with its open/closed marker as a separate element beside
+the name. It opens the standard menu card (§1.1); choosing an entry
+closes the menu and requests the switch. The menu card's left edge
+aligns with the picker's left edge, expanding right. The served unit
+is not listed: the picker face already shows it, and no item is
+shown twice (§1.1).
 In TC client operation the remaining entries come from TCS: every other present unit plus the mock unit.
 Selecting an entry requests a unit switch from TCS.
 Every session closes at the switch. Every client reconnects on the new served unit.
@@ -2220,16 +2244,17 @@ Room there is no overlay host (the section is pinned to the
 window's right edge); the cards draw in place at the panel's left
 guard, under row 1.
 
-A submenu flies out to the right of the main card, aligned with its
-parent item, which stays highlighted; the main menu stays visible and
-is never covered. Near the right edge the submenu flies out to the
-main card's left instead. The preset slot lists (Recall, Save,
-Factory, Rename) render compact — absolute line height and tight
-vertical padding — so all sixteen slots fit vertically inside the
-panel height without scrolling: the list top-aligns under row 1
-when parent alignment would run it past the bottom guard, and
-scrolls only at text sizes where even the compact list outgrows
-the panel. Recall and Save list the sixteen
+A submenu flies out to the right of the main card, its first item
+level with its parent item, which stays highlighted; the main menu
+stays visible and is never covered. Near the right edge the submenu
+flies out to the main card's left instead. The preset slot lists
+(Recall, Save, Factory, Rename) render compact — absolute line
+height and tight vertical padding — so all sixteen slots fit
+vertically inside the panel height without scrolling. The list
+shifts up from its level position only as far as the bound that
+paints it requires (the panel's bottom guard in a panel-bounded
+host, the window's bottom edge for the mixer-row overlay), and
+scrolls only when the list alone is taller than that bound (§1.1). Recall and Save list the sixteen
 `EQ Preset N` slots. Factory lists the factory preset names from the
 TotalMix FX factory name table. Rename lists the sixteen served
 preset names — the default `EQ Preset N` label where a slot has
@@ -4247,7 +4272,7 @@ With view-only rights every strip is a report.
 Headers and menus carry only what the rights allow:
 
 - The device card names the user and the scope submixes, or `View only`.
-- The `SCENE` menu is absent.
+- The `Workspace` submenu is absent.
 - The `OPTIONS` menu carries no settings entries.
 - The unit picker is absent.
 - Audio Config is absent.

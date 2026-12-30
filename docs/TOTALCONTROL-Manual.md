@@ -2045,12 +2045,12 @@ front-panel equivalent controls of the unit.
 
 ## 12. Scene and Options menus
 
-The top bar has a `SCENE` menu before `OPTIONS`. `SCENE` opens and saves the
-mixer scene described in section 13, and contains the built-in `Factory
-Scenes` layouts.
+The top bar's `OPTIONS` menu contains a `Workspace` entry that opens
+and saves the mixer scene described in section 13, and lists the
+built-in factory layouts in the same submenu.
 
 The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `MIDI`, `OSC`,
-`Remote`, `Channel Layout`, `ARC`, `Control Room` and
+`Remote`, `Channel Layout`, `ARC`, `Control Room`, `Workspace` and
 `Reset Mix`. `Audio Config`, `TotalControl`, `MIDI`, `OSC`, `Remote`,
 `Control Room`, `Channel Layout` and `ARC` open their tab in the settings window — a separate window with
 one tab per settings area. The mixer window stays usable while it is open.
@@ -2127,15 +2127,14 @@ presentation state. “Scene” is the user name for a saved mixer state.
 
 ### Scenes
 
-`SCENE` opens a menu:
+The Options menu's `Workspace` submenu contains:
 
-- `Open Scene…`
-- `Save Scene`
-- `Factory Scenes  ▸`
-- `Save Scene As…`
-
-The Factory Scenes child menu contains `5.1 Direct`, `5.1 → 4.0` and
-`5.1 Surround` (in this order, `5.1 Surround` last).
+- `Open Workspace…`
+- `Save Workspace`
+- `Save Workspace As…`
+- `5.1 Direct`
+- `5.1 → 4.0`
+- `5.1 Surround`
 
 The file dialogs start in the last folder you used, or in your `Documents`
 folder when there is no remembered folder. A scene is one JSON file with the
@@ -2219,12 +2218,11 @@ warns that loading a scene will overwrite the current mix; the buttons are
 current mix unchanged. A scene written for a different device model is
 refused.
 
-The `SCENE` label shows `*` while the current mix has changes since the last
+The `Workspace` entry shows `*` while the current mix has changes since the last
 explicit Save. Saving clears the marker. TCS-state is saved by TCS; the GUI
 config is saved by the GUI. There is no combined workspace file.
 
-Clicking `OPTIONS` while the Scene menu is open switches to the Options menu
-immediately, and the reverse. Submenus open on the first click.
+Opening one top-bar menu closes the other at once. Submenus open on the first click.
 
 ### Snapshots
 
