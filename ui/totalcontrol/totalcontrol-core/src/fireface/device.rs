@@ -6236,18 +6236,14 @@ impl Fireface {
         Ok(())
     }
 
-    /// The Speaker B link also gangs the FX-return fader: moving Main's or
-    /// Speaker B's FX return moves the other by the same dB delta, keeping
-    /// the relative offset. UCX-only (the UC has no FX return); the write is
-    /// direct, so it does not re-enter `set_fx_return`.
-    fn couple_speaker_b_fx(
-        &mut self,
-        output: usize,
-        old_db: f32,
-        new_db: f32,
-    ) -> Result<(), Error> {
-        if !self.speaker_b_linked
-            || self.speaker_b_coupling_suppressed
+    /// An FX-return write on Main or Speaker B copies the absolute value
+    /// to both sides of the partner pair, whether or not the Speaker B
+    /// link is engaged. UCX-only (the UC has no FX return); the write is
+    /// direct, so it does not re-enter `set_fx_return`. The suppression
+    /// flags cover the non-panel paths (scene restore, within-pair link
+    /// copies) that present an unequal pair as read back.
+    fn couple_speaker_b_fx(&mut self, output: usize, new_db: f32) -> Result<(), Error> {
+        if self.speaker_b_coupling_suppressed
             || self.output_fader_coupling_suppressed
             || self.is_uc()
         {
@@ -6266,12 +6262,11 @@ impl Fireface {
         } else {
             return Ok(());
         };
-        let delta = new_db - old_db;
+        let peer_db = new_db.clamp(-65.0, 0.0);
         for side in [peer_pair * 2, peer_pair * 2 + 1] {
             if side >= self.outputs.len() {
                 continue;
             }
-            let peer_db = (self.outputs[side].fx_return_db + delta).clamp(-65.0, 0.0);
             self.ucx_write_fx_return(side, peer_db)?;
             self.outputs[side].fx_return_db = peer_db;
         }
@@ -10087,7 +10082,6 @@ impl RmeDevice for Fireface {
         // values are ignored by the device, so keep the model and the
         // write inside the readable range.
         let db = db.clamp(-65.0, 0.0);
-        let old = self.outputs[output].fx_return_db;
         let pair = output / 2;
         if self.output_linked(pair) {
             let left = pair * 2;
@@ -10100,7 +10094,7 @@ impl RmeDevice for Fireface {
             self.ucx_write_fx_return(output, db)?;
             self.outputs[output].fx_return_db = db;
         }
-        self.couple_speaker_b_fx(output, old, db)?;
+        self.couple_speaker_b_fx(output, db)?;
         Ok(())
     }
 
@@ -10775,7 +10769,13 @@ impl RmeDevice for Fireface {
                         fx_word,
                     )
                 {
-                    self.set_fx_return(idx, fx)?;
+                    // The scene restore writes the saved FX returns
+                    // as-is, including an unequal Main/Speaker B pair;
+                    // the partner copy must not homogenise it.
+                    self.speaker_b_coupling_suppressed = true;
+                    let result = self.set_fx_return(idx, fx);
+                    self.speaker_b_coupling_suppressed = false;
+                    result?;
                 }
             }
             if let Some(reverb) = self.settings.reverb {
@@ -12826,25 +12826,64 @@ mod tests {
     }
 
     #[test]
-    fn ucx_speaker_b_link_gangs_fx_return() {
+    fn ucx_speaker_b_fx_return_copies_absolutely_to_the_partner_pair() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
+        // An unequal Main/MainB FX-return offset arrives through a
+        // non-panel path (device read-back or scene restore), modelled
+        // here by a suppressed write. A panel write copies absolutely.
+        dev.set_output_fader_coupling_suppressed(true);
         dev.set_fx_return(2, -10.0).unwrap();
         dev.set_fx_return(4, -20.0).unwrap();
-        dev.set_speaker_b_linked(true).unwrap();
-        // The link keeps B's FX offset; it does not copy Main's level.
+        dev.set_output_fader_coupling_suppressed(false);
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
         assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
 
-        // Main FX -10 -> -5 (+5 dB); B follows -20 -> -15.
+        // Link off: a Main FX write still copies the absolute value to
+        // the Speaker B pair; it does not preserve the offset.
         dev.set_fx_return(2, -5.0).unwrap();
-        assert!((dev.outputs()[4].fx_return_db - (-15.0)).abs() < 1e-4);
-        assert!((dev.outputs()[5].fx_return_db - (-15.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-5.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-5.0)).abs() < 1e-4);
 
-        // Bidirectional: B FX -15 -> -18 (-3 dB); Main follows -5 -> -8.
+        // Link on, from a fresh offset: the copy is absolute, not a
+        // dB delta (Main -10 -> -7 would delta-gang B to -17).
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        dev.set_speaker_b_linked(true).unwrap();
+        dev.set_fx_return(2, -7.0).unwrap();
+        assert!((dev.outputs()[4].fx_return_db - (-7.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-7.0)).abs() < 1e-4);
+
+        // Bidirectional: a Speaker B write copies absolutely to Main.
         dev.set_fx_return(4, -18.0).unwrap();
-        assert!((dev.outputs()[2].fx_return_db - (-8.0)).abs() < 1e-4);
-        assert!((dev.outputs()[3].fx_return_db - (-8.0)).abs() < 1e-4);
+        assert!((dev.outputs()[2].fx_return_db - (-18.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-18.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ucx_scene_restore_keeps_an_unequal_speaker_b_fx_return_pair() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_speaker_b_linked(true).unwrap();
+        // The offset is created through a suppressed (restore-like)
+        // path, as a device read-back would present it.
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        let scene = dev.capture_scene();
+
+        // Restore writes the saved FX returns as-is; the absolute
+        // partner copy must not homogenise the restored pair.
+        dev.apply_scene(&scene).unwrap();
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-20.0)).abs() < 1e-4);
     }
 
     #[test]

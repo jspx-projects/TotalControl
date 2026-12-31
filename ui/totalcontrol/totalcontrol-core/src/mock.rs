@@ -448,6 +448,8 @@ impl MockDevice {
                 talkback_dim_db: -20.0,
                 listenback_dim_db: -20.0,
                 reset_balance_pan: false,
+                link_rev: true,
+                link_rev_main: false,
                 phones_out: None,
                 phones_2_out: None,
                 phones_3_out: None,
