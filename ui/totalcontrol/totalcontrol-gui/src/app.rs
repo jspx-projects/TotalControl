@@ -18025,7 +18025,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.open_pick = None;
         }
         Message::ControlRoomTalkbackDim(db) => {
-            state.control_room.talkback_dim_db = round_half_db(db);
+            state.control_room.talkback_dim_db = quantize_control_room_level(db);
             apply_control_room_settings(state);
         }
         Message::ControlRoomListenbackInput(input) => {
@@ -18034,15 +18034,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.open_pick = None;
         }
         Message::ControlRoomListenbackDim(db) => {
-            state.control_room.listenback_dim_db = round_half_db(db);
+            state.control_room.listenback_dim_db = quantize_control_room_level(db);
             apply_control_room_settings(state);
         }
         Message::ControlRoomRecallDb(db) => {
-            state.control_room.recall_db = round_half_db(db);
+            state.control_room.recall_db = quantize_control_room_level(db);
             apply_control_room_settings(state);
         }
         Message::ControlRoomMainDim(db) => {
-            state.control_room.main_dim_db = round_half_db(db);
+            state.control_room.main_dim_db = quantize_control_room_level(db);
             apply_control_room_settings(state);
         }
         Message::ControlRoomExternalInput(pair) => {
@@ -18051,7 +18051,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.open_pick = None;
         }
         Message::ControlRoomExternalGain(db) => {
-            state.control_room.external_gain_db = round_half_db(db);
+            state.control_room.external_gain_db = quantize_control_room_level(db);
             apply_control_room_settings(state);
         }
         Message::ControlRoomPflReplacesSolo(on) => {
@@ -30361,9 +30361,32 @@ fn talkback_config(state: &TotalControl) -> TalkbackConfig {
     }
 }
 
-/// Round a slider value to the Control Room's half-dB grid.
-fn round_half_db(db: f32) -> f32 {
-    (db.clamp(-65.0, 0.0) * 2.0).round() / 2.0
+/// The Control Room level grid in position space: 101 positions.
+/// Positions 0 to 30 store integer dB from -65 to -35.
+/// Positions 31 to 100 store half-dB values from -34.5 to 0.
+fn control_room_level_db(position: f32) -> f32 {
+    let position = position.round().clamp(0.0, 100.0);
+    if position <= 30.0 {
+        position - 65.0
+    } else {
+        (position - 100.0) * 0.5
+    }
+}
+
+/// The nearest grid position for a level value.
+fn control_room_level_position(db: f32) -> f32 {
+    let db = db.clamp(-65.0, 0.0);
+    let position = if db < -35.0 {
+        (db + 65.0).round()
+    } else {
+        (db * 2.0 + 100.0).round()
+    };
+    position.clamp(0.0, 100.0)
+}
+
+/// Quantize a level value to the Control Room grid.
+fn quantize_control_room_level(db: f32) -> f32 {
+    control_room_level_db(control_room_level_position(db))
 }
 
 fn mono_input_choices(state: &TotalControl) -> Vec<String> {
@@ -30411,11 +30434,17 @@ fn db_control(
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
             iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
         };
-        on_change(round_half_db(value + 0.5 * steps))
+        on_change(control_room_level_db(
+            control_room_level_position(value) + steps,
+        ))
     };
     let row = row![
-        slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
-            .step(0.5_f32)
+        slider(
+            0.0..=100.0,
+            control_room_level_position(value),
+            move |p| on_change(control_room_level_db(p)),
+        )
+        .step(1.0_f32)
             .style(theme::db_slider)
             .width(Length::Fixed(250.0 * f))
             .height(24.0 * f),
@@ -31848,6 +31877,40 @@ mod tests {
     use std::time::{Duration, Instant};
     use totalcontrol_core::fireface::UcxDump;
     use totalcontrol_core::RmeDevice;
+
+    #[test]
+    fn control_room_levels_quantize_to_the_101_value_grid() {
+        use super::{
+            control_room_level_db, control_room_level_position, quantize_control_room_level,
+        };
+        // The grid has exactly 101 distinct values.
+        let values: std::collections::HashSet<i32> = (0..=100)
+            .map(|position| (control_room_level_db(position as f32) * 2.0).round() as i32)
+            .collect();
+        assert_eq!(values.len(), 101);
+        assert_eq!(control_room_level_db(0.0), -65.0);
+        assert_eq!(control_room_level_db(30.0), -35.0);
+        assert_eq!(control_room_level_db(31.0), -34.5);
+        assert_eq!(control_room_level_db(100.0), 0.0);
+        // Every grid value round-trips through its position.
+        for position in 0..=100 {
+            let db = control_room_level_db(position as f32);
+            assert_eq!(control_room_level_position(db), position as f32);
+            assert_eq!(quantize_control_room_level(db), db);
+        }
+        // Off-grid values in the integer region snap to the nearest integer dB.
+        assert_eq!(quantize_control_room_level(-40.5), -40.0);
+        assert_eq!(quantize_control_room_level(-40.4), -40.0);
+        assert_eq!(quantize_control_room_level(-40.6), -41.0);
+        // Off-grid values in the half-dB region snap to the nearest half dB.
+        assert_eq!(quantize_control_room_level(-20.3), -20.5);
+        assert_eq!(quantize_control_room_level(-20.2), -20.0);
+        // The range edges clamp by position.
+        assert_eq!(quantize_control_room_level(-80.0), -65.0);
+        assert_eq!(quantize_control_room_level(3.0), 0.0);
+        assert_eq!(control_room_level_position(-65.0), 0.0);
+        assert_eq!(control_room_level_position(0.0), 100.0);
+    }
 
     #[test]
     fn scene_key_and_merge_properties_match_todays_backend_truth_table() {

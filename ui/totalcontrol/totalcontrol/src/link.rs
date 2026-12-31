@@ -2144,6 +2144,16 @@ fn arc_menu_and_defaults(
     }
 }
 
+/// The served unit's capability mask, when a unit is served.
+/// Assignment parsing falls back to the mask-aware fresh defaults
+/// for missing rows. Stored rows are unaffected.
+fn arc_assignment_mask(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Option<u32> {
+    let guard = backend.lock().unwrap();
+    guard.arc_profile_id().map(|id| {
+        totalcontrol_core::menu::arc_command_mask(id, guard.arc_generation())
+    })
+}
+
 /// The served unit's stored assignment values over the defaults, so
 /// every bound key is present in the page get (§9.1).
 fn arc_stored_values(
@@ -2202,7 +2212,9 @@ pub fn push_arc_assignments(
             .cloned()
             .unwrap_or(serde_json::json!({}))
     };
-    let config = totalcontrol_core::menu::arc_assignments_from_values(&stored);
+    let mask = arc_assignment_mask(backend);
+    let config =
+        totalcontrol_core::menu::arc_assignments_from_values_masked(&stored, mask);
     backend.lock().unwrap().set_arc_assignments(&config);
 }
 
@@ -2664,8 +2676,11 @@ pub(crate) fn apply_settings_page(
                 stored_after
             };
             if let Some(stored) = stored_after {
-                let config =
-                    totalcontrol_core::menu::arc_assignments_from_values(&stored);
+                let mask = arc_assignment_mask(&backend);
+                let config = totalcontrol_core::menu::arc_assignments_from_values_masked(
+                    &stored,
+                    mask,
+                );
                 backend.lock().unwrap().set_arc_assignments(&config);
             }
             Ok(())
