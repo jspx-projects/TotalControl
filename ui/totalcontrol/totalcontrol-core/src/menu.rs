@@ -314,6 +314,9 @@ pub fn arc_menu(profile: &DeviceProfile, generation: u8) -> (Value, Value) {
 /// 0 to 6 with the sentinel assignment (no function, toggle mode).
 /// A mask with none of `0x40000`, `0x80000`, `0x200000`, or
 /// `0x800000` set forces row 1 to toggle mode.
+/// A mask with `0x200000` and the generation bit `0x1000` set
+/// (current-generation product 8) seeds rows 0 to 6 in toggle
+/// mode; their codes keep the defaults.
 /// With no served unit (`None`) the unconditional defaults stand.
 /// That offline seed is a TotalControl design choice: with no unit
 /// served there is no fresh state to seed from.
@@ -334,6 +337,11 @@ fn device_defaults_for_mask(mask: Option<u32>) -> Vec<KeyAssignment> {
         }
         if mask & 0xac_0000 == 0 {
             defaults[1].mode = MODE_TOGGLE;
+        }
+        if mask & 0x20_0000 != 0 && mask & 0x1000 != 0 {
+            for row in defaults.iter_mut().take(7) {
+                row.mode = MODE_TOGGLE;
+            }
         }
     }
     defaults
@@ -969,6 +977,21 @@ mod tests {
         // The UCX mask (product 6) takes neither arm.
         assert_eq!(
             device_defaults_for_mask(Some(0x81000)),
+            unconditional
+        );
+        // Current-generation product 8 (0x200000 with the
+        // generation bit 0x1000) seeds rows 0 to 6 in toggle
+        // mode; their codes keep their defaults.
+        let current = device_defaults_for_mask(Some(0x20_1000));
+        for (row, base) in current.iter().take(7).zip(unconditional.iter()) {
+            assert_eq!(row.mode, MODE_TOGGLE);
+            assert_eq!(row.code, base.code);
+        }
+        assert_eq!(current[7], unconditional[7]);
+        // Product 8 below that generation keeps the
+        // unconditional defaults.
+        assert_eq!(
+            device_defaults_for_mask(Some(0x20_0000)),
             unconditional
         );
         // Missing stored rows fall back to the mask-aware defaults.
