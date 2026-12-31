@@ -1708,7 +1708,8 @@ pub trait RmeDevice {
     /// `0x3d01` word: while it is off the unit ignores every output mute.
     /// Backends without the word accept the call as a no-op, because
     /// their output mutes need no enable.
-    fn set_output_mute_enable(&mut self, _on: bool) -> Result<(), Error> {
+    fn set_output_mute_enable(&mut self, on: bool) -> Result<(), Error> {
+        self.settings_mut().output_mute_enable = on;
         Ok(())
     }
 

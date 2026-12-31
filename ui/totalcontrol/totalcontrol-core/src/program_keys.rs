@@ -296,6 +296,44 @@ impl ProgramKeys {
                     log_result(device.set_mono(on), "Mono");
                 }
             }
+            1 => {
+                let current = device.settings().output_mute_enable;
+                if let Some(on) = resolve_bool(mode, rising, current) {
+                    log_result(device.set_output_mute_enable(on), "Global Mute Enable");
+                }
+            }
+            16 => {
+                let current = device.settings().speaker_b_linked;
+                if let Some(on) = resolve_bool(mode, rising, current) {
+                    log_result(device.set_speaker_b_linked(on), "Link Main AB");
+                }
+            }
+            32 => {
+                let current = device.settings().mute_fx;
+                if let Some(on) = resolve_bool(mode, rising, current) {
+                    log_result(device.set_mute_fx(on), "Mute FX");
+                }
+            }
+            44 => {
+                let settings = device.settings();
+                if let Some(mut reverb) = settings.reverb {
+                    let current = reverb.on;
+                    if let Some(on) = resolve_bool(mode, rising, current) {
+                        reverb.on = on;
+                        log_result(device.set_reverb(&reverb), "Reverb Enable");
+                    }
+                }
+            }
+            58 => {
+                let settings = device.settings();
+                if let Some(mut echo) = settings.echo {
+                    let current = echo.on;
+                    if let Some(on) = resolve_bool(mode, rising, current) {
+                        echo.on = on;
+                        log_result(device.set_echo(&echo), "Echo Enable");
+                    }
+                }
+            }
             36 => {
                 let settings = device.settings();
                 let on = !settings.external_input;
@@ -320,10 +358,37 @@ impl ProgramKeys {
                     self.toggle_main_mute(device);
                 }
             }
+            -14 => {
+                if rising {
+                    let main = device.settings().main_out;
+                    log_result(device.set_cue_target(main), "Cue Main Out");
+                }
+            }
+            -18..=-15 => {
+                if rising {
+                    let slot = (-code - 14) as usize;
+                    if let Some(pair) = phones_pair(device, slot) {
+                        self.toggle_pair_mute(device, pair);
+                    }
+                }
+            }
             -13..=-10 => {
                 if rising {
                     self.toggle_cue_phones(device, (-code - 10) as usize + 1);
                 }
+            }
+            -79..=-70 | -44..=-40 => {
+                self.execute_bottom_switch(device, code, mode, rising);
+            }
+            -45 => {
+                log::debug!(
+                    "ProgramKeys Room EQ code has no device-level executor in the shared executor"
+                );
+            }
+            2..=14 => {
+                log::debug!(
+                    "ProgramKeys group code {code} has no device-level executor; group enables are server-owned state"
+                );
             }
             -27..=-20 => {
                 log::debug!(
@@ -331,7 +396,7 @@ impl ProgramKeys {
                     -code - 19
                 );
             }
-            -83..=-80 => {
+            -99..=-80 => {
                 self.select_encoder_target(bank, code, mode, rising);
             }
             _ => {
@@ -360,6 +425,11 @@ impl ProgramKeys {
         let Some(pair) = device.settings().main_out else {
             return;
         };
+        self.toggle_pair_mute(device, pair);
+    }
+
+    /// Flip the mute of both channels of one output pair.
+    fn toggle_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize) {
         let left = pair * 2;
         let outputs = device.outputs();
         if left + 1 >= outputs.len() {
@@ -369,9 +439,86 @@ impl ProgramKeys {
         for idx in [left, left + 1] {
             log_result(
                 device.set_mute(ChannelId::Output(idx), muted),
-                "Mute Main",
+                "Mute pair",
             );
         }
+    }
+
+    /// Bottom-switch assignment: a phantom or instrument switch on
+    /// one input, resolved under the key mode against its current
+    /// switch state. An input index the device does not carry, or a
+    /// channel without the switch, keeps the logged no-op path.
+    fn execute_bottom_switch(
+        &self,
+        device: &mut dyn RmeDevice,
+        code: i16,
+        mode: u8,
+        rising: bool,
+    ) {
+        let Some((phantom, idx)) = bottom_switch(code) else {
+            return;
+        };
+        let Some(input) = device.inputs().get(idx) else {
+            log::debug!("ProgramKeys bottom-switch input {idx} not present");
+            return;
+        };
+        let current = if phantom {
+            input.phantom
+        } else {
+            input.instrument
+        };
+        if let Some(on) = resolve_bool(mode, rising, current) {
+            if phantom {
+                log_result(device.set_input_phantom(idx, on), "Phantom");
+            } else {
+                log_result(device.set_input_instrument(idx, on), "Instrument");
+            }
+        }
+    }
+
+    /// The packed ProgramKeys word of one bank walk, as the packed
+    /// flush sends it in word `0x3e020000 | packed`. `bank_mode`
+    /// below 2 walks the device bank (`count` rows), otherwise the
+    /// PC bank. Rows walk descending from the last row of the
+    /// walk to the first: bit `2*pos` is set for every walked row,
+    /// bit `2*pos+1` when the row's assigned state reads on, and
+    /// bit `0x10000` when the last walked row carries an assigned
+    /// code. The tail select ORs `0x80` on the device bank while
+    /// no encoder function is selected, and `0x80008000` on the PC
+    /// bank while a negative encoder function is selected. Laws:
+    /// FIREFFACE-UCX-II-PROTOCOL-SPEC section 9.
+    pub fn packed_word(&self, device: &dyn RmeDevice, bank_mode: u8, count: u8) -> u32 {
+        let pc = bank_mode >= 2;
+        let encoder_fn = if pc {
+            self.pc_encoder_fn
+        } else {
+            self.device_encoder_fn
+        };
+        let assignments: &[KeyAssignment] = if pc {
+            &self.pc_assignments
+        } else {
+            &self.device_assignments
+        };
+        let count = (count as usize).min(assignments.len());
+        let walked = &assignments[..count];
+        let mut packed: u32 = 0;
+        for (pos, assignment) in walked.iter().rev().enumerate() {
+            packed |= 1 << (2 * pos);
+            if key_state_value(device, assignment.code, encoder_fn) {
+                packed |= 1 << (2 * pos + 1);
+            }
+        }
+        if walked.first().is_some_and(|assignment| assignment.code != -1) {
+            packed |= 0x1_0000;
+        }
+        if pc {
+            if encoder_fn < 0 {
+                packed |= 0x8000_8000;
+            }
+        } else if encoder_fn == 0 {
+            packed |= 0x80;
+        }
+        packed
     }
 
     /// Cue Phones slot (1..4): select its pair as the cue target, or
@@ -488,6 +635,147 @@ fn encoder_pair(device: &dyn RmeDevice, target: i16) -> Option<usize> {
         -82 => phones_pair(device, 3),
         -83 => phones_pair(device, 4),
         _ => None,
+    }
+}
+
+/// The input index and switch kind a bottom-switch code drives:
+/// `(phantom, input index)`. Display numbers carry the input
+/// index plus one (Phantom 1 is input 0, Instrument 2 is input
+/// 1); Phantom L/R are inputs 16/17.
+fn bottom_switch(code: i16) -> Option<(bool, usize)> {
+    Some(match code {
+        -70 => (true, 0),
+        -71 => (true, 1),
+        -75..=-72 => (true, (-code - 64) as usize),
+        -43 => (true, 16),
+        -44 => (true, 17),
+        -40 => (false, 1),
+        -41 => (false, 2),
+        -42 => (false, 3),
+        -79..=-76 => (false, (-code - 68) as usize),
+        _ => return None,
+    })
+}
+
+/// Whether the state an assignment code names currently reads on.
+/// Codes with no device-side state read off.
+fn key_state_value(device: &dyn RmeDevice, code: i16, encoder_fn: i16) -> bool {
+    let settings = device.settings();
+    match code {
+        1 => settings.output_mute_enable,
+        16 => settings.speaker_b_linked,
+        23 => settings.speaker_b,
+        26 => settings.dim,
+        32 => settings.mute_fx,
+        34 => settings.mono,
+        36 => settings.external_input,
+        39 => settings.talkback_active,
+        44 => settings.reverb.is_some_and(|reverb| reverb.on),
+        58 => settings.echo.is_some_and(|echo| echo.on),
+        -30 => main_left(device).is_some_and(|left| {
+            device.outputs().get(left).is_some_and(|output| output.mute)
+        }),
+        -45 => main_left(device).is_some_and(|left| {
+            device
+                .outputs()
+                .get(left)
+                .and_then(|output| output.roomeq.as_ref())
+                .is_some_and(|room| room.enabled)
+        }),
+        -14 => {
+            settings.cue_target_pair.is_none()
+                || settings.cue_target_pair == settings.main_out
+        }
+        -18..=-15 => {
+            let slot = (-code - 14) as usize;
+            phones_pair(device, slot).is_some_and(|pair| {
+                device
+                    .outputs()
+                    .get(pair * 2)
+                    .is_some_and(|output| output.mute)
+            })
+        }
+        -13..=-10 => {
+            let slot = (-code - 10) as usize;
+            phones_pair(device, slot).is_some_and(|pair| {
+                settings.cue_target_pair == Some(pair)
+            })
+        }
+        -99..=-80 => encoder_fn == code,
+        _ => match bottom_switch(code) {
+            Some((true, idx)) => device
+                .inputs()
+                .get(idx)
+                .is_some_and(|input| input.phantom),
+            Some((false, idx)) => device
+                .inputs()
+                .get(idx)
+                .is_some_and(|input| input.instrument),
+            None => false,
+        },
+    }
+}
+
+/// Left output index of the Main pair.
+fn main_left(device: &dyn RmeDevice) -> Option<usize> {
+    device.settings().main_out.map(|pair| pair * 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::MockDevice;
+    use crate::profile::ProfileId;
+
+    fn ucx2() -> MockDevice {
+        MockDevice::open_for_profile(ProfileId::UcxIi).unwrap()
+    }
+
+    #[test]
+    fn global_mute_enable_toggles_on_rising_edges() {
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(1, MODE_TOGGLE);
+        let mut device = ucx2();
+        let on = device.settings().output_mute_enable;
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().output_mute_enable, !on);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert_eq!(device.settings().output_mute_enable, !on);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().output_mute_enable, on);
+    }
+
+    #[test]
+    fn bottom_switch_phantom_toggles_the_named_input() {
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-70, MODE_TOGGLE);
+        let mut device = ucx2();
+        let before = device.inputs()[0].phantom;
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.inputs()[0].phantom, !before);
+    }
+
+    #[test]
+    fn encoder_select_stores_volume_main_and_marks_the_packed_word() {
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-89, MODE_TOGGLE);
+        let mut device = ucx2();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(keys.pc_encoder_fn, -89);
+        // A negative PC-bank encoder selection sets the tail bits.
+        let packed = keys.packed_word(&device, 2, 15);
+        assert_eq!(packed & 0x8000_8000, 0x8000_8000);
+    }
+
+    #[test]
+    fn packed_word_walks_the_device_bank_descending() {
+        let keys = ProgramKeys::default();
+        let device = ucx2();
+        // Six walked rows assign bits 0,2,4,6,8,10; no walked state
+        // reads on at the mock defaults; the last walked row (Prog,
+        // Speaker B) is assigned, and no encoder function is
+        // selected on the device bank.
+        assert_eq!(keys.packed_word(&device, 1, 6), 0x1_0555 | 0x80);
     }
 }
 

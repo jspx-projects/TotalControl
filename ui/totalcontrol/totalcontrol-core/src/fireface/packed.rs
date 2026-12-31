@@ -2027,13 +2027,15 @@ pub fn name_tail_words_for(
 }
 
 /// The once-per-session state of the flush tail: the heartbeat
-/// word, sent once while its counter is below 6, and the
-/// fifty-flush watchdog that forces the clock word to resend.
+/// word, sent once while its counter is below 6, the
+/// fifty-flush watchdog that forces the clock word to resend,
+/// and the shadow of the last sent ProgramKeys packed word.
 #[derive(Clone, Copy, Debug)]
 pub struct PackedFlushTail {
     heartbeat_counter: u32,
     watchdog: u32,
     clock_pending: bool,
+    program_keys_shadow: u16,
 }
 
 impl PackedFlushTail {
@@ -2044,6 +2046,7 @@ impl PackedFlushTail {
             heartbeat_counter,
             watchdog: 0,
             clock_pending: false,
+            program_keys_shadow: 0,
         }
     }
 
@@ -2058,6 +2061,33 @@ impl PackedFlushTail {
         } else {
             None
         }
+    }
+
+    /// The ProgramKeys packed word `0x3e020000 | packed` while
+    /// `packed` differs from the shadow of the last sent word;
+    /// `None` while it matches. The shadow advances only through
+    /// [`Self::store_program_keys_shadow`] after a successful
+    /// send, so a failed flush resends on the next flush.
+    pub fn program_keys_word(&self, packed: u32) -> Option<u32> {
+        let packed = packed as u16;
+        if packed != self.program_keys_shadow {
+            Some(0x3e02_0000 | u32::from(packed))
+        } else {
+            None
+        }
+    }
+
+    /// Record a successfully sent ProgramKeys packed word as the
+    /// new shadow.
+    pub fn store_program_keys_shadow(&mut self, packed: u32) {
+        self.program_keys_shadow = packed as u16;
+    }
+
+    /// Reset the ProgramKeys shadow to the resend sentinel. The
+    /// fifty-flush watchdog calls this after the flush that fires
+    /// it, so the next flush resends the packed word.
+    pub fn invalidate_program_keys_shadow(&mut self) {
+        self.program_keys_shadow = 0xffff;
     }
 
     /// Advance the fifty-flush watchdog by one flush. Returns
@@ -2118,8 +2148,9 @@ pub fn clock_words(year: u16, month: u16, day: u16, hour: u16, minute: u16) -> [
 /// entry capacity and the drain timer constants. The rate band
 /// is `min(rate_code / 3, 2)` with capacities 4096, 2048 and
 /// 1024; products `0x09`, `0x20` and `0x2c` halve the capacity.
-/// The first drain delay is 30 ms, the period 20 ms, and a run
-/// skips when at most 10 ms elapsed since the previous run.
+/// Product `0x1d` queues at 2048, 1024 or 512 entries by rate
+/// band. The first drain delay is 30 ms, the period 20 ms, and a
+/// run skips when at most 10 ms elapsed since the previous run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HmQueueParams {
     pub capacity: usize,
@@ -2132,7 +2163,9 @@ pub struct HmQueueParams {
 pub fn hm_queue_params(product: u32, rate_code: u32) -> HmQueueParams {
     let band = (rate_code / 3).min(2) as usize;
     let mut capacity = [4096usize, 2048, 1024][band];
-    if matches!(product, 0x09 | 0x20 | 0x2c) {
+    if product == 0x1d {
+        capacity = [2048usize, 1024, 512][band];
+    } else if matches!(product, 0x09 | 0x20 | 0x2c) {
         capacity /= 2;
     }
     HmQueueParams {
@@ -3328,9 +3361,30 @@ mod tests {
         assert_eq!(hm_queue_params(0x20, 0).capacity, 2048);
         assert_eq!(hm_queue_params(0x09, 3).capacity, 1024);
         assert_eq!(hm_queue_params(0x2c, 8).capacity, 512);
-        assert_eq!(hm_queue_params(0x1d, 0).capacity, 4096);
+        assert_eq!(hm_queue_params(0x1d, 0).capacity, 2048);
+        assert_eq!(hm_queue_params(0x1d, 3).capacity, 1024);
+        assert_eq!(hm_queue_params(0x1d, 8).capacity, 512);
+        assert_eq!(hm_queue_params(0x1d, 99).capacity, 512);
         let params = hm_queue_params(8, 0);
         assert_eq!((params.first_delay_ms, params.period_ms, params.skip_elapsed_ms), (30, 20, 10));
+    }
+
+    #[test]
+    fn packed_flush_tail_program_keys_word_follows_the_shadow() {
+        let mut tail = PackedFlushTail::new(0xffff_ffff);
+        // The zero shadow sends nothing while the packed word is zero.
+        assert_eq!(tail.program_keys_word(0), None);
+        assert_eq!(tail.program_keys_word(0x155), Some(0x3e02_0155));
+        // Without a store the same word is offered again (a failed
+        // flush resends on the next flush).
+        assert_eq!(tail.program_keys_word(0x155), Some(0x3e02_0155));
+        tail.store_program_keys_shadow(0x155);
+        assert_eq!(tail.program_keys_word(0x155), None);
+        // Only the low 16 bits carry.
+        assert_eq!(tail.program_keys_word(0x1_0155), None);
+        // The watchdog invalidation forces a resend.
+        tail.invalidate_program_keys_shadow();
+        assert_eq!(tail.program_keys_word(0x155), Some(0x3e02_0155));
     }
 
     #[test]

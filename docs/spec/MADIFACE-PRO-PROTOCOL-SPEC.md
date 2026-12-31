@@ -148,6 +148,9 @@ No input-head, output-head or DSP-loop block exists in this class.
 No register increments apply to this product.
 The per-cell write law is the queued setter of §2, not the plain
 cache setter.
+The queue capacity is 2048, 1024 or 512 entries by rate band
+0, 1 or 2.
+The rate band is `min(rate_code/3, 2)`.
 
 The backend gain send for channels 0..3 is the EP0 request
 `0x1a` with `wIndex` equal to the channel.

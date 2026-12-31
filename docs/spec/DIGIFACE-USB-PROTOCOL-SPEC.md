@@ -268,6 +268,8 @@ Queue capacity is 4096, 2048 or 1024 entries by rate band
 The rate band is `min(rate_code/3, 2)`.
 The halved capacities are 2048, 1024 or 512.
 The halved products are `0x09`, `0x20` and `0x2c`.
+Product `0x1d` queues at 2048, 1024 or 512 entries by rate
+band 0, 1 or 2.
 
 A timer queue timer drives the flush dispatch.
 The first timer delay is 30 ms.
