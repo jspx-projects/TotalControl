@@ -676,7 +676,12 @@ fn reorder_output_meters(raw: &[f32], order: &[usize]) -> Vec<f32> {
 
 /// Copy the UI EQ model into the hardware register model.  Shared by
 /// inputs and outputs; UCX hardware exposes the same DSP block on both.
-fn apply_eq_to_settings(eq: &InputEq, s: &mut ChannelSettings) {
+fn apply_eq_to_settings(
+    eq: &InputEq,
+    s: &mut ChannelSettings,
+    key: crate::device::GenerationKey,
+) {
+    let q_limits = crate::presets::eq_q_range(key);
     s.eq.on = eq.enabled;
     s.low_cut.on = eq.low_cut_enabled;
     s.low_cut.freq = eq.low_cut_freq_hz.clamp(20, 500);
@@ -689,7 +694,8 @@ fn apply_eq_to_settings(eq: &InputEq, s: &mut ChannelSettings) {
     };
     for (i, band) in eq.bands.iter().enumerate() {
         s.eq.bands[i].freq = band.freq_hz.clamp(20, 20_000);
-        s.eq.bands[i].q10 = (band.q * 10.0).round().clamp(7.0, 50.0) as u8;
+        s.eq.bands[i].q10 =
+            (band.q * 10.0).round().clamp(q_limits.0 * 10.0, q_limits.1 * 10.0) as u8;
         s.eq.bands[i].gain_tenths = (band.gain_db * 10.0).round().clamp(-200.0, 200.0) as i16;
         // Band 2 is fixed to Bell.  Band 1 has Bell and Low Shelf; band 3
         // has Bell, High Shelf and Hi Cut.  Anything else is normalised to
@@ -3898,6 +3904,8 @@ impl Fireface {
                         "EQ field binding requires a number scalar".into(),
                     ));
                 };
+                let q_limits =
+                    crate::presets::eq_q_range(self.reverb_product_and_version());
                 let eq = self.inputs[input].eq.as_mut();
                 match binding.field {
                     FieldId::LowCutFreq => {
@@ -3924,7 +3932,7 @@ impl Fireface {
                             _ => 2,
                         };
                         if let Some(eq) = eq {
-                            eq.bands[band].q = value.clamp(0.7, 5.0);
+                            eq.bands[band].q = value.clamp(q_limits.0, q_limits.1);
                         }
                     }
                     _ => {
@@ -4261,16 +4269,18 @@ impl Fireface {
 
     fn sync_input_eq(&mut self, idx: usize) {
         if !self.is_uc() {
+            let key = self.reverb_product_and_version();
             if let Some(eq) = self.inputs.get(idx).and_then(|i| i.eq) {
-                apply_eq_to_settings(&eq, &mut self.input_settings[idx]);
+                apply_eq_to_settings(&eq, &mut self.input_settings[idx], key);
             }
         }
     }
 
     fn sync_output_eq(&mut self, idx: usize) {
         if !self.is_uc() {
+            let key = self.reverb_product_and_version();
             if let Some(eq) = self.outputs.get(idx).and_then(|o| o.eq) {
-                apply_eq_to_settings(&eq, &mut self.output_settings[idx]);
+                apply_eq_to_settings(&eq, &mut self.output_settings[idx], key);
             }
         }
     }
@@ -4289,7 +4299,7 @@ impl Fireface {
     /// the high byte of dump word `0x3f00` (the unit reports DSP
     /// SW 26 as `0x3f00 = 0x1a00`); before any dump arrives it
     /// holds the TMFX host constructor default 1000.
-    pub fn reverb_product_and_version(&self) -> (u32, u16) {
+    pub fn reverb_product_and_version(&self) -> crate::device::GenerationKey {
         let product = match self.model {
             Model::Ucx => 6,
             Model::Uc => 3,
@@ -4299,14 +4309,14 @@ impl Fireface {
             .get(&0x3f00)
             .map(|word| (word >> 8) as u16)
             .unwrap_or(1000);
-        (product, version)
+        crate::device::GenerationKey { product, version }
     }
 
     /// Whether this unit speaks the current (15-name) reverb
     /// generation. See [`crate::presets::reverb_fifteen_name_generation`].
     pub fn reverb_fifteen_name(&self) -> bool {
-        let (product, version) = self.reverb_product_and_version();
-        crate::presets::reverb_fifteen_name_generation(product, version)
+        let key = self.reverb_product_and_version();
+        crate::presets::reverb_fifteen_name_generation(key.product, key.version)
     }
 
     pub fn serial(&self) -> &str {
@@ -7557,7 +7567,7 @@ impl RmeDevice for Fireface {
         self.hardware_revision()
     }
 
-    fn reverb_generation_key(&self) -> (u32, u16) {
+    fn reverb_generation_key(&self) -> crate::device::GenerationKey {
         self.reverb_product_and_version()
     }
 
@@ -10166,8 +10176,9 @@ impl RmeDevice for Fireface {
         if self.is_uc() || idx >= self.inputs.len() || band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ input {idx} band {band}")));
         }
+        let q_limits = crate::presets::eq_q_range(self.reverb_product_and_version());
         if let Some(eq) = self.inputs[idx].eq.as_mut() {
-            eq.bands[band].q = q.clamp(0.7, 5.0);
+            eq.bands[band].q = q.clamp(q_limits.0, q_limits.1);
         }
         self.sync_input_eq(idx);
         let s = self.input_settings[idx];
@@ -17267,20 +17278,20 @@ mod tests {
         eq.bands[1].band_type = EqBandType::Bell;
         eq.bands[2].band_type = EqBandType::LowShelf;
         let mut s = ChannelSettings::default();
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[0].kind, 0, "band 1 has no high shelf");
         assert_eq!(s.eq.bands[1].kind, 0, "band 2 is fixed to Bell");
         assert_eq!(s.eq.bands[2].kind, 0, "band 3 has no low shelf");
 
         eq.bands[0].band_type = EqBandType::LowShelf;
         eq.bands[2].band_type = EqBandType::HighShelf;
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[0].kind, 1);
         assert_eq!(s.eq.bands[1].kind, 0);
         assert_eq!(s.eq.bands[2].kind, 1);
 
         eq.bands[2].band_type = EqBandType::LowPass;
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[2].kind, 2);
     }
 

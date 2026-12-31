@@ -520,7 +520,7 @@ impl RmeDevice for DeviceHandle {
     fn model_name(&self) -> &str {
         delegate!(self, model_name)
     }
-    fn reverb_generation_key(&self) -> (u32, u16) {
+    fn reverb_generation_key(&self) -> totalcontrol_core::GenerationKey {
         delegate!(self, reverb_generation_key)
     }
     fn sample_rates(&self) -> &'static [u32] {
@@ -9379,7 +9379,9 @@ fn apply_eq_preset(
             format!("/{kind}/{id}/eq/{band}/freq"),
             vec![OscType::Float(freq as f32)],
         );
-        let q = b.q.clamp(0.7, 5.0);
+        let q_limits =
+            totalcontrol_core::presets::eq_q_range(state.device.reverb_generation_key());
+        let q = b.q.clamp(q_limits.0, q_limits.1);
         if let Err(e) = set_eq_band_q_for(state, cid, band, q) {
             fail(state, "import_eq_preset", &e);
             return;
@@ -9674,7 +9676,11 @@ fn global_lowcut_messages(
     }
 }
 
-fn global_eq_messages(cid: ChannelId, control: &crate::osc_global::EqControl) -> Vec<Message> {
+fn global_eq_messages(
+    cid: ChannelId,
+    control: &crate::osc_global::EqControl,
+    q_limits: (f32, f32),
+) -> Vec<Message> {
     match control {
         crate::osc_global::EqControl::Enable(on) => vec![Message::EqEnabled(cid, *on)],
         crate::osc_global::EqControl::BandGain { band, db } if (1..=3).contains(band) => {
@@ -9688,7 +9694,7 @@ fn global_eq_messages(cid: ChannelId, control: &crate::osc_global::EqControl) ->
             )]
         }
         crate::osc_global::EqControl::BandQ { band, q } if (1..=3).contains(band) => {
-            vec![Message::EqBandQ(cid, band - 1, q.clamp(0.7, 5.0))]
+            vec![Message::EqBandQ(cid, band - 1, q.clamp(q_limits.0, q_limits.1))]
         }
         crate::osc_global::EqControl::BandType { band, kind } if (1..=3).contains(band) => {
             global_eq_type(band - 1, *kind)
@@ -9837,7 +9843,13 @@ fn global_channel_messages(
             global_lowcut_messages(cid, control)
         }
         ChannelControl::Eq(control) if bus != crate::osc_global::Bus::Playback => {
-            global_eq_messages(cid, control)
+            global_eq_messages(
+                cid,
+                control,
+                totalcontrol_core::presets::eq_q_range(
+                    state.device.reverb_generation_key(),
+                ),
+            )
         }
         ChannelControl::Dynamics(control) => global_dynamics_messages(state, cid, control),
         ChannelControl::AutoLevel(control) => global_autolevel_messages(state, cid, control),
@@ -19567,8 +19579,8 @@ const REVERB_TYPES_7: [&str; 7] = [
 /// generation. The key comes from the device; see
 /// `totalcontrol_core::presets::reverb_fifteen_name_generation`.
 fn reverb_fifteen_name(state: &TotalControl) -> bool {
-    let (product, version) = state.device.reverb_generation_key();
-    totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
+    let key = state.device.reverb_generation_key();
+    totalcontrol_core::presets::reverb_fifteen_name_generation(key.product, key.version)
 }
 
 fn reverb_type_name(kind: u8, fifteen_name: bool) -> &'static str {
@@ -27899,6 +27911,8 @@ fn eq_popover(
     let Some(eq) = eq else {
         return container(iced::widget::Space::new()).into();
     };
+    let q_limits =
+        totalcontrol_core::presets::eq_q_range(state.device.reverb_generation_key());
     let low_cut_supported = state.device.capabilities().low_cut;
     let modifiers = state.modifiers;
     // The grid (strip.rs): label stack, one knob stack per band,
@@ -28160,7 +28174,7 @@ fn eq_popover(
         let b = eq.bands[band];
         q_row = q_row.push(eq_knob_cell(knob(Knob {
             value: b.q,
-            range: (0.7, 5.0),
+            range: q_limits,
             label: format!("{:.2}", b.q),
             secondary_value: None,
             on_readout_change: None,
@@ -28177,8 +28191,8 @@ fn eq_popover(
             log_scale: false,
             modifiers,
             scale: eq_scale,
-            on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(0.7, 5.0))),
-            on_reset: Box::new(move || Message::EqBandQ(cid, band, 0.7)),
+            on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(q_limits.0, q_limits.1))),
+            on_reset: Box::new(move || Message::EqBandQ(cid, band, q_limits.0)),
         }), knob_w));
     }
     col = col.push(eq_guard_row(q_row.into(), pad));
