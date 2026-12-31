@@ -664,11 +664,7 @@ impl DecodedDump {
                 let effective_source = if source_linked { source & !1 } else { source };
                 let destination = pair * 2;
                 if let Some(&scaled) = level_of.get(&(destination, effective_source)) {
-                    volumes[pair] = if scaled <= -65.0 {
-                        0.0
-                    } else {
-                        UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
-                    };
+                    volumes[pair] = UcxDump::db_to_linear(scaled);
                 }
                 if pair < pans.len() {
                     if let Some(&scaled) = pan_of.get(&(destination, effective_source)) {
@@ -688,11 +684,7 @@ impl DecodedDump {
                         if pair >= odd_volumes.len() {
                             odd_volumes.resize(pair + 1, None);
                         }
-                        odd_volumes[pair] = Some(if scaled <= -65.0 {
-                            0.0
-                        } else {
-                            UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
-                        });
+                        odd_volumes[pair] = Some(UcxDump::db_to_linear(scaled));
                     }
                     if let Some(&scaled) = pan_of.get(&(odd_destination, effective_source)) {
                         if pair >= odd_pans.len() {
@@ -1484,7 +1476,13 @@ impl UcxDump {
     }
 
     fn db_to_linear(db: f32) -> f32 {
-        10f32.powf(db / 20.0)
+        if db >= 6.0 {
+            2.0
+        } else if db <= -65.0 {
+            0.0
+        } else {
+            10f32.powf(db / 20.0)
+        }
     }
 
     /// Compare the dump with `scene` and return human-readable differences.
@@ -2657,6 +2655,16 @@ mod tests {
     use super::*;
     use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel, PlaybackChannel};
     use std::collections::HashMap;
+
+    #[test]
+    fn dump_db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(UcxDump::db_to_linear(-65.0), 0.0);
+        assert_eq!(UcxDump::db_to_linear(-300.0), 0.0);
+        assert_eq!(UcxDump::db_to_linear(6.0), 2.0);
+        assert_eq!(UcxDump::db_to_linear(12.0), 2.0);
+        assert_eq!(UcxDump::db_to_linear(0.0), 1.0);
+        assert!((UcxDump::db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
 
     fn scene() -> Scene {
         let mut scene = Scene::new("test");
