@@ -1145,13 +1145,17 @@ pub static LAW_MATRIX: &[LawRow] = &[
             LawDescriptor::new(LawId::MonitorLink, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels, AddressPattern::AllMain],
-                    &[AddressPattern::AllChannels, AddressPattern::AllMain],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::AllMain,
+                        AddressPattern::AllCells,
+                    ],
                     &[
                         LawId::MonitorCueTarget,
                         LawId::MonitorProtection,
                         LawId::MonitorLinkRefusal,
                     ],
-                    "a Monitor output pair is linked and the Main bus is re-sent",
+                    "a Monitor output pair is linked, the Main bus is re-sent, and the Main row is copied to the Speaker B row",
                 ),
             LawDescriptor::new(LawId::MonitorCueTarget, LawKind::Event, &[], &[])
                 .with_patterns(

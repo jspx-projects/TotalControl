@@ -1755,7 +1755,9 @@ off, Speaker B keeps its own level and Dim and Recall act on Main Out only.
 Speaker B needs an assigned Main and an assigned Speaker B output. Until both
 are assigned, the `speaker B` button stays visible but does nothing, and the
 Speaker B entry in the Assign menu stays visible but grayed out. Assign a Main
-first, then Speaker B. Clearing the Main assignment also clears Speaker B.
+first, then Speaker B. Assigning Main B copies the Main submix and the Main
+FX-return levels to the Speaker B output, so the new monitor path starts
+with the Main mix. Clearing either assignment also clears Speaker B.
 
 Phones 1–4 are not monitor outputs. Dim, Recall, Mono, External Input and
 Mute FX do not affect them. Talkback uses its own Phones Dim amount.
@@ -1925,11 +1927,13 @@ the Talkback button and the receive switches.
 both monitor paths, Main Out and Speaker B, without switching either effect
 off. Releasing it restores the previous return levels.
 
-Mute FX saves the Main Out and Speaker B FX-return levels, writes −65 dB, and
-restores the exact saved levels when the button is released. Both monitor
+Mute FX saves the Main Out FX-return levels, writes −65 dB to both monitor
+pairs, and restores the saved Main levels when the button is released; both
+Speaker B sides then take the saved Main-left level. Both monitor
 pairs are muted so the action stays in effect when you switch between Main
 and Speaker B. Phones is not part of this path. Mute FX is part of the mixer
-scene and a snapshot.
+scene and a snapshot. Writing a Main Out or Speaker B FX-return level
+above −65 dB while Mute FX is on turns Mute FX off.
 
 ### External input
 
@@ -1995,8 +1999,9 @@ The tab has four sections:
   them without opening this panel.
 
 The source lists start with `None` and then use the hardware input names. The
-five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. Scrolling
-over one moves it by one 0.5 dB step per notch. The settings
+five level controls cover `-65.0` to `0.0 dB` in 101 steps: whole dB
+from `-65.0` to `-35.0`, then half-dB steps to `0.0`. Scrolling over one
+moves it by one step per notch. The settings
 are saved per device in TCS-state, not in the current mix.
 
 Changes apply as you make them — the panel stays open so you can hear the
@@ -3146,7 +3151,9 @@ ARC USB. The `ARC USB Settings` tab carries `Enable ARC` and the
 Controller rows and the encoder function. `SAVE` and `LOAD` in the
 Import/Export section save all assignments to a JSON file and load them
 back. Changes apply as they are made. Assignments are stored per
-served unit. The command lists contain only the commands the served unit
+served unit. On some models a first-time unit starts with the Prog and
+A–F rows set to no function. Stored assignments are never rewritten by
+a seed rule. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
 
 The `Usage of PC connected ARC USB` listbox decides when the PC-connected
