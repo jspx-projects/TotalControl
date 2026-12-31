@@ -233,6 +233,16 @@ struct MatrixCell {
     pan: f32,
 }
 
+/// One Hm FX-send submission in device units: the two linear
+/// values for one source at a destination pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FxSend {
+    playback: bool,
+    source: usize,
+    destination: usize,
+    values: [f32; 2],
+}
+
 /// One output triple in device units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TripleCell {
@@ -257,6 +267,9 @@ struct CellState {
     /// The two host-pan linear values of each playback strip
     /// (vendor cells: FX send, mute, phase, stereo link, M/S).
     playback_fx: Vec<[f32; 2]>,
+    /// Hm FX-send submissions extracted for the queued law:
+    /// inputs, playbacks, then outputs.
+    fx_sends: Vec<FxSend>,
     input_names: Vec<String>,
     output_names: Vec<String>,
     selector: Option<f32>,
@@ -575,6 +588,7 @@ fn extract_cells(
     inner: &MockDevice,
     descriptors: &DescriptorSet,
     input_count: usize,
+    product: u32,
 ) -> CellState {
     let settings = inner.settings();
     let inputs: Vec<Vec<Option<f32>>> = inner
@@ -684,6 +698,75 @@ fn extract_cells(
         })
         .collect();
 
+    // Hm FX-send submissions: inputs and playbacks expand
+    // through the host-pan law to the input/playback dest base;
+    // a linked output pair sends both members' FX-return linears
+    // swapped between the two destinations, an unlinked output
+    // sends half its linear to both. Laws: DIGIFACE-USB section 6.
+    let (fx_in_base, fx_out_base) = hm_fx_dest_bases(product);
+    let mut fx_sends: Vec<FxSend> = Vec::new();
+    for (index, input) in inner.inputs().iter().enumerate() {
+        let linked = settings
+            .input_pair_link
+            .get(index / 2)
+            .copied()
+            .unwrap_or(true);
+        fx_sends.push(FxSend {
+            playback: false,
+            source: index,
+            destination: fx_in_base,
+            values: playback_pan_values(
+                input.fx_send_db,
+                input.mute,
+                input.phase,
+                linked,
+                input.ms_proc,
+                index % 2 == 1,
+            ),
+        });
+    }
+    for (index, values) in playback_fx.iter().enumerate() {
+        fx_sends.push(FxSend {
+            playback: true,
+            source: index,
+            destination: fx_in_base,
+            values: *values,
+        });
+    }
+    for (pair, chunk) in inner.outputs().chunks(2).enumerate() {
+        let linked = settings
+            .output_link
+            .get(pair)
+            .copied()
+            .unwrap_or(true);
+        let first = output_fx_linear(chunk[0].fx_return_db);
+        if linked && chunk.len() == 2 {
+            let second = output_fx_linear(chunk[1].fx_return_db);
+            fx_sends.push(FxSend {
+                playback: false,
+                source: pair * 2,
+                destination: fx_out_base,
+                values: [first, second],
+            });
+            fx_sends.push(FxSend {
+                playback: false,
+                source: pair * 2 + 1,
+                destination: fx_out_base,
+                values: [second, first],
+            });
+        } else {
+            for (offset, output) in chunk.iter().enumerate() {
+                let linear = output_fx_linear(output.fx_return_db);
+                fx_sends.push(FxSend {
+                    playback: false,
+                    source: pair * 2 + offset,
+                    destination: fx_out_base,
+                    values: [linear * 0.5, linear * 0.5],
+                });
+            }
+        }
+    }
+
     let selector = {
         let main = match settings.main_out {
             Some(pair) => pair as f32 * 4.0,
@@ -705,6 +788,7 @@ fn extract_cells(
         matrix,
         triples,
         playback_fx,
+        fx_sends,
         input_names: inner
             .inputs()
             .iter()
@@ -938,6 +1022,61 @@ impl<T: PackedTransport> PackedFireface<T> {
         )
     }
 
+    /// Submit one Hm FX-send value through the queued cell law:
+    /// a nonzero value binds its address slot and sends the
+    /// value word (plus the address word on a first bind); a
+    /// zero value unbinds the slot and sends the zero word.
+    /// Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+    fn submit_queued_fx<T2: PackedTransport>(
+        bindings: &mut QueuedSlotBindings,
+        transport: &mut T2,
+        playback: bool,
+        source: usize,
+        destination: usize,
+        value: f32,
+        mode: u8,
+        renumber: bool,
+    ) -> Result<(), Error> {
+        let failed = || {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "queued fx submit failed",
+            ))
+        };
+        let scaled = round_half_away(value * 32768.0);
+        let address_slot = HmCellQueue::slot_index(playback, source, destination);
+        let address = queued_address(playback, source, destination, mode, renumber);
+        if scaled == 0 {
+            if let Some(queue_slot) = bindings.unbind(address_slot) {
+                let words = queued_device_words(queue_slot, address, 0, false);
+                let pairs: Vec<(u16, u16)> = words
+                    .iter()
+                    .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+                    .collect();
+                transport.write_words(&pairs).map_err(|_| failed())?;
+            }
+            return Ok(());
+        }
+        let Some((queue_slot, bind)) = bindings.bind(address_slot) else {
+            return Err(failed());
+        };
+        let words =
+            queued_device_words(queue_slot, address, queued_packed_value(scaled), bind);
+        let pairs: Vec<(u16, u16)> = words
+            .iter()
+            .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
+            .collect();
+        match transport.write_words(&pairs) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                if bind {
+                    bindings.unbind(address_slot);
+                }
+                Err(failed())
+            }
+        }
+    }
+
     /// Attach the transport identity of an opened unit.
     pub fn set_card_serial(&mut self, card: i32, serial: String) {
         self.card = card;
@@ -1004,7 +1143,12 @@ impl<T: PackedTransport> PackedFireface<T> {
     }
 
     fn extract(&self) -> CellState {
-        extract_cells(&self.inner, &self.descriptors, self.inner.inputs().len())
+        extract_cells(
+            &self.inner,
+            &self.descriptors,
+            self.inner.inputs().len(),
+            self.product,
+        )
     }
 
     /// Seed the inner model from a decoded dump and mark the seeded
@@ -1370,6 +1514,39 @@ impl<T: PackedTransport> PackedFireface<T> {
                             .map(|word| ((word >> 16) as u16, (word & 0xffff) as u16))
                             .collect();
                         self.transport.write_words(&pairs)?;
+                    }
+                }
+            }
+            // Hm FX sends submit through the queued cell law to
+            // the FX destination bases, on change only.
+            if self.decoder == DumpDecoder::Hm {
+                let previous_fx: Vec<FxSend> =
+                    previous.map(|state| state.fx_sends.clone()).unwrap_or_default();
+                let fx_to_send: Vec<FxSend> = current
+                    .fx_sends
+                    .iter()
+                    .filter(|send| {
+                        !previous_fx.iter().any(|old| {
+                            old.playback == send.playback
+                                && old.source == send.source
+                                && old.destination == send.destination
+                                && old.values == send.values
+                        })
+                    })
+                    .copied()
+                    .collect();
+                for send in &fx_to_send {
+                    for (offset, value) in send.values.iter().enumerate() {
+                        Self::submit_queued_fx(
+                            &mut self.queued_bindings,
+                            &mut self.transport,
+                            send.playback,
+                            send.source,
+                            send.destination + offset,
+                            *value,
+                            mode,
+                            renumber,
+                        )?;
                     }
                 }
             }
@@ -3146,6 +3323,24 @@ mod tests {
         // word. No strip words ride a queued flush.
         let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
         assert_eq!(words, expected, "got {words:04x?}");
+    }
+
+    #[test]
+    fn an_hm_input_fx_send_change_sends_queued_fx_words() {
+        let mut device = digiface_usb();
+        device.inner.inputs_mut()[0].fx_send_db = -6.0;
+        device.flush_cells().unwrap();
+        let mode = device.queued_mode();
+        let renumber = device.queued_renumber();
+        let values = playback_pan_values(-6.0, false, false, true, false, false);
+        let address = queued_address(false, 0, 0xc6, mode, renumber);
+        let scaled = round_half_away(values[0] * 32768.0);
+        let expected = queued_device_words(0, address, queued_packed_value(scaled), true);
+        let words = device.transport.written_words();
+        assert!(
+            words.windows(expected.len()).any(|window| window == expected.as_slice()),
+            "got {words:04x?}"
+        );
     }
 
     #[test]
