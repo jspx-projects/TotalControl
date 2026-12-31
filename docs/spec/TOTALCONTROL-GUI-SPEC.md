@@ -998,8 +998,8 @@ applies to every fader: channel faders, FX send and FX return faders, and
 the FX section volume faders. The law applies to the dB knobs: Trim, FX
 send and FX return. The law applies to matrix cells. Page scrollbars keep
 the ordinary scroll step. The pitch slider keeps its step and has no Shift
-fine mode (§3.3). The Control Room level controls keep their 0.5 dB grid
-(§11.3). Drawing and dragging keep the tapered position map; only the
+fine mode (§3.3). The Control Room level controls keep their 101-value
+grid (§11.3). Drawing and dragging keep the tapered position map; only the
 wheel steps in `p`.
 
 A double click on a channel fader toggles it between 0 dB and the bottom: a
@@ -1145,6 +1145,10 @@ the cap ends and lighter than the centre line.  The cap has a physical half-heig
 stops at -64.5 dB at the bottom of the track.  The position below that
 selects the -65 dB value, shown as inf; the shared scale mapping keeps the
 VU labels and fader marks on the same line.
+
+A drag position whose converted level is strictly within 0.06 dB of
+0 dB publishes exactly unity. The pixel detent around the widget's
+default value remains as a drag feel aid.
 
 The narrow dark groove under the cap is the **fader slot**.  The channel
 fader and the thin FX fader use the same slot width: 4.3 px at zoom 1.  The
@@ -3270,10 +3274,15 @@ setting in this panel.
 
 The input lists start with `None`, then the mono hardware inputs by their
 device names. External Input lists stereo hardware-input pairs. The five
-level controls have a `-65.0 … 0.0 dB` range, a `0.5 dB` step and a
-one-decimal value display. The wheel moves a level control by one 0.5 dB
-step per notch. Shift has no finer step on these controls. The 0.5 dB grid
-is the finest step the controls store.
+level controls have a `-65.0 … 0.0 dB` range and a one-decimal value
+display. The controls store 101 values in position space.
+Positions 0 to 30 store integer dB from −65 to −35.
+Positions 31 to 100 store half-dB values from −34.5 to 0.
+The slider moves in whole positions.
+The wheel moves a level control by one grid step per notch.
+Shift has no finer step on these controls.
+A stored off-grid value displays at the nearest grid position.
+An edit quantizes the stored value to the grid.
 
 Changes store the settings in TCS-state for the selected device as they are
 made. The settings are TCS-state, not part of the GUI config, undo stack or
