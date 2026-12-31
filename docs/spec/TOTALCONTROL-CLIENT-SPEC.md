@@ -720,6 +720,11 @@ Adoption copies the empty key's assignments to that unit's key.
 Adoption persists the copy in the settings store.
 A unit with stored assignments keeps its own.
 Stored assignments are restored on every later serve of that unit.
+The fresh device-bank defaults depend on the served unit's capability mask.
+A mask intersecting `0x2030000` seeds rows 0 to 6 with the no-function command in toggle mode.
+A mask with no intersection with `0xac0000` seeds row 1 in toggle mode.
+Stored assignments are unaffected by either seed rule.
+With no unit served, the offline seed keeps the unconditional defaults.
 
 | Tab id | Title | Bank |
 |---|---|---|
