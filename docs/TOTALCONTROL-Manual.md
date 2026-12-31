@@ -1998,8 +1998,9 @@ The tab has four sections:
   them without opening this panel.
 
 The source lists start with `None` and then use the hardware input names. The
-five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. Scrolling
-over one moves it by one 0.5 dB step per notch. The settings
+five level controls cover `-65.0` to `0.0 dB` in 101 steps: whole dB
+from `-65.0` to `-35.0`, then half-dB steps to `0.0`. Scrolling over one
+moves it by one step per notch. The settings
 are saved per device in TCS-state, not in the current mix.
 
 Changes apply as you make them — the panel stays open so you can hear the
