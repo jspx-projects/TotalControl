@@ -143,6 +143,12 @@ pub enum WriteOp {
     EqForRecord(bool),
     /// Optical output format: `true` = SPDIF, `false` = ADAT.
     OpticalSpdif(bool),
+    /// Fireface 802 FS Optical 1 output format: `true` = SPDIF,
+    /// `false` = ADAT.
+    Optical1Spdif(bool),
+    /// Fireface 802 FS Optical 2 output format field value:
+    /// 0 = ADAT, 1 = AES, 2 = SPDIF.
+    Optical2Format(u16),
     /// Word clock termination switch.
     WordClockTermination(bool),
     /// Word clock single-speed switch.
@@ -291,6 +297,8 @@ impl WriteOp {
             | WriteOp::InputLink(..)
             | WriteOp::EqForRecord(..)
             | WriteOp::OpticalSpdif(..)
+            | WriteOp::Optical1Spdif(..)
+            | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..) => "SetDeviceSetting",
@@ -426,6 +434,8 @@ impl WriteOp {
                 | WriteOp::InputLink(..)
                 | WriteOp::EqForRecord(..)
                 | WriteOp::OpticalSpdif(..)
+                | WriteOp::Optical1Spdif(..)
+                | WriteOp::Optical2Format(..)
                 | WriteOp::WordClockTermination(..)
                 | WriteOp::WordClockSingleSpeed(..)
                 | WriteOp::SpdifProfessional(..)
@@ -508,6 +518,8 @@ impl WriteOp {
             WriteOp::InputLink(on) => device.set_input_link(*on),
             WriteOp::EqForRecord(on) => device.set_eq_for_record(*on),
             WriteOp::OpticalSpdif(spdif) => device.set_optical_out_format(*spdif),
+            WriteOp::Optical1Spdif(spdif) => device.set_optical1_format(*spdif),
+            WriteOp::Optical2Format(format) => device.set_optical2_format(*format),
             WriteOp::WordClockTermination(on) => device.set_word_clock_termination(*on),
             WriteOp::WordClockSingleSpeed(on) => device.set_word_clock_single_speed(*on),
             WriteOp::SpdifProfessional(on) => device.set_spdif_professional(*on),
@@ -659,6 +671,8 @@ impl WriteOp {
             | WriteOp::InputLink(..)
             | WriteOp::EqForRecord(..)
             | WriteOp::OpticalSpdif(..)
+            | WriteOp::Optical1Spdif(..)
+            | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..)
@@ -749,6 +763,8 @@ impl WriteOp {
             | WriteOp::InputLink(..)
             | WriteOp::EqForRecord(..)
             | WriteOp::OpticalSpdif(..)
+            | WriteOp::Optical1Spdif(..)
+            | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..)

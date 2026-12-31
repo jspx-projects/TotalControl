@@ -261,6 +261,8 @@ pub struct DeviceInfo {
     pub personality: Option<&'static str>,
     pub card_id: String,
     pub firmware: Option<u32>,
+    /// Register `0x1c` hardware-revision word, when the unit answered.
+    pub hardware_revision: Option<u32>,
     pub serial: Option<String>,
     pub rate_follows: bool,
     pub has_sensitivity: bool,
@@ -327,7 +329,7 @@ impl Mirror {
     }
 
     pub fn meters(&self) -> MeterSnapshot {
-        *self.meters.lock().unwrap()
+        self.meters.lock().unwrap().clone()
     }
 
     pub fn meter_bus(&self) -> Arc<Mutex<MeterSnapshot>> {
@@ -346,11 +348,11 @@ impl Mirror {
 
     /// Lock, sync and detected rate for each digital input, as last polled
     /// by the service.
-    pub fn input_sync_status(&self) -> [Option<InputSyncState>; 3] {
+    pub fn input_sync_status(&self) -> Vec<InputSyncState> {
         self.meters
             .lock()
-            .map(|m| m.input_sync)
-            .unwrap_or([None; 3])
+            .map(|m| m.input_sync.clone())
+            .unwrap_or_default()
     }
 
     /// Apply a snapshot published by the service.  Returns false once the
@@ -1361,6 +1363,14 @@ impl RmeDevice for Mirror {
         self.run_checked(move |d| d.set_optical_out_format(spdif));
         Ok(())
     }
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_optical1_format(spdif));
+        Ok(())
+    }
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_optical2_format(format));
+        Ok(())
+    }
 
     fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_input_source(on));
@@ -1550,7 +1560,7 @@ fn stopped() -> Error {
 ///
 /// `None` for `at` means no meter packet has arrived yet.  The canvases use
 /// `at` to interpolate between snapshots without a UI message.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct MeterSnapshot {
     pub inputs: [f32; 18],
     pub playbacks: [f32; 18],
@@ -1598,9 +1608,9 @@ pub struct MeterSnapshot {
     pub counters: Option<HwdepCounters>,
     /// The rate the unit reports it is set to (device status), when known.
     pub device_rate: Option<u32>,
-    /// Lock, sync and detected rate for each digital input, when the
-    /// backend reports them.  `None` means the input carries no signal.
-    pub input_sync: [Option<InputSyncState>; 3],
+    /// Lock, sync and detected rate for each reported digital
+    /// input that carries a signal.
+    pub input_sync: Vec<InputSyncState>,
     /// Whether anything is visibly moving.  The service derives this from
     /// the levels, the held peaks and the FX values; a canvas that sees
     /// `false` stops scheduling frames and waits for [`meter_stream`].
@@ -1649,7 +1659,7 @@ impl Default for MeterSnapshot {
             connected: false,
             counters: None,
             device_rate: None,
-            input_sync: [None; 3],
+            input_sync: Vec::new(),
             active: false,
             at: None,
             ballistics: MeterBallistics::default(),
@@ -1807,7 +1817,7 @@ impl DeviceService {
 
     /// The current meter snapshot.
     pub fn meters(&self) -> MeterSnapshot {
-        *self.meters.lock().unwrap()
+        self.meters.lock().unwrap().clone()
     }
 
     /// Queue a command.  Returns false once the service has stopped.
@@ -1891,6 +1901,7 @@ pub(crate) fn capture_info(device: &DeviceHandle) -> DeviceInfo {
         personality: device.personality_label(),
         card_id: device.card_id(),
         firmware: device.firmware(),
+        hardware_revision: device.hardware_revision(),
         serial: device.serial().map(str::to_owned),
         rate_follows: device.rate_follows_sound_server(),
         has_sensitivity: device.has_sensitivity_control(),

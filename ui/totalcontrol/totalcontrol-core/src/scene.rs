@@ -181,6 +181,8 @@ impl Scene {
                 an12: false,
                 eq_for_record: false,
                 optical_out_spdif: false,
+                optical1_spdif: false,
+                optical2_format: 0,
                 dim: false,
                 dim_amount_db: -20.0,
                 dim_saved: Vec::new(),

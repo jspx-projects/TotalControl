@@ -102,6 +102,17 @@ pub trait PackedTransport {
     fn send_register(&mut self, _reg: u8, _value: u16, _mask: u16) -> bool {
         false
     }
+    /// Read the register `0x11` status word (4 bytes, little
+    /// endian): the digital-input lock/sync/rate fields. `None`
+    /// when the transport cannot read it.
+    fn read_status_word(&mut self) -> Option<u32> {
+        None
+    }
+    /// Read the register `0x1c` hardware-revision word. `None`
+    /// when the transport cannot read it or the unit did not answer.
+    fn read_revision_word(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 /// The hwdep transport: kernel word writes, EV_STATE word reads.
@@ -221,6 +232,37 @@ impl PackedTransport for HwdepPackedTransport {
                 &[],
             )
             .is_ok()
+    }
+
+    fn read_status_word(&mut self) -> Option<u32> {
+        let data = self
+            .dev
+            .vendor(
+                crate::fireface::protocol::req::STATUS,
+                crate::fireface::hwdep::Direction::In,
+                0,
+                0,
+                &[0u8; 4],
+            )
+            .ok()?;
+        if data.len() < 4 {
+            return None;
+        }
+        Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
+    }
+
+    fn read_revision_word(&mut self) -> Option<u32> {
+        let data = self
+            .dev
+            .vendor(
+                crate::fireface::protocol::req::REVISION,
+                crate::fireface::hwdep::Direction::In,
+                0,
+                0,
+                &[0u8; 4],
+            )
+            .ok()?;
+        crate::device::decode_revision_word(&data)
     }
 }
 
@@ -900,6 +942,12 @@ pub struct PackedFireface<T: PackedTransport> {
     /// The last sent MADIface Pro gain per preamp channel, for
     /// change detection on the EP0 gain send.
     sent_gains: Vec<Option<u32>>,
+    /// The last read register `0x11` status word and when it was
+    /// read, for the digital-input sync report. Refreshed by
+    /// `poll_events`.
+    sync_word: Option<(std::time::Instant, u32)>,
+    /// Register `0x1c` hardware-revision word, read once at open.
+    hw_revision: Option<u32>,
 }
 
 struct CaptureState {
@@ -975,7 +1023,12 @@ impl<T: PackedTransport> PackedFireface<T> {
             queued_sweep_done: false,
             queued_output_levels: Vec::new(),
             sent_gains: Vec::new(),
+            sync_word: None,
+            hw_revision: None,
         };
+        device.hw_revision = device.transport.read_revision_word();
+        // An FS unit's optical and termination fields stand on
+        // register `0x17` bits 0-2 (see `is_802_fs`).
         if queued {
             // No startup dump seeds the model, so the flushed
             // snapshot starts at the profile defaults: only
@@ -995,6 +1048,13 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// Whether this backend sends through the queued cell law.
     pub fn is_queued(&self) -> bool {
         self.queued
+    }
+
+    /// Whether the served unit is a Fireface 802 FS: product `0x0a`
+    /// with a hardware revision (register `0x1c` high word) of at
+    /// least 200.
+    fn is_802_fs(&self) -> bool {
+        self.product == 0x0a && self.hw_revision.is_some_and(|rev| rev >= 200)
     }
 
     /// Supply the register-block info words the queued mode,
@@ -1767,6 +1827,32 @@ macro_rules! delegate_flush {
     }};
 }
 
+/// The digital inputs of one packed product, as
+/// (input, lock bit) pairs in register `0x11` status-word order:
+/// lock bit *i* pairs with sync bit *i*+4 and the rate index at
+/// bits 12+4*i. Only the Fireface USB settings-path products have
+/// a decoded layout: UFX and Fireface 802 (Word clock, AES,
+/// ADAT 1, ADAT 2), UCX II (Word clock, S/PDIF coax, AES,
+/// Optical), UC II (Word clock, S/PDIF coax, Optical; its AES
+/// bit carries no dialog row) and Babyface Pro FX (Optical on
+/// bit 3). Every other packed product reports nothing.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 7.
+fn packed_sync_inputs(product: u32) -> Option<&'static [(crate::device::SyncInput, u32)]> {
+    use crate::device::SyncInput::*;
+    match product {
+        0x04 | 0x0a => Some(&[(WordClock, 0), (Aes, 1), (Adat1, 2), (Adat2, 3)]),
+        0x25 => Some(&[
+            (WordClock, 0),
+            (SpdifCoax, 1),
+            (Aes, 2),
+            (Optical, 3),
+        ]),
+        0x24 => Some(&[(WordClock, 0), (SpdifCoax, 1), (Optical, 3)]),
+        0x2b => Some(&[(Optical, 3)]),
+        _ => None,
+    }
+}
+
 impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     fn model_name(&self) -> &str {
         &self.model_name
@@ -1788,12 +1874,25 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         Some(u32::from(self.firmware))
     }
 
+    fn hardware_revision(&self) -> Option<u32> {
+        self.hw_revision
+    }
+
     fn profile_id(&self) -> Option<ProfileId> {
         Some(self.profile.id)
     }
 
     fn capabilities(&self) -> crate::capabilities::DeviceCapabilities {
-        self.inner.capabilities()
+        let mut caps = self.inner.capabilities();
+        // The Fireface 802 FS law is per unit: an FS unit carries
+        // the dual-optical selectors and the register `0x17` bit 2
+        // termination position. A non-FS 802 keeps the profile
+        // surface (microphone power on register `0x17` bits 0-1).
+        if self.is_802_fs() {
+            caps.optical_out_fs = true;
+            caps.word_clock_termination = true;
+        }
+        caps
     }
 
     fn is_connected(&self) -> bool {
@@ -2082,6 +2181,11 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
+        // On an FS unit the binary form names the Optical 2
+        // selection: SPDIF (field 2) or ADAT (field 0).
+        if self.is_802_fs() {
+            return self.set_optical2_format(if spdif { 2 } else { 0 });
+        }
         if self.inner.settings().optical_out_spdif == spdif {
             return Ok(());
         }
@@ -2091,6 +2195,42 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             "Optical Out format",
         )?;
         self.inner.settings_mut().optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        if self.inner.settings().optical1_spdif == spdif {
+            return Ok(());
+        }
+        let Some((reg, value, mask)) =
+            packed_optical1_ep0(self.product, self.is_802_fs(), spdif)
+        else {
+            return Err(Error::InvalidChannel(
+                "Optical 1 output format is not supported on this backend".into(),
+            ));
+        };
+        self.send_settings_field(reg, Some((value, mask)), "Optical 1 output format")?;
+        self.inner.settings_mut().optical1_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        if self.inner.settings().optical2_format == format {
+            return Ok(());
+        }
+        let Some(sends) = packed_optical2_ep0(self.product, self.is_802_fs(), format) else {
+            return Err(Error::InvalidChannel(
+                "Optical 2 output format is not supported on this backend".into(),
+            ));
+        };
+        for (reg, value, mask) in sends {
+            self.send_settings_field(reg, Some((value, mask)), "Optical 2 output format")?;
+        }
+        let settings = self.inner.settings_mut();
+        settings.optical2_format = format;
+        // Register `0x10` bit 10 stands for the AES value on an FS
+        // unit; keep the shared mirror in step.
+        settings.optical_out_spdif = format == 1;
         Ok(())
     }
 
@@ -2105,6 +2245,13 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         )?;
         self.inner.settings_mut().spdif_professional = on;
         Ok(())
+    }
+
+    fn input_sync_status(&self) -> Vec<crate::device::InputSyncState> {
+        match (packed_sync_inputs(self.product), self.sync_word) {
+            (Some(inputs), Some((_, word))) => crate::device::decode_status_inputs(word, inputs),
+            _ => Vec::new(),
+        }
     }
 
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
@@ -2147,7 +2294,11 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         if self.inner.settings().word_clock_termination == on {
             return Ok(());
         }
-        let Some((reg, value, mask)) = packed_word_clock_termination_ep0(self.product, on) else {
+        // On an FS unit the termination stands on register `0x17`
+        // bit 2; every other packed product keeps its own law.
+        let pair = packed_fs_word_clock_termination_ep0(self.product, self.is_802_fs(), on)
+            .or_else(|| packed_word_clock_termination_ep0(self.product, on));
+        let Some((reg, value, mask)) = pair else {
             return Err(Error::InvalidChannel(
                 "word clock termination writes are not decoded for this backend".into(),
             ));
@@ -2312,6 +2463,8 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().input_source_adat2,
             self.inner.settings().word_clock_output,
             self.inner.settings().eq_for_record,
+            self.inner.settings().optical1_spdif,
+            self.inner.settings().optical2_format,
         );
         // The MADIface Pro switch states before the scene: phantom
         // on inputs 0/1, pad on inputs 0/1, instrument on inputs
@@ -2371,6 +2524,8 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().input_source_adat2,
             self.inner.settings().word_clock_output,
             self.inner.settings().eq_for_record,
+            self.inner.settings().optical1_spdif,
+            self.inner.settings().optical2_format,
         );
         macro_rules! scene_field {
             ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
@@ -2382,14 +2537,63 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
                 }
             };
         }
-        scene_field!(
-            PACKED_CLOCK_REQUEST,
-            packed_optical_out_ep0(self.product, wanted_settings.0),
-            "Optical Out format",
-            wanted_settings.0,
-            device_settings.0,
-            |s: &mut DeviceSettings| s.optical_out_spdif = device_settings.0
-        );
+        // On an FS unit register `0x10` bit 10 stands for the AES
+        // value of the Optical 2 selection; the FS blocks below
+        // send both Optical 2 fields and keep the mirror in step.
+        if !self.is_802_fs() {
+            scene_field!(
+                PACKED_CLOCK_REQUEST,
+                packed_optical_out_ep0(self.product, wanted_settings.0),
+                "Optical Out format",
+                wanted_settings.0,
+                device_settings.0,
+                |s: &mut DeviceSettings| s.optical_out_spdif = device_settings.0
+            );
+        } else {
+            if wanted_settings.11 != device_settings.11 {
+                let sends = packed_optical2_ep0(self.product, true, wanted_settings.11);
+                let result = match sends {
+                    Some(sends) => {
+                        let mut result = Ok(());
+                        for (reg, value, mask) in sends {
+                            result =
+                                self.send_settings_field(reg, Some((value, mask)), "Optical 2 output format");
+                            if result.is_err() {
+                                break;
+                            }
+                        }
+                        result
+                    }
+                    None => Err(Error::InvalidChannel(
+                        "Optical 2 output format is not supported on this backend".into(),
+                    )),
+                };
+                if let Err(e) = result {
+                    let settings = self.inner.settings_mut();
+                    settings.optical2_format = device_settings.11;
+                    settings.optical_out_spdif = device_settings.0;
+                    return Err(e);
+                }
+                self.inner.settings_mut().optical_out_spdif = wanted_settings.11 == 1;
+            }
+            if wanted_settings.10 != device_settings.10 {
+                let pair = packed_optical1_ep0(self.product, true, wanted_settings.10);
+                let result = match pair {
+                    Some((reg, value, mask)) => self.send_settings_field(
+                        reg,
+                        Some((value, mask)),
+                        "Optical 1 output format",
+                    ),
+                    None => Err(Error::InvalidChannel(
+                        "Optical 1 output format is not supported on this backend".into(),
+                    )),
+                };
+                if let Err(e) = result {
+                    self.inner.settings_mut().optical1_spdif = device_settings.10;
+                    return Err(e);
+                }
+            }
+        }
         scene_field!(
             PACKED_CLOCK_REQUEST,
             packed_spdif_professional_ep0(self.product, wanted_settings.1),
@@ -2434,7 +2638,12 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             }
         }
         if wanted_settings.3 != device_settings.3 {
-            let pair = packed_word_clock_termination_ep0(self.product, wanted_settings.3);
+            let pair = packed_fs_word_clock_termination_ep0(
+                self.product,
+                self.is_802_fs(),
+                wanted_settings.3,
+            )
+            .or_else(|| packed_word_clock_termination_ep0(self.product, wanted_settings.3));
             let result = match pair {
                 Some((reg, value, mask)) => {
                     self.send_settings_field(reg, Some((value, mask)), "word clock termination")
@@ -2569,6 +2778,20 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn poll_events(&mut self) -> Result<(), Error> {
         self.inner.poll_events()?;
+        // Refresh the register `0x11` status word behind the
+        // digital-input sync report, at most once per second, on
+        // the products whose status layout is decoded. The word
+        // changes slowly; a failed read keeps the last word.
+        if packed_sync_inputs(self.product).is_some() {
+            let stale = self
+                .sync_word
+                .map_or(true, |(at, _)| at.elapsed() >= Duration::from_millis(1000));
+            if stale {
+                if let Some(word) = self.transport.read_status_word() {
+                    self.sync_word = Some((std::time::Instant::now(), word));
+                }
+            }
+        }
         if self.capture.as_ref().is_some_and(|capture| capture.pending) {
             self.drain_capture(Duration::ZERO)?;
             if self
@@ -2829,6 +3052,8 @@ pub struct FakePackedTransport {
     pub registers: Vec<(u8, u16, u16)>,
     /// When true, every register send fails.
     pub fail_registers: bool,
+    /// Value returned for the register `0x1c` revision read.
+    pub revision_word: Option<u32>,
 }
 
 impl FakePackedTransport {
@@ -2848,6 +3073,7 @@ impl FakePackedTransport {
             fail_clocks: false,
             registers: Vec::new(),
             fail_registers: false,
+            revision_word: None,
         }
     }
 
@@ -2945,6 +3171,10 @@ impl PackedTransport for FakePackedTransport {
         self.registers.push((reg, value, mask));
         true
     }
+
+    fn read_revision_word(&mut self) -> Option<u32> {
+        self.revision_word
+    }
 }
 
 #[cfg(test)]
@@ -2960,6 +3190,69 @@ mod tests {
             0x20,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn packed_sync_inputs_decode_the_status_word_per_product() {
+        use crate::device::SyncInput;
+        // UCX II (0x25): Word lock+sync at 48 kHz, S/PDIF coax locked
+        // without sync at 44.1 kHz, AES absent (index 15), Optical
+        // lock+sync at index 3 (50 kHz in the shared status table).
+        let word = (1 << 0)
+            | (1 << 1)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 7)
+            | (2 << 12)
+            | (1 << 16)
+            | (15 << 20)
+            | (3 << 24);
+        let mut device = ucx_ii();
+        device.sync_word = Some((std::time::Instant::now(), word));
+        let sync = device.input_sync_status();
+        assert_eq!(sync.len(), 3);
+        assert_eq!(sync[0].input, SyncInput::WordClock);
+        assert!(sync[0].lock && sync[0].sync);
+        assert_eq!(sync[0].rate, Some(48_000));
+        assert_eq!(sync[1].input, SyncInput::SpdifCoax);
+        assert!(sync[1].lock && !sync[1].sync);
+        assert_eq!(sync[1].rate, Some(44_100));
+        assert_eq!(sync[2].input, SyncInput::Optical);
+        assert!(sync[2].lock && sync[2].sync);
+        assert_eq!(sync[2].rate, Some(50_000));
+        // UFX / Fireface 802 layout: Word, AES, ADAT 1, ADAT 2.
+        let ufx = packed_sync_inputs(0x04).expect("UFX layout");
+        assert_eq!(ufx[1], (SyncInput::Aes, 1));
+        assert_eq!(ufx[2], (SyncInput::Adat1, 2));
+        assert_eq!(ufx[3], (SyncInput::Adat2, 3));
+        assert_eq!(packed_sync_inputs(0x0a), packed_sync_inputs(0x04));
+        // UC II carries no AES row; Babyface Pro FX carries only
+        // Optical on bit 3. Other packed products report nothing.
+        assert_eq!(packed_sync_inputs(0x24).map(|v| v.len()), Some(3));
+        assert_eq!(
+            packed_sync_inputs(0x2b),
+            Some(&[(SyncInput::Optical, 3u32)][..])
+        );
+        assert!(packed_sync_inputs(0x1c).is_none());
+        let mut empty = ucx_ii();
+        empty.sync_word = None;
+        assert!(empty.input_sync_status().is_empty());
+    }
+
+    #[test]
+    fn packed_hardware_revision_comes_from_the_revision_read_at_open() {
+        let mut transport = FakePackedTransport::new();
+        transport.revision_word = Some(2);
+        let device = PackedFireface::with_transport(
+            transport,
+            ProfileId::UcxIi,
+            0x25,
+            0x20,
+        )
+        .unwrap();
+        assert_eq!(device.hardware_revision(), Some(2));
+        // No answer at open: no revision.
+        assert_eq!(ucx_ii().hardware_revision(), None);
     }
 
     #[test]
@@ -3612,6 +3905,78 @@ mod tests {
         assert!(device.settings().word_clock_output);
         assert!(device.set_input_source(true).is_err());
         assert!(!device.settings().input_source_adat2);
+    }
+
+    #[test]
+    fn an_802_fs_unit_sends_the_dual_optical_and_termination_fields() {
+        // Product 0x0a with the FS gate word (register `0x1c` high
+        // word) at least 200.
+        let mut transport = FakePackedTransport::new();
+        transport.revision_word = Some(200);
+        let mut device = PackedFireface::with_transport(
+            transport,
+            ProfileId::Fireface802,
+            0x0a,
+            0x20,
+        )
+        .unwrap();
+        let caps = device.capabilities();
+        assert!(caps.optical_out_fs);
+        assert!(caps.word_clock_termination);
+        // No-change calls send nothing.
+        device.set_optical1_format(false).unwrap();
+        device.set_optical2_format(0).unwrap();
+        assert!(device.transport.registers.is_empty());
+        // Optical 1 SPDIF: register `0x17` bit 0.
+        device.set_optical1_format(true).unwrap();
+        assert_eq!(device.transport.registers, vec![(0x17, 0x0001, 0x0001)]);
+        assert!(device.settings().optical1_spdif);
+        // Optical 2 AES: register `0x17` bit 1 and register `0x10`
+        // bit 10.
+        device.set_optical2_format(1).unwrap();
+        assert_eq!(
+            device.transport.registers[1..],
+            [(0x17, 0x0002, 0x0002), (0x10, 0x0400, 0x0400)]
+        );
+        assert_eq!(device.settings().optical2_format, 1);
+        assert!(device.settings().optical_out_spdif);
+        // Optical 2 SPDIF: bit 1 set, bit 10 clear.
+        device.set_optical2_format(2).unwrap();
+        assert_eq!(
+            device.transport.registers[3..],
+            [(0x17, 0x0002, 0x0002), (0x10, 0, 0x0400)]
+        );
+        assert!(!device.settings().optical_out_spdif);
+        // Termination: register `0x17` bit 2.
+        device.set_word_clock_termination(true).unwrap();
+        assert_eq!(device.transport.registers.last().copied(), Some((0x17, 0x0004, 0x0004)));
+        assert!(device.settings().word_clock_termination);
+        // An invalid Optical 2 value is refused with no send.
+        assert!(device.set_optical2_format(3).is_err());
+        assert_eq!(device.settings().optical2_format, 2);
+        // A scene change sends the same fields and applies.
+        let mut scene = device.capture_scene();
+        scene.settings.optical2_format = 0;
+        scene.settings.optical1_spdif = false;
+        scene.settings.word_clock_termination = false;
+        device.apply_scene(&scene).unwrap();
+        assert_eq!(device.settings().optical2_format, 0);
+        assert!(!device.settings().optical1_spdif);
+        assert!(!device.settings().word_clock_termination);
+        // A non-FS 802 unit states no FS law.
+        let mut plain = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Fireface802,
+            0x0a,
+            0x20,
+        )
+        .unwrap();
+        assert!(!plain.capabilities().optical_out_fs);
+        assert!(!plain.capabilities().word_clock_termination);
+        assert!(plain.set_optical1_format(true).is_err());
+        assert!(plain.set_optical2_format(1).is_err());
+        assert!(plain.set_word_clock_termination(true).is_err());
+        assert!(plain.transport.registers.is_empty());
     }
 
     #[test]

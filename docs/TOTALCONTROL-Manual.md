@@ -427,7 +427,8 @@ and a Close action. The page body does not repeat the name.
   Line Out and Phones reference pickers. The UCX exposes those references on
   its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
   shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
-  serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
+  serial, firmware, hardware revision when the unit reports one, and
+  digital-input lock) and continues with **DIAGNOSTICS**
   (card state, format, channels, delay and ring fill, plus the driver transport
   counters: underrun/overrun, max stall, USB, bad packets, feedback, recoveries,
   gaps, rate mismatch, pointer and dropped events). Reset restarts the counts
@@ -732,7 +733,10 @@ the single-speed checkbox; the Babyface Pro FX carries
 the `EQ + D for record` checkbox instead of the single-speed checkbox.
 On the UFX the panel also
 carries an `Input source` picker (AES or ADAT2); on the Fireface 802
-it carries the same picker (XLR or Optical 2). On the UCX II and UC II
+it carries the same picker (XLR or Optical 2). A Fireface 802 FS
+unit instead carries an `Optical 1` picker (ADAT or SPDIF) and an
+`Optical 2` picker (AES, ADAT or SPDIF) in place of the single
+`Optical` picker, and a word-clock termination checkbox. On the UCX II and UC II
 it carries a `Word clock output` checkbox. On the Babyface-classic and
 Babyface Pro the panel carries the `Optical`, `SPDIF`,
 `EQ + D for record` and `Pitch` rows; no single-speed checkbox,
@@ -758,8 +762,8 @@ the nominal rate with your pitch applied; otherwise it is the rate the unit
 reports. The picker always shows the nominal rate in use, and `Current rate`
 always shows the truth, so a pitched clock is displayed correctly.
 
-`Input status` lists the digital inputs that carry a signal, in the order
-S/PDIF coax, Optical, Word clock. Each row shows `Lock` or `No lock` and the
+`Input status` lists the digital inputs that carry a signal, in the order of
+your unit's own input rows. Each row shows `Lock` or `No lock` and the
 detected rate. The rate is an em dash when the input is not locked. The section
 is absent when no digital input carries a signal. A row appears when a source
 becomes active, so the panel below it moves down; the row disappears when the
@@ -2582,8 +2586,9 @@ clears the counted rows without changing the device or the audio graph.
 
 The counters are grouped into three sections by **when they clear**:
 
-- **Scheduling** — `underrun / overrun`. Cumulative: counts since the driver
-  attached or the last reset, never cleared by a stream restart.
+- **Scheduling** — `underrun / overrun` and `errors` (device-requested
+  stream restarts / output-error notice frames). Cumulative: counts since
+  the driver attached or the last reset, never cleared by a stream restart.
 - **This stream** — `max stall`, `usb`, `bad packets`, `feedback`. Per-run:
   clears when the audio stream restarts (see below).
 - **Session** — `recover`, `gaps`, `rate mismatch`, `pointer`,
@@ -2679,6 +2684,7 @@ detail.
 | Section | Row | Meaning | What to do |
 |---|---|---|---|
 | Scheduling | underrun / overrun | The host playback ring ran dry (underrun) or the capture ring overflowed (overrun). On an underrun the driver sends silence for the dry chunk; a single late write is heard as a brief gap. At stream start and after a rate change the startup mute window (see above) holds the output muted while the host fills the ring; starvation inside that window is intended and is not counted here. If the ring stays dry for two consecutive chunks outside that window the driver stops the playback stream and the audio graph restarts it. A dry ring is never heard as stale audio. An underrun is the usual cause of a periodic tick or dropout at a small quantum. | Raise the quantum or buffer size, or reduce system load (CPU spikes, other USB traffic, interrupt storms). |
+| Scheduling | errors | Device-requested stream restarts after output-error status frames / output-error notice frames that caused no restart. The device flags an output error in its status frames; a notice is counted when the driver keeps streaming, a restart when the driver stops and restarts the streams. | An occasional notice is harmless. Restarts rising while audio plays mean the device is repeatedly flagging output errors; check the clock source and rate, USB cabling and bus load. |
 | This stream | max stall | The longest the host took to feed the playback ring during the current stream, after the startup mute window. It shows `—` while no stream runs. The row is red when it exceeds the current stream's playable ring cushion, `buffer − period` frames at the stream's rate; it is gray otherwise. It resets when the stream restarts. | If max stall is red, reduce the stall or increase the cushion: raise the quantum, use a local file, use the performance governor, or use real-time scheduling. If it stays gray, the ring absorbed the stall; compare with underrun / overrun to see whether it actually dropped out. |
 | This stream | usb | USB packet status errors in the current stream. | Try another USB port or cable; avoid hubs; check for bandwidth contention. |
 | This stream | bad packets | Short, malformed, misaligned or dropped packets in the current stream. The startup and rate-switch burst is excluded by the per-run reset. | Usually accompanies a USB link problem; see `usb` and `gaps`. |

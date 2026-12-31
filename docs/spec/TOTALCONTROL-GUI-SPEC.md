@@ -1855,6 +1855,12 @@ the UCX II and UC II profiles only.
 On the UFX II, UFX III and UFX+ profiles the SPDIF, single-speed and
 termination rows stand; no Optical row stands there.
 On the UFX, Fireface 802 and Babyface Pro FX profiles no termination row stands.
+A served Fireface 802 FS unit is the exception: the `Optical 1` and
+`Optical 2` rows follow `optical_out_fs`, which the packed backend
+sets on a unit whose hardware revision is at least 200, and stand
+in place of the single `Optical` row. `Optical 1` is a binary
+dropdown (`ADAT`/`SPDIF`); `Optical 2` is a three-way dropdown
+(`AES`/`ADAT`/`SPDIF`). The termination row stands on such a unit.
 
 On/off options are checkboxes with their label, except the word-clock
 termination checkbox, which stands after its caption. `Optical` and `SPDIF` are
@@ -1874,11 +1880,17 @@ cannot write the clock source (the profile `clock_writable` flag, device-profile
 specification), the row is a read-only report at all times and its caption
 states that clock source writes are not decoded for this unit yet.
 
-DEVICE INFO lists only the digital inputs that carry a signal, in the order
-S/PDIF coax, Optical and Word clock. Each row shows `Lock` or `No lock` and the
-detected rate; the rate is an em dash when the input is not locked. A row with
-no reported input is absent. Rows appear and disappear as signals arrive, so
-the rows below them move.
+DEVICE INFO lists only the digital inputs that carry a signal. The backend
+reports the unit's digital inputs in the order of the unit's own settings
+dialog rows. Each row shows `Lock` or `No lock` and the detected rate; the
+rate is an em dash when the input is not locked. A row with no reported
+input is absent. Rows appear and disappear as signals arrive, so the rows
+below them move.
+
+DEVICE INFO shows a `Hardware revision` row directly below Firmware
+when the backend reports a hardware revision. The value is the
+high word of the register `0x1c` reply as a plain decimal. The row is absent when
+no word was reported.
 
 The `Single speed word clock` row and the `Word clock in` row with its
 `75 Ohm termination` label are clock-sync controls shown on every path
@@ -2122,7 +2134,9 @@ level-3 headers in italic, without underline.
 `reset` clears the cumulative and per-run counted rows. Counting runs on every
 tick, independent of whether the drawer is open.
 
-- **Scheduling** — `underrun / overrun` (host ring). Cumulative, cleared only
+- **Scheduling** — `underrun / overrun` (host ring) and `errors`
+  (device-requested stream restarts after output-error status frames /
+  output-error notice frames with no restart). Cumulative, cleared only
   by `reset`; never cleared by a stream restart. The metric for tuning
   quantum and host load.
 - **This stream** — `max stall` (the longest host write stall), `usb` (packet
@@ -2141,8 +2155,8 @@ tick, independent of whether the drawer is open.
   pointer divergence) and `events dropped` (hwdep event overflow).
   Cumulative, cleared only by `reset`.
 
-`underrun / overrun`, `gaps` and `bad packets` show `in / out`; the rest
-are totals. `in` is device-to-host (capture), `out` is host-to-device
+`underrun / overrun`, `gaps` and `bad packets` show `in / out`;
+`errors` shows restarts / notices; the rest are totals. `in` is device-to-host (capture), `out` is host-to-device
 (playback); the host is the computer. A non-zero error row is red;
 `max stall` is red only when it exceeds the current stream's playable
 cushion. Row labels

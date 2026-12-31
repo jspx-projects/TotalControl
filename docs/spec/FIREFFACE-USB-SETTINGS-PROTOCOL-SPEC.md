@@ -31,7 +31,7 @@ index selects the internal type:
 | 2, 3 | `0424:3fc7`, `2a39:3fc7` | 1 (Babyface classic) |
 | 4, 5 | `0424:3fc8`, `2a39:3fc8` | 2 (UFX) |
 | 6, 7 | `0424:3fc9`, `2a39:3fc9` | 3 (UCX) |
-| 8, 9 | `0424:3fcd`, `2a39:3fcd` | 8 (Fireface 802; Fireface 802 FS when the status dword at device `+0x10` is at least 200) |
+| 8, 9 | `0424:3fcd`, `2a39:3fcd` | 8 (Fireface 802; Fireface 802 FS when the register `0x1c` high word of §7 is at least 200) |
 | 10 | `2a39:3fce` | 10 (UC, second board) |
 | 11 | `2a39:3fc0` | 13 (Babyface Pro) |
 | 12 | `2a39:3f82#` | 32 (UCX II) |
@@ -278,10 +278,42 @@ application. The two dwords are read at startup and used no further.
 
 The load transfer polls on a 500 ms timer and the LTC page (types 0
 and 10) polls its own transfer on a 100 ms timer. The LTC transfer
-output is 32 bytes: dword 0 status, bytes 4–7
-frames/seconds/minutes/hours BCD, dword 8 flags (bit 3 valid, bit 9
-drop-frame, bits 10–11 fps code: 0 = 24, `0x400` = 25, default 30,
-`0x800` = 29.97). Display only; no LTC setting is written.
+(ioctl `0x226044`, gated to types 0 and 10) reads a 256-byte packet
+through the endpoint-index `0x8a` bulk submitter. The packet is
+re-read until the low 6 bits of its 32 dwords at offset `0x80` are
+unchanged between two reads, at most 10 retries; dword 1 of the
+output counts the retries. The 32-byte output layout is: dword 0
+transfer status, dword 1 retry count, bytes 8–11
+frames/seconds/minutes/hours BCD, the flags word at byte 12 (bit 3
+valid, bit 9 drop-frame, bits 10–11 fps code: 0 = 24, `0x400` = 25,
+default 30, `0x800` = 29.97; bit 0 mirrors bit 3), and bytes 24–31
+the accumulated bit 6 of the 32 packet dwords at offset `0x80`.
+Display only; no LTC setting is written.
+
+Two further status fields ride the load output. The error counter
+static formats load output `+0xd0` and `+0xcc` as
+`Errors: %d/%d`, in that order; the two dwords copy device counters
+`+0x81fc` and `+0x81f8`, both zeroed by the stream-apply helper on
+its start leg. The status-frame dispatch (endpoint-index `0x8b`
+completions) reads the frame's first dword: a tick frame (byte 3
+bit 5) takes the feedback branch and is never counted. Otherwise,
+while a stream slot is active and no sample-rate change is in
+progress, a frame with byte 3 bit 7 set sets the device-thread
+event; the device thread stops the streams and restarts them
+through the stream-apply helper, which increments `+0x81fc` once
+per restart. A frame with byte 3 bit 7 clear and bit 6 set
+increments `+0x81f8` in the dispatch, with no restart. The first
+shown number therefore counts device-requested stream restarts
+after output-error frames; the second counts output-error notice
+frames that caused no restart.
+
+The hardware-revision static formats load output `+8` as a plain
+decimal, or `n.a.` when no device answered; with several devices
+the minimum word across devices stands. Load output `+8` is the
+high word of the register `0x1c` reply (§6): the read helper
+keeps reply bits 16–31. The same word gates the Fireface 802 FS
+classification (§1): a type 8 unit is an FS unit when the word is
+at least 200.
 
 Status word (output `+0xc0`): bits 0–3 lock, bits 4–7 sync, bits
 8–10 current clock code (valid `0x200`, `0x400`, `0x600`, `0x800`),
@@ -330,19 +362,57 @@ microphone power, so no termination write exists there.
 `set_line_in_ref_58` stays unimplemented on the packed backend: the
 UCX word-pair group law is its only decoded form.
 
-TotalControl has one Fireface 802 profile for FS and non-FS units and
-no decoded source for the FS status dword in its packed dump. The
-type 8 FS fields of §2, §3, §5 and §6 therefore have no TotalControl
-row and no setter: sending register `0x17` bits 0–2 to a non-FS unit
-has no decoded precedent.
+The digital-input status display reads register `0x11`: the packed
+backend refreshes the word in its poll loop, at most once per second,
+on UFX and Fireface 802 (Word clock, AES, ADAT 1, ADAT 2 on lock bits
+0–3), UCX II (Word clock, S/PDIF coax, AES, Optical on lock bits
+0–3), UC II (Word clock and S/PDIF coax on lock bits 0–1, Optical on
+lock bit 3) and Babyface Pro FX (Optical on lock bit 3). The Babyface
+vendor backend reads the same word live, cached for one second, and
+reports the Optical row on lock bit 1. An input is reported when its
+lock bit is set or its rate index is neither 0 nor 15; the rate
+decodes through the §7 table. Every other packed product reports no
+digital-input rows.
+
+The hardware-revision row reads register `0x1c` once at open through
+the existing hwdep vendor IN mechanism, in every backend that serves
+a unit with one: the word-pair backend, the packed backend and the
+Babyface vendor backend. The reported value is the high word of the
+reply (§7); a zero reply word or a failed read reports no revision.
+The served identity carries the value to a remote GUI; the row shows
+it as a plain decimal and is absent when no revision was reported.
+With several units present the served unit's own value stands.
+
+The same high word is the Fireface 802 FS gate (§1, §7): a served
+802 unit with a reported value of at least 200 is an FS unit. On an
+FS unit the packed backend offers the FS rows and setters of §2,
+§3, §5 and §6 in the same field-scoped form, adopting each value
+only on a confirmed send: Optical 1 stands on register `0x17` bit 0
+(mask `0x0001`, set for SPDIF), Optical 2 sends register `0x17` bit
+1 (mask `0x0002`, set for AES or SPDIF) and register `0x10` bit 10
+(mask `0x0400`, set for AES only) together for its three values
+(ADAT 0, AES 1, SPDIF 2), and word-clock termination stands on
+register `0x17` bit 2 (mask `0x0004`). The binary Optical Out
+setter on an FS unit names Optical 2 (SPDIF or ADAT). A non-FS
+802 unit states no FS law: bits 0-2 of register `0x17` carry
+microphone power and termination there, so every FS send refuses
+and the profile surface stands unchanged.
+
+The error counter of §7 stands in TotalControl's diagnostics. The
+kernel counts on the status endpoint under the same gates: a
+non-tick frame with byte 3 bit 6 set and bit 7 clear increments the
+notice counter while the engine runs, and the restart counter
+increments once at the output-error latch recovery trigger. Both
+counters are cumulative since driver load and ride the hwdep
+diagnostics transport (`status_restarts`, `status_notices` in place
+of two reserved dwords, layout unchanged). The GUI Scheduling
+`errors` row shows restarts / notices since driver attach or the
+last diagnostics reset.
 
 ## Open items
 
-- Fireface 802 FS detection in TotalControl: the settings path gates
-  the FS dialog on the status dword at device `+0x10` being at least
-  200 (§1). The deciding evidence is the packed-dump word that carries
-  the same status dword, identified on an FS unit; until then the FS
-  Optical 1, Optical 2 and termination rows stay unoffered.
+- LTC page display in TotalControl: §7 decodes the transfer. No
+  LTC row is offered.
 
 The Babyface-classic and Babyface Pro profiles are served through
 the vendor backend and carry register `0x10` fields Optical Out

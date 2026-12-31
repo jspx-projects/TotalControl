@@ -2985,6 +2985,7 @@ fn spawn_supervisor(
                             incompatible: false,
                             profile_id: Some(unit.identity.profile_label().to_string()),
                             firmware: None,
+                            hardware_revision: None,
                         }
                     })
                 };
@@ -2998,6 +2999,7 @@ fn spawn_supervisor(
                             incompatible: !info.abi_compatible(),
                             profile_id: Some(info.model.profile_id().label().to_string()),
                             firmware: None,
+                            hardware_revision: None,
                         })
                         .collect();
                 #[cfg(feature = "alsa")]
@@ -3013,6 +3015,7 @@ fn spawn_supervisor(
                         incompatible: false,
                         profile_id: Some(profile.label().to_string()),
                         firmware: None,
+                        hardware_revision: None,
                     },
                 ));
                 #[cfg(feature = "alsa")]
@@ -3034,6 +3037,7 @@ fn spawn_supervisor(
                                         .to_string(),
                                 ),
                                 firmware: None,
+                                hardware_revision: None,
                             }
                         }),
                 );
@@ -3056,6 +3060,7 @@ fn spawn_supervisor(
                                         .to_string(),
                                 ),
                                 firmware: None,
+                                hardware_revision: None,
                             }
                         }),
                 );

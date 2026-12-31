@@ -172,7 +172,9 @@ struct ff_hwdep_diagnostics {
 	__u32 family_writes;
 	__u32 rate_commits;
 	__u32 option_writes;
-	__u32 reserved[3];
+	__u32 status_restarts;
+	__u32 status_notices;
+	__u32 reserved[1];
 };
 
 /* Largest rate table in one FF_HWDEP_IOCTL_ENVELOPE reply. */

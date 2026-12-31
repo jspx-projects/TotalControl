@@ -1553,6 +1553,83 @@ pub fn packed_word_clock_termination_ep0(product: u32, on: bool) -> Option<(u8, 
     }
 }
 
+/// The update mask of the Fireface 802 FS Optical 1 send: bit 0 of
+/// register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_OPTICAL1_MASK: u16 = 0x0001;
+
+/// The update mask of the Fireface 802 FS Optical 2 send on
+/// register `0x17`: bit 1.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_OPTICAL2_MASK: u16 = 0x0002;
+
+/// The update mask of the Fireface 802 FS word-clock termination
+/// send: bit 2 of register `0x17`.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub const PACKED_FS_TERMINATION_MASK: u16 = 0x0004;
+
+/// The `(register, wValue, wIndex)` triple of one Fireface 802 FS
+/// Optical 1 send: register `0x17` bit 0 set for SPDIF output. A
+/// decoded position exists only on an FS unit (product `0x0a` with
+/// the FS gate word at least 200, supplied by the backend as `fs`);
+/// on a non-FS unit bits 0-1 of register `0x17` carry microphone
+/// power, so the result is `None` there.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3 and 6.
+pub fn packed_optical1_ep0(
+    product: u32,
+    fs: bool,
+    spdif: bool,
+) -> Option<(u8, u16, u16)> {
+    (fs && product == 0x0a).then_some((
+        PACKED_REF_REQUEST,
+        if spdif { PACKED_OPTICAL1_MASK } else { 0 },
+        PACKED_OPTICAL1_MASK,
+    ))
+}
+
+/// The two sends of one Fireface 802 FS Optical 2 change, for a
+/// stored field value (0 ADAT, 1 AES, 2 SPDIF): register `0x17`
+/// bit 1 set for a nonzero value, then register `0x10` bit 10 set
+/// for the AES value only. `None` outside an FS unit.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC sections 3, 5 and 6.
+pub fn packed_optical2_ep0(
+    product: u32,
+    fs: bool,
+    format: u16,
+) -> Option<[(u8, u16, u16); 2]> {
+    if !matches!(format, 0 | 1 | 2) || !(fs && product == 0x0a) {
+        return None;
+    }
+    Some([
+        (
+            PACKED_REF_REQUEST,
+            if format != 0 { PACKED_OPTICAL2_MASK } else { 0 },
+            PACKED_OPTICAL2_MASK,
+        ),
+        (
+            PACKED_CLOCK_REQUEST,
+            if format == 1 { PACKED_OPTICAL_MASK } else { 0 },
+            PACKED_OPTICAL_MASK,
+        ),
+    ])
+}
+
+/// The `(register, wValue, wIndex)` triple of one Fireface 802 FS
+/// word-clock termination send: register `0x17` bit 2. `None`
+/// outside an FS unit.
+/// Laws: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC section 6.
+pub fn packed_fs_word_clock_termination_ep0(
+    product: u32,
+    fs: bool,
+    on: bool,
+) -> Option<(u8, u16, u16)> {
+    (fs && product == 0x0a).then_some((
+        PACKED_REF_REQUEST,
+        if on { PACKED_FS_TERMINATION_MASK } else { 0 },
+        PACKED_FS_TERMINATION_MASK,
+    ))
+}
+
 /// The template input Level Range list: codes 0..2 =
 /// -10 dBV, +4 dBu, Lo Gain. This is the list where no
 /// product-specific table stands. The lists are statics so the
@@ -3023,6 +3100,41 @@ mod tests {
         for product in [0x04, 0x0a, 0x2b, 0x08, 0x06] {
             assert!(packed_word_clock_termination_ep0(product, true).is_none());
         }
+    }
+
+    #[test]
+    fn the_802_fs_law_states_register_bits_and_gate() {
+        // Optical 1: register 0x17 bit 0, FS units only.
+        assert_eq!(packed_optical1_ep0(0x0a, true, true), Some((0x17, 1, 0x0001)));
+        assert_eq!(packed_optical1_ep0(0x0a, true, false), Some((0x17, 0, 0x0001)));
+        assert!(packed_optical1_ep0(0x0a, false, true).is_none());
+        assert!(packed_optical1_ep0(0x04, true, true).is_none());
+        // Optical 2: register 0x17 bit 1 for AES/SPDIF, register
+        // 0x10 bit 10 for AES only.
+        assert_eq!(
+            packed_optical2_ep0(0x0a, true, 1),
+            Some([(0x17, 0x0002, 0x0002), (0x10, 0x0400, 0x0400)])
+        );
+        assert_eq!(
+            packed_optical2_ep0(0x0a, true, 2),
+            Some([(0x17, 0x0002, 0x0002), (0x10, 0, 0x0400)])
+        );
+        assert_eq!(
+            packed_optical2_ep0(0x0a, true, 0),
+            Some([(0x17, 0, 0x0002), (0x10, 0, 0x0400)])
+        );
+        assert!(packed_optical2_ep0(0x0a, false, 1).is_none());
+        assert!(packed_optical2_ep0(0x0a, true, 3).is_none());
+        // Termination: register 0x17 bit 2, FS units only.
+        assert_eq!(
+            packed_fs_word_clock_termination_ep0(0x0a, true, true),
+            Some((0x17, 0x0004, 0x0004))
+        );
+        assert_eq!(
+            packed_fs_word_clock_termination_ep0(0x0a, true, false),
+            Some((0x17, 0, 0x0004))
+        );
+        assert!(packed_fs_word_clock_termination_ep0(0x0a, false, true).is_none());
     }
 
     #[test]

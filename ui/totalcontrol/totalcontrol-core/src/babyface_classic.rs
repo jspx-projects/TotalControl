@@ -404,6 +404,8 @@ pub struct BabyfaceClassic {
     /// Shared control-I/O worker (H4); vendor writes queue here.
     worker: Option<Arc<AsyncWriter>>,
     firmware: Option<u32>,
+    /// Register `0x1c` hardware-revision word, read once at open.
+    hw_revision: Option<u32>,
     serial: Option<String>,
     /// Last level sent per `0x12` address.
     sent: RefCell<HashMap<u16, u32>>,
@@ -423,6 +425,9 @@ pub struct BabyfaceClassic {
     last_rate_poll: Cell<Option<Instant>>,
     /// Peaks from the DSP meter packets, held until read.
     meters: RefCell<DspMeters>,
+    /// Last register `0x11` status word read and when, for the
+    /// digital-input sync report.
+    sync_cache: RefCell<Option<(Instant, Option<u32>)>>,
 }
 
 /// Meter slots in one `0x85` packet.
@@ -635,6 +640,11 @@ impl BabyfaceClassic {
         self.firmware
     }
 
+    /// Hardware-revision word (register `0x1c`), when the unit answered.
+    pub fn hardware_revision(&self) -> Option<u32> {
+        self.hw_revision
+    }
+
     /// Unit serial reported by the driver, when available.
     pub fn serial(&self) -> Option<&str> {
         self.serial.as_deref()
@@ -700,6 +710,16 @@ impl BabyfaceClassic {
         for out in state.outputs_mut() {
             out.volume = 1.0;
         }
+        let hw_revision = hw
+            .vendor(
+                crate::fireface::protocol::req::REVISION,
+                Direction::In,
+                0,
+                0,
+                &[0u8; 4],
+            )
+            .ok()
+            .and_then(|d| crate::device::decode_revision_word(&d));
         let hw = Arc::new(Mutex::new(hw));
         let worker = AsyncWriter::new(Arc::new(Mutex::new(Box::new(HwdepSink(Arc::clone(&hw))))))
             .map(Arc::new);
@@ -712,6 +732,7 @@ impl BabyfaceClassic {
             card,
             worker,
             firmware,
+            hw_revision,
             serial,
             sent: RefCell::new(HashMap::new()),
             sent_gain: RefCell::new(vec![None; gain_inputs]),
@@ -721,9 +742,46 @@ impl BabyfaceClassic {
             sent_switch: RefCell::new(None),
             armed: Cell::new(false),
             last_rate_poll: Cell::new(None),
+            sync_cache: RefCell::new(None),
         };
         dev.refresh_rate();
         Ok(dev)
+    }
+
+    /// The register `0x11` status word, cached for one second: the
+    /// digital-input lock/sync/rate fields change slowly, and the
+    /// shared hwdep handle stays serialized with the control
+    /// worker either way.
+    fn status_word(&self) -> Option<u32> {
+        const STATUS_TTL: Duration = Duration::from_millis(1000);
+        if let Some((at, word)) = *self.sync_cache.borrow() {
+            if at.elapsed() < STATUS_TTL {
+                return word;
+            }
+        }
+        let word = self
+            .hw
+            .lock()
+            .ok()?
+            .vendor(
+                crate::fireface::protocol::req::STATUS,
+                Direction::In,
+                0,
+                0,
+                &[0u8; 4],
+            )
+            .ok()
+            .filter(|d| d.len() >= 4)
+            .map(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+        *self.sync_cache.borrow_mut() = Some((Instant::now(), word));
+        word
+    }
+
+    /// Decode the digital-input sync report of this backend: the
+    /// settings dialog of its types carries one digital-input row,
+    /// the optical input on lock bit 1.
+    fn decode_input_sync(word: u32) -> Vec<crate::device::InputSyncState> {
+        crate::device::decode_status_inputs(word, &[(crate::device::SyncInput::Optical, 1)])
     }
 
     /// The stream rate follows the host; show what the driver runs at.
@@ -1160,6 +1218,10 @@ impl RmeDevice for BabyfaceClassic {
 
     fn firmware_version(&self) -> Option<u32> {
         self.firmware()
+    }
+
+    fn hardware_revision(&self) -> Option<u32> {
+        self.hardware_revision()
     }
 
     fn canonical_model(&self) -> &str {
@@ -1661,6 +1723,13 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported(self.variant.model(), "set_speaker_b_linked"))
     }
 
+    fn input_sync_status(&self) -> Vec<crate::device::InputSyncState> {
+        match self.status_word() {
+            Some(word) => Self::decode_input_sync(word),
+            None => Vec::new(),
+        }
+    }
+
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
         // Bit 6 of the options word carries EQ for Record inverted
         // on this backend: the bit set means EQ for Record off.
@@ -2029,6 +2098,27 @@ impl RmeDevice for BabyfaceClassic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_sync_reports_only_the_optical_row_on_lock_bit_1() {
+        use crate::device::SyncInput;
+        // Optical locked and in sync, rate index 6 at bits 16-19.
+        let word = (1 << 1) | (1 << 5) | (6 << 16);
+        let sync = BabyfaceClassic::decode_input_sync(word);
+        assert_eq!(sync.len(), 1);
+        assert_eq!(sync[0].input, SyncInput::Optical);
+        assert!(sync[0].lock && sync[0].sync);
+        assert_eq!(sync[0].rate, Some(96_000));
+        // Other lock bits are not this backend's row.
+        let word = (1 << 0) | (1 << 2) | (1 << 3) | (2 << 12) | (2 << 20) | (2 << 24);
+        assert!(BabyfaceClassic::decode_input_sync(word).is_empty());
+        // A rate without lock still reports the row.
+        let word = 1 << 16;
+        let sync = BabyfaceClassic::decode_input_sync(word);
+        assert_eq!(sync.len(), 1);
+        assert!(!sync[0].lock);
+        assert_eq!(sync[0].rate, Some(44_100));
+    }
 
     #[test]
     fn level_encoding_matches_the_unit() {
