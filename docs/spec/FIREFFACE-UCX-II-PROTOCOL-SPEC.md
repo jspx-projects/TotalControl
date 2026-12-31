@@ -219,6 +219,22 @@ The `0x25` tail replays dirty input cells (destination 0) and
 dirty output cells (destination 2) through the cell replay.
 A trace-ring replay (stride 6, cap `0x1f41`) also runs in this flush.
 
+The name tail runs for product `0x25`.
+Each dirty channel sends six words.
+The word base is `0x32000000` plus channel times `0x80000`.
+Output words add `0xa00000`.
+Word index adds its value times `0x10000`.
+Each word carries two channel-name characters.
+The low byte carries the first character.
+The high byte carries the second character.
+A nonzero byte below `0x20` as a signed byte sends as `.`.
+Bytes at or above `0x80` send as `.`.
+Packing stops at the first zero byte.
+A linked odd channel sends a blank name.
+A channel dirty flag clears only when its six words send
+successfully.
+The first failed word stops the tail.
+
 ## 7. Clock sources
 
 The Settings-app clock table for USB product `0x3f82` is:

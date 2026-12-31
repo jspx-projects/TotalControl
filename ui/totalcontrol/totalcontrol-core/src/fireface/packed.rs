@@ -1840,12 +1840,17 @@ pub fn selector_base(decoder: DumpDecoder, product: u32, firmware: u16) -> Optio
 
 /// The six channel-name words of one channel: two name
 /// characters per word, the first character in the low byte, at
-/// successive `0x10000` address steps. A nonzero character below
-/// `0x20` sends as `.`; the name pads with zero bytes.
+/// successive `0x10000` address steps. A nonzero byte below
+/// `0x20` as a signed byte sends as `.`; bytes at or above `0x80`
+/// therefore send as `.`. Packing stops at the first zero byte;
+/// the name pads with zero bytes.
 pub fn name_tail_words(base: u32, name: &str) -> [u32; 6] {
     let mut chars = [0u8; 12];
     for (slot, byte) in chars.iter_mut().zip(name.bytes()) {
-        *slot = if byte != 0 && byte < 0x20 { b'.' } else { byte };
+        if byte == 0 {
+            break;
+        }
+        *slot = if (byte as i8) < 0x20 { b'.' } else { byte };
     }
     let mut words = [0u32; 6];
     for (index, word) in words.iter_mut().enumerate() {
@@ -3007,6 +3012,16 @@ mod tests {
         assert_eq!(words[0] & 0xff, u32::from(b'A'));
         assert_eq!((words[0] >> 8) & 0xff, u32::from(b'.'));
         assert_eq!((words[0] >> 16) & 0xffff, 0);
+        // Bytes at or above 0x80 are below 0x20 as signed bytes.
+        let words = name_tail_words(0, "A\u{80}B");
+        assert_eq!(words[0] & 0xff, u32::from(b'A'));
+        assert_eq!((words[0] >> 8) & 0xff, u32::from(b'.'));
+        assert_eq!(words[1] & 0xff, u32::from(b'.'));
+        assert_eq!((words[1] >> 8) & 0xff, u32::from(b'B'));
+        // Packing stops at the first zero byte.
+        let words = name_tail_words(0, "A\0B");
+        assert_eq!(words[0], u32::from(b'A'));
+        assert_eq!(words[1] & 0xffff, 0);
     }
 
     #[test]
