@@ -787,7 +787,9 @@ leaves. The model is reconciled from those leaves after the transition.
 
 A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A split output pair stores both mono destination rows. A join writes
-the folded cell to the even row only. The folded cell takes the odd row's
+the folded cell to the even row only. The folded leaf is stored verbatim:
+a matrix level leaf carries no maximum, so a fold average or energy sum
+above the fader maximum is stored as computed. The folded cell takes the odd row's
 flags leaf. A mono fold of two silent rows keeps the even row's pan, or
 centres it under the ResetBalPan preference. The odd row keeps its stored
 level, pan and flags. The read projection hides the odd row while the pair is linked,
