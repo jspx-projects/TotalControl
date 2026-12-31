@@ -233,8 +233,9 @@ fn base_strip_params_full(
 /// The input strip parameters of one packed class, product and
 /// firmware value. The field bound is `0x33` on every class.
 /// UsbH19 products `0x24` and `0x25` limit fields `0x06` and
-/// `0x0e` to channels below 4. UfxP limits fields `0x06`, `0x0d`
-/// and `0x0e` to channels below 8.
+/// `0x0e` to channels below 4. UfxP limits field `0x04` to
+/// channels below 8 and fields `0x06`, `0x0d` and `0x0e` to
+/// channels at or above 8.
 pub fn input_strip_params(
     decoder: DumpDecoder,
     product: u32,
@@ -270,12 +271,26 @@ pub fn input_strip_params(
             _ => None,
         };
     }
-    let channel_limited: &'static [(u16, usize)] = match decoder {
-        DumpDecoder::UsbH19 if product == 0x24 || product == 0x25 => &[(0x06, 4), (0x0e, 4)],
-        DumpDecoder::UfxP => &[(0x06, 8), (0x0d, 8), (0x0e, 8)],
-        _ => &[],
+    let (channel_limited, channel_limited_min): (
+        &'static [(u16, usize)],
+        &'static [(u16, usize)],
+    ) = match decoder {
+        DumpDecoder::UsbH19 if product == 0x24 || product == 0x25 => {
+            (&[(0x06, 4), (0x0e, 4)], &[])
+        }
+        DumpDecoder::UfxP => (&[(0x04, 8)], &[(0x06, 8), (0x0d, 8), (0x0e, 8)]),
+        _ => (&[], &[]),
     };
-    base_strip_params(decoder, product, firmware, 0x33, channel_limited, &[])
+    base_strip_params_full(
+        decoder,
+        product,
+        firmware,
+        0x33,
+        channel_limited,
+        channel_limited_min,
+        &[],
+        &[],
+    )
 }
 
 /// The output strip parameters of one packed class, product,
@@ -439,7 +454,7 @@ pub fn strip_words(
 }
 
 /// The output-DSP layout of one packed class: UsbH19 base element
-/// `0x3400`, UfxP base element `0x34a0`, Hm base element `0x4000`,
+/// `0x3400`, UfxP base element `0x30a0`, Hm base element `0x4000`,
 /// each with channel stride `0x20` except Hm at `0x24`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputDspParams {
@@ -467,7 +482,7 @@ pub fn output_dsp_params(
             channel_stride: 0x20,
         },
         DumpDecoder::UfxP => StripLayout {
-            base_element: 0x34a0,
+            base_element: 0x30a0,
             channel_stride: 0x20,
         },
         DumpDecoder::Hm => StripLayout {
@@ -1909,6 +1924,7 @@ pub fn name_tail_words_for(
 pub struct PackedFlushTail {
     heartbeat_counter: u32,
     watchdog: u32,
+    clock_pending: bool,
 }
 
 impl PackedFlushTail {
@@ -1918,6 +1934,7 @@ impl PackedFlushTail {
         Self {
             heartbeat_counter,
             watchdog: 0,
+            clock_pending: false,
         }
     }
 
@@ -1935,17 +1952,57 @@ impl PackedFlushTail {
     }
 
     /// Advance the fifty-flush watchdog by one flush. Returns
-    /// true on the flush that forces the clock word to resend on
-    /// the next flush, and restarts the count.
+    /// true on the flush that forces the clock words to resend,
+    /// marks the clock words pending, and restarts the count.
     pub fn tick_watchdog(&mut self) -> bool {
         if self.watchdog < 0x32 {
             self.watchdog += 1;
             false
         } else {
             self.watchdog = 0;
+            self.clock_pending = true;
             true
         }
     }
+
+    /// Take the local-time clock words while pending and the
+    /// second reads zero: the time word then the date word.
+    /// Pending clears on emission. While the second is nonzero
+    /// or no clock is pending, nothing is taken and pending is
+    /// kept. Laws: FIREFFACE-UFX-II-PROTOCOL-SPEC section 6.
+    pub fn take_clock_words(
+        &mut self,
+        year: u16,
+        month: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+    ) -> Option<[u32; 2]> {
+        if !self.clock_pending || second != 0 {
+            return None;
+        }
+        self.clock_pending = false;
+        Some(clock_words(year, month, day, hour, minute))
+    }
+}
+
+/// The local-time clock words: the time word
+/// `0x3e080000 | hour<<8 | minute`, then the date word
+/// `0x3e090000 | year_byte<<9 | month<<5 | day`. The year byte
+/// for a year above 2000 is the low year byte plus `0x30`
+/// (the year minus 2000 modulo 256). Laws:
+/// FIREFFACE-UFX-II-PROTOCOL-SPEC section 6.
+pub fn clock_words(year: u16, month: u16, day: u16, hour: u16, minute: u16) -> [u32; 2] {
+    let year_byte: u32 = if year > 2000 {
+        (year as u8).wrapping_add(0x30) as u32
+    } else {
+        0
+    };
+    [
+        0x3e08_0000 | (u32::from(hour) << 8) | u32::from(minute),
+        0x3e09_0000 | (year_byte << 9) | (u32::from(month) << 5) | u32::from(day),
+    ]
 }
 
 /// The Hm queue parameters of one product and rate code: the
@@ -2228,11 +2285,14 @@ mod tests {
         // Product 0x22 carries no such limit.
         let params = input_strip_params(DumpDecoder::UsbH19, 0x22, 0).expect("params");
         assert_eq!(strip_words(params, layout, &set.input, &values, false, &[]).len(), 2);
-        // UfxP limits fields 0x0d/0x0e/0x06 to channels below 8.
+        // UfxP sends fields 0x0d/0x0e/0x06 only at channels at
+        // or above 8, and field 0x04 only below channel 8.
         let params = input_strip_params(DumpDecoder::UfxP, 0x1f, 0).expect("params");
         let layout = input_layout(DumpDecoder::UfxP).expect("layout");
         let descriptors = [entry(0x0d, 0, 1.0)];
         let values: Vec<Vec<Option<f32>>> = (0..9).map(|_| vec![Some(1.0)]).collect();
+        assert_eq!(strip_words(params, layout, &descriptors, &values, false, &[]).len(), 1);
+        let descriptors = [entry(0x04, 0, 1.0)];
         assert_eq!(strip_words(params, layout, &descriptors, &values, false, &[]).len(), 8);
     }
 
@@ -2365,7 +2425,7 @@ mod tests {
         let params = output_dsp_params(DumpDecoder::UfxP, 0x1f, 0, true).expect("params");
         assert_eq!(
             output_dsp_words(params, &descriptors, &values),
-            vec![(((0x34a0 + 0x20) as u32) << 16) | 100]
+            vec![(((0x30a0 + 0x20) as u32) << 16) | 100]
         );
         let params = output_dsp_params(DumpDecoder::Hm, 8, 0, true).expect("params");
         assert_eq!(
@@ -3066,6 +3126,29 @@ mod tests {
         }
         assert!(tail.tick_watchdog());
         assert!(!tail.tick_watchdog());
+    }
+
+    #[test]
+    fn clock_words_send_once_at_second_zero_after_the_watchdog() {
+        assert_eq!(
+            clock_words(2026, 12, 31, 23, 59),
+            [0x3e08_0000 | (23 << 8) | 59, 0x3e09_0000 | (26 << 9) | (12 << 5) | 31]
+        );
+        let mut tail = PackedFlushTail::new(0xffff_ffff);
+        // Nothing pending before the watchdog fires.
+        assert_eq!(tail.take_clock_words(2026, 12, 31, 23, 59, 0), None);
+        for _ in 0..0x32 {
+            assert!(!tail.tick_watchdog());
+        }
+        assert!(tail.tick_watchdog());
+        // A nonzero second keeps the pending clock.
+        assert_eq!(tail.take_clock_words(2026, 12, 31, 23, 59, 30), None);
+        assert_eq!(
+            tail.take_clock_words(2026, 12, 31, 23, 59, 0),
+            Some(clock_words(2026, 12, 31, 23, 59))
+        );
+        // Emission clears the pending clock.
+        assert_eq!(tail.take_clock_words(2027, 1, 1, 0, 0, 0), None);
     }
 
     #[test]
