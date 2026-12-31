@@ -108,6 +108,17 @@ The flush law is the Df law of
 queued matrix cells and the single-bit loopback tail.
 This product takes no one-shot send.
 
+Register `0x10` carries three single-field sends beyond the clock
+mask of §7.
+The Identify field is bit `0x0200`: a send carrying the bit as both
+words (`wValue` and `wIndex` `0x0200`) requests device identification.
+Field A is bit `0x0400`: `wValue` carries the bit or not, `wIndex`
+is `0x0400`.
+Field B is bit `0x0800`: `wValue` carries the bit or not, `wIndex`
+is `0x0800`.
+Fields A and B each take a boolean argument and are set or cleared
+as a whole.
+
 ## 7. Clock sources
 
 The clock-source write for this product sends EP0 register `0x10`
@@ -146,9 +157,10 @@ the page-kind scales, and the `LevelFX` alternative-group selection.
 2. Count-word writes for product `0x1e`.
 3. Room EQ applicability on this product. The GUI supplies no Room EQ surface today (TODO I1).
 5. GUI supply of the `LevelFX` selection. No code supplies it today.
-6. The names of register `0x10` bits `0x0400` and `0x0800`.
-   Single-bit sends exist for both bits.
-   Bit `0x0200` is the Identify bit: a send carrying the bit as
-   both words requests device identification.
-   Deciding evidence for the remaining two bits is a sender in a
-   host binary or a bus capture.
+6. The names and device-visible effects of register `0x10` fields
+   A (`0x0400`) and B (`0x0800`) of §6.
+   The send law is verified (§6); no control in the searched host
+   binaries names either field, and no searched host component
+   issues either send.
+   Deciding evidence is a bus capture of either send correlated
+   with the device-visible effect, or the issuing host component.
