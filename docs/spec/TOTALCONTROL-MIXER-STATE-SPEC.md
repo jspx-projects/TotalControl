@@ -988,8 +988,9 @@ block-3 `0x0027`. Dim is block-3 `0x001a`. A dim write engages the dim in
 the Main display: the Main fader value moves by the dim level (block-3
 `0x001b`). A dim engage saves the assigned Main cell level. A dim release
 restores the saved level. A Talk source move while Talkback and Dim are engaged follows
-the Talk source-cell law unchanged. An external-input enable with no
-source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
+the Talk source-cell law unchanged. A Talk or Listen source selection
+splits the selected input pair when it is linked. An external-input
+enable with no source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
 enable is forced to 0 only when Talk and Listen are both unset. A
 Speaker B enable is forced to 0 when either Main assignment is unset.
 A block-3 monitor action refreshes the `MonitorState` path

@@ -16286,10 +16286,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             0x0013..=0x0016 => {
                 let slot = (property - 0x0013 + 1) as usize;
+                let old_assignment = self.phones_assignment(slot);
                 if let Some(assignment) = self.phones_assignment_mut(slot) {
                     // A monitor path is a stereo pair.  Store the pair's base
                     // display channel, as the host does for Main Out.
                     *assignment = (value >= 0.0).then_some(value as usize & !1);
+                }
+                // A Phones assignment also rewrites output strip leaf 0x11:
+                // the previous assignment is cleared and the new assignment
+                // is set.  An unset new assignment clears only.
+                if let Some(old) = old_assignment {
+                    let index = display_to_internal(self.device.as_device(), old);
+                    let _ = self.set_output_number(index, FieldId::TalkbackSelect, 0.0);
+                }
+                if value >= 0.0 {
+                    let index =
+                        display_to_internal(self.device.as_device(), value as usize);
+                    let _ = self.set_output_number(index, FieldId::TalkbackSelect, 1.0);
                 }
                 true
             }
@@ -16413,27 +16426,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 LawId::SetDerivedReconcile => {
                     handled = self.write_monitor_inner(property, value);
                     if handled {
-                        // A Talk or Listen source selection relinks the
-                        // selected input pair.  The pair is a Monitor input,
-                        // so it stays linked while it is selected.
+                        // A Talk or Listen source selection splits the
+                        // selected input pair when it is linked.
                         if matches!(property, 0x0028 | 0x0029) && value >= 0.0 {
                             let pair = value as usize / 2;
-                            if self.device
-                                .submit_now(WriteOp::Link {
-                                    family: Family::Input,
-                                    pair,
-                                    linked: true,
-                                })
-                                .is_ok()
+                            if self.device.input_pair_linked(pair)
+                                && self
+                                    .device
+                                    .submit_now(WriteOp::Link {
+                                        family: Family::Input,
+                                        pair,
+                                        linked: false,
+                                    })
+                                    .is_ok()
                             {
-                                self.sync_link(Family::Input, pair * 2, true);
+                                self.sync_link(Family::Input, pair * 2, false);
                                 self.link_leaves.insert(
                                     (serialize::BLOCK_SOURCE_INPUT, (pair * 2) as u8),
-                                    true,
+                                    false,
                                 );
                                 self.link_leaves.insert(
                                     (serialize::BLOCK_SOURCE_INPUT, (pair * 2 + 1) as u8),
-                                    true,
+                                    false,
                                 );
                             }
                         }
@@ -16464,7 +16478,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.sync_monitor_state();
                         if property == 0x0027 {
                             if let Some(field) = serialize::monitor_field(property) {
-                                self.store_monitor_field(field, value);
+                                // Store the effective value: a talkback
+                                // enable with Talk and Listen both unset is
+                                // forced to 0.
+                                let settings = self.device.settings();
+                                let effective = value >= 0.5
+                                    && (settings.talk_channel.is_some()
+                                        || settings.listen_channel.is_some());
+                                self.store_monitor_field(
+                                    field,
+                                    if effective { value } else { 0.0 },
+                                );
                             }
                         }
                     }
@@ -16491,7 +16515,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         // An External Input enable with no source assigned is forced to
         // 0.0 in the reference setter (the 0x25 leaf guard).
+        // A Speaker B enable with either Main assignment unset is forced
+        // to 0.0 the same way.
         let value = if property == 0x0024 && self.ext_in.1.is_none() {
+            0.0
+        } else if property == 0x0017
+            && value >= 0.5
+            && (self.device.settings().main_out.is_none()
+                || self.device.settings().main_b_out.is_none())
+        {
             0.0
         } else {
             value
@@ -16723,9 +16755,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0020 => self.device.submit_now(WriteOp::MuteFx(on)).is_ok(),
             0x0022 => self.device.submit_now(WriteOp::Mono(on)).is_ok(),
             0x0027 => {
-                // Talkback enable is forced off while no talk source is
-                // assigned (the 0x28 leaf guard, as for External Input).
-                let on = on && self.device.settings().talk_channel.is_some();
+                // Talkback enable is forced off only while Talk and
+                // Listen are both unset.
+                let settings = self.device.settings();
+                let on = on
+                    && (settings.talk_channel.is_some()
+                        || settings.listen_channel.is_some());
                 let config = self.talkback_config();
                 self.device
                     .submit_now(WriteOp::Talkback { on, config })
@@ -21923,12 +21958,14 @@ mod tests {
         );
         assert_eq!(
             backend.state.monitor.global.fields[&FieldId::TalkbackEnabled].value,
-            Value::Bool(true)
+            Value::Bool(false),
+            "a talkback enable with Talk and Listen both unset is forced to 0"
         );
+        let _ = backend.device_mut().set_input_pair_linked(1, true);
         let _ = backend.write_monitor(0x0028, 2.0);
         assert!(
-            backend.device_mut().input_pair_linked(1),
-            "a Talk source selection relinks its input pair"
+            !backend.device_mut().input_pair_linked(1),
+            "a Talk source selection splits its input pair"
         );
         assert_eq!(
             backend.law_violations, 0,
@@ -21937,6 +21974,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_talkback_enable_with_only_listen_assigned_engages() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.write_monitor(0x0029, 2.0), "listen source is handled");
+        assert!(backend.write_monitor(0x0027, 1.0), "talkback is handled");
+        assert_eq!(backend.device().talkback_active(), Some(true));
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::TalkbackEnabled].value,
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn a_speaker_b_enable_with_a_main_unset_is_stored_off() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Mock defaults leave both Main assignments unset, so the device
+        // refuses the enable and the stored Speaker B value is forced 0.
+        let _ = backend.write_monitor(0x0017, 1.0);
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::SpeakerB].value,
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn a_phones_reassignment_moves_the_talkback_select_leaf() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.write_monitor(0x0013, 2.0), "phones assign is handled");
+        let old_index = display_to_internal(backend.device(), 2);
+        let new_index = display_to_internal(backend.device(), 4);
+        assert_eq!(
+            backend.output_number(old_index, FieldId::TalkbackSelect),
+            Some(1.0)
+        );
+        assert!(backend.write_monitor(0x0013, 4.0), "phones reassign is handled");
+        assert_eq!(
+            backend.output_number(old_index, FieldId::TalkbackSelect),
+            Some(0.0),
+            "the previous assignment leaf is cleared"
+        );
+        assert_eq!(
+            backend.output_number(new_index, FieldId::TalkbackSelect),
+            Some(1.0),
+            "the new assignment leaf is set"
+        );
+    }
 
     #[test]
     fn a_talkback_config_write_while_engaged_updates_the_served_values() {
@@ -22463,9 +22546,10 @@ mod tests {
         // Against the decode: the Talk/Listen source arrives as a
         // block-3 record (0x0028/0x0029), the join as a link record.
         // For every input pair, for a source on either member of the
-        // pair, held as Talk or as Listen: the decoded join links the
-        // pair on load, and both link directions then run through a
-        // direct apply. No pair is special.
+        // pair, held as Talk or as Listen: loading the source does not
+        // join the pair (a selection splits a linked pair instead),
+        // and both link directions then run through a direct apply.
+        // No pair is special.
         let pair_count = {
             let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
             (backend.device().inputs().len() + 1) / 2
@@ -22480,19 +22564,24 @@ mod tests {
                         .set_input_pair_linked(pair, false)
                         .expect("split the pair");
                     let join = channel_key(0, (pair * 2) as u8, 0, 0);
-                    backend.load_state(&[
-                        (serialize::block3_key(property), f32_value(channel as f32)),
-                        (join, f32_value(1.0)),
-                    ]);
+                    backend.load_state(&[(
+                        serialize::block3_key(property),
+                        f32_value(channel as f32),
+                    )]);
                     assert!(
                         backend.is_monitor_input_pair(pair),
                         "pair {pair} holds the decoded source on channel {channel}"
                     );
                     assert!(
-                        backend.device().input_pair_linked(pair),
-                        "decoded join links pair {pair} (source property {property:#x}, channel {channel})"
+                        !backend.device().input_pair_linked(pair),
+                        "a loaded source does not join pair {pair} (source property {property:#x}, channel {channel})"
                     );
                     assert_eq!(backend.load_failure(), None);
+                    backend.apply(&[(join, f32_value(1.0))]);
+                    assert!(
+                        backend.device().input_pair_linked(pair),
+                        "direct join joins pair {pair}"
+                    );
                     backend.apply(&[(join, f32_value(0.0))]);
                     assert!(
                         !backend.device().input_pair_linked(pair),
