@@ -1021,10 +1021,15 @@ pub struct QueuedSlotBindings {
 }
 
 impl QueuedSlotBindings {
+    /// Address slots covered by the binding table: destination
+    /// times `0x200`, plus the playback bit, plus the source
+    /// byte, up to the Hm FX destinations `0xc2..0xc7`.
+    pub const ADDRESS_SLOTS: usize = 0xc8 * 0x200 + 0x100 + 0x100;
+
     /// Bindings over `capacity` device queue slots, none bound.
     pub fn new(capacity: usize) -> Self {
         Self {
-            by_address: vec![None; HmCellQueue::SLOT_COUNT],
+            by_address: vec![None; Self::ADDRESS_SLOTS],
             free: Vec::new(),
             next: 0,
             capacity: capacity.min(0x4000),
@@ -1782,6 +1787,33 @@ pub fn playback_pan_values(
         }
     } else {
         [gain * 0.71, gain * 0.71]
+    }
+}
+
+/// The FX-send destination bases of the Hm class: the
+/// input/playback base and the output base. Product 7 states
+/// `0xc4` and `0xc2`; every other Hm product states `0xc6` and
+/// `0xc4`. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn hm_fx_dest_bases(product: u32) -> (usize, usize) {
+    if product == 7 {
+        (0xc4, 0xc2)
+    } else {
+        (0xc6, 0xc4)
+    }
+}
+
+/// The linear value of one Hm output FX-return level: 2.0 at
+/// 6 dB and above, 0.0 at -65 dB and below, then the dB gain.
+/// Unlike the input/playback expansion the value is not capped
+/// at 1.0 and carries no mute term. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn output_fx_linear(volume_db: f32) -> f32 {
+    if volume_db >= 6.0 {
+        2.0
+    } else if volume_db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(volume_db / 20.0)
     }
 }
 
@@ -3136,6 +3168,30 @@ mod tests {
         // Plane 2 sends no word; an over-range value zeroes.
         assert!(playback_submit_word(0, 2, 0x1e, 0.5).is_none());
         assert_eq!(playback_submit_word(0, 1, 0x1e, 100.0), Some(0x47a0 << 16));
+    }
+
+    #[test]
+    fn hm_fx_dest_bases_and_output_linear_follow_the_law() {
+        assert_eq!(hm_fx_dest_bases(7), (0xc4, 0xc2));
+        assert_eq!(hm_fx_dest_bases(8), (0xc6, 0xc4));
+        assert_eq!(hm_fx_dest_bases(0x20), (0xc6, 0xc4));
+        assert_eq!(output_fx_linear(6.0), 2.0);
+        assert_eq!(output_fx_linear(-65.0), 0.0);
+        assert!((output_fx_linear(0.0) - 1.0).abs() < 1e-6);
+        // No 1.0 cap on the output arm.
+        assert!(output_fx_linear(3.0) > 1.0);
+    }
+
+    #[test]
+    fn queued_bindings_cover_the_fx_destinations() {
+        assert!(
+            HmCellQueue::slot_index(true, 3, 0xc7) < QueuedSlotBindings::ADDRESS_SLOTS
+        );
+        let mut bindings = QueuedSlotBindings::new(4);
+        assert_eq!(
+            bindings.bind(HmCellQueue::slot_index(false, 0, 0xc6)),
+            Some((0, true))
+        );
     }
 
     #[test]

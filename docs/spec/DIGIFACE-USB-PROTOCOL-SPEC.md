@@ -219,6 +219,29 @@ The gate word is set at device open on products `0x09`, `0x1d`,
 on products `0x08`, `0x1c`, `0x1f`, `0x22`, `0x23`, `0x26` and
 `0x28`.
 
+FX sends submit through the same queued cell law on the queued
+Hm profiles (products `0x09`, `0x20`, `0x2c`).
+The input/playback destination base is `0xc4` on product `0x07`
+and `0xc6` on every other Hm product.
+The output destination base is `0xc2` on product `0x07` and
+`0xc4` on every other Hm product.
+One strip sends its two expansion values to the base destination
+and the next destination.
+Inputs submit with playback flag clear, playbacks with it set,
+outputs with it clear.
+The input and playback expansion is the host-pan law: the gain
+from the FX send in dB, zeroed by the mute cell, negated by phase
+invert, then the linked/MS/mono forms.
+The output expansion takes the linear FX-return value with no
+mute term and no 1.0 cap: 2.0 at 6 dB and above, 0.0 at −65 dB
+and below.
+A linked output pair sends the even member's value and the odd
+member's value to the two destinations for the even source, and
+the same two values swapped for the odd source.
+An unlinked output sends half its value to both destinations.
+A zero scaled value unbinds the address and sends the zero value
+word, as for a matrix cell.
+
 | Family | Behaviour |
 |---|---|
 | Output (mode > 1) | writes directly to the device; caches the value on success |
@@ -539,3 +562,10 @@ Groups 3 and 2 carry the pre-effects signal.
    The mode nibble and the renumbering gate inputs are stated
    in §6.
    The kernel info structure carries no mode-nibble field yet.
+5. FX-send submission pack confirmation for destinations
+   `0xc2` and above, the product `0x08` main-flush drain word
+   form, the output cue override and force-zero arms, and the
+   kind-2 reset pair.
+   Deciding evidence is a capture on a queued Hm unit setting an
+   input FX send and observing the destination `0xc6` words, and
+   a product `0x08` capture of the same change.
