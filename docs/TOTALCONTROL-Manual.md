@@ -1554,7 +1554,13 @@ Notes:
 
 - **Gain** is the preamp gain of the four front inputs. At connect it is
   written from the saved mix. It follows the stereo link and follows the
-  unit's physical encoder when one is turned on the hardware.
+  unit's physical encoder when one is turned on the hardware. The mic
+  inputs have a dead zone at the bottom of the range: values between 0 dB
+  and the first usable step (+10 dB on the UC, UCX and UFX, +9 dB on the
+  Babyface classic and MADIface XT, +8 dB on the UFX II family) snap back
+  to 0 dB, so the lowest nonzero mic gain is that first step. On the
+  instrument-capable mic inputs the gain cannot go below +8 dB while the
+  instrument input is engaged.
 - **Width** narrows or widens the pair: `1.00` full stereo, `0.00` mono,
   `-1.00` swapped channels. It is hidden on a mono input pair and on a split
   software-playback pair.
@@ -1748,7 +1754,9 @@ off, Speaker B keeps its own level and Dim and Recall act on Main Out only.
 Speaker B needs an assigned Main and an assigned Speaker B output. Until both
 are assigned, the `speaker B` button stays visible but does nothing, and the
 Speaker B entry in the Assign menu stays visible but grayed out. Assign a Main
-first, then Speaker B. Clearing the Main assignment also clears Speaker B.
+first, then Speaker B. Assigning Main B copies the Main submix and the Main
+FX-return levels to the Speaker B output, so the new monitor path starts
+with the Main mix. Clearing either assignment also clears Speaker B.
 
 Phones 1–4 are not monitor outputs. Dim, Recall, Mono, External Input and
 Mute FX do not affect them. Talkback uses its own Phones Dim amount.
@@ -1918,11 +1926,13 @@ the Talkback button and the receive switches.
 both monitor paths, Main Out and Speaker B, without switching either effect
 off. Releasing it restores the previous return levels.
 
-Mute FX saves the Main Out and Speaker B FX-return levels, writes −65 dB, and
-restores the exact saved levels when the button is released. Both monitor
+Mute FX saves the Main Out FX-return levels, writes −65 dB to both monitor
+pairs, and restores the saved Main levels when the button is released; both
+Speaker B sides then take the saved Main-left level. Both monitor
 pairs are muted so the action stays in effect when you switch between Main
 and Speaker B. Phones is not part of this path. Mute FX is part of the mixer
-scene and a snapshot.
+scene and a snapshot. Writing a Main Out or Speaker B FX-return level
+above −65 dB while Mute FX is on turns Mute FX off.
 
 ### External input
 

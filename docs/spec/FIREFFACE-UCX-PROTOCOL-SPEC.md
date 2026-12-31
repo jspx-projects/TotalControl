@@ -764,7 +764,12 @@ the fader.  The post-fader coupling is not expressed in `NN01`.
 channel: `0x47a0 + n` and `0x47e0 + n` for channel `n` (0..17). The value
 is the amplifier word produced by `matrix_gain`; `0x0000` is off. A send
 at the `-65.0 dB` off position writes `0x0000`, not a small non-zero
-amplitude.
+amplitude. The send expands per channel before the two registers are
+written: the channel phase flag negates the linear value; a mono channel
+scales it by 0.71 to both registers; a linked pair writes the linear
+value to both registers from the even channel and only the second
+register from the odd channel; linked M/S halves the value to both
+registers and negates the second register from the odd channel.
 
 ### 6.2.1 Talkback activation
 
