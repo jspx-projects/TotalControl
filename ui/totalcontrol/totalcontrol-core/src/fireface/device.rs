@@ -6236,18 +6236,14 @@ impl Fireface {
         Ok(())
     }
 
-    /// The Speaker B link also gangs the FX-return fader: moving Main's or
-    /// Speaker B's FX return moves the other by the same dB delta, keeping
-    /// the relative offset. UCX-only (the UC has no FX return); the write is
-    /// direct, so it does not re-enter `set_fx_return`.
-    fn couple_speaker_b_fx(
-        &mut self,
-        output: usize,
-        old_db: f32,
-        new_db: f32,
-    ) -> Result<(), Error> {
-        if !self.speaker_b_linked
-            || self.speaker_b_coupling_suppressed
+    /// An FX-return write on Main or Speaker B copies the absolute value
+    /// to both sides of the partner pair, whether or not the Speaker B
+    /// link is engaged. UCX-only (the UC has no FX return); the write is
+    /// direct, so it does not re-enter `set_fx_return`. The suppression
+    /// flags cover the non-panel paths (scene restore, within-pair link
+    /// copies) that present an unequal pair as read back.
+    fn couple_speaker_b_fx(&mut self, output: usize, new_db: f32) -> Result<(), Error> {
+        if self.speaker_b_coupling_suppressed
             || self.output_fader_coupling_suppressed
             || self.is_uc()
         {
@@ -6266,12 +6262,11 @@ impl Fireface {
         } else {
             return Ok(());
         };
-        let delta = new_db - old_db;
+        let peer_db = new_db.clamp(-65.0, 0.0);
         for side in [peer_pair * 2, peer_pair * 2 + 1] {
             if side >= self.outputs.len() {
                 continue;
             }
-            let peer_db = (self.outputs[side].fx_return_db + delta).clamp(-65.0, 0.0);
             self.ucx_write_fx_return(side, peer_db)?;
             self.outputs[side].fx_return_db = peer_db;
         }
@@ -6842,35 +6837,48 @@ impl Fireface {
         for step in steps {
             match step {
                 Step::CaptureAndMuteFxReturns => {
-                    let mut saved = Vec::with_capacity(pairs.len() * 2);
-                    for pair in pairs {
+                    // Only the Main pair's FX returns are saved. Every
+                    // monitor pair is muted, and the release writes the
+                    // saved Main-left value to both sides of each other
+                    // monitor pair.
+                    let mut saved = Vec::with_capacity(2);
+                    if let Some(&main) = pairs.first() {
                         for side in 0..2 {
-                            let idx = pair * 2 + side;
-                            let Some(output) = self.outputs.get(idx) else {
-                                continue;
-                            };
-                            saved.push((idx, output.fx_return_db));
+                            let idx = main * 2 + side;
+                            if let Some(output) = self.outputs.get(idx) {
+                                saved.push((idx, output.fx_return_db));
+                            }
                         }
                     }
                     self.mute_fx_saved = Some(saved);
-                    let saved = self.mute_fx_saved.clone().unwrap_or_default();
-                    for (idx, _) in saved {
-                        self.ucx_write_fx_return(idx, -65.0)?;
+                    for pair in pairs {
+                        for side in 0..2 {
+                            self.ucx_write_fx_return(pair * 2 + side, -65.0)?;
+                        }
                     }
                     self.settings.mute_fx = true;
                 }
                 Step::RestoreFxReturns => {
                     let saved = self.mute_fx_saved.take().unwrap_or_else(|| {
                         pairs
-                            .iter()
+                            .first()
+                            .into_iter()
                             .flat_map(|pair| [pair * 2, pair * 2 + 1])
                             .filter_map(|idx| {
                                 self.outputs.get(idx).map(|out| (idx, out.fx_return_db))
                             })
                             .collect()
                     });
-                    for (idx, db) in saved {
-                        self.ucx_write_fx_return(idx, db)?;
+                    let main_left = saved.first().map(|entry| entry.1);
+                    for (idx, db) in &saved {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                    if let Some(db) = main_left {
+                        for pair in pairs.iter().skip(1) {
+                            for side in 0..2 {
+                                self.ucx_write_fx_return(pair * 2 + side, db)?;
+                            }
+                        }
                     }
                 }
                 Step::ClearMutefx => {
@@ -7103,6 +7111,7 @@ impl Fireface {
         use totalcontrol_protocol::Step;
         let mut writes: Vec<(u16, u16)> = Vec::new();
         let mut fx_saved: Vec<(usize, f32)> = Vec::new();
+        let mut fx_mute_idxs: Vec<usize> = Vec::new();
         for step in steps {
             match step {
                 Step::ReplaceMonitorMixes => {
@@ -7135,16 +7144,27 @@ impl Fireface {
                             ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
                             ucx::matrix_gain(gain as f64),
                         ));
+                        // Only the Main pair's FX returns are saved for
+                        // the release; every monitor pair is muted.
                         for side in 0..2 {
                             let idx = pair * 2 + side;
                             if let Some(out) = self.outputs.get(idx) {
-                                fx_saved.push((idx, out.fx_return_db));
+                                fx_mute_idxs.push(idx);
+                                if pairs.first() == Some(pair) {
+                                    fx_saved.push((idx, out.fx_return_db));
+                                }
                             }
                         }
                     }
                 }
                 Step::MuteFxReturnWrites => {
-                    for (idx, _) in &fx_saved {
+                    let mute_src: Vec<usize> = if fx_mute_idxs.is_empty() {
+                        fx_saved.iter().map(|entry| entry.0).collect()
+                    } else {
+                        fx_mute_idxs.clone()
+                    };
+                    for idx in &mute_src {
+                        let idx = *idx;
                         let dsp = ucx::output_pair_dsp(idx / 2).ok_or_else(|| {
                             Error::InvalidChannel(format!("output {idx}"))
                         })?;
@@ -7171,6 +7191,16 @@ impl Fireface {
                 Step::RestoreFxReturns => {
                     for (idx, db) in fx {
                         self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                    // The saved FX returns hold the Main pair only; the
+                    // saved Main-left value goes to both sides of each
+                    // other monitor pair.
+                    if let Some((_, main_left)) = fx.first() {
+                        for pair in pairs.iter().skip(1) {
+                            for side in 0..2 {
+                                self.ucx_write_fx_return(pair * 2 + side, *main_left)?;
+                            }
+                        }
                     }
                 }
                 Step::ReleaseExternalFlags => {
@@ -9236,9 +9266,10 @@ impl RmeDevice for Fireface {
     }
 
     /// Control Room Mute FX: the assigned Main Out and Speaker B FX returns
-    /// drop to `-65 dB` while it is engaged, and the exact previous levels
-    /// are restored afterwards.  Phones is not part of the monitor-speaker
-    /// pair.
+    /// drop to `-65 dB` while it is engaged.  Only the Main pair's
+    /// previous levels are saved; on release the saved Main-left level
+    /// is written to both sides of the Speaker B pair as well.  Phones
+    /// is not part of the monitor-speaker pair.
     fn set_mute_fx(&mut self, on: bool) -> Result<(), Error> {
         if self.is_uc() {
             return Err(Error::InvalidChannel(
@@ -9826,15 +9857,40 @@ impl RmeDevice for Fireface {
                 // address per channel, mirrored 0x40 higher.  -65 dB is the
                 // off position and must write 0, not the tiny non-zero
                 // amplitude of a -65 dB exponential.
-                let linear = if db <= -65.0 {
+                let mut linear = if db <= -65.0 {
                     0.0
                 } else {
                     10f32.powf(db / 20.0).clamp(0.0, 1.0)
                 };
-                let value = ucx::matrix_gain(linear as f64);
+                // The desktop flush expands the send per channel before
+                // writing the two FX destinations: phase negates, a mono
+                // channel scales by the literal 0.71 to both sides, a
+                // linked pair gives the even channel both sides and the
+                // odd channel only the right, and linked M/S halves with
+                // the odd right negated.
+                if self.playbacks[idx].phase {
+                    linear = -linear;
+                }
+                let (left, right) = if self.playback_linked(idx / 2) {
+                    if self.playbacks[idx].ms_proc {
+                        let right = if idx % 2 == 0 {
+                            linear * 0.5
+                        } else {
+                            -linear * 0.5
+                        };
+                        (linear * 0.5, right)
+                    } else if idx % 2 == 0 {
+                        (linear, linear)
+                    } else {
+                        (0.0, linear)
+                    }
+                } else {
+                    let both = linear * 0.71;
+                    (both, both)
+                };
                 let base = 0x47a0u16 + idx as u16;
-                self.write_word(base, value)?;
-                self.write_word(base + 0x40, value)?;
+                self.write_word(base, ucx::matrix_gain(left as f64))?;
+                self.write_word(base + 0x40, ucx::matrix_gain(right as f64))?;
                 self.playbacks[idx].fx_send_db = stored;
                 Ok(())
             }
@@ -10051,7 +10107,6 @@ impl RmeDevice for Fireface {
         // values are ignored by the device, so keep the model and the
         // write inside the readable range.
         let db = db.clamp(-65.0, 0.0);
-        let old = self.outputs[output].fx_return_db;
         let pair = output / 2;
         if self.output_linked(pair) {
             let left = pair * 2;
@@ -10064,7 +10119,7 @@ impl RmeDevice for Fireface {
             self.ucx_write_fx_return(output, db)?;
             self.outputs[output].fx_return_db = db;
         }
-        self.couple_speaker_b_fx(output, old, db)?;
+        self.couple_speaker_b_fx(output, db)?;
         Ok(())
     }
 
@@ -10739,7 +10794,13 @@ impl RmeDevice for Fireface {
                         fx_word,
                     )
                 {
-                    self.set_fx_return(idx, fx)?;
+                    // The scene restore writes the saved FX returns
+                    // as-is, including an unequal Main/Speaker B pair;
+                    // the partner copy must not homogenise it.
+                    self.speaker_b_coupling_suppressed = true;
+                    let result = self.set_fx_return(idx, fx);
+                    self.speaker_b_coupling_suppressed = false;
+                    result?;
                 }
             }
             if let Some(reverb) = self.settings.reverb {
@@ -12790,25 +12851,64 @@ mod tests {
     }
 
     #[test]
-    fn ucx_speaker_b_link_gangs_fx_return() {
+    fn ucx_speaker_b_fx_return_copies_absolutely_to_the_partner_pair() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
+        // An unequal Main/MainB FX-return offset arrives through a
+        // non-panel path (device read-back or scene restore), modelled
+        // here by a suppressed write. A panel write copies absolutely.
+        dev.set_output_fader_coupling_suppressed(true);
         dev.set_fx_return(2, -10.0).unwrap();
         dev.set_fx_return(4, -20.0).unwrap();
-        dev.set_speaker_b_linked(true).unwrap();
-        // The link keeps B's FX offset; it does not copy Main's level.
+        dev.set_output_fader_coupling_suppressed(false);
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
         assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
 
-        // Main FX -10 -> -5 (+5 dB); B follows -20 -> -15.
+        // Link off: a Main FX write still copies the absolute value to
+        // the Speaker B pair; it does not preserve the offset.
         dev.set_fx_return(2, -5.0).unwrap();
-        assert!((dev.outputs()[4].fx_return_db - (-15.0)).abs() < 1e-4);
-        assert!((dev.outputs()[5].fx_return_db - (-15.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-5.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-5.0)).abs() < 1e-4);
 
-        // Bidirectional: B FX -15 -> -18 (-3 dB); Main follows -5 -> -8.
+        // Link on, from a fresh offset: the copy is absolute, not a
+        // dB delta (Main -10 -> -7 would delta-gang B to -17).
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        dev.set_speaker_b_linked(true).unwrap();
+        dev.set_fx_return(2, -7.0).unwrap();
+        assert!((dev.outputs()[4].fx_return_db - (-7.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-7.0)).abs() < 1e-4);
+
+        // Bidirectional: a Speaker B write copies absolutely to Main.
         dev.set_fx_return(4, -18.0).unwrap();
-        assert!((dev.outputs()[2].fx_return_db - (-8.0)).abs() < 1e-4);
-        assert!((dev.outputs()[3].fx_return_db - (-8.0)).abs() < 1e-4);
+        assert!((dev.outputs()[2].fx_return_db - (-18.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-18.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ucx_scene_restore_keeps_an_unequal_speaker_b_fx_return_pair() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_speaker_b_linked(true).unwrap();
+        // The offset is created through a suppressed (restore-like)
+        // path, as a device read-back would present it.
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        let scene = dev.capture_scene();
+
+        // Restore writes the saved FX returns as-is; the absolute
+        // partner copy must not homogenise the restored pair.
+        dev.apply_scene(&scene).unwrap();
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-20.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -13172,13 +13272,19 @@ mod tests {
         dev.outputs[4].fx_return_db = -45.5;
         dev.outputs[5].fx_return_db = -45.5;
         dev.set_mute_fx(true).unwrap();
+        let words = written_words(&writes);
+        for reg in [0x1203, 0x1303, 0x1403, 0x1503] {
+            assert!(words.contains(&(reg, 0xfd76)), "missing FX mute {reg:04x}");
+        }
         writes.lock().unwrap().clear();
         dev.set_mute_fx(false).unwrap();
         let words = written_words(&writes);
+        // Only the Main pair's FX returns are saved; the release writes the
+        // saved Main-left value to both MainB sides as well.
         assert!(words.contains(&(0x1203, (-123i16) as u16)));
         assert!(words.contains(&(0x1303, (-123i16) as u16)));
-        assert!(words.contains(&(0x1403, (-455i16) as u16)));
-        assert!(words.contains(&(0x1503, (-455i16) as u16)));
+        assert!(words.contains(&(0x1403, (-123i16) as u16)));
+        assert!(words.contains(&(0x1503, (-123i16) as u16)));
         assert!(!words.iter().any(|(r, _)| *r == 0x1803 || *r == 0x1903));
     }
 
@@ -13187,6 +13293,10 @@ mod tests {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
+        dev.outputs[2].fx_return_db = -12.3;
+        dev.outputs[3].fx_return_db = -24.0;
+        dev.outputs[4].fx_return_db = -45.5;
+        dev.outputs[5].fx_return_db = -45.5;
         writes.lock().unwrap().clear();
         dev.set_external_input(true, Some(0), -6.0).unwrap();
         let words = written_words(&writes);
@@ -13213,6 +13323,12 @@ mod tests {
         writes.lock().unwrap().clear();
         dev.set_external_input(false, None, 0.0).unwrap();
         let words = written_words(&writes);
+        // Only the Main pair's FX returns are saved; the release writes the
+        // saved Main-left value to both MainB sides as well.
+        assert!(words.contains(&(0x1203, (-123i16) as u16)));
+        assert!(words.contains(&(0x1303, (-240i16) as u16)));
+        assert!(words.contains(&(0x1403, (-123i16) as u16)));
+        assert!(words.contains(&(0x1503, (-123i16) as u16)));
         assert!(words.contains(&(0x3f9e, 0)));
         assert!(!dev.settings().external_input);
     }
@@ -16974,6 +17090,78 @@ mod tests {
         assert!(!dev.outputs()[1].phase_r);
         assert!(!dev.solo(ChannelId::Input(0)).unwrap());
         assert!(!dev.inputs()[0].solo);
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_scales_both_destinations_by_0_71() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        // The desktop flush expands a mono playback send by the literal
+        // 0.71 factor to both FX destinations (0x47a0 and its +0x40 twin).
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
+    }
+
+    #[test]
+    fn a_linked_odd_playback_fx_send_writes_zero_left_and_full_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x47a1, 0)), "words {words:?}");
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(1.0))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_linked_ms_playback_fx_send_halves_and_negates_the_odd_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].ms_proc = true;
+        dev.playbacks[1].ms_proc = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(
+            words.contains(&(0x47a1, ucx::matrix_gain(0.5))),
+            "words {words:?}"
+        );
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(-0.5))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_applies_the_phase_negate() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        dev.playbacks[0].phase = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(-0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
     }
 
     #[test]

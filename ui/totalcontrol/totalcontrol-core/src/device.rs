@@ -335,6 +335,16 @@ pub struct DeviceSettings {
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
     pub reset_balance_pan: bool,
+    /// TotalMix preference `LinkRev`: a Main-display recompute shifts the
+    /// source's FX send by the display change.  Defaults on, as in the
+    /// reference preference load.  Host-side; no Remote record.
+    #[serde(default = "default_link_rev")]
+    pub link_rev: bool,
+    /// TotalMix preference `LinkRevMain`: a level or pan write at a Main
+    /// row shifts the source's FX send by the clamped delta.  Defaults
+    /// off.  Host-side; no Remote record.
+    #[serde(default)]
+    pub link_rev_main: bool,
     /// Control-room Phones 1 assignment, as the Remote channel value.
     #[serde(default)]
     pub phones_out: Option<usize>,
@@ -435,6 +445,10 @@ fn default_dim_amount_db() -> f32 {
 }
 
 fn default_output_mute_enable() -> bool {
+    true
+}
+
+fn default_link_rev() -> bool {
     true
 }
 
