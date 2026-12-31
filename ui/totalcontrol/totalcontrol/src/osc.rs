@@ -73,13 +73,23 @@ pub fn flatten(packet: OscPacket) -> Vec<OscMessage> {
 
 pub struct OscHandle {
     stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
     send_tx: mpsc::Sender<OscPacket>,
     pub log: Arc<LogRing>,
 }
 
 impl OscHandle {
     pub fn send(&self, packet: OscPacket) {
-        let _ = self.send_tx.send(packet);
+        if self.send_tx.send(packet).is_err() {
+            self.alive.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Worker liveness: false once a transport thread has exited
+    /// (receiver or sender failure, or a disconnected channel).
+    /// The surface manager treats a dead worker like no worker and
+    /// respawns it under the retry backoff.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
     }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -109,37 +119,57 @@ pub fn spawn(
     let send_addr = SocketAddr::new(config.send_host, config.send_port);
     log::info!("OSC: listening on {recv_addr}, feedback to {send_addr}");
     let stop = Arc::new(AtomicBool::new(false));
+    let alive = Arc::new(AtomicBool::new(true));
     let log = Arc::new(LogRing::new());
     let (send_tx, send_rx) = mpsc::channel::<OscPacket>();
     {
         let socket = socket.try_clone().ok()?;
         let stop = Arc::clone(&stop);
+        let alive = Arc::clone(&alive);
         let log = Arc::clone(&log);
         std::thread::spawn(move || {
             let mut buf = [0u8; rosc::decoder::MTU];
+            let mut recv_errors = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 match socket.recv_from(&mut buf) {
                     Ok((size, _from)) => {
+                        recv_errors = 0;
                         let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..size]) else {
                             continue;
                         };
                         for msg in flatten(packet) {
                             log.push(log_line("IN ", &msg.addr, &msg.args));
                             if inbound.send(msg).is_err() {
+                                alive.store(false, Ordering::Relaxed);
                                 return;
                             }
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                    Err(_) => continue,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut
+                            || e.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
+                    Err(_) => {
+                        recv_errors += 1;
+                        if recv_errors >= 3 {
+                            alive.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                    }
                 }
             }
+            alive.store(false, Ordering::Relaxed);
         });
     }
     {
         let stop = Arc::clone(&stop);
+        let alive = Arc::clone(&alive);
         let log = Arc::clone(&log);
         std::thread::spawn(move || {
+            let mut send_errors = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 match send_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(packet) => {
@@ -147,14 +177,27 @@ pub fn spawn(
                             log.push(log_line("OUT", &msg.addr, &msg.args));
                         }
                         if let Ok(bytes) = rosc::encoder::encode(&packet) {
-                            let _ = socket.send_to(&bytes, send_addr);
+                            match socket.send_to(&bytes, send_addr) {
+                                Ok(_) => send_errors = 0,
+                                Err(_) => {
+                                    send_errors += 1;
+                                    if send_errors >= 3 {
+                                        alive.store(false, Ordering::Relaxed);
+                                        return;
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        alive.store(false, Ordering::Relaxed);
+                        return;
+                    }
                 }
             }
+            alive.store(false, Ordering::Relaxed);
         });
     }
-    Some(OscHandle { stop, send_tx, log })
+    Some(OscHandle { stop, alive, send_tx, log })
 }
