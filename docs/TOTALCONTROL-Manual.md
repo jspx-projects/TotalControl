@@ -1554,7 +1554,13 @@ Notes:
 
 - **Gain** is the preamp gain of the four front inputs. At connect it is
   written from the saved mix. It follows the stereo link and follows the
-  unit's physical encoder when one is turned on the hardware.
+  unit's physical encoder when one is turned on the hardware. The mic
+  inputs have a dead zone at the bottom of the range: values between 0 dB
+  and the first usable step (+10 dB on the UC, UCX and UFX, +9 dB on the
+  Babyface classic and MADIface XT, +8 dB on the UFX II family) snap back
+  to 0 dB, so the lowest nonzero mic gain is that first step. On the
+  instrument-capable mic inputs the gain cannot go below +8 dB while the
+  instrument input is engaged.
 - **Width** narrows or widens the pair: `1.00` full stereo, `0.00` mono,
   `-1.00` swapped channels. It is hidden on a mono input pair and on a split
   software-playback pair.
