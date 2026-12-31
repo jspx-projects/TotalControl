@@ -2100,10 +2100,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
@@ -2846,10 +2845,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -3251,10 +3249,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -18958,6 +18955,19 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_record_disable_is_refused_without_record_arm() {
+        // The UC profile has no record-arm feature: record disables are
+        // refused too, in both directions. A same-value write produces
+        // no delta either way, so the write outcome is the discriminator.
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_playback_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(false));
+    }
+
+    #[test]
     fn a_playback_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -18973,6 +18983,18 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.playback_bool(0, FieldId::Record), Some(before));
+    }
+
+    #[test]
+    fn an_output_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        assert_eq!(
+            backend.set_output_bool(internal, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(false));
     }
 
     #[test]
@@ -27406,6 +27428,16 @@ mod tests {
             })
             .collect();
         assert_eq!(name, "Vocal");
+    }
+
+    #[test]
+    fn an_input_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_input_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert!(!backend.device().inputs()[0].record);
     }
 
     #[test]
