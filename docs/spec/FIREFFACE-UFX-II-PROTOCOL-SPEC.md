@@ -234,7 +234,10 @@ Word index adds its value times `0x10000`.
 Each word carries two channel-name characters.
 The low byte carries the first character.
 The high byte carries the second character.
-A nonzero character below `0x20` sends as `.`.
+A nonzero byte below `0x20` as a signed byte sends as `.`.
+Bytes at or above `0x80` send as `.`.
+Packing stops at the first zero byte.
+A linked odd channel sends a blank name.
 A channel dirty flag clears only when its six words send
 successfully.
 The first failed word stops the tail.
