@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use totalcontrol_core::channel::{EqBandType, InputEq};
 use totalcontrol_core::{ChannelId, Dynamics, Echo, Reverb, Scene};
@@ -1454,6 +1454,19 @@ fn midi_instance_loop(
 // ---------------------------------------------------------------------
 // Manager.
 
+/// Backoff before a failed or dead OSC spawn retries with the same
+/// configuration: 21 ticks of the 500 ms retry cadence.
+const OSC_RETRY_BACKOFF: Duration = Duration::from_millis(10_500);
+
+/// Whether a spawn for `cfg` is still inside its retry backoff.
+fn osc_spawn_blocked(
+    retry_after: &Option<(OscCfg, Instant)>,
+    cfg: &OscCfg,
+    now: Instant,
+) -> bool {
+    matches!(retry_after, Some((blocked_cfg, at)) if blocked_cfg == cfg && now < *at)
+}
+
 struct OscWorker {
     cfg: OscCfg,
     handle: OscHandle,
@@ -1517,6 +1530,7 @@ pub fn spawn(
 ) {
     std::thread::spawn(move || {
         let mut osc_worker: Option<OscWorker> = None;
+        let mut osc_retry_after: Option<(OscCfg, Instant)> = None;
         let mut midi_insts: HashMap<String, MidiInst> = HashMap::new();
         loop {
             let (osc_cfg, midi_cfg, arc_cfg, arc_assignments) = {
@@ -1534,6 +1548,17 @@ pub fn spawn(
                 )
             };
             // --- OSC reconcile ---
+            // A dead worker is treated like no worker, under the
+            // same retry backoff as a failed spawn.
+            if osc_worker.as_ref().map(|w| !w.handle.is_alive()).unwrap_or(false) {
+                if let Some(w) = osc_worker.take() {
+                    w.handle.stop();
+                }
+                osc_retry_after = Some((
+                    osc_cfg.clone(),
+                    Instant::now() + OSC_RETRY_BACKOFF,
+                ));
+            }
             let want_osc = osc_worker.as_ref().map(|w| &w.cfg);
             if want_osc != Some(&osc_cfg) {
                 if let Some(w) = osc_worker.take() {
@@ -1541,15 +1566,25 @@ pub fn spawn(
                 }
                 if osc_cfg.enabled {
                     let (tx, rx) = mpsc::channel();
-                    if let Some(handle) = crate::osc::spawn(
-                        OscConfig {
-                            recv_port: osc_cfg.recv_port,
-                            send_port: osc_cfg.send_port,
-                            send_host: osc_cfg.send_host,
-                            dialect: osc_cfg.dialect,
-                        },
-                        tx,
-                    ) {
+                    let spawn_blocked = osc_spawn_blocked(
+                        &osc_retry_after,
+                        &osc_cfg,
+                        Instant::now(),
+                    );
+                    let spawned = if spawn_blocked {
+                        None
+                    } else {
+                        crate::osc::spawn(
+                            OscConfig {
+                                recv_port: osc_cfg.recv_port,
+                                send_port: osc_cfg.send_port,
+                                send_host: osc_cfg.send_host,
+                                dialect: osc_cfg.dialect,
+                            },
+                            tx,
+                        )
+                    };
+                    if let Some(handle) = spawned {
                         let mut rme = RmeState::default();
                         let (scene, _w, _s, model) = project_scene(&backend);
                         rme.counts = [
@@ -1594,6 +1629,12 @@ pub fn spawn(
                             last_snapshot_slot: 0,
                             force_global: true,
                         });
+                        osc_retry_after = None;
+                    } else if !spawn_blocked {
+                        osc_retry_after = Some((
+                            osc_cfg.clone(),
+                            Instant::now() + OSC_RETRY_BACKOFF,
+                        ));
                     }
                 }
             }
@@ -1887,6 +1928,31 @@ mod tests {
     use crate::backend::BlobBackend;
     use rosc::{OscMessage, OscType};
     use std::net::UdpSocket;
+
+    #[test]
+    fn osc_spawn_backoff_blocks_only_the_same_config_until_it_expires() {
+        let cfg = OscCfg {
+            enabled: true,
+            dialect: OscDialect::Classic,
+            recv_port: 17101,
+            send_port: 19101,
+            send_host: "127.0.0.1".parse().unwrap(),
+            show_log: false,
+        };
+        let now = Instant::now();
+        assert!(!osc_spawn_blocked(&None, &cfg, now));
+        let retry_after = Some((cfg.clone(), now + OSC_RETRY_BACKOFF));
+        assert!(osc_spawn_blocked(&retry_after, &cfg, now));
+        assert!(!osc_spawn_blocked(
+            &retry_after,
+            &cfg,
+            now + OSC_RETRY_BACKOFF
+        ));
+        let mut changed = cfg.clone();
+        changed.recv_port = 17102;
+        assert!(!osc_spawn_blocked(&retry_after, &changed, now));
+        assert_eq!(OSC_RETRY_BACKOFF, Duration::from_millis(10_500));
+    }
 
     #[test]
     fn resolve_in_devices_counts_the_unit_card_only() {
