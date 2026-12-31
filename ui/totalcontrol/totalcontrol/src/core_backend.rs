@@ -15118,8 +15118,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // destination rows are averaged and the pair-sum display
                     // offset is removed.
                     let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
-                    let level = ((even.level + odd.level) * 0.5 - offset)
-                        .min(self.cell_level_max(block, source, dest));
+                    // The reference setter never clamps a matrix level
+                    // leaf (its Slider descriptor has no clamp bit), so
+                    // the fold stores the average verbatim.
+                    let level = (even.level + odd.level) * 0.5 - offset;
                     let pan = if reset_balance_pan {
                         0.0
                     } else {
@@ -15147,8 +15149,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         (
                             Self::level_from_amp(
                                 (amp_even * amp_even + amp_odd * amp_odd).sqrt(),
-                            )
-                            .min(self.cell_level_max(block, source, dest)),
+                            ),
                             if reset_balance_pan {
                                 0.0
                             } else {
@@ -21640,6 +21641,72 @@ mod tests {
             backend.main_cell(input, 0, 0)
         );
         assert!((backend.cell(input, 0, 2).level + 3.01).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_linked_fold_stores_the_average_above_the_fader_maximum() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Input pair 0 is linked with
+        // M/S coding on, so the fold offset is zero.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link input pair 0");
+        backend.device_mut().inputs_mut()[0].ms_proc = true;
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, 12.0406, 0.0, 0.0);
+        backend.set_cell(input, 0, 3, 12.0406, 0.0, 0.0);
+
+        // The link write stores the joined leaf before the normalisation.
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        backend.normalise_output_pair(2, true);
+
+        // The reference setter never clamps a matrix level leaf: the
+        // fold stores the plain average even above the fader maximum.
+        let folded = backend.cell(input, 0, 2);
+        assert!(
+            (folded.level - 12.0406).abs() < 0.01,
+            "level {}",
+            folded.level
+        );
+    }
+
+    #[test]
+    fn a_mono_fold_stores_the_energy_sum_above_the_fader_maximum() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Playback pair 0 is split, so
+        // the two destination rows fold through the mono combiner.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split playback pair 0");
+        let playback = serialize::BLOCK_SOURCE_PLAYBACK;
+        backend.set_cell(playback, 0, 2, 6.0, 0.0, 0.0);
+        backend.set_cell(playback, 0, 3, 6.0, 0.0, 0.0);
+
+        backend.normalise_output_pair(2, true);
+
+        // Two amplitude-2.0 rows sum to amplitude 2.828 (+9.03 dB); the
+        // stored leaf is not capped at the fader maximum.
+        let folded = backend.cell(playback, 0, 2);
+        assert!(
+            (folded.level - 9.0309).abs() < 0.01,
+            "level {}",
+            folded.level
+        );
     }
 
     #[test]

@@ -589,6 +589,29 @@ fn output_dsp_row(
         .collect()
 }
 
+/// The host local time as (year, month, day, hour, minute,
+/// second), or `None` when the host cannot supply it.
+fn local_time_now() -> Option<(u16, u16, u16, u16, u16, u16)> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let time = secs.as_secs() as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let result = unsafe { libc::localtime_r(&time, &mut tm) };
+    if result.is_null() {
+        return None;
+    }
+    let part = |value: i32| u16::try_from(value).unwrap_or(0);
+    Some((
+        part(tm.tm_year + 1900),
+        part(tm.tm_mon + 1),
+        part(tm.tm_mday),
+        part(tm.tm_hour),
+        part(tm.tm_min),
+        part(tm.tm_sec),
+    ))
+}
+
 /// Extract every sendable cell from the inner model state.
 fn extract_cells(
     inner: &MockDevice,
@@ -1536,6 +1559,16 @@ impl<T: PackedTransport> PackedFireface<T> {
                 };
                 let gate = if settings.speaker_b { 1.0 } else { 0.0 };
                 words.push(selector_word(base, main, main_b, gate));
+                if self.decoder == DumpDecoder::UfxP {
+                    let sel = selector_sent(main, main_b, gate);
+                    let sel_int = sel as i32;
+                    let outputs = self.inner.outputs().len() as i32;
+                    if sel > -0.5 && sel_int >= 0 && sel_int < outputs {
+                        words.push(field18_word(sel_int, sel_int));
+                    } else {
+                        words.push(0x3e00_ffff);
+                    }
+                }
             }
         }
 
@@ -1580,6 +1613,16 @@ impl<T: PackedTransport> PackedFireface<T> {
             words.push(heartbeat);
         }
         self.tail.tick_watchdog();
+        if self.decoder == DumpDecoder::UfxP {
+            if let Some((year, month, day, hour, minute, second)) = local_time_now() {
+                if let Some([time_word, date_word]) =
+                    self.tail.take_clock_words(year, month, day, hour, minute, second)
+                {
+                    words.push(time_word);
+                    words.push(date_word);
+                }
+            }
+        }
         }
 
         if !words.is_empty() {

@@ -440,7 +440,8 @@ and a Close action. The page body does not repeat the name.
   clock. Changes are written to the unit immediately.
 - **OSC** configures the OSC surface: enable, protocol, ports and the remote
   controller address. The protocol chooses the banked OSC 1.96 address space
-  or the Global OSC address space.
+  or the Global OSC address space. If the receive port cannot be bound, TCS
+  retries about every ten seconds; a dead OSC worker is restarted the same way.
 - **MIDI** selects the controller port, its input and output, the protocol
   definition and the assignments.
 - **TotalControl** holds startup sync and audio performance. Both are TCS settings
