@@ -515,6 +515,11 @@ Implemented behaviour:
   or the field value is `Unknown`;
 - a saved input gain is clamped to the target profile range on load, and the
   action clamps it before the write;
+- an input gain on a channel with a gain floor drops to zero when written
+  strictly between zero and the floor, and rises to the floor when written
+  below it while the instrument input is active (`ProfileId::gain_floor_db`:
+  bit 2 → 10 dB, bit 1 → 9 dB, bit 15 → 8 dB, bit 27 with instrument active
+  → 8 dB; MADIface XT bit 1 below version 0x35, bit 27 at and above it);
 - the output-fader and monitor hearing fields take the same rule when their
   actions are implemented.
 
@@ -750,9 +755,9 @@ Playback mute is model-owned. It zeroes the channel's sends on the device and
 restores them on unmute. The stored cell leaves do not change. A linked pair
 mutes both sides.
 
-Playback and output record are host-owned. A record-enable write is gated
+Playback and output record are host-owned. A Record write is gated
 by the profile record-arm capability: a unit without the record-arm
-feature refuses record enables on every family and accepts disables. The
+feature refuses Record writes in both directions on every family. The
 UCX carries the feature; the UC does not. Record arm is distinct from
 DURec storage, which neither unit has. Output talkback select is host-owned
 and pair-wide on a linked pair.
@@ -985,8 +990,9 @@ block-3 `0x0027`. Dim is block-3 `0x001a`. A dim write engages the dim in
 the Main display: the Main fader value moves by the dim level (block-3
 `0x001b`). A dim engage saves the assigned Main cell level. A dim release
 restores the saved level. A Talk source move while Talkback and Dim are engaged follows
-the Talk source-cell law unchanged. An external-input enable with no
-source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
+the Talk source-cell law unchanged. A Talk or Listen source selection
+splits the selected input pair when it is linked. An external-input
+enable with no source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
 enable is forced to 0 only when Talk and Listen are both unset. A
 Speaker B enable is forced to 0 when either Main assignment is unset.
 A block-3 monitor action refreshes the `MonitorState` path
