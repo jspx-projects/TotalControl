@@ -649,7 +649,9 @@ impl UcMeterBank {
 }
 
 fn db_to_linear(db: f32) -> f32 {
-    if db == f32::NEG_INFINITY {
+    if db >= 6.0 {
+        2.0
+    } else if db <= -65.0 {
         0.0
     } else {
         10f32.powf(db / 20.0)
@@ -11045,6 +11047,17 @@ mod tests {
     use crate::channel::EqBand;
     use std::sync::Arc;
 
+    #[test]
+    fn db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(db_to_linear(-65.0), 0.0);
+        assert_eq!(db_to_linear(-300.0), 0.0);
+        assert_eq!(db_to_linear(f32::NEG_INFINITY), 0.0);
+        assert_eq!(db_to_linear(6.0), 2.0);
+        assert_eq!(db_to_linear(12.0), 2.0);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert!((db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Write {
         Vendor(u8, u16, u16),
@@ -17134,7 +17147,8 @@ mod tests {
     #[test]
     fn meter_bank_reads_the_latest_power() {
         let mut b = [0u8; 244];
-        b[0..8].copy_from_slice(&(512u64 * 1000 * 1000).to_le_bytes());
+        // Power word at -3 dBFS: inside the -65..+6 conversion range.
+        b[0..8].copy_from_slice(&(1u64 << 54).to_le_bytes());
         b[240..244].copy_from_slice(&0x2222_2222u32.to_le_bytes());
         let p = MeterPacket::parse(&b).unwrap();
         let mut bank = MeterBank::default();
