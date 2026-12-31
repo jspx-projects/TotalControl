@@ -14,7 +14,7 @@ use crate::arc_commands::ARC_COMMANDS;
 use crate::profile::{DeviceProfile, ProfileId};
 use crate::program_keys::{
     KeyAssignment, ProgramKeysConfig, DEVICE_DEFAULTS, DEVICE_EXTRA_DEFAULTS, MODE_DISABLE,
-    MODE_ENABLE, MODE_PUSH, PC_DEFAULTS,
+    MODE_ENABLE, MODE_PUSH, MODE_TOGGLE, PC_DEFAULTS,
 };
 
 /// One entry of a choice superset before gating.
@@ -303,20 +303,50 @@ fn key_rows(
 /// settings get; the defaults seed the page values.
 pub fn arc_menu(profile: &DeviceProfile, generation: u8) -> (Value, Value) {
     arc_menu_masked(
-        arc_command_mask(profile.id, generation),
+        Some(arc_command_mask(profile.id, generation)),
         profile.id.tmfx_product(),
         generation,
     )
+}
+
+/// Device-bank fresh defaults for one capability mask.
+/// A mask with either `0x2000000` or `0x30000` set replaces rows
+/// 0 to 6 with the sentinel assignment (no function, toggle mode).
+/// A mask with none of `0x40000`, `0x80000`, `0x200000`, or
+/// `0x800000` set forces row 1 to toggle mode.
+/// With no served unit (`None`) the unconditional defaults stand.
+/// That offline seed is a TotalControl design choice: with no unit
+/// served there is no fresh state to seed from.
+fn device_defaults_for_mask(mask: Option<u32>) -> Vec<KeyAssignment> {
+    let mut defaults: Vec<KeyAssignment> = DEVICE_DEFAULTS
+        .iter()
+        .copied()
+        .chain(DEVICE_EXTRA_DEFAULTS)
+        .collect();
+    if let Some(mask) = mask {
+        if mask & 0x203_0000 != 0 {
+            for row in defaults.iter_mut().take(7) {
+                *row = KeyAssignment {
+                    code: -1,
+                    mode: MODE_TOGGLE,
+                };
+            }
+        }
+        if mask & 0xac_0000 == 0 {
+            defaults[1].mode = MODE_TOGGLE;
+        }
+    }
+    defaults
 }
 
 /// Build the ARC menu definition without a served unit: every
 /// superset choice is available. TCS emits this while no unit is
 /// served so the assignment dialog stays available offline.
 pub fn arc_menu_ungated() -> (Value, Value) {
-    arc_menu_masked(u32::MAX, 0, 0xff)
+    arc_menu_masked(None, 0, 0xff)
 }
 
-fn arc_menu_masked(mask: u32, product: u32, generation: u8) -> (Value, Value) {
+fn arc_menu_masked(mask: Option<u32>, product: u32, generation: u8) -> (Value, Value) {
     let superset: Vec<SupersetChoice> = ARC_COMMANDS
         .iter()
         .map(|command| SupersetChoice {
@@ -326,17 +356,13 @@ fn arc_menu_masked(mask: u32, product: u32, generation: u8) -> (Value, Value) {
             unavailable: !executable(command.code),
         })
         .collect();
-    let command_choices = choices_from_superset(&superset, mask);
+    let command_choices = choices_from_superset(&superset, mask.unwrap_or(u32::MAX));
     let device_modes = |index: usize, class: u8| {
         mode_choices(true, class, index, product, generation)
     };
     let pc_modes = |index: usize, class: u8| mode_choices(false, class, index, product, generation);
 
-    let device_defaults: Vec<KeyAssignment> = DEVICE_DEFAULTS
-        .iter()
-        .copied()
-        .chain(DEVICE_EXTRA_DEFAULTS)
-        .collect();
+    let device_defaults: Vec<KeyAssignment> = device_defaults_for_mask(mask);
     let device_labels = [
         "Prog", "A", "B", "C", "D", "E", "F", "F4", "F5", "F6", "F7", "F8",
     ];
@@ -375,7 +401,7 @@ fn arc_menu_masked(mask: u32, product: u32, generation: u8) -> (Value, Value) {
             "span_label_stack": true,
             "element": "listbox",
             "value": "encoder_function",
-            "choices": encoder_choices(mask),
+            "choices": encoder_choices(mask.unwrap_or(u32::MAX)),
         });
         if with_default_button {
             setting["action_button"] = json!({
@@ -688,7 +714,19 @@ fn collect_settings<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
 
 /// Parse stored ARC page values into an executor configuration.
 /// Missing or unparsable rows fall back to the bank defaults.
+/// Callers without a served unit keep the unconditional defaults.
 pub fn arc_assignments_from_values(values: &Value) -> ProgramKeysConfig {
+    arc_assignments_from_values_masked(values, None)
+}
+
+/// Parse stored ARC page values with the served unit's capability
+/// mask applied to the fresh-defaults fallback.
+/// Stored rows parse unchanged; only missing or unparsable rows
+/// take the mask-aware defaults.
+pub fn arc_assignments_from_values_masked(
+    values: &Value,
+    mask: Option<u32>,
+) -> ProgramKeysConfig {
     let mut config = ProgramKeysConfig::default();
     let parse_rows = |key: &str, defaults: &[KeyAssignment]| -> Vec<KeyAssignment> {
         let stored = values.get(key);
@@ -716,11 +754,7 @@ pub fn arc_assignments_from_values(values: &Value) -> ProgramKeysConfig {
             })
             .collect()
     };
-    let device_defaults: Vec<KeyAssignment> = DEVICE_DEFAULTS
-        .iter()
-        .copied()
-        .chain(DEVICE_EXTRA_DEFAULTS)
-        .collect();
+    let device_defaults: Vec<KeyAssignment> = device_defaults_for_mask(mask);
     config.device = parse_rows("assignments_device", &device_defaults);
     config.pc = parse_rows("assignments_pc", &PC_DEFAULTS);
     if let Some(slot) = values.get("encoder_function").and_then(Value::as_str) {
@@ -904,6 +938,48 @@ mod tests {
         let text = menu.to_string();
         assert!(text.contains("Speaker B"), "ungated menu offers the superset");
         assert_eq!(arc_assignments_from_values(&defaults), ProgramKeysConfig::default());
+    }
+
+    #[test]
+    fn fresh_device_defaults_follow_the_capability_mask() {
+        let unconditional = device_defaults_for_mask(None);
+        assert_eq!(unconditional, ProgramKeysConfig::default().device);
+        // A mask carrying 0x2000000 replaces rows 0 to 6 with the
+        // sentinel assignment. Extra rows keep their defaults.
+        let sentinel = device_defaults_for_mask(Some(0x200_0000));
+        for row in sentinel.iter().take(7) {
+            assert_eq!(
+                *row,
+                KeyAssignment {
+                    code: -1,
+                    mode: MODE_TOGGLE
+                }
+            );
+        }
+        assert_eq!(sentinel[7], unconditional[7]);
+        // A mask carrying 0x20000 takes the same sentinel arm.
+        let sentinel = device_defaults_for_mask(Some(0x2_0000));
+        assert_eq!(sentinel[0].code, -1);
+        // A mask with none of 0x40000, 0x80000, 0x200000, or
+        // 0x800000 forces row 1 to toggle mode, with no sentinel.
+        let row1 = device_defaults_for_mask(Some(0x400_0000));
+        assert_eq!(row1[0], unconditional[0]);
+        assert_eq!(row1[1].code, unconditional[1].code);
+        assert_eq!(row1[1].mode, MODE_TOGGLE);
+        // The UCX mask (product 6) takes neither arm.
+        assert_eq!(
+            device_defaults_for_mask(Some(0x81000)),
+            unconditional
+        );
+        // Missing stored rows fall back to the mask-aware defaults.
+        let config =
+            arc_assignments_from_values_masked(&json!({}), Some(0x200_0000));
+        assert_eq!(config.device[0].code, -1);
+        assert_eq!(config.device[7], unconditional[7]);
+        // Stored rows parse unchanged under a mask.
+        let (_, defaults) = arc_menu_ungated();
+        let config = arc_assignments_from_values_masked(&defaults, Some(0x200_0000));
+        assert_eq!(config, ProgramKeysConfig::default());
     }
 
     #[test]
