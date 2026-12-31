@@ -231,6 +231,10 @@ The word sets bit 12 (`0x1000`) of the direct request `0x17` word
 under mask `0x1000` (§9).
 Bit 12 is the AN 1>2 copy flag.
 The backend does not send it.
+DIM enable rides bit 13 (`0x2000`) of the same setbits word under
+mask `0x2000`: the flush composes property `0x1f` as
+`0x1f0000 | enable` and the dword switch converts a nonzero low
+word into bit 13. DIM level rides the settings block, not this word.
 Loopback rides request `0x15` (`wIndex` = channel 0..29,
 `wValue` 1/0). Every toggle writes the full 30-channel map: the
 selected output pair at 1 and every other channel at 0 when
@@ -380,3 +384,30 @@ Bits 26 and 29 are switch bits without a decoded meaning.
    before the kernel sends them.
 5. The 18-bit playback-mask form on this product. The kernel carries
    the Babyface-classic form; a unit capture decides it.
+6. FX send to destination pair 6. The packer composes every
+   destination arithmetically and carries no pair-6 case; whether
+   the model enumerates an FX-return destination row for this
+   product, and the solo and pre/post semantics of such a send,
+   are undecided. A unit capture decides.
+7. DIM capability quirk. The flush composes the DIM low word as an
+   equality of capability bits and the Main assignment when
+   capability bits 25 and 27 are set. The intent of that term is
+   undecided, as is whether bit 13 is the only DIM bit of the
+   settings word on this product.
+8. AN 1>2 on device type 5. The dword switch stores the requested
+   flag inside the settings block and marks the block dirty; the
+   flush then writes 1 into the same byte on every settings flush
+   for that type. Whether the stored byte is a latch or whether
+   the requested flag never reaches the unit is undecided. A unit
+   capture of a type-5 AN 1>2 change decides.
+9. Packed pitch latch on the Babyface Pro FX. No pitch computation
+   or latch sender stands in the TMFX host for the packed path.
+   Whether the packed path needs a follow-up latch word, and its
+   register and mask, are undecided. A unit capture or a model
+   decision decides.
+10. Bulk EQ slot capacity. The host allocator newly claims slots
+    0..20 (21 slots) at the low sample rates over a 22-entry table;
+    the table scan still finds an existing binding in slot 21.
+    The hardware slot count at 48 kHz is 22. Whether slot 21 is a
+    partner-only slot, and the driver-side header semantics, are
+    undecided. A unit capture decides.
