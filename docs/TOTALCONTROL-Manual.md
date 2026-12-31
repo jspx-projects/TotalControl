@@ -2715,7 +2715,9 @@ expected and are not counted against the new stream.
 - GUI config per unit: `gui/current-<unit-key>.tcgui` in the data directory;
   owned by the TotalControl GUI, saved automatically and restored on the next
   start. It holds presentation state and, on a remote or standalone GUI,
-  that GUI's own-host controller settings.
+  that GUI's own-host controller settings. The file carries a format
+  version, so older files are migrated on load and a file from a newer
+  version is refused instead of misread.
 - Explicit scenes: `.tcscene` files in the folder you choose when saving.
   There is no combined workspace file.
 - Channel strip layout: `gui-layout.json` in the same directory. It holds the
@@ -3158,8 +3160,9 @@ Controller rows and the encoder function. `SAVE` and `LOAD` in the
 Import/Export section save all assignments to a JSON file and load them
 back. Changes apply as they are made. Assignments are stored per
 served unit. On some models a first-time unit starts with the Prog and
-A–F rows set to no function. Stored assignments are never rewritten by
-a seed rule. The command lists contain only the commands the served unit
+A–F rows set to no function. On the current generation of one model
+family those rows start in Toggle mode instead. Stored assignments are
+never rewritten by a seed rule. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
 
 The `Usage of PC connected ARC USB` listbox decides when the PC-connected

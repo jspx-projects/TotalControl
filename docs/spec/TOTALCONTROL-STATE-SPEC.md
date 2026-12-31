@@ -551,6 +551,13 @@ not exist.
 | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` | Presentation/layout definitions | no |
 | User `.tcscene` files | Exported scenes | no |
 
+A `.tcgui` file carries a format version (`format_version`).
+A file without the field reads as version 1.
+Loading a file with a version above the current format version fails.
+Loading an older file runs the migration steps in version order.
+A migrated config reads at the current format version.
+A change to a stored field's meaning ships as a migration step.
+
 The unit's six device setups and its own settings remain device state. The
 recallable device settings are mirrored in TCS-state and in a scene's device
 section. The device read-back is transient. Clock source, sample rate and
@@ -574,4 +581,5 @@ pitch are not scene state.
 | Startup mismatch: channel/FX group and pending tray question | implemented |
 | Startup mismatch: hardware-input mixer-send group | implemented |
 | Defaults-version migration and seeded startup baseline | implemented |
+| `.tcgui` format version and load migration | implemented |
 | Controller ownership: TCS-host USB MIDI, co-hosted GUI deferral, shared engine library (CONTROLLER-SPEC §2.1) | specified, implementation pending |
