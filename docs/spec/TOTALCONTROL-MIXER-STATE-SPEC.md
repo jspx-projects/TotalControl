@@ -515,6 +515,11 @@ Implemented behaviour:
   or the field value is `Unknown`;
 - a saved input gain is clamped to the target profile range on load, and the
   action clamps it before the write;
+- an input gain on a channel with a gain floor drops to zero when written
+  strictly between zero and the floor, and rises to the floor when written
+  below it while the instrument input is active (`ProfileId::gain_floor_db`:
+  bit 2 → 10 dB, bit 1 → 9 dB, bit 15 → 8 dB, bit 27 with instrument active
+  → 8 dB; MADIface XT bit 1 below version 0x35, bit 27 at and above it);
 - the output-fader and monitor hearing fields take the same rule when their
   actions are implemented.
 
@@ -748,9 +753,9 @@ Playback mute is model-owned. It zeroes the channel's sends on the device and
 restores them on unmute. The stored cell leaves do not change. A linked pair
 mutes both sides.
 
-Playback and output record are host-owned. A record-enable write is gated
+Playback and output record are host-owned. A Record write is gated
 by the profile record-arm capability: a unit without the record-arm
-feature refuses record enables on every family and accepts disables. The
+feature refuses Record writes in both directions on every family. The
 UCX carries the feature; the UC does not. Record arm is distinct from
 DURec storage, which neither unit has. Output talkback select is host-owned
 and pair-wide on a linked pair.

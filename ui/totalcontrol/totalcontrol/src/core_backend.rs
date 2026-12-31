@@ -2100,10 +2100,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
@@ -2846,10 +2845,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -3251,10 +3249,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -3978,6 +3975,44 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         Some((0.0, steps))
     }
 
+    /// The gain-floor dead zone in device steps: a written gain
+    /// strictly between zero and the floor drops to zero, and a
+    /// written gain below the floor while the instrument input is
+    /// active rises to the floor. The floor itself is profile
+    /// data (`ProfileId::gain_floor_db`), converted here from dB
+    /// by the preamp step.
+    fn snap_input_gain(&self, index: usize, steps: f32) -> f32 {
+        let profile = &mixer_profile::for_device(self.device.as_device());
+        let Some(preamp) = profile.preamps.iter().find(|preamp| preamp.input == index) else {
+            return steps;
+        };
+        if preamp.gain_step <= 0.0 {
+            return steps;
+        }
+        let instrument_active = self
+            .device
+            .inputs()
+            .get(index)
+            .map_or(false, |channel| channel.instrument);
+        let floor_db = profile.id.gain_floor_db(
+            index,
+            self.device.as_device().firmware_version(),
+            instrument_active,
+        );
+        if floor_db <= 0.0 {
+            return steps;
+        }
+        let floor = floor_db / preamp.gain_step;
+        let mut value = steps;
+        if value > 0.0 && value < floor {
+            value = 0.0;
+        }
+        if instrument_active && value < floor {
+            value = floor;
+        }
+        value
+    }
+
     /// Whether one input has a selectable reference level in the profile.
     fn input_has_level(&self, index: usize) -> bool {
         let profile = &mixer_profile::for_device(self.device.as_device());
@@ -4190,7 +4225,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Some((_, max)) = self.input_gain_range(index) else {
                     return WriteOutcome::Rejected;
                 };
-                requested.round().clamp(0.0, max)
+                self.snap_input_gain(index, requested.round().clamp(0.0, max))
             }
             FieldId::ReferenceLevel => {
                 let code = requested.round();
@@ -13997,7 +14032,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // profile bound before it reaches the device and the model.
             let number = if block == 0 && property == 0x0005 {
                 match self.input_gain_range(channel) {
-                    Some((_, max)) => number.round().clamp(0.0, max),
+                    Some((_, max)) => {
+                        self.snap_input_gain(channel, number.round().clamp(0.0, max))
+                    }
                     None => return false,
                 }
             } else {
@@ -18953,6 +18990,19 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_record_disable_is_refused_without_record_arm() {
+        // The UC profile has no record-arm feature: record disables are
+        // refused too, in both directions. A same-value write produces
+        // no delta either way, so the write outcome is the discriminator.
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_playback_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(false));
+    }
+
+    #[test]
     fn a_playback_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -18968,6 +19018,18 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.playback_bool(0, FieldId::Record), Some(before));
+    }
+
+    #[test]
+    fn an_output_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        assert_eq!(
+            backend.set_output_bool(internal, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(false));
     }
 
     #[test]
@@ -27458,6 +27520,16 @@ mod tests {
     }
 
     #[test]
+    fn an_input_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_input_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert!(!backend.device().inputs()[0].record);
+    }
+
+    #[test]
     fn an_input_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -28642,6 +28714,83 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(-5.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert_eq!(backend.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_gain_in_the_floor_dead_zone_snaps_to_zero() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(21.0))]);
+
+        // UCX inputs 0-1 carry a 10 dB floor: strictly between zero
+        // and the floor drops to zero.
+        let changed = backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+
+        // The floor itself is a usable gain.
+        backend.apply(&[(key, f32_value(10.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+
+        // One step below the floor drops to zero again.
+        let changed = backend.apply(&[(key, f32_value(9.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_gain_below_an_instrument_floor_rises_to_the_floor() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        backend.device_mut().inputs_mut()[0].instrument = true;
+        let key = channel_key(0, 0, 0x0005, 0);
+
+        backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+
+        // Zero also rises to the floor while the instrument input
+        // is active.
+        backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+    }
+
+    #[test]
+    fn a_gain_without_a_floor_row_is_not_snapped() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        // UCX input 2 carries no floor row.
+        let key = channel_key(0, 2, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(changed, vec![(key, f32_value(5.0))]);
+        assert_eq!(backend.device().inputs()[2].gain, Some(5));
+    }
+
+    #[test]
+    fn a_babyface_classic_gain_dead_zone_uses_device_steps() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend =
+            CoreBackend::new(MockDevice::open_babyface_classic().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(6.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(6));
+
+        // The 9 dB floor is 3 steps at 3 dB per step: 2 steps drops
+        // to zero, 3 steps is usable.
+        let changed = backend.apply(&[(key, f32_value(2.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+
+        backend.apply(&[(key, f32_value(3.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(3));
     }
 
     #[test]
