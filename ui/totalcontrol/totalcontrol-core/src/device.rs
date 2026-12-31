@@ -126,7 +126,13 @@ fn linear_to_db(v: f32) -> f32 {
 }
 
 fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+    if db >= 6.0 {
+        2.0
+    } else if db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
 }
 
 /// The two channel volumes for a linked pair fader move.
@@ -2763,5 +2769,27 @@ pub trait RmeDevice {
     fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
         let _ = post;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(db_to_linear(-65.0), 0.0);
+        assert_eq!(db_to_linear(-300.0), 0.0);
+        assert_eq!(db_to_linear(6.0), 2.0);
+        assert_eq!(db_to_linear(12.0), 2.0);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert!((db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn linked_output_volumes_silences_a_silent_side() {
+        let (left, right) = linked_output_volumes(1.0, 1.0, 0.0, 0);
+        assert_eq!(left, 1.0);
+        assert_eq!(right, 0.0);
     }
 }
