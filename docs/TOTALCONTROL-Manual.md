@@ -1928,7 +1928,8 @@ Mute FX saves the Main Out and Speaker B FX-return levels, writes −65 dB, and
 restores the exact saved levels when the button is released. Both monitor
 pairs are muted so the action stays in effect when you switch between Main
 and Speaker B. Phones is not part of this path. Mute FX is part of the mixer
-scene and a snapshot.
+scene and a snapshot. Writing a Main Out or Speaker B FX-return level
+above −65 dB while Mute FX is on turns Mute FX off.
 
 ### External input
 

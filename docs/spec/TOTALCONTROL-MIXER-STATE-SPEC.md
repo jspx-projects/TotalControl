@@ -717,7 +717,9 @@ channel. Phase is per side. FX return is pair-wide on a linked pair, and the
 action writes both sides. A write is `InSync` with the requested value on an
 acknowledged device write; a lagging immediate read-back does not diverge it.
 The poll reconcile remains the authority for genuine divergence. A clamp or
-failed write is `Divergent`.
+failed write is `Divergent`. Writing the Main Out or Speaker B pair's FX
+return above −65 dB while Mute FX is on clears Mute FX; a write at −65 dB
+does not.
 
 Playback phase is host-owned. It has no device register; the action writes the
 device model that the projection reads and stores the field with authority
@@ -1251,8 +1253,11 @@ every destination row including Main; unchanged levels emit no record.
 A Main-row write shifts every routed hardware send of the source whose old
 level is above −200 and whose destination is not a No Trim output by the
 raw Main delta, then enters the fan-out from each shifted send's own leaf.
-The mover's own source cells are excluded; the destination-0 leaf carries
-no group bit and gates nothing. The large-rise exception above applies
+The pan shift carries the same gates: a No Trim destination keeps its pan,
+and the hidden odd row of a linked output pair is skipped for every source
+with no source-parity exception. The mover's own source cells are
+excluded; the destination-0 leaf carries no group bit and gates nothing.
+The large-rise exception above applies
 only to a direct write, not to the Main loop.
 
 Destination groups are a separate coupling. An output channel whose
@@ -1267,12 +1272,28 @@ copy runs after the fader-group fan-out and does not gang a second
 time. No law is gated on the device model: every profile supplies
 only counts, links, display order and assignments through the trait.
 
-Under the ResetBalPan preference, a follower write at the MainA
-destination also shifts that source's FX send. The shift is the level
-change with both endpoints clamped to [-65, +6]. A shift below 0.1 dB
-is dropped. A linked partner source receives the same absolute send.
-The law applies only for products in the host predicate set. The
-profile supplies the product value; no device branch sits in the law.
+Three FX-send follow laws apply only for products in the host predicate
+set. The profile supplies the product value; no device branch sits in the
+laws. Every shift drops deltas below 0.1 dB, requires the FX send to read
+above −200, and writes the same absolute send to a linked partner source.
+
+Under the LinkRevMain preference (default off), a level or pan write at
+the MainA or MainB destination shifts the written source's FX send. A
+fader-group follower landing on a Main row shifts its FX send the same
+way. The shift is the written field's change with both endpoints clamped
+to [-65, +6]; for a pan write the endpoints are the pan values.
+
+A Main-row (destination-0) level or pan write shifts the mover's own FX
+send by the raw delta, with no preference gate, when the source counts at
+least one routed, displayed, non-No Trim destination. A Listen source
+never counts.
+
+Under the LinkRev preference (default on), a Main-display recompute
+shifts the source's FX send by the display change. The follow runs on the
+final recompute of a hardware write only: never on a scene apply or a
+load, and never for a group follower write. When LinkRevMain and LinkRev
+are both on, a Main-row hardware write shifts the FX send by both
+deltas.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
