@@ -3158,7 +3158,12 @@ ARC USB. The `ARC USB Settings` tab carries `Enable ARC` and the
 `Default` restores them; on the first tab, `Default` restores the Remote
 Controller rows and the encoder function. `SAVE` and `LOAD` in the
 Import/Export section save all assignments to a JSON file and load them
-back. Changes apply as they are made. Assignments are stored per
+back. Changes apply as they are made. Stored assignments for Global
+Mute Enable, Link Main AB, Mute FX, Reverb Enable, Echo Enable, Cue
+Main Out, Mute Phones 1–4 and the phantom and instrument switches
+execute under their assigned mode. Mute, solo and fader group
+assignments do not act from the key; turn groups on and off with the
+Groups controls instead. Assignments are stored per
 served unit. On some models a first-time unit starts with the Prog and
 A–F rows set to no function. On the current generation of one model
 family those rows start in Toggle mode instead. Stored assignments are

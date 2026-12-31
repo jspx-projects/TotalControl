@@ -490,8 +490,25 @@ Send law:
   read-side only (§9).
 - A counter below 6 sends the word `0x3e060910` plus the
   counter once.
+- The flush sends the ProgramKeys packed word
+  `0x3e020000 | packed` when `packed` differs from the shadow
+  of the last sent word, storing the shadow on a successful
+  send.
+- Firmware below `0x35` walks the device bank (6 rows) and
+  sends the low byte of `packed`.
+- Firmware `0x35` and above walks the PC bank (15 rows) and
+  sends the full low 16 bits of `packed`.
+- The walk runs from the last row of the bank to the first.
+  Bit `2*pos` is set for every walked row; bit `2*pos+1` is
+  set when the row's assigned state reads on; bit `0x10000`
+  is set when the last walked row carries an assigned code.
+- The device-bank walk ORs `0x80` while no encoder function
+  is selected.
+- The PC-bank walk ORs `0x80008000` while a negative encoder
+  function is selected.
 - Every fiftieth flush forces the clock word to resend on the
-  next flush.
+  next flush and resets the ProgramKeys shadow, forcing the
+  packed word to resend on the next flush.
 
 No unit dump has been measured for this class yet.
 

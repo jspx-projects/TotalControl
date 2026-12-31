@@ -1745,6 +1745,16 @@ The echoed volume words converge the model on the firmware value.
 Execution is the shared ProgramKeys executor (`program_keys` in totalcontrol-core) with the
 Device-bank defaults: Prog Speaker B, A Talkback (Push),
 B Mono, C Mute Main, D Cue Phones 1, E Cue Phones 2, F External Input.
+The executor also executes stored assignments for Global Mute
+Enable, Link Main AB, Mute FX, Reverb Enable and Echo Enable
+under the assignment's key mode, Cue Main Out, Mute Phones
+1..4, and the phantom and instrument bottom switches.
+Encoder-target assignments in the range -99..-80 select the
+bank encoder function.
+Assignments for the mute, solo and fader groups, Room EQ,
+snapshots and layout presets have no device-level execution
+in the shared executor: group enables are server-owned
+state, and snapshot and layout codes name host state.
 The encoder default target is Volume Main in 0.5 dB steps.
 The active pair is the Speaker B pair while Speaker B is on.
 Otherwise the active pair is Main Out.

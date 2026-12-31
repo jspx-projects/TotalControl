@@ -942,6 +942,11 @@ pub struct PackedFireface<T: PackedTransport> {
     /// The last sent MADIface Pro gain per preamp channel, for
     /// change detection on the EP0 gain send.
     sent_gains: Vec<Option<u32>>,
+    /// Stored remote key assignments for the flush packed word.
+    /// Key edges arrive through the forwarded words of the
+    /// word-pair backend; this backend carries the assignments
+    /// the flush word reads.
+    program_keys: crate::program_keys::ProgramKeys,
     /// The last read register `0x11` status word and when it was
     /// read, for the digital-input sync report. Refreshed by
     /// `poll_events`.
@@ -1023,6 +1028,7 @@ impl<T: PackedTransport> PackedFireface<T> {
             queued_sweep_done: false,
             queued_output_levels: Vec::new(),
             sent_gains: Vec::new(),
+            program_keys: crate::program_keys::ProgramKeys::default(),
             sync_word: None,
             hw_revision: None,
         };
@@ -1643,6 +1649,8 @@ impl<T: PackedTransport> PackedFireface<T> {
             }
         }
 
+        let mut program_keys_candidate: Option<u32> = None;
+        let mut watchdog_fired = false;
         if !self.queued {
         if let (Some(params), Some(layout)) = (
             output_strip_params(
@@ -1789,7 +1797,20 @@ impl<T: PackedTransport> PackedFireface<T> {
         if let Some(heartbeat) = self.tail.take_heartbeat_word() {
             words.push(heartbeat);
         }
-        self.tail.tick_watchdog();
+        watchdog_fired = self.tail.tick_watchdog();
+        // The ProgramKeys packed word: firmware below `0x35`
+        // walks the device bank and keeps the low byte; firmware
+        // `0x35` and above walks the PC bank at full width. The
+        // shadow advances only after the words send below.
+        let packed = if self.firmware < 0x35 {
+            self.program_keys.packed_word(&self.inner, 1, 6) & 0xff
+        } else {
+            self.program_keys.packed_word(&self.inner, 2, 15) & 0xffff
+        };
+        if let Some(word) = self.tail.program_keys_word(packed) {
+            words.push(word);
+            program_keys_candidate = Some(packed);
+        }
         if self.decoder == DumpDecoder::UfxP {
             if let Some((year, month, day, hour, minute, second)) = local_time_now() {
                 if let Some([time_word, date_word]) =
@@ -1810,6 +1831,12 @@ impl<T: PackedTransport> PackedFireface<T> {
             for chunk in pairs.chunks_mut(crate::fireface::abi::HWDEP_MAX_WORDS) {
                 self.transport.write_words(chunk)?;
             }
+        }
+        if let Some(packed) = program_keys_candidate {
+            self.tail.store_program_keys_shadow(packed);
+        }
+        if watchdog_fired {
+            self.tail.invalidate_program_keys_shadow();
         }
         self.flush_loopback_tail()?;
         self.flush_one_shot_tail()?;
@@ -1942,6 +1969,10 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
 
     fn settings_mut(&mut self) -> &mut DeviceSettings {
         self.inner.settings_mut()
+    }
+
+    fn set_program_keys(&mut self, config: &crate::program_keys::ProgramKeysConfig) {
+        self.program_keys.apply_config(config);
     }
 
     fn set_volume(
