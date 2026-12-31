@@ -1708,15 +1708,19 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
-        if self.settings.main_out.is_none() {
-            return Err(Error::InvalidChannel(
-                "Speaker B needs an assigned Main Out".into(),
-            ));
-        }
-        if self.settings.main_b_out.is_none() {
-            return Err(Error::InvalidChannel(
-                "Speaker B needs an assigned output".into(),
-            ));
+        // Turning Speaker B on needs both assignments; turning it off
+        // only clears the flag, as on the Fireface backend.
+        if on {
+            if self.settings.main_out.is_none() {
+                return Err(Error::InvalidChannel(
+                    "Speaker B needs an assigned Main Out".into(),
+                ));
+            }
+            if self.settings.main_b_out.is_none() {
+                return Err(Error::InvalidChannel(
+                    "Speaker B needs an assigned output".into(),
+                ));
+            }
         }
         self.settings.speaker_b = on;
         Ok(())

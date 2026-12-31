@@ -16432,12 +16432,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.confirm_monitor_link(Some(pair));
                     self.apply_main_to_device();
                 }
+                self.monitor_assignment_copy_law();
                 true
             }
             0x0012 => {
                 if let Some(pair) = self.device.settings().main_b_out {
                     self.confirm_monitor_link(Some(pair));
                 }
+                self.monitor_assignment_copy_law();
                 true
             }
             0x0013..=0x0016 => {
@@ -16455,6 +16457,73 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The Main/MainB assignment copy law.
+    ///
+    /// When both monitor assignments are set, every Main-row source
+    /// cell (level, pan, flags for each input and playback source)
+    /// is copied to the Speaker B destination group, and the Main
+    /// strip FX returns are copied to the Speaker B strip.  When
+    /// either assignment is unset, Speaker B is turned off.  A scene
+    /// load or apply writes the cells directly and does not run this
+    /// law.
+    fn monitor_assignment_copy_law(&mut self) {
+        if self.loading || self.scene_apply {
+            return;
+        }
+        let settings = self.device.settings();
+        let (main_out, main_b_out, speaker_b) =
+            (settings.main_out, settings.main_b_out, settings.speaker_b);
+        let (Some(main_out), Some(main_b_out)) = (main_out, main_b_out) else {
+            if speaker_b {
+                let _ = self.device.submit_now(WriteOp::SpeakerB(false));
+            }
+            return;
+        };
+        let main_dest = self.wire_dest_of_output(main_out * 2);
+        let main_b_dest = self.wire_dest_of_output(main_b_out * 2);
+        let mut dests = self.destination_group_dests(main_b_dest);
+        dests.push(main_b_dest);
+        dests.retain(|&dest| dest != main_dest);
+        let group = self.group_fanout;
+        let solo = self.solo_group_fanout;
+        self.group_fanout = true;
+        self.solo_group_fanout = true;
+        let inputs = self.device.inputs().len();
+        let playbacks = self.device.playbacks().len();
+        for (block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, inputs),
+            (serialize::BLOCK_SOURCE_PLAYBACK, playbacks),
+        ] {
+            for source in 0..count {
+                // A linked source pair is addressed by its even base
+                // channel; the odd member's own cell is hidden mirror
+                // state the pair mirror owns.
+                let linked_pair = if block == serialize::BLOCK_SOURCE_INPUT {
+                    self.device.input_pair_linked(source / 2)
+                } else {
+                    self.device.playback_linked(source / 2)
+                };
+                if linked_pair && source % 2 == 1 {
+                    continue;
+                }
+                let cell = self.cell(block, source, main_dest);
+                let fields = [(0u16, cell.level), (1, cell.pan), (2, cell.flags)];
+                for &dest in &dests {
+                    for (field, number) in fields {
+                        self.run_cell_laws(block, source, dest, field, number);
+                    }
+                }
+            }
+        }
+        self.group_fanout = group;
+        self.solo_group_fanout = solo;
+        for side in 0..2 {
+            if let Some(value) = self.output_number(main_out * 2 + side, FieldId::FxReturn) {
+                self.set_output_number(main_b_out * 2 + side, FieldId::FxReturn, value);
+            }
         }
     }
 
@@ -26653,6 +26722,71 @@ mod tests {
         backend
             .apply(&[(crate::serialize::block3_key(0x0010), crate::record::f32_value(1.0))]);
         (backend, main, main_b)
+    }
+
+    #[test]
+    fn assigning_main_b_copies_the_main_row_cells_and_fx_return() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        let main = order[0];
+        let main_b = order[1];
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = Some(main);
+            settings.main_b_out = Some(main_b);
+        }
+        let main_dest = backend.wire_dest_of_output(main * 2);
+        let main_b_dest = backend.wire_dest_of_output(main_b * 2);
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        let playback = serialize::BLOCK_SOURCE_PLAYBACK;
+        backend.set_cell(input, 0, main_dest, -10.0, 0.5, 0.0);
+        backend.set_cell(input, 0, main_b_dest, -30.0, -0.5, 8.0);
+        backend.set_cell(playback, 2, main_dest, -12.0, 0.25, 0.0);
+        backend.set_cell(playback, 2, main_b_dest, -33.0, -0.25, 8.0);
+        for side in 0..2 {
+            backend.device_mut().outputs_mut()[main * 2 + side].fx_return_db = -9.0;
+            backend.device_mut().outputs_mut()[main_b * 2 + side].fx_return_db = -45.0;
+        }
+        let display_main_b = order.iter().position(|&pair| pair == main_b).unwrap() * 2;
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0012),
+            crate::record::f32_value(display_main_b as f32),
+        )]);
+        let copied = backend.cell(input, 0, main_b_dest);
+        assert_eq!(copied.level, -10.0);
+        assert_eq!(copied.pan, 0.5);
+        assert_eq!(copied.flags, 0.0);
+        let copied = backend.cell(playback, 2, main_b_dest);
+        assert_eq!(copied.level, -12.0);
+        assert_eq!(copied.pan, 0.25);
+        assert_eq!(copied.flags, 0.0);
+        assert_eq!(
+            backend.output_number(main_b * 2, FieldId::FxReturn),
+            Some(-9.0)
+        );
+        assert_eq!(
+            backend.output_number(main_b * 2 + 1, FieldId::FxReturn),
+            Some(-9.0)
+        );
+    }
+
+    #[test]
+    fn clearing_main_b_turns_speaker_b_off() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = Some(order[0]);
+            settings.main_b_out = None;
+            settings.speaker_b = true;
+        }
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0011),
+            crate::record::f32_value(0.0),
+        )]);
+        assert!(!backend.device().settings().speaker_b);
     }
 
     #[test]

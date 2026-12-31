@@ -1754,7 +1754,9 @@ off, Speaker B keeps its own level and Dim and Recall act on Main Out only.
 Speaker B needs an assigned Main and an assigned Speaker B output. Until both
 are assigned, the `speaker B` button stays visible but does nothing, and the
 Speaker B entry in the Assign menu stays visible but grayed out. Assign a Main
-first, then Speaker B. Clearing the Main assignment also clears Speaker B.
+first, then Speaker B. Assigning Main B copies the Main submix and the Main
+FX-return levels to the Speaker B output, so the new monitor path starts
+with the Main mix. Clearing either assignment also clears Speaker B.
 
 Phones 1–4 are not monitor outputs. Dim, Recall, Mono, External Input and
 Mute FX do not affect them. Talkback uses its own Phones Dim amount.
@@ -1924,8 +1926,9 @@ the Talkback button and the receive switches.
 both monitor paths, Main Out and Speaker B, without switching either effect
 off. Releasing it restores the previous return levels.
 
-Mute FX saves the Main Out and Speaker B FX-return levels, writes −65 dB, and
-restores the exact saved levels when the button is released. Both monitor
+Mute FX saves the Main Out FX-return levels, writes −65 dB to both monitor
+pairs, and restores the saved Main levels when the button is released; both
+Speaker B sides then take the saved Main-left level. Both monitor
 pairs are muted so the action stays in effect when you switch between Main
 and Speaker B. Phones is not part of this path. Mute FX is part of the mixer
 scene and a snapshot. Writing a Main Out or Speaker B FX-return level
