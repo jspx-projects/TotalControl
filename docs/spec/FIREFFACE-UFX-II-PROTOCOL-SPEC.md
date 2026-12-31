@@ -217,11 +217,22 @@ The packed flush writes to the device.
 
 | Family | Word form |
 |---|---|
-| Input | `(value & 0xffff) + register·0x10000 + ch·0x300000`; flag byte bit 0 skips ch >= `0xc`; fields `0x0d`/`0x0e`/`0x06` gated ch < 8; field `0x0b` clamped; field `0x00` on even channels writes a second word `+0x300000` |
+| Input | `(value & 0xffff) + register·0x10000 + ch·0x300000`; flag byte bit 0 skips ch >= `0xc`; fields `0x0d`/`0x0e`/`0x06` send only at ch >= 8, field `0x04` only at ch < 8; field `0x0b` clamped; field `0x00` on even channels writes a second word `+0x300000` |
 | Playback | fields < `0x0c` only; `(in+pb)·0x300000 + ch·0xa0000 + register·0x10000 + value` |
 | Output | loop bound `0x33` (`0x35` with capability bit `0x1000`); field `0x0c` via the pan writer |
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
 | Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` values 4..6 gain 8, values 7 and above lose 3 |
+
+The field `0x18` word sends with the selector word on a selector
+change: `0x3e000000` over the frame index in the high byte and
+the sent selector in the low byte, or `0x3e00ffff` while the
+selector is negative or at or above the output count.
+The fifty-flush watchdog marks the local-time clock pending.
+A pending clock sends at second zero: the time word
+`0x3e080000 | hour·0x100 | minute`, then the date word
+`0x3e090000 | year_byte·0x200 | month·0x20 | day`, where the year
+byte for a year above 2000 is the year minus 2000 modulo 256.
+Emission clears the pending clock.
 
 The input-mix tail runs for product `0x1c`/`0x1f` only with
 capability bit `0x1000`.
