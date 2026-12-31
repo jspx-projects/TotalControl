@@ -3158,8 +3158,9 @@ Controller rows and the encoder function. `SAVE` and `LOAD` in the
 Import/Export section save all assignments to a JSON file and load them
 back. Changes apply as they are made. Assignments are stored per
 served unit. On some models a first-time unit starts with the Prog and
-A–F rows set to no function. Stored assignments are never rewritten by
-a seed rule. The command lists contain only the commands the served unit
+A–F rows set to no function. On the current generation of one model
+family those rows start in Toggle mode instead. Stored assignments are
+never rewritten by a seed rule. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
 
 The `Usage of PC connected ARC USB` listbox decides when the PC-connected
