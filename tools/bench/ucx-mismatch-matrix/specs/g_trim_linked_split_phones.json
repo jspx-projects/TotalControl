@@ -1,0 +1,40 @@
+[
+ {
+  "link_output": {
+   "pair": 3,
+   "on": false
+  }
+ },
+ {
+  "link_input": {
+   "pair": 0,
+   "on": true
+  }
+ },
+ {
+  "trim_input": {
+   "channel": 0,
+   "db": -6.0
+  }
+ },
+ {
+  "trim_input": {
+   "channel": 1,
+   "db": -6.0
+  }
+ },
+ {
+  "cell": {
+   "source": 0,
+   "dest": 8,
+   "level": -6.0
+  }
+ },
+ {
+  "cell": {
+   "source": 1,
+   "dest": 9,
+   "level": -18.0
+  }
+ }
+]

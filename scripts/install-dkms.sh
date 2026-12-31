@@ -11,6 +11,13 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 DKMS_CONF="$ROOT/kernel/dkms.conf"
 UNIT="$ROOT/packaging/systemd/snd-fireface-uc-load.service"
 KVER=$(uname -r)
+. "$ROOT/scripts/lib/ff-abi.sh"
+
+want=$(ff_abi_header "$ROOT/kernel/ff-uapi.h")
+[ -n "$want" ] || {
+	echo "cannot read FF_ABI_VERSION from kernel/ff-uapi.h" >&2
+	exit 1
+}
 
 PKG=$(sed -n 's/^PACKAGE_NAME="\([^"]*\)"$/\1/p' "$DKMS_CONF")
 VER=$(sed -n 's/^PACKAGE_VERSION="\([^"]*\)"$/\1/p' "$DKMS_CONF")
@@ -44,11 +51,28 @@ $SUDO find "$SRC" -maxdepth 1 -type f \
 	   -o -name '*.mod.c' -o -name '.*.cmd' -o -name 'modules.order' \
 	   -o -name 'Module.symvers' \) -delete
 $SUDO rm -rf "$SRC/.tmp_versions"
+copied=$(ff_abi_header "$SRC/ff-uapi.h") || true
+[ "$copied" = "$want" ] || {
+	echo "copied source header reports hwdep ABI '${copied:-unknown}', expected $want" >&2
+	exit 1
+}
 
 $SUDO dkms add -m "$PKG" -v "$VER"
 $SUDO dkms build -m "$PKG" -v "$VER" -k "$KVER"
 $SUDO dkms install -m "$PKG" -v "$VER" -k "$KVER" --force
+installed=$(modinfo -k "$KVER" -n snd_fireface_uc 2>/dev/null | head -n 1 || true)
+[ -n "$installed" ] || {
+	echo "no installed snd_fireface_uc module after dkms install" >&2
+	exit 1
+}
+ff_abi_require_module "$installed" "$want" || exit 1
+echo "installed $installed with hwdep ABI $want"
 $SUDO modprobe snd-fireface-uc || true
+loaded=$(ff_abi_loaded)
+if [ -n "$loaded" ] && [ "$loaded" != "$want" ]; then
+	echo "warning: the loaded module still reports hwdep ABI $loaded" >&2
+	echo "reload it with scripts/bench-reload.sh --restore to use $want" >&2
+fi
 
 if [ -f "$UNIT" ]; then
 	$SUDO install -m 0644 "$UNIT" \

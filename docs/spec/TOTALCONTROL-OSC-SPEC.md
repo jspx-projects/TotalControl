@@ -1,16 +1,42 @@
-# TotalMix FX OSC control specification
+# OSC 1.96 and Global OSC control specification
 
-This document defines the OSC control surface used to drive TotalMix FX and
-the mapping from that surface to the Fireface UCX register protocol.  The
-address space and behaviour described here target the classic TotalMix FX OSC
-surface used by 2.10 and 2.11.  The latest RME table for that surface is
-`OscTableTotalMix_240722`, labelled TotalMix FX 1.96.  TotalMix FX 2.1 and
-later also expose a separate Global OSC dialect, implemented by
-`totalcontrol-gui/src/osc_global.rs`; that is not this surface.
+This document defines the two RME OSC surfaces used to drive the host
+application and the mapping from those surfaces to the Fireface UCX register
+protocol.  RME 1.96 is the banked classic surface defined by RME's
+`OscTableTotalMix_240722`, dated 2024-07-24.  RME Global is the absolute-channel
+surface defined by RME's Global OSC table for version 2.1 and later.
 
-The document covers protocol behaviour only. Enabling OSC in TotalMix FX and
-configuring the network are operational steps and live outside this
+| Dialect | Reference | Status |
+|---|---|---|
+| RME 1.96 | `OscTableTotalMix_240722` | supported |
+| RME 1.90 | older classic table | not supported |
+| RME Global | RME Global OSC table (2.1+) | separate dialect |
+
+Global OSC is specified in [§13](#13-global-osc) and implemented by
+`totalcontrol/src/osc_global.rs`.  RME 2.10 and 2.11 compatibility
+is not a support target; they are only useful as compatibility evidence for
+the 1.96 table.
+
+The document covers protocol behaviour only. Enabling OSC in the host
+application and configuring the network are operational steps and live outside this
 specification.
+
+The OSC surface is device-independent: it drives the shared mixer model,
+and the device backend supplies the writes. It is available on every
+device and personality TotalControl supports, with the same per-device
+capability clamps as the GUI (gain ranges, controllable inputs, cue
+destinations).
+
+The OSC listener lives in TCS.
+OSC is a TCS network service
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+TCS binds the socket and executes the messages against the shared mixer
+model, with or without a GUI.
+OSC configuration is TCS settings (the `osc` settings page). Any GUI edits
+it over the settings plane. Every GUI sees the same configuration.
+The OSC session's navigation state (submix, bank and page) is TCS-side
+session state. It is not any GUI's view. An OSC submix change does not
+change a GUI's selected submix.
 
 ## Contents
 
@@ -26,6 +52,7 @@ specification.
 - [10. Feedback](#10-feedback)
 - [11. Channel rows and link rules](#11-channel-rows-and-link-rules)
 - [12. UCX register mapping](#12-ucx-register-mapping)
+- [13. Global OSC](#13-global-osc)
 
 ## 1. Transport
 
@@ -35,8 +62,8 @@ specification.
 | Transport | UDP |
 | Encoding | big-endian |
 | Values | 32-bit float, 32-bit integer, string |
-| Control direction | controller to TotalMix FX |
-| Feedback direction | TotalMix FX to controller |
+| Control direction | controller to the host application |
+| Feedback direction | host application to controller |
 | Fixed ports | none; both directions are configurable |
 | Query request | none |
 | Feedback source port | selected by the operating system |
@@ -44,7 +71,15 @@ specification.
 A message is a single OSC message or an OSC bundle. Bundles contain
 length-prefixed messages and may be nested.
 
-TotalMix FX sends feedback only when state changes or when a page is selected.
+TCS binds the receive socket at spawn.
+A failed bind retries after about 10.5 seconds with the same configuration.
+A configuration change spawns immediately.
+A worker whose transport threads have exited is dead.
+The manager replaces a dead worker under the same 10.5 second backoff.
+Three consecutive receive errors or three consecutive send errors mark the worker dead.
+A disconnected inbound or outbound channel also marks the worker dead.
+
+The host application sends feedback only when state changes or when a page is selected.
 A command that changes no state may produce no reply. The controller reads
 state from feedback; it does not poll.
 
@@ -67,7 +102,7 @@ Display values are separate messages with a `Val` suffix:
 ```
 
 A page prefix selects a control page. Sending any parameter with a page prefix
-that differs from the current page makes TotalMix FX re-send the complete state
+that differs from the current page makes the host application re-send the complete state
 of that page.
 
 ## 3. Address model
@@ -95,6 +130,11 @@ page-1 navigation. The page-2 paths carry no channel index.
 
 `setSubmix` selects the hardware output whose submix is edited. Page-1 faders
 and pans are sends into that submix. Output faders are the submix masters.
+
+The classic session holds one output channel word for the selected
+submix.  A pan send reads the addressed cell's pan leaf.  At a split
+destination pair the word carries the pair's even channel, so the
+send reads the even block's leaf.
 
 ## 4. Navigation
 
@@ -376,8 +416,8 @@ Recorder paths:
 ## 9. Page 4 — Room EQ
 
 Selecting page 4 selects the output bus. `/4/track+` and `/4/track-` move the
-selected output channel; page 2 then edits that output. Room EQ is a TotalMix
-FX host feature; it has no UCX register mapping.
+selected output channel; page 2 then edits that output. Room EQ is a host
+application feature; it has no UCX register mapping.
 
 | Path | Function | Scale |
 |---|---|---|
@@ -408,7 +448,7 @@ a `Val` message:
 | Companion | Contents |
 |---|---|
 | `volumeVal` | dB or `-oo` |
-| `panVal` | pan string |
+| `panVal` | pan string: `C` at centre, otherwise `L01`..`L100` / `R01`..`R100`, zero-padded to two digits |
 | `eqTypeNVal` | type name |
 | `lowcutGradeVal` | slope name |
 | `recordState` | recorder state string |
@@ -418,7 +458,7 @@ Feedback is event-driven. Selecting a new page sends the complete state of
 that page. Bundles may contain several paths in one datagram; the controller
 must not assume one message per datagram or a fixed ordering.
 
-Peak-level feedback is optional. When enabled, TotalMix FX sends the level
+Peak-level feedback is optional. When enabled, the host application sends the level
 paths for the visible channels:
 
 ```text
@@ -535,21 +575,21 @@ literal dB value. The authoritative RME OSC table is
 | `/2/lowcutFreq` | input/output | `NN21` | Hz |
 | `/2/lowcutGrade` | input/output | `NN22` | 0/1/2/3 = 6/12/18/24 dB/oct |
 | `/2/eqEnable` | input/output | `NN40` | 0/1 |
-| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Low Shelf |
+| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Shelf |
 | `/2/eqGain1` | input/output | `NN42` | 0.1 dB, signed |
 | `/2/eqFreq1` | input/output | `NN43` | Hz |
 | `/2/eqQ1` | input/output | `NN44` | Q × 10 |
 | `/2/eqGain2` | input/output | `NN45` | 0.1 dB, signed |
 | `/2/eqFreq2` | input/output | `NN46` | Hz |
 | `/2/eqQ2` | input/output | `NN47` | Q × 10 |
-| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 High Shelf, 2 Low Pass |
+| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 Shelf, 2 Low Pass |
 | `/2/eqGain3` | input/output | `NN49` | 0.1 dB, signed |
 | `/2/eqFreq3` | input/output | `NN4A` | Hz |
 | `/2/eqQ3` | input/output | `NN4B` | Q × 10 |
 | `/2/compexpEnable` | input/output | `NN60` | 0/1 |
 | `/2/compexpGain` | input/output | `NN61` | 0.1 dB, signed |
-| `/2/compexpAttack` | input/output | `NN62` | ms + 1 |
-| `/2/compexpRelease` | input/output | `NN63` | ms + 1 |
+| `/2/compexpAttack` | input/output | `NN62` | ms, raw |
+| `/2/compexpRelease` | input/output | `NN63` | ms, raw |
 | `/2/compTrsh` | input/output | `NN64` | 0.1 dB, signed |
 | `/2/compRatio` | input/output | `NN65` | × 10 |
 | `/2/expTrsh` | input/output | `NN66` | 0.1 dB, signed |
@@ -578,9 +618,9 @@ literal dB value. The authoritative RME OSC table is
 | `/1/mainDim` | `0x3d03` | 0/1 |
 | `/1/mainMono` | `0x3f9e` bit 1, `0x3f98` monitor mask | speaker monitor path (Main Out and Speaker B); preserve Talkback bit 0 |
 | `/1/mainTalkback` | `0x3f9e` bit 0, read-modify-write | host/device monitor flags; preserve bit 1 (Mono Main Out) |
-| `/1/mainSpeakerB` | Main and Speaker B `NN02`, `0x3d00` | device monitor routing |
+| `/1/mainSpeakerB` | Main and Speaker B `NN02`, `0x3d00` (the active monitor pair index) | device monitor routing |
 | `/1/speakerBLinked` | none | host-side link state |
-| `/1/mainMuteFx` | control-room `NN03` | FX return level |
+| `/1/mainMuteFx` | Main Out and Speaker B `NN03` | FX return level |
 | `/1/mastervolume` | Main Out `NN00` | normalized fader value through the documented curve |
 
 ### 12.3 Page 3 global FX
@@ -603,7 +643,7 @@ literal dB value. The authoritative RME OSC table is
 | `/3/echoWidth` | `0x3c26` | 0 … 100 |
 | `/3/echoVolume` | `0x3c25` | 0.1 dB, signed |
 
-Snapshot, group, recorder, undo and redo operate on TotalMix FX state and do
+Snapshot, group, recorder, undo and redo operate on host application state and do
 not write UCX registers.
 
 ### 12.4 Fader and matrix records
@@ -652,10 +692,180 @@ into bursts; a burst carries complete 4-byte words. A 4-byte word is
 
 The UCX state stream on endpoint `0x8d` uses the same word layout.
 
-## 13. Global OSC Cue
+## 13. Global OSC
 
-Global OSC (TotalMix FX 2.1 and later) carries Cue in the Control Room
-namespace:
+RME Global is the absolute-channel dialect of RME version 2.1 and later.  It
+has no bank, page, track or submix selection state: every input, playback and
+output is addressed by its absolute position, and values use native units.
+
+### 13.1 Transport and values
+
+Global OSC uses the same UDP transport and OSC 1.0 encoding as
+[§1](#1-transport).  A command carries one value argument unless the path is
+listed as a trigger.
+
+- Float and double values are accepted interchangeably.
+- An integer is accepted where a float is expected.
+- A boolean is true for a non-zero integer or a float greater than or equal
+  to `0.5`; a false value is zero.
+- A trigger fires for a bare message or for a value greater than or equal to
+  `0.5`; a value below `0.5` is ignored.
+- Channel positions are zero-based.  Snapshot numbers, layout numbers and
+  group numbers are one-based.
+
+### 13.2 Address spaces
+
+| Path | Meaning |
+|---|---|
+| `/input/{channel}/{field}` | Hardware input strip |
+| `/playback/{channel}/{field}` | Software playback strip |
+| `/output/{channel}/{field}` | Hardware output strip |
+| `/mix/{in\|pb}/{channel}/{submix}/{field}` | Matrix send from an input or playback channel into an output submix |
+| `/controlroom/{field}` | Monitor section |
+| `/reverb/{field}`, `/echo/{field}` | FX returns |
+| `/durec/{field}` | Recorder transport and status |
+| `/mutegroup/{n}`, `/sologroup/{n}`, `/fadergroup/{n}` | Channel groups `1..4` |
+| `/globalmute`, `/globalsolo`, `/undo`, `/redo` | Global actions |
+| `/snapshot/...`, `/layout/load/{n}`, `/showwindow` | Snapshot, layout and window actions |
+| `/send...` | Feedback and state-dump requests |
+| `/level/{in\|pb\|out}/{channel}` | Meter level feedback |
+| `/status/{device\|connection\|dsp}` | Connection and DSP status feedback |
+
+`/mix` addresses a source channel against one output submix.  `submix` is the
+zero-based hardware output channel; input and playback rows are the only
+matrix sources.
+
+### 13.3 Channel fields
+
+The codec accepts a common field set; the application exposes only fields the
+current device and channel type support.
+
+| Field | Value | Channel type |
+|---|---|---|
+| `mute` | Boolean | all |
+| `stereo` | Boolean | all |
+| `record` | Boolean | input, playback |
+| `name` | String | all |
+| `playchan` | Index | playback |
+| `msproc` | Boolean | all |
+| `phase` | Boolean | all |
+| `width` | Number | all |
+| `pfl` | Boolean | input |
+| `gain` | dB | input |
+| `reflevel` | Index | input, output |
+| `48v` | Boolean | input |
+| `instrument` | Boolean | input |
+| `pad` | Boolean | input |
+| `autoset` | Boolean | input |
+| `volume` | dB | playback, output |
+| `faderlin` | `0.0..1.0` | playback, output |
+| `balpan` | `-1..+1` | playback, output |
+| `fxsend` | dB | input, playback |
+| `fxreturn` | dB | output |
+| `crossfeed` | dB | output |
+| `loopback` | Boolean | output |
+| `talkbacksel` | Boolean | output |
+| `delay` | ms | output |
+| `color` | Index | output |
+| `lowcut/{field}` | Low-cut controls | input, playback, output |
+| `eq/band{n}{gain\|freq\|q\|type}` | EQ band controls | input, playback, output |
+| `dynamics/{field}` | Dynamics controls | input, playback, output |
+| `autolevel/{field}` | Auto Level controls | input, playback, output |
+| `roomeq/{field}` | Room EQ controls | output |
+
+The EQ, dynamics, Auto Level and Room EQ subfields use the field names of the
+Global OSC reference table.  A device without the corresponding DSP does not
+expose those paths.
+
+### 13.4 Matrix fields
+
+| Field | Value |
+|---|---|
+| `fader` | dB |
+| `faderlin` | `0.0..1.0` |
+| `balpan` | `-1..+1` |
+| `solo` | Boolean |
+| `groupflags` | Integer bit mask |
+
+A matrix write addresses one source channel and one output channel.
+The application writes the addressed cell's send level and pan.
+
+Feedback sends one message per addressed cell.  An odd source channel
+appears only when its pair is split.  An odd output channel appears
+only when its pair is split.  A linked pair therefore appears once, at
+its even channel, with the pair send.  At a split destination each
+side carries its own cell level and its own `balpan` leaf.
+
+A `solo` write at an even output channel sets the pair's solo flags.
+A `solo` write at an odd output channel sets that cell's flag only.
+
+### 13.5 Control Room
+
+| Path | Value |
+|---|---|
+| `/controlroom/mainout` | Zero-based output channel |
+| `/controlroom/mainoutb` | Zero-based output channel |
+| `/controlroom/phones1` … `phones4` | Zero-based output channel |
+| `/controlroom/mainmono` | Boolean |
+| `/controlroom/dimreduction` | dB |
+| `/controlroom/dim` | Boolean |
+| `/controlroom/recallvolume` | dB |
+| `/controlroom/recall` | Trigger |
+| `/controlroom/talkchannel` | Zero-based input channel |
+| `/controlroom/talkback` | Boolean |
+| `/controlroom/cuechan` | Zero-based output channel; `-1` clears Cue |
+| `/controlroom/externalin` | Boolean |
+| `/controlroom/extinchannel` | Zero-based input channel |
+| `/controlroom/extingain` | dB |
+| `/controlroom/linkab` | Boolean |
+| `/controlroom/speakerb` | Boolean |
+| `/controlroom/mutefx` | Boolean |
+
+### 13.6 Global actions
+
+| Path | Value |
+|---|---|
+| `/mutegroup/{1..4}`, `/sologroup/{1..4}`, `/fadergroup/{1..4}` | Boolean |
+| `/globalmute`, `/globalsolo` | Boolean |
+| `/undo`, `/redo` | Trigger |
+| `/snapshot/load/{n}` | Trigger; the optional argument is the snapshot state |
+| `/snapshot/save` | Trigger |
+| `/layout/load/{n}` | Trigger |
+| `/reverb/{field}`, `/echo/{field}` | FX controls |
+| `/durec/{play\|pause\|stop\|record\|next\|previous}` | Trigger |
+| `/durec/{time\|state}` | String feedback |
+| `/showwindow` | Boolean |
+
+### 13.7 Feedback and state requests
+
+Global OSC feedback is event-driven.  The surface sends state after a change
+and supports the following dump requests:
+
+| Path | Meaning |
+|---|---|
+| `/sendstate` | Full state |
+| `/sendchan/{in\|pb\|out}/{channel}` | One channel strip |
+| `/sendmix/{mode}` | Matrix state; mode `1` or `2` |
+| `/sendsubmix/{n}` | One output submix; optional mode `1` or `2` |
+| `/sendsettings` | Device settings |
+| `/sendall/{mode}` | Complete state; mode `1` or `2` |
+
+Feedback uses the same paths and native values as control.  Meter levels are
+sent as `/level/{in\|pb\|out}/{channel}` with dB values; connection and DSP
+state use `/status/connection`, `/status/device` and `/status/dsp`.
+
+`/sendsubmix/{n}` also selects the session submix.  A channel `volume`,
+`faderlin` or `balpan` write on an input or playback strip addresses the
+selected submix.  A `/mix` write moves the selection to its addressed
+submix.
+
+A state dump is a sequence of ordinary OSC messages or bundles.  The receiver
+does not need to acknowledge a dump and does not use the bank/page state of
+OSC 1.96.
+
+### 13.8 Cue
+
+Global OSC carries Cue in the Control Room namespace:
 
 ```text
 /controlroom/cuechan N
@@ -663,9 +873,50 @@ namespace:
 
 `N` is the zero-based hardware output channel whose submix is cued;
 `-1` clears Cue. It is the cued output, not the Cue/PFL monitoring target.
-The target remains a TotalMix setting (`Assign → Cue/PFL to`).
+The target remains a host application setting (`Assign → Cue/PFL to`).
 
 Cue replaces the target submix with the cued output's fader and matrix
 records, sets the target FX returns to `-65.0 dB`, and writes the monitor
 mask. Releasing Cue restores the target from the model and returns
 `0x3f98` to its idle value.
+
+## 14. UC surface support
+
+The UC accepts both OSC dialects, but only part of the surface is backed by
+UC device writes.  This table records the observed UC capability; a path not
+listed as device-backed is host-side state or unsupported on the UC.
+
+| Family | UC behaviour |
+|---|---|
+| Input gain | Device-backed: `0x1a` (1 dB on inputs 1/2, half-dB on 3/4) |
+| 48 V | Device-backed through page-2 `phantom`; page-1 phantom is OnOff |
+| Instrument | Device-backed through page-2 `instrument` |
+| PAD | Host-side/UI-only; no OSC device write observed |
+| Input mute, solo, stereo, width, MS, PFL, FX send | Host-side |
+| Matrix fader and balance | Device-backed: `0x12` |
+| Matrix solo and group flags | Host-side |
+| Output fader | Device-backed: `0x1a` and `0x12` masters |
+| Output volume and balance paths | Host-side |
+| Output loopback | Device-backed: `0x15` |
+| Output FX return, crossfeed, delay, reference, talkback select | Host-side |
+| Control Room main mono | Device-backed |
+| Other Control Room controls | Host-side |
+| Global mute/solo, undo/redo, groups | Host-side |
+| Snapshot load | Device-backed scene write |
+| Snapshot save, layout load | Host-side |
+| EQ, low cut, dynamics, Auto Level, Room EQ | Not available through the UC OSC surface |
+| Reverb, echo, DURec | Not available through the UC OSC surface |
+
+Phase is a special case: classic page-2 `/2/phase` produced no UC device
+write, while the host application's phase control writes request `0x18`.  Do not
+describe OSC phase as a UC device-backed control.
+
+The UC manual specifies a Peak and RMS meter for every input, playback and
+hardware output, calculated in the device hardware.  The UC manual specifies hardware Peak/RMS meters.  The `0x85` stream carries
+them: words `w91`/`w93` and `w139`/`w141` are left/right meter pairs, and they
+scale monotonically with a -6/-20/-40/-60 dBFS test tone.  The full channel
+stride and section order remain to be mapped; TotalControl currently still
+uses the host audio path.  TotalControl currently feeds UC meters from the host audio
+path and does not start the UC `0x85`/`0x8d` streams; that is an implementation
+gap, not evidence that the device lacks meters.  The `0x8b` endpoint carries
+no status payload in the captured connects.

@@ -40,16 +40,46 @@ fn hash_of(f: impl FnOnce(&mut std::collections::hash_map::DefaultHasher)) -> u6
 const INTERPOLATE_METERS: bool = true;
 
 /// How long a meter keyframe transition takes to visually settle.  It is
-/// deliberately a little longer than the idle tick (`TICK_IDLE`, 100 ms) so
-/// consecutive keyframes overlap and the canvas redraws continuously while
-/// a signal is live.
-const METER_INTERP_MS: f32 = 120.0;
+/// a little longer than the meter frame interval (`METER_FRAME_MS`,
+/// 67 ms) so consecutive keyframes overlap and the canvas redraws
+/// continuously while a signal is live.  The cap shares this easing;
+/// 80 ms keeps its trail behind a remote drag small without making
+/// meter motion steppy.
+const METER_INTERP_MS: f32 = 80.0;
 
-/// How often a bus-driven meter schedules its next canvas frame.  30 fps
-/// reads as continuous motion for a VU and halves the window redraws a
-/// display-rate loop would cost; the bus itself is still updated at the
-/// device rate, so a frame always shows a current value.
-const METER_FRAME_MS: u64 = 33;
+/// How often a moving bus-driven meter schedules its next canvas frame.
+/// Every frame is a whole-window present: the wgpu backend has no damage
+/// tracking, so the compositor recomposites the whole screen for each one.
+/// 15 fps still reads as continuous motion for a VU, and the bus itself is
+/// updated at the device rate, so a frame always shows a current value.
+pub(crate) const METER_FRAME_MS: u64 = 67;
+
+/// While the service reports a live signal but the drawn level did not move
+/// far enough to change a pixel (a steady tone, a held note), the canvas
+/// only re-reads the shared snapshot this often instead of asking for
+/// another 15 fps frame.
+const METER_STILL_POLL_MS: u64 = 100;
+
+/// A level or cap change smaller than this fraction of the drawn travel is
+/// invisible: compare in `vol_to_t` space, the mapping both the meter bar
+/// and the fader cap use.  0.001 of a 400 px travel is well under a pixel.
+pub(crate) const PAINT_EPSILON: f32 = 0.001;
+
+/// Whether a value moved far enough along the tapered travel to change a
+/// pixel.  Without this, a decaying peak re-armed the meter's next frame
+/// (and so a whole-window present) on every tick.
+/// Whether a drag lost its release: still dragging, no press or move
+/// input for over 400 ms, and the cursor is no longer over the widget.
+/// A live drag always has recent moves inside the bounds.
+pub(crate) fn lost_release(dragging: bool, last_move: Option<Instant>, now: Instant, over: bool) -> bool {
+    dragging
+        && !over
+        && last_move.is_some_and(|t| now.duration_since(t) > Duration::from_millis(400))
+}
+
+fn paint_moved(before: f32, after: f32) -> bool {
+    (vol_to_t(before) - vol_to_t(after)).abs() > PAINT_EPSILON
+}
 
 /// Which channel a fader's meter reads from the device-service bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,14 +132,21 @@ impl MeterFrame {
     }
 
     pub(crate) fn at(&self, now: Instant) -> f32 {
-        let t = (now.duration_since(self.since).as_secs_f32() * 1000.0 / METER_INTERP_MS)
-            .clamp(0.0, 1.0);
+        self.at_with(now, METER_INTERP_MS)
+    }
+
+    pub(crate) fn at_with(&self, now: Instant, interp_ms: f32) -> f32 {
+        let t = (now.duration_since(self.since).as_secs_f32() * 1000.0 / interp_ms).clamp(0.0, 1.0);
         self.prev + (self.value - self.prev) * t
     }
 
     pub(crate) fn is_settling(&self, now: Instant) -> bool {
+        self.is_settling_with(now, METER_INTERP_MS)
+    }
+
+    pub(crate) fn is_settling_with(&self, now: Instant, interp_ms: f32) -> bool {
         (self.value - self.prev).abs() > f32::EPSILON
-            && now.duration_since(self.since).as_secs_f32() * 1000.0 < METER_INTERP_MS
+            && now.duration_since(self.since).as_secs_f32() * 1000.0 < interp_ms
     }
 }
 
@@ -143,8 +180,17 @@ impl MeterFrame {
 /// Width of the VU column.  The level text is printed inside it, so this
 /// is also the full ruler width; the space to the track is left to the
 /// level marks, which run from this column's right edge.
-const METER_W: f32 = 13.0;
+pub(crate) const METER_W: f32 = 13.0;
 const METER_RULER_W: f32 = METER_W;
+/// Gap between the two bars of a linked pair in the full strip's
+/// meter column.
+pub(crate) const BAR_GAP: f32 = 2.0;
+/// Length of a collapsed level stripe at scale 1, the same on a
+/// mono channel and on a linked pair.
+const COLLAPSED_STRIPE_LEN: f32 = 3.15;
+/// Gap between a collapsed stripe's inner end and the VU bar's
+/// outer edge, at scale 1: stripes start a little off the bar.
+const COLLAPSED_STRIPE_GAP: f32 = 1.5;
 /// Space between the VU column and the fader track.  The horizontal level
 /// marks cross it; a narrower VU therefore gives longer marks.
 const GAP: f32 = 13.0;
@@ -154,6 +200,9 @@ const TRACK_W: f32 = 26.0;
 #[cfg(test)]
 pub(crate) const FADER_GROUP_W: f32 = METER_RULER_W + GAP + TRACK_W;
 pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// How far the pointer may move with Shift held before the press becomes a
+/// fine drag instead of a group click.
+const SHIFT_DRAG_PX: f32 = 2.0;
 /// Gap after the last `WheelScrolled` event that means "this is a new
 /// gesture" rather than a continuation — wheel scrolling has no
 /// press/release framing to mark that boundary explicitly.
@@ -251,8 +300,48 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
     if t <= 0.0 {
         0.0
     } else {
-        (10f32.powf(t_to_db(t) / 20.0)).clamp(0.0, 2.0)
+        let db = t_to_db(t);
+        // Unity snap in the dB domain: a converted level strictly
+        // within 0.06 dB of 0 dB publishes exactly unity.
+        let db = if db.abs() < 0.06 { 0.0 } else { db };
+        (10f32.powf(db / 20.0)).clamp(0.0, 2.0)
     }
+}
+
+/// One wheel notch, in RME normalised fader position `p` (`f = p * 1023`).
+/// Eight fader units per notch. Through the RME curve
+/// ([`crate::osc_rme::fader_db`]) that is about 1.2 dB at the bottom of the
+/// throw, 0.6 dB at -20 dB and 0.3 dB at and above the -6 dB knee — the
+/// level-dependent step TotalMix shows. Drawing and dragging keep the
+/// tapered `t` above; only the wheel steps in `p`.
+pub(crate) const WHEEL_STEP_P: f32 = 8.0 / 1023.0;
+/// Shift+wheel divides the step by this factor, on every wheel law here.
+pub(crate) const WHEEL_SHIFT_DIV: f32 = 4.0;
+
+/// Linear amplitude to RME normalised position. Zero is the bottom.
+pub(crate) fn vol_to_p(vol: f32) -> f32 {
+    if vol <= 0.0 {
+        0.0
+    } else {
+        crate::osc_rme::fader_norm(20.0 * vol.log10())
+    }
+}
+
+/// RME normalised position to linear amplitude, clamped to the fader range.
+pub(crate) fn p_to_vol(p: f32) -> f32 {
+    let db = crate::osc_rme::fader_db(p);
+    if db <= FLOOR_DB {
+        0.0
+    } else {
+        (10f32.powf(db / 20.0)).clamp(0.0, 2.0)
+    }
+}
+
+/// One wheel step in `p` space: `notches` detents (trackpad pixels are
+/// scaled to detents by the caller), Shift dividing the step by four.
+pub(crate) fn wheel_p(start_p: f32, notches: f32, shift: bool) -> f32 {
+    let div = if shift { WHEEL_SHIFT_DIV } else { 1.0 };
+    (start_p + notches * WHEEL_STEP_P / div).clamp(0.0, 1.0)
 }
 
 /// Logical (unscaled) left edge of the meter and fader track inside the
@@ -344,6 +433,19 @@ pub struct Fader<Message> {
     pub on_drag: Box<dyn Fn(f32) -> Message>,
     pub on_release: Box<dyn Fn() -> Message>,
     pub on_reset: Box<dyn Fn() -> Message>,
+    /// Shift+click picks the strip for the temporary fader group (or for
+    /// the group being edited) instead of starting a drag.  `None` on a
+    /// fader that does not belong to a strip.
+    pub on_select: Option<Box<dyn Fn() -> Message>>,
+    /// While a group session is open, any click picks the strip, not only
+    /// Shift+click.
+    pub click_selects: bool,
+    /// Fader-link edit session: only a click on the cap itself picks
+    /// the strip.  A click elsewhere on the track falls through to the
+    /// normal press/drag handling.
+    pub cap_select_only: bool,
+    /// The storage-group colour this fader's cap carries, if any.
+    pub cap_tint: Option<Color>,
 }
 
 impl<Message> Fader<Message> {
@@ -416,41 +518,152 @@ fn bus_levels(
     snapshot: &MeterSnapshot,
     slot: BusSlot,
     stereo: bool,
-) -> (f32, f32, Option<(f32, f32)>) {
-    let (levels, peaks, index) = match slot {
-        BusSlot::Input(i) => (&snapshot.inputs, &snapshot.input_peaks, i),
-        BusSlot::Playback(i) => (&snapshot.playbacks, &snapshot.playback_peaks, i),
-        BusSlot::Output(i) => (&snapshot.outputs, &snapshot.output_peaks, i),
+) -> (f32, f32, Option<bool>, Option<(f32, f32, Option<bool>)>) {
+    // The one tap selection for the drawn bars: the Post FX switch,
+    // published on the bus, reads the post-effects arrays where the
+    // backend carries them.  Playback has one tap either way.
+    let post = snapshot.post_fx && snapshot.post_fx_available;
+    let (levels, peaks, ovr, index) = match slot {
+        BusSlot::Input(i) => {
+            if post {
+                (
+                    &snapshot.inputs_post,
+                    &snapshot.input_peaks_post,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.inputs,
+                    &snapshot.input_peaks,
+                    snapshot.input_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
+        BusSlot::Playback(i) => (
+            &snapshot.playbacks,
+            &snapshot.playback_peaks,
+            snapshot.playback_ovr.as_ref(),
+            i,
+        ),
+        BusSlot::Output(i) => {
+            if post {
+                (
+                    &snapshot.outputs_post,
+                    &snapshot.output_peaks_post,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            } else {
+                (
+                    &snapshot.outputs,
+                    &snapshot.output_peaks,
+                    snapshot.output_ovr.as_ref(),
+                    i,
+                )
+            }
+        }
     };
     let level = |i: usize| levels.get(i).copied().unwrap_or(0.0);
     let peak = |i: usize| peaks.get(i).copied().unwrap_or(0.0);
-    let right = stereo.then(|| (level(index + 1), peak(index + 1)));
-    (level(index), peak(index), right)
+    let ovr_at = |i: usize| ovr.and_then(|flags| flags.get(i).copied());
+    let right = stereo.then(|| (level(index + 1), peak(index + 1), ovr_at(index + 1)));
+    (level(index), peak(index), ovr_at(index), right)
 }
 
-/// Advance a bus-driven meter by one canvas frame.  Rising levels follow the
-/// device immediately; falling levels and a disconnected device use
-/// TotalMix's 20 dB/s release instead of freezing or snapping to zero.
+/// Meter ballistics of TotalMix FX for one device, measured on its own
+/// meters: how fast a falling RMS bar comes down, how long a peak line
+/// holds, and how fast the line falls after the hold.  They differ per
+/// device, so each backend names its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeterBallistics {
+    pub bar_release_db_s: f32,
+    pub peak_hold_s: f32,
+    pub peak_release_db_s: f32,
+    /// Sine RMS correction (+3 dB) on the RMS bar fill and the RMS
+    /// numeric readout. The user's RMS +3dB setting; devices measure
+    /// with it on, as TotalMix FX defaults.
+    pub rms_plus_3db: bool,
+}
+
+impl MeterBallistics {
+    /// TotalMix FX measured on a UCX: 10 dB/s and a two-second hold.
+    /// This is the reference set, and the default for the devices
+    /// nobody has measured yet (generic-audit U1: the name must not
+    /// claim every device is a UCX).
+    pub const TOTALMIX_REFERENCE: Self = Self {
+        bar_release_db_s: 10.0,
+        peak_hold_s: 2.0,
+        peak_release_db_s: 10.0,
+        rms_plus_3db: true,
+    };
+    /// TotalMix FX on a UC (firmware 133, Windows, screen capture against
+    /// the USB meter pages): the RMS bar falls 25 dB/s, the rate of the
+    /// device's own RMS integrator, and keeps that rate below the RMS
+    /// word's floor; the peak line holds two seconds, then falls 15 dB/s.
+    pub const TOTALMIX_UC: Self = Self {
+        bar_release_db_s: 25.0,
+        peak_hold_s: 2.0,
+        peak_release_db_s: 15.0,
+        rms_plus_3db: true,
+    };
+}
+
+impl Default for MeterBallistics {
+    fn default() -> Self {
+        Self::TOTALMIX_REFERENCE
+    }
+}
+
+/// Advance a bus-driven meter by one canvas frame.  Rising levels are drawn
+/// on the frame they arrive; falling levels and a disconnected device fall
+/// at the device's bar release instead of freezing or snapping to zero.
+///
+/// The bus already carries the device's own RMS integrator, so a bus frame
+/// is not eased (`prev == value`): the release runs from the level drawn on
+/// the previous frame over the time since then, which keeps it at
+/// `release_db_s` whatever the frame rate.  Easing on top of it restarted
+/// every frame and slowed a 10 dB/s fall to 1.3 dB/s at 16 ms frames and
+/// 5.3 dB/s at `METER_FRAME_MS`.
 fn advance_bus(
     old: MeterFrame,
     value: f32,
     peak: f32,
     connected: bool,
+    ballistics: MeterBallistics,
     now: Instant,
 ) -> MeterFrame {
-    let current = old.at(now);
+    let current = old.value;
     let target = if connected { value } else { 0.0 };
     let value = if target >= current {
         target
     } else {
         let elapsed = now.duration_since(old.since).as_secs_f32();
-        let fall = 10f32.powf(-20.0 * elapsed / 20.0);
+        let fall = 10f32.powf(-ballistics.bar_release_db_s * elapsed / 20.0);
         (current * fall).max(target)
     };
-    let peak = peak.max(value);
-    let peak_since = if peak > old.peak { now } else { old.peak_since };
+    // The peak line's hold and fall live here, in the one place every
+    // bus producer's raw peak word passes through: the snapshot carries
+    // the raw peak, the canvas holds it for `peak_hold_s` and then lets
+    // it fall at `peak_release_db_s`, never below the raw peak or the bar.
+    let raw_peak = peak.max(value).max(0.0);
+    let (peak, peak_since) = if raw_peak >= old.peak {
+        (raw_peak, now)
+    } else if now.duration_since(old.peak_since).as_secs_f32() <= ballistics.peak_hold_s {
+        (old.peak, old.peak_since)
+    } else {
+        let elapsed = now.duration_since(old.since).as_secs_f32();
+        let fall = 10f32.powf(-ballistics.peak_release_db_s * elapsed / 20.0);
+        let falling = (old.peak * fall).max(raw_peak);
+        if falling <= raw_peak {
+            (raw_peak, now)
+        } else {
+            (falling, old.peak_since)
+        }
+    };
     MeterFrame {
-        prev: current,
+        prev: value,
         value,
         peak,
         peak_since,
@@ -474,7 +687,19 @@ pub struct State {
     meter_cache: canvas::Cache,
     meter_key: std::cell::Cell<u64>,
     dragging: bool,
+    /// The pointer is over the track side (not the meter column) and no
+    /// drag is running: the cap brightens slightly, like a hovered knob.
+    hover: bool,
     last_click: Option<Instant>,
+    /// A Shift+press on the track, held until it either becomes a fine drag
+    /// (the pointer moves) or a group click (it is released in place):
+    /// `(press y, value under the press)`.
+    pending_shift: Option<(f32, f32, Instant)>,
+    /// A second press inside the double-click window, held until it
+    /// either becomes a drag (the pointer moves) or a reset (released
+    /// in place): `(press y, press instant)`.  Firing the reset on
+    /// the press itself made a quick re-grab to drag jump the fader.
+    pending_double: Option<(f32, Instant)>,
     /// Last cursor Y seen during an active drag. Each move applies the
     /// delta since this point (scaled by `FINE_SENSITIVITY` while Shift is
     /// held) rather than an absolute cursor-to-value mapping, and is
@@ -494,22 +719,19 @@ pub struct State {
     /// timing, makes the cap track the cursor 1:1 no matter how events
     /// happen to batch.
     drag_t: Option<f32>,
+    /// When the current drag last saw press or move input. A release
+    /// lost to focus loss mid-drag would otherwise strand `dragging`
+    /// forever, freezing every external update at the pressed value;
+    /// the redraw handler recovers from that (see there).
+    last_drag_move: Option<Instant>,
     /// Same accumulator problem as `drag_t`, for wheel-scroll nudges — a
     /// fast trackpad swipe fires many `Pixels` events per gesture, easily
     /// several per rendered frame. No press/release frames a scroll
     /// gesture the way a drag does, so a gesture boundary is inferred from
-    /// an idle gap instead (`SCROLL_IDLE`).
-    scroll_t: Option<f32>,
+    /// an idle gap instead (`SCROLL_IDLE`). Held in RME normalised
+    /// position, the space the wheel steps in (see `WHEEL_STEP_P`).
+    scroll_p: Option<f32>,
     last_scroll: Option<Instant>,
-    /// Displayed (possibly still-easing) cap position, kept separate from
-    /// `self.value` (the authoritative target) so a value change that
-    /// *didn't* come from this fader's own drag — another channel moving
-    /// together in a group selection, a scene load — eases into place
-    /// instead of snapping, the same way the VU meter does. Not consulted
-    /// while `dragging` is true: the user's own drag already updates on
-    /// every mouse event, so layering interpolation on top of that would
-    /// only add latency, not smoothness.
-    display: Option<MeterFrame>,
     /// Latest meter frames read from the shared bus, updated on the canvas's
     /// own redraws and never through a view rebuild.
     bus: Option<BusState>,
@@ -518,6 +740,8 @@ pub struct State {
 struct BusState {
     left: MeterFrame,
     right: Option<MeterFrame>,
+    ovr: Option<bool>,
+    right_ovr: Option<bool>,
 }
 
 impl<Message> canvas::Program<Message> for Fader<Message> {
@@ -543,9 +767,62 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
             t_to_vol(t_lo + screen_t * (t_hi - t_lo))
         };
+        let over_track = |cursor: mouse::Cursor| {
+            cursor
+                .position_over(bounds)
+                .is_some_and(|pos| self.is_over_track(pos.x, bounds.x, bounds.width))
+        };
 
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if self.click_selects {
+                    // A group session is open: a click on *this* fader picks
+                    // the strip.  The bounds check is essential: without it
+                    // the first fader in the tree would capture every press
+                    // in the window and no other control could be clicked.
+                    // In a fader-link session only a click on the cap
+                    // itself picks the strip; elsewhere the press falls
+                    // through to the normal drag handling below.
+                    let pos = cursor.position_over(bounds);
+                    if pos.is_none() {
+                        return None;
+                    }
+                    let on_cap = if self.cap_select_only {
+                        let pos = pos.unwrap();
+                        let (lo, hi) = self.range;
+                        let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
+                        let screen_t = if (t_hi - t_lo).abs() > f32::EPSILON {
+                            ((vol_to_t(self.value) - t_lo) / (t_hi - t_lo)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let cap_y = bounds.y + track_top + (1.0 - screen_t) * track_height;
+                        (pos.y - cap_y).abs() <= 14.0 * self.scale
+                    } else {
+                        true
+                    };
+                    if on_cap {
+                        log::debug!("fader: click selects the strip");
+                        return self.on_select.as_ref().map(|on_select| {
+                            canvas::Action::publish(on_select()).and_capture()
+                        });
+                    }
+                }
+                if self.modifiers.shift() {
+                    // Deferred: a Shift+click groups the strip, a
+                    // Shift+drag is still fine adjustment. Off the track
+                    // there is nothing to drag, so group immediately.
+                    let pos = cursor.position_over(bounds)?;
+                    if !self.is_over_track(pos.x, bounds.x, bounds.width) {
+                        return self.on_select.as_ref().map(|on_select| {
+                            canvas::Action::publish(on_select()).and_capture()
+                        });
+                    }
+                    // A press grabs the cap where it is (see the plain
+                    // press below): the pending value is the current one.
+                    state.pending_shift = Some((pos.y, self.value, Instant::now()));
+                    return Some(canvas::Action::capture());
+                }
                 let pos = cursor.position_over(bounds)?;
                 if !self.is_over_track(pos.x, bounds.x, bounds.width) {
                     return None;
@@ -556,23 +833,95 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK);
 
                 if is_double {
-                    state.dragging = false;
+                    // Held, not fired: a re-grab that turns into a
+                    // drag must not jump.  The reset publishes only
+                    // if the press is released in place (below).
                     state.last_click = None;
-                    state.drag_pos = None;
-                    state.drag_t = None;
-                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                    state.pending_double = Some((pos.y, now));
+                    return Some(canvas::Action::capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
 
-                let value = locate(pos.y);
+                // Every press grabs the cap where it is: the drag is
+                // relative to the press point from the current value.
+                // A click on the track never jumps the fader to the
+                // clicked position. Nothing is published until the
+                // pointer actually moves.
                 state.drag_pos = Some(pos.y);
-                state.drag_t = Some(vol_to_t(value));
-                Some(canvas::Action::publish((self.on_press)(value, None)).and_capture())
+                state.drag_t = Some(vol_to_t(self.value));
+                Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some((press_y, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
+                        return Some(canvas::Action::capture());
+                    }
+                    let pos = cursor.land().position()?;
+                    if (pos.y - press_y).abs() < SHIFT_DRAG_PX * self.scale {
+                        return Some(canvas::Action::capture());
+                    }
+                    // The pointer moved: a re-grab to drag, starting
+                    // from the value under the press.  Fall through to
+                    // the ordinary drag handling below.
+                    state.pending_double = None;
+                    state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
+                    state.drag_pos = Some(press_y);
+                    state.drag_t = Some(vol_to_t(self.value));
+                }
+                if let Some((press_y, press_value, press_at)) = state.pending_shift {
+                    // A shift press whose release was lost must not
+                    // convert a later plain hover into a fine drag from
+                    // the stale press value.
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_shift = None;
+                        return Some(canvas::Action::capture());
+                    }
+                    let pos = cursor.land().position()?;
+                    if (pos.y - press_y).abs() < SHIFT_DRAG_PX * self.scale {
+                        return Some(canvas::Action::capture());
+                    }
+                    // The pointer moved: this is a fine drag, starting at
+                    // the value under the press.
+                    state.pending_shift = None;
+                    state.last_click = Some(Instant::now());
+                    state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
+                    state.drag_pos = Some(pos.y);
+                    state.drag_t = Some(vol_to_t(press_value));
+                    return Some(
+                        canvas::Action::publish((self.on_press)(press_value, None))
+                            .and_capture(),
+                    );
+                }
                 if !state.dragging {
-                    return None;
+                    let hover = over_track(cursor);
+                    if hover == state.hover {
+                        return None;
+                    }
+                    state.hover = hover;
+                    return Some(canvas::Action::request_redraw());
+                }
+                // A drag whose release was lost long ago: this move is
+                // plain hover now, not a continuation. Clear the stale
+                // drag instead of jumping from its last position.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    // The stale drag-lit cap must go and the plain
+                    // hover now applies.
+                    state.hover = over_track(cursor);
+                    return Some(canvas::Action::request_redraw());
                 }
                 let pos = cursor.land().position()?;
                 let prev_y = state.drag_pos.unwrap_or(pos.y);
@@ -591,9 +940,36 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 }
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
+                state.last_drag_move = Some(Instant::now());
                 Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                // Hover was not tracked during the drag; the pointer
+                // is (almost always) still over the track, so the cap
+                // falls back to the hover colour, not the rest colour.
+                state.hover = over_track(cursor);
+                if state.pending_double.take().is_some() {
+                    // Released in place: the double-click reset.
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                }
+                if state.pending_shift.take().is_some() {
+                    // Released in place: a Shift+click, the group gesture.
+                    // Clear any drag state too: a release that ends a
+                    // shift-pending press must never leave the widget
+                    // believing it is still dragging, which would freeze
+                    // every later external update at the pressed value.
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return self.on_select.as_ref().map(|on_select| {
+                        canvas::Action::publish(on_select()).and_capture()
+                    });
+                }
                 if !state.dragging {
                     return None;
                 }
@@ -601,14 +977,31 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 state.dragging = false;
                 state.drag_pos = None;
                 state.drag_t = None;
-                // While dragging, draw() reads the local drag target and
-                // never touches `display` — resync it to the just-released
-                // position now, so the next external change eases in from
-                // here rather than from whatever `display` was cached at
-                // before the drag started (which would show as a snap-back
-                // glitch the instant dragging ends).
-                state.display = Some(MeterFrame::still(released));
+                state.last_drag_move = None;
                 Some(canvas::Action::publish((self.on_release)()).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                let was_hover = state.hover;
+                state.hover = false;
+                // The pointer left after going quiet: evaluate the
+                // same lost-release recovery here instead of waiting
+                // for a redraw that an idle window may not schedule.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                if was_hover {
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let Some(pos) = cursor.position_over(bounds) else {
@@ -629,32 +1022,43 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 // click); Pixels are a continuous trackpad/high-res stream
                 // (many small events per gesture) — they need very
                 // different per-event magnitudes or one feels dead and the
-                // other feels like it teleports. Stepping in tapered
-                // t-space (not raw linear volume) also keeps the nudge feel
-                // consistent across the whole dB range instead of vanishing
-                // near unity, where a fixed amplitude step is only a
-                // fraction of a dB.
-                let (dy, base_step) = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => (*y, 0.03),
-                    mouse::ScrollDelta::Pixels { y, .. } => (*y, 0.0015),
+                // other feels like it teleports. The step is in RME
+                // normalised position (`WHEEL_STEP_P`), so one notch is
+                // about 1.2 dB at the bottom of the throw, 0.6 dB at
+                // -20 dB and 0.3 dB at and above the -6 dB knee, like
+                // TotalMix. Pixels count as twentieths of a detent.
+                // Shift divides the step by four.
+                let notches = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / 20.0,
                 };
-                if dy == 0.0 {
+                if notches == 0.0 {
                     return None;
                 }
-                let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
                 let fresh_gesture = state
                     .last_scroll
                     .is_none_or(|t| now.duration_since(t) > SCROLL_IDLE);
-                let base_t = if fresh_gesture {
-                    vol_to_t(self.value)
+                let base_p = if fresh_gesture {
+                    vol_to_p(self.value)
                 } else {
-                    state.scroll_t.unwrap_or_else(|| vol_to_t(self.value))
+                    state.scroll_p.unwrap_or_else(|| vol_to_p(self.value))
                 };
-                let new_t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
-                state.scroll_t = Some(new_t);
+                let new_p = wheel_p(base_p, notches, self.modifiers.shift());
+                state.scroll_p = Some(new_p);
                 state.last_scroll = Some(now);
-                let value = t_to_vol(new_t);
+                // The widget's own range bounds the wheel too: the
+                // strip FX fader's track tops out at 0 dB, so its wheel
+                // does not run on to +6 dB under a drag that cannot.
+                let (lo, hi) = self.range;
+                let value = p_to_vol(new_p).clamp(lo.min(hi), lo.max(hi));
+                // While dragging (or stuck believing so after a lost
+                // release) the cap is drawn from drag_t: keep it in
+                // step with the wheel or the cap freezes in place.
+                if state.dragging {
+                    state.drag_t = Some(vol_to_t(value));
+                    state.drag_pos = Some(pos.y);
+                }
                 Some(canvas::Action::publish((self.on_drag)(value)).and_capture())
             }
             // Keeps redrawing at full display refresh rate while the meter
@@ -662,45 +1066,93 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             // to the normal Tick-driven rate on its own once caught up
             // (see `MeterFrame`).
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                // Recover a drag whose release was lost (focus loss
+                // mid-drag): the pointer has been gone from this widget
+                // for a while and no move has arrived. Without this the
+                // widget believes it is still dragging and ignores every
+                // external value forever, until the next click.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                }
+                if let Some((_, _, press_at)) = state.pending_shift {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_shift = None;
+                    }
+                }
+                if let Some((_, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
+                    }
+                }
                 let mut bus_live = false;
+                let mut bus_moving = false;
                 if let Some((bus, slot)) = &self.bus {
-                    let snapshot = *bus.lock().unwrap();
+                    let snapshot = bus.lock().unwrap().clone();
                     // The service stops writing visible movement once every
                     // level and held peak has fallen below the floor.  The
                     // last frame still runs: it draws the settled values and
                     // then stops scheduling.
                     bus_live = self.show_meter && snapshot.active;
                     let trim = trim_factor(self.meter_trim);
-                    let (left, left_peak, mut right) =
+                    let (left, left_peak, left_ovr, mut right) =
                         bus_levels(&snapshot, *slot, self.meter2.is_some());
                     let left = left * trim;
                     let left_peak = left_peak * trim;
-                    if let Some((value, peak)) = right.as_mut() {
+                    if let Some((value, peak, _)) = right.as_mut() {
                         *value *= trim;
                         *peak *= trim;
                     }
                     let entry = state.bus.get_or_insert_with(|| BusState {
                         left: MeterFrame::still(left),
-                        right: right.map(|(v, _)| MeterFrame::still(v)),
+                        right: right.map(|(v, _, _)| MeterFrame::still(v)),
+                        ovr: left_ovr,
+                        right_ovr: right.and_then(|(_, _, o)| o),
                     });
-                    entry.left =
-                        advance_bus(entry.left, left, left_peak, snapshot.connected, *now);
-                    if let Some((value, peak)) = right {
+                    entry.ovr = left_ovr;
+                    entry.right_ovr = right.and_then(|(_, _, o)| o);
+                    let before = entry.left;
+                    entry.left = advance_bus(
+                        entry.left,
+                        left,
+                        left_peak,
+                        snapshot.connected,
+                        snapshot.ballistics,
+                        *now,
+                    );
+                    bus_moving = paint_moved(before.value, entry.left.value)
+                        || paint_moved(before.peak, entry.left.peak);
+                    if let Some((value, peak, _)) = right {
                         match &mut entry.right {
                             Some(frame) => {
+                                let before = *frame;
                                 *frame = advance_bus(
                                     *frame,
                                     value,
                                     peak,
                                     snapshot.connected,
+                                    snapshot.ballistics,
                                     *now,
-                                )
+                                );
+                                bus_moving |= paint_moved(before.value, frame.value)
+                                    || paint_moved(before.peak, frame.peak);
                             }
                             None => entry.right = Some(MeterFrame::still(value)),
                         }
                     } else {
                         entry.right = None;
                     }
+                    bus_moving |= entry
+                        .right
+                        .is_some_and(|right| right.is_settling(*now))
+                        || entry.left.is_settling(*now);
                 }
                 // With a bus the display comes from the shared snapshot;
                 // the view-fed meter (and its interpolation) is only the
@@ -709,29 +1161,23 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     && self.show_meter
                     && self.bus.is_none()
                     && self.meter.is_settling(*now);
-
-                if !state.dragging {
-                    let display = state
-                        .display
-                        .get_or_insert_with(|| MeterFrame::still(self.value));
-                    if (display.value - self.value).abs() > f32::EPSILON {
-                        *display = MeterFrame {
-                            prev: display.at(*now),
-                            value: self.value,
-                            peak: display.peak,
-                            peak_since: display.peak_since,
-                            since: *now,
-                        };
-                    }
-                    still_animating |= display.is_settling(*now);
-                }
-
+                let still_animating = still_animating;
                 if bus_live {
+                    // While the cap eases, frame at display rate so the
+                    // glide is smooth and short; meters keep their rate.
+                    let ms = if bus_moving {
+                        METER_FRAME_MS
+                    } else {
+                        METER_STILL_POLL_MS
+                    };
                     Some(canvas::Action::request_redraw_at(
-                        *now + Duration::from_millis(METER_FRAME_MS),
+                        *now + Duration::from_millis(ms),
                     ))
                 } else if still_animating {
-                    Some(canvas::Action::request_redraw())
+                    let ms = METER_FRAME_MS;
+                    Some(canvas::Action::request_redraw_at(
+                        *now + Duration::from_millis(ms),
+                    ))
                 } else {
                     None
                 }
@@ -752,19 +1198,23 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
         // When the service owns metering, the canvas state carries the
         // latest bus frames; the view's own `meter` is only the fallback
         // for the direct-backend path.
-        let (meter, meter2, available, meter2_available) =
+        let (meter, meter2, available, meter2_available, ovr, meter2_ovr) =
             match (self.bus.as_ref(), &state.bus) {
                 (Some(_), Some(bus)) => (
                     bus.left,
                     bus.right,
                     self.meter_available,
                     self.meter2_available,
+                    bus.ovr,
+                    bus.right_ovr,
                 ),
                 _ => (
                     self.meter,
                     self.meter2,
                     self.meter_available,
                     self.meter2_available,
+                    None,
+                    None,
                 ),
             };
         let mut layers: Vec<Geometry> = Vec::with_capacity(4);
@@ -795,6 +1245,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     self.meter_bg,
                     available,
                     meter2.map(|_| meter2_available),
+                    BAR_GAP * self.scale,
                 );
                 draw_level_text(frame, meter_rect, self.scale);
             }));
@@ -804,6 +1255,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
         // one). Redrawn every time.
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if self.show_meter {
+            let rms_plus_3db = self
+                .bus
+                .as_ref()
+                .map(|(bus, _)| bus.lock().unwrap().ballistics.rms_plus_3db)
+                .unwrap_or(true);
             let (meter_rect, _) = meter_column(meter_x, bounds.height, self.scale);
             draw_meter(
                 &mut frame,
@@ -812,9 +1268,17 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 meter.peak,
                 self.scale,
                 available,
+                ovr,
                 meter2.map(|m| {
-                    (m.shown(Instant::now()), m.peak, meter2_available)
+                    (
+                        m.shown(Instant::now()),
+                        m.peak,
+                        meter2_available,
+                        meter2_ovr,
+                    )
                 }),
+                BAR_GAP * self.scale,
+                rms_plus_3db,
             );
         }
         if let Some(label) = &self.label {
@@ -833,13 +1297,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
         // Static layer 1: the rail and its cap, which only move with the
         // value.
         if self.show_track {
+            // The cap is drawn at the current value directly, like the
+            // reference client's fader: external absolute values take
+            // effect on the next frame, with no easing trail. While
+            // dragging, the local drag target stands in for the value.
             let display_value = if state.dragging {
                 state.drag_t.map(t_to_vol).unwrap_or(self.value)
             } else {
-                state
-                    .display
-                    .map(|d| d.at(Instant::now()))
-                    .unwrap_or(self.value)
+                self.value
             };
             let marks_left = meter_x + METER_W * self.scale;
             let key = hash_of(|h| {
@@ -851,7 +1316,22 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     .hash(h);
                 (display_value.to_bits(), self.default_value.to_bits()).hash(h);
                 (self.range.0.to_bits(), self.range.1.to_bits()).hash(h);
-                (state.dragging, track_x.to_bits(), marks_left.to_bits()).hash(h);
+                (state.dragging, state.hover, track_x.to_bits(), marks_left.to_bits())
+                    .hash(h);
+                // The cap carries the group colour, so a change must
+                // invalidate the cached rail layer.
+                self.cap_tint
+                    .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
+                    .hash(h);
+                // The level fill colour likewise (FX faders gray out
+                // while their effect is off).
+                [
+                    self.fill.r.to_bits(),
+                    self.fill.g.to_bits(),
+                    self.fill.b.to_bits(),
+                    self.fill.a.to_bits(),
+                ]
+                .hash(h);
             });
             if state.track_key.replace(key) != key {
                 state.track_cache.clear();
@@ -872,11 +1352,13 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     self.default_value,
                     self.range,
                     state.dragging,
+                    state.hover,
                     self.scale,
                     self.fill,
                     self.show_meter,
                     self.slot_w,
                     marks_left,
+                    self.cap_tint,
                 );
             }));
         }
@@ -918,10 +1400,32 @@ pub(crate) fn meter_top_reserve(_scale: f32) -> f32 {
 /// mark is the red ruler tick between the 0 dB and +6 dB ends.
 const METER_RED_DB: f32 = 3.0;
 /// TotalMix treats a peak within 0.1 dB of full scale as an overload.
-const OVR_DB: f32 = -0.1;
+/// The one definition lives in the link payload, shared with the
+/// server meter words and the TCS client.
+const OVR_DB: f32 = totalcontrol_link::payload::OVR_PEAK_DB;
+/// TotalMix draws its RMS bar from the sine-normalised meter word: a
+/// full-scale sine reads 0 dB on the bar, and programme whose true RMS
+/// is within about 3 dB of full scale enters the red section above
+/// 0 dB. The bus carries true RMS linear amplitude; the bar scales it
+/// by this factor (sqrt(2), +3.0103 dB) when drawing. The peak line is
+/// not scaled: the peak word is true peak dB.
+const SINE_NORM_LINEAR: f32 = std::f32::consts::SQRT_2;
+
+/// The one RMS display law: a bus level (true RMS linear amplitude)
+/// becomes the level every RMS display derives from — the VU bar and
+/// the strips' numeric readout in RMS mode alike. With the RMS +3dB
+/// setting on, TotalMix draws both from the sine-normalised RMS
+/// word, so both read a full-scale sine at 0 dB; with it off, both
+/// read the true RMS level. Neither display re-derives the
+/// normalisation on its own. The peak display level needs no
+/// conversion: it is the raw peak word.
+pub(crate) fn rms_display_level(level: f32, rms_plus_3db: bool) -> f32 {
+    let factor = if rms_plus_3db { SINE_NORM_LINEAR } else { 1.0 };
+    (level.clamp(0.0, 2.0) * factor).clamp(0.0, 2.0)
+}
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
-/// the green calibration tick for a full-scale sine's RMS reading; it has
-/// no number.  The numbered ticks are in `RULER_LABEL_TICKS`.
+/// the green tick; it has no number.  The numbered ticks are in
+/// `RULER_LABEL_TICKS`.
 const RULER_TICKS: [f32; 8] = [
     -60.0,
     -40.0,
@@ -933,6 +1437,21 @@ const RULER_TICKS: [f32; 8] = [
     METER_RED_DB,
 ];
 const RULER_LABEL_TICKS: [f32; 6] = [-60.0, -40.0, -20.0, -10.0, -6.0, 0.0];
+
+/// Colour of one ruler tick: the +3 dB mark red, the −3 dB mark
+/// green, 0 dB bright, the rest faint. Shared by the full strip's
+/// ruler and the collapsed strip's level stripes.
+fn ruler_tick_color(db: f32) -> Color {
+    if db == METER_RED_DB {
+        theme::mred()
+    } else if db == -3.0 {
+        theme::mgreen()
+    } else if db == 0.0 {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
+    } else {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
+    }
+}
 
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout
@@ -993,20 +1512,29 @@ const FILL_ALPHA: f32 = 1.0;
 /// placed edge to edge (user-confirmed against the reference, having
 /// caught this session's own earlier gap where a linked pair silently
 /// only ever showed its left/even channel's level).
-/// Splits the meter column into one full-width bar, or two thin bars for a
-/// linked stereo pair.
-fn meter_split(r: Rectangle, scale: f32, second: bool) -> (Rectangle, Option<Rectangle>) {
+/// Splits the meter column into one bar, or two bars for a linked
+/// stereo pair. An individual bar's width is the full strip's: a mono
+/// bar is `METER_W * MONO_BAR_RATIO` wide wherever the column is,
+/// and a stereo pair's bars share the column minus `gap_w`. The
+/// caller supplies the gap (`BAR_GAP` in both the full and the
+/// collapsed strip).
+fn meter_split(
+    r: Rectangle,
+    scale: f32,
+    second: bool,
+    gap_w: f32,
+) -> (Rectangle, Option<Rectangle>) {
     // A mono bar is centred and just covers the level text; a linked pair
     // uses the full VU width split into two bars with a small gap.
     if !second {
-        let width = r.width * MONO_BAR_RATIO;
+        let width = (METER_W * MONO_BAR_RATIO * scale).min(r.width);
         let left = Rectangle::new(
             Point::new(r.x + (r.width - width) / 2.0, r.y),
             Size::new(width, r.height),
         );
         return (left, None);
     }
-    let gap = 2.0 * scale;
+    let gap = gap_w;
     let half_w = ((r.width - gap) / 2.0).max(0.0);
     let left = Rectangle::new(r.position(), Size::new(half_w, r.height));
     (
@@ -1028,8 +1556,9 @@ fn draw_meter_chrome(
     meter_bg: Color,
     available: bool,
     second_available: Option<bool>,
+    bar_gap: f32,
 ) {
-    let (left, right) = meter_split(r, scale, second_available.is_some());
+    let (left, right) = meter_split(r, scale, second_available.is_some(), bar_gap);
     draw_meter_bar_chrome(frame, left, scale, meter_bg, available);
     if let (Some(r2), Some(available2)) = (right, second_available) {
         draw_meter_bar_chrome(frame, r2, scale, meter_bg, available2);
@@ -1075,12 +1604,15 @@ fn draw_meter(
     peak: f32,
     scale: f32,
     available: bool,
-    right: Option<(f32, f32, bool)>,
+    ovr: Option<bool>,
+    right: Option<(f32, f32, bool, Option<bool>)>,
+    bar_gap: f32,
+    rms_plus_3db: bool,
 ) {
-    let (left, right_rect) = meter_split(r, scale, right.is_some());
-    draw_meter_bar(frame, left, level, peak, scale, available);
-    if let (Some(r2), Some((level2, peak2, available2))) = (right_rect, right) {
-        draw_meter_bar(frame, r2, level2, peak2, scale, available2);
+    let (left, right_rect) = meter_split(r, scale, right.is_some(), bar_gap);
+    draw_meter_bar(frame, left, level, peak, scale, available, ovr, rms_plus_3db);
+    if let (Some(r2), Some((level2, peak2, available2, ovr2))) = (right_rect, right) {
+        draw_meter_bar(frame, r2, level2, peak2, scale, available2, ovr2, rms_plus_3db);
     }
 }
 
@@ -1091,13 +1623,15 @@ fn draw_meter_bar(
     peak: f32,
     scale: f32,
     available: bool,
+    ovr: Option<bool>,
+    rms_plus_3db: bool,
 ) {
     if !available {
         // The dark well and the N/A dashes are static and come from
         // `draw_meter_chrome`.
         return;
     }
-    let l = level.clamp(0.0, 2.0);
+    let l = rms_display_level(level, rms_plus_3db);
     let fill_w = r.width;
     let clip_h = CLIP_H * scale;
 
@@ -1177,7 +1711,7 @@ fn draw_meter_bar(
     // can still show the exact overshoot while the LEDs warn.
     let clip_y = r.y;
     let clip_rect = Rectangle::new(Point::new(r.x, clip_y), Size::new(fill_w, clip_h));
-    let clipping = is_overload(p);
+    let clipping = ovr.unwrap_or_else(|| is_overload(p));
     let clip_color = if clipping {
         Color {
             a: FILL_ALPHA,
@@ -1241,12 +1775,24 @@ fn draw_track(
     default_value: f32,
     range: (f32, f32),
     dragging: bool,
+    hover: bool,
     scale: f32,
     fill_color: Color,
     show_scale: bool,
     slot_w: f32,
     marks_left: f32,
+    cap_tint: Option<Color>,
 ) {
+    // A fader with no scale is a thin secondary fader (the strip FX
+    // fader, the FX panel's volume sliders): its coloured fill takes
+    // the one shared muted form, so every thin fader mutes the same
+    // way. The main channel fader's fill is already the quiet
+    // card-stepped gray of `theme::fader_fill`.
+    let fill_color = if show_scale {
+        fill_color
+    } else {
+        theme::muted_fader_fill(fill_color)
+    };
     // One line per fader: the slot *is* the rail, for the main fader and the
     // thin FX fader alike. There is no second, thinner rail inside it.
     let rail_w = slot_w * scale;
@@ -1292,15 +1838,7 @@ fn draw_track(
         for db in RULER_TICKS {
             let value = 10f32.powf(db / 20.0);
             let y = track_value_y(r, value, range);
-            let color = if db == METER_RED_DB {
-                theme::mred()
-            } else if db == -3.0 {
-                theme::mgreen()
-            } else if db == 0.0 {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
-            } else {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
-            };
+            let color = ruler_tick_color(db);
             // The +3 and -3 marks are half length and right-aligned; all
             // other graduations keep the full length.
             let w = if db == METER_RED_DB || db == -3.0 {
@@ -1347,10 +1885,25 @@ fn draw_track(
             cap_radius.into(),
         )
     });
-    let body_color = if dragging {
-        Color::from_rgb8(0xf0, 0xf1, 0xf4)
+    // A group-tinted cap keeps its colour while dragging; only the
+    // plain cap flashes white under the pointer. A thin fader's plain
+    // cap rests in the secondary text gray instead of the main
+    // fader's light silver — muted, and still readable on both the
+    // normal and the active channel surface. Hover (no drag) brightens
+    // the cap slightly for every variant — main, thin and tinted alike
+    // — well below the drag-lit colour, as on a knob.
+    const HOVER_LIGHTEN: f32 = 0.15;
+    let base_color = match cap_tint {
+        Some(tint) => tint,
+        None if dragging && show_scale => Color::from_rgb8(0xf0, 0xf1, 0xf4),
+        None if dragging => theme::blend(theme::text_sec(), theme::text_primary(), 0.45),
+        None if show_scale => theme::FADER,
+        None => theme::text_sec(),
+    };
+    let body_color = if hover && !dragging {
+        theme::blend(base_color, Color::WHITE, HOVER_LIGHTEN)
     } else {
-        theme::FADER
+        base_color
     };
     frame.fill(&body, body_color);
 
@@ -1414,6 +1967,72 @@ fn draw_level_text(frame: &mut Frame, r: Rectangle, scale: f32) {
     }
 }
 
+/// Horizontal extents of the collapsed meter's level stripes.
+/// Every stripe has the same length (`COLLAPSED_STRIPE_LEN`) on a
+/// mono channel and on a linked pair, and starts
+/// `COLLAPSED_STRIPE_GAP` out from its bar's outer edge. A stripe
+/// never crosses the canvas edge (the limit of the painted
+/// content, the card's side inset — the guard — staying open).
+/// `r` is the centred meter column inside a canvas `canvas_w`
+/// wide; the returned rectangles carry `r`'s y and height with
+/// the stripe x-extents.
+fn level_stripe_spans(
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) -> (Rectangle, Rectangle) {
+    let (left_bar, right_bar) = meter_split(r, scale, second, bar_gap);
+    let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+    let gap = COLLAPSED_STRIPE_GAP * scale;
+    let len = COLLAPSED_STRIPE_LEN * scale;
+    let left_len = len.min((left_bar.x - gap).max(0.0));
+    let right_len = len.min((canvas_w - right_edge - gap).max(0.0));
+    let left = Rectangle::new(
+        Point::new(left_bar.x - gap - left_len, r.y),
+        Size::new(left_len, r.height),
+    );
+    let right = Rectangle::new(
+        Point::new(right_edge + gap, r.y),
+        Size::new(right_len, r.height),
+    );
+    (left, right)
+}
+
+/// The collapsed strip's level stripes: one tick per ruler level on
+/// each outer side of the VU bars, starting a little out from
+/// each bar's outer edge (see `level_stripe_spans`). Tick
+/// colours and heights match the full strip's ruler; y positions
+/// come from the meter scale itself.
+fn draw_level_stripes(
+    frame: &mut Frame,
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) {
+    let (left, right) = level_stripe_spans(r, canvas_w, scale, second, bar_gap);
+    let line_h = (1.0 * scale).max(1.0);
+    for db in RULER_TICKS {
+        let y = meter_y(r, db);
+        let color = ruler_tick_color(db);
+        frame.fill_rectangle(
+            Point::new(left.x, y - line_h / 2.0),
+            Size::new(left.width, line_h),
+            color,
+        );
+        frame.fill_rectangle(
+            Point::new(right.x, y - line_h / 2.0),
+            Size::new(right.width, line_h),
+            color,
+        );
+    }
+}
+
 pub fn fader<'a, Message: 'a>(fader: Fader<Message>) -> Element<'a, Message>
 where
     Message: Clone,
@@ -1464,26 +2083,78 @@ impl<Message> canvas::Program<Message> for VuMeter {
         match event {
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
                 if let Some((bus, slot)) = &self.bus {
-                    let snapshot = *bus.lock().unwrap();
+                    let snapshot = bus.lock().unwrap().clone();
                     let active = snapshot.active;
                     let trim = trim_factor(self.meter_trim);
-                    let (left, peak, _) = bus_levels(&snapshot, *slot, false);
+                    // Both bars advance from the bus exactly as on the
+                    // full strip's fader: a linked pair's right level,
+                    // held peak and overload come from the next bus
+                    // slot, never from the view-fed fallback frame.
+                    let (left, peak, ovr, mut right) =
+                        bus_levels(&snapshot, *slot, self.meter2.is_some());
                     let left = left * trim;
                     let peak = peak * trim;
+                    if let Some((value, rpeak, _)) = right.as_mut() {
+                        *value *= trim;
+                        *rpeak *= trim;
+                    }
+                    let right_ovr = right.and_then(|(_, _, o)| o);
                     let entry = state.get_or_insert_with(|| BusState {
                         left: MeterFrame::still(left),
-                        right: None,
+                        right: right.map(|(v, _, _)| MeterFrame::still(v)),
+                        ovr,
+                        right_ovr,
                     });
-                    entry.left =
-                        advance_bus(entry.left, left, peak, snapshot.connected, *now);
+                    entry.ovr = ovr;
+                    entry.right_ovr = right_ovr;
+                    let before = entry.left;
+                    entry.left = advance_bus(
+                        entry.left,
+                        left,
+                        peak,
+                        snapshot.connected,
+                        snapshot.ballistics,
+                        *now,
+                    );
+                    let mut moving = paint_moved(before.value, entry.left.value)
+                        || paint_moved(before.peak, entry.left.peak)
+                        || entry.left.is_settling(*now);
+                    if let Some((value, rpeak, _)) = right {
+                        match &mut entry.right {
+                            Some(frame) => {
+                                let rbefore = *frame;
+                                *frame = advance_bus(
+                                    *frame,
+                                    value,
+                                    rpeak,
+                                    snapshot.connected,
+                                    snapshot.ballistics,
+                                    *now,
+                                );
+                                moving |= paint_moved(rbefore.value, frame.value)
+                                    || paint_moved(rbefore.peak, frame.peak)
+                                    || frame.is_settling(*now);
+                            }
+                            None => entry.right = Some(MeterFrame::still(value)),
+                        }
+                    } else {
+                        entry.right = None;
+                    }
                     return active.then(|| {
+                        let ms = if moving {
+                            METER_FRAME_MS
+                        } else {
+                            METER_STILL_POLL_MS
+                        };
                         canvas::Action::request_redraw_at(
-                            *now + Duration::from_millis(METER_FRAME_MS),
+                            *now + Duration::from_millis(ms),
                         )
                     });
                 }
                 (INTERPOLATE_METERS && self.level.is_settling(*now))
-                    .then_some(canvas::Action::request_redraw())
+                    .then_some(canvas::Action::request_redraw_at(
+                        *now + Duration::from_millis(METER_FRAME_MS),
+                    ))
             }
             _ => None,
         }
@@ -1498,23 +2169,53 @@ impl<Message> canvas::Program<Message> for VuMeter {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (meter_rect, _) = meter_column(0.0, bounds.height, self.scale);
-        let level = if self.bus.is_some() {
-            state.as_ref().map(|s| s.left).unwrap_or(self.level)
+        // The canvas spans the collapsed content width. The meter
+        // reuses the full strip's stereo VU column, centred in
+        // the channel, leaving room on both outer sides for the
+        // level stripes.
+        let top = meter_top_reserve(self.scale);
+        let column_w = (METER_W * self.scale).min(bounds.width);
+        let meter_rect = Rectangle::new(
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
+        );
+        // With a bus, both bars draw the frames the update advanced
+        // from it (the right bar included); the view-fed frames are
+        // only the direct-backend fallback, as on the full strip.
+        let (level, right_frame, right_ovr) = if self.bus.is_some() {
+            match state.as_ref() {
+                Some(s) => (s.left, s.right, s.right_ovr),
+                None => (self.level, self.meter2, None),
+            }
         } else {
-            self.level
+            (self.level, self.meter2, None)
         };
         let (top, peak) = (level.shown(Instant::now()), level.peak);
         let available = self.available || self.bus.is_some();
+        let ovr = state.as_ref().and_then(|s| s.ovr);
         draw_meter_chrome(
             &mut frame,
             meter_rect,
             self.scale,
             self.meter_bg,
             available,
-            self.meter2.map(|_| self.meter2_available),
+            right_frame.map(|_| self.meter2_available),
+            BAR_GAP * self.scale,
+        );
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            self.scale,
+            right_frame.is_some(),
+            BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
+        let rms_plus_3db = self
+            .bus
+            .as_ref()
+            .map(|(bus, _)| bus.lock().unwrap().ballistics.rms_plus_3db)
+            .unwrap_or(true);
         draw_meter(
             &mut frame,
             meter_rect,
@@ -1522,8 +2223,17 @@ impl<Message> canvas::Program<Message> for VuMeter {
             peak,
             self.scale,
             available,
-            self.meter2
-                .map(|m| (m.shown(Instant::now()), m.peak, self.meter2_available)),
+            ovr,
+            right_frame.map(|m| {
+                (
+                    m.shown(Instant::now()),
+                    m.peak,
+                    self.meter2_available,
+                    right_ovr,
+                )
+            }),
+            BAR_GAP * self.scale,
+            rms_plus_3db,
         );
         vec![frame.into_geometry()]
     }
@@ -1551,34 +2261,57 @@ pub fn vu_meter<'a, Message: 'a>(
         meter_trim,
         meter_bg,
     })
-    .width(Length::Fixed(METER_RULER_W * scale))
+    // Fill: the canvas spans the collapsed content width so the
+    // level stripes can run from the bars to the content edges;
+    // the meter column itself is centred inside (see
+    // `VuMeter::draw`).
+    .width(Length::Fill)
     .height(Length::Fixed(height))
     .into()
 }
 
 
-/// The two-bar FX meter.  Like `Fader`, it reads the device-service bus
-/// from its own canvas so the FX column stays live at the slow housekeeping
-/// tick.
+/// The FX bus meter: the send (`In`) and return (`Out`) bars drawn
+/// exactly like a collapsed channel's stereo VU — the full strip's
+/// stereo VU column centred in the canvas, level stripes outside
+/// the bars, and the same canvas height as a channel meter, so
+/// every meter in the GUI shares one scale.  It reads the
+/// device-service bus from its own canvas so the FX column stays
+/// live at the slow housekeeping tick; without a bus it draws the
+/// view-fed anim values captured at build.
 pub struct FxMeter {
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 }
 
-/// Which of the two FX meter bars this canvas draws (`In` or `Out`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FxSide {
-    In,
-    Out,
+/// Peak-hold state for the FX meter canvas (the bus snapshot carries
+/// levels and overload only, so the hold line lives here).  Cells,
+/// because the canvas draws with a shared state reference.
+pub struct FxMeterState {
+    peak: [std::cell::Cell<f32>; 2],
+    peak_at: [std::cell::Cell<Option<Instant>>; 2],
 }
 
+impl Default for FxMeterState {
+    fn default() -> Self {
+        Self {
+            peak: [std::cell::Cell::new(0.0), std::cell::Cell::new(0.0)],
+            peak_at: [std::cell::Cell::new(None), std::cell::Cell::new(None)],
+        }
+    }
+}
+
+/// How long a peak stays held before it falls back to the level.
+const FX_PEAK_HOLD: Duration = Duration::from_millis(1200);
+
 impl<Message> canvas::Program<Message> for FxMeter {
-    type State = ();
+    type State = FxMeterState;
 
     fn update(
         &self,
-        _state: &mut (),
+        _state: &mut FxMeterState,
         event: &canvas::Event,
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
@@ -1588,11 +2321,9 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 let active = self
                     .bus
                     .as_ref()
-                    .is_some_and(|(bus, _)| bus.lock().unwrap().active);
+                    .is_some_and(|bus| bus.lock().unwrap().active);
                 active.then(|| {
-                    canvas::Action::request_redraw_at(
-                        *now + Duration::from_millis(METER_FRAME_MS),
-                    )
+                    canvas::Action::request_redraw_at(*now + Duration::from_millis(METER_FRAME_MS))
                 })
             }
             _ => None,
@@ -1601,72 +2332,143 @@ impl<Message> canvas::Program<Message> for FxMeter {
 
     fn draw(
         &self,
-        _state: &(),
+        state: &FxMeterState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (level, overload) = match &self.bus {
-            Some((bus, side)) => {
-                let snapshot = *bus.lock().unwrap();
-                let i = (*side == FxSide::Out) as usize;
-                (snapshot.fx[i], snapshot.fx_overload[i])
+        let (levels, hint_peaks, overloads) = match &self.bus {
+            Some(bus) => {
+                let snapshot = bus.lock().unwrap().clone();
+                (snapshot.fx, snapshot.fx, snapshot.fx_overload)
             }
-            None => (0.0, false),
+            None => self
+                .fallback
+                .unwrap_or(([0.0, 0.0], [0.0, 0.0], [false, false])),
         };
-        let radius = (3.0 * self.scale).into();
-        let well = Path::rounded_rectangle(
-            Point::new(0.0, 0.0),
-            Size::new(bounds.width, bounds.height),
-            radius,
+        let now = Instant::now();
+        let scale = self.scale;
+        // In and Out are the two bars of the standard stereo VU
+        // column, centred in the canvas exactly as on a collapsed
+        // channel, with the level stripes outside them.
+        let top = meter_top_reserve(scale);
+        let column_w = (METER_W * scale).min(bounds.width);
+        let meter_rect = Rectangle::new(
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
         );
-        frame.fill(&well, theme::bg_deep());
-        frame.stroke(
-            &well,
-            Stroke::default()
-                .with_color(theme::border())
-                .with_width(1.0),
+        let (in_rect, out_rect) = meter_split(meter_rect, scale, true, BAR_GAP * scale);
+        let out_rect = out_rect.expect("a stereo meter has a right bar");
+        let rms_plus_3db = self
+            .bus
+            .as_ref()
+            .map(|bus| bus.lock().unwrap().ballistics.rms_plus_3db)
+            .unwrap_or(true);
+        for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
+            draw_meter_bar_chrome(
+                &mut frame,
+                rect,
+                scale,
+                theme::METER_WELL_ACTIVE,
+                true,
+            );
+            if levels[i] >= state.peak[i].get() {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            } else if state
+                .peak_at[i]
+                .get()
+                .is_some_and(|t| now.duration_since(t) >= FX_PEAK_HOLD)
+            {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            }
+            let peak = state.peak[i].get().max(hint_peaks[i]);
+            draw_meter_bar(
+                &mut frame,
+                rect,
+                levels[i],
+                peak,
+                scale,
+                true,
+                Some(overloads[i]),
+                rms_plus_3db,
+            );
+        }
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            scale,
+            true,
+            BAR_GAP * scale,
         );
-        let t = vol_to_t(level).clamp(0.0, 1.0);
-        let fill_h = bounds.height * t;
-        if fill_h > 0.0 {
-            let fill = Path::rounded_rectangle(
-                Point::new(0.0, bounds.height - fill_h),
-                Size::new(bounds.width, fill_h),
-                radius,
-            );
-            frame.fill(&fill, theme::mgreen());
-        }
-        if overload {
-            let over = Path::rectangle(
-                Point::new(0.0, 0.0),
-                Size::new(bounds.width, 4.0 * self.scale),
-            );
-            frame.fill(&over, theme::mred());
-        }
+        draw_level_text(&mut frame, meter_rect, scale);
         let _ = self.height;
         vec![frame.into_geometry()]
     }
 }
 
-/// One bar of the FX meter column: fixed width, full-height canvas.
+/// The FX meter column's canvas: the centred stereo VU column
+/// with its outside stripes, at the fixed total width the layout
+/// below captions.
+pub const FX_METER_W: f32 = 54.0;
+
 pub fn fx_meter<'a, Message: 'a>(
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 ) -> Element<'a, Message> {
-    let bar_w = 14.0 * scale;
-    Canvas::new(FxMeter { bus, height, scale })
-        .width(Length::Fixed(bar_w))
-        .height(Length::Fixed(height))
-        .into()
+    Canvas::new(FxMeter {
+        bus,
+        fallback,
+        height,
+        scale,
+    })
+    .width(Length::Fixed(FX_METER_W * scale))
+    .height(Length::Fixed(height))
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_position_within_0_06_db_of_unity_snaps_to_unity() {
+        // A position whose converted level is within 0.06 dB of 0 dB
+        // publishes exactly unity, on both sides of centre.  The snap
+        // boundary itself (exactly 0.06 dB) is kept.
+        for db in [-0.05_f32, 0.05, 0.0] {
+            let vol = t_to_vol(db_to_t(db));
+            assert_eq!(vol, 1.0, "{db} dB must snap to unity, got {vol}");
+        }
+        let kept = t_to_vol(db_to_t(0.06));
+        assert!(
+            (kept - 10f32.powf(0.06 / 20.0)).abs() < 1e-4,
+            "exactly 0.06 dB is kept, got {kept}"
+        );
+        assert_ne!(kept, 1.0);
+    }
+
+    #[test]
+    fn paint_moved_ignores_changes_the_eye_cannot_see() {
+        // A held peak or a steady tone moves by a small fraction of a dB
+        // per frame.  Such a change must not schedule another whole-window
+        // present, or a static meter keeps the compositor busy forever.
+        let level = 10f32.powf(-40.0 / 20.0);
+        let tiny = 10f32.powf(-40.01 / 20.0);
+        assert!(
+            !paint_moved(level, tiny),
+            "0.01 dB at -40 dBFS cannot move the bar a pixel"
+        );
+        assert!(paint_moved(level, f32::EPSILON), "silence must move it");
+        let loud = 10f32.powf(-30.0 / 20.0);
+        assert!(paint_moved(level, loud), "10 dB must move the bar");
+    }
 
     #[test]
     fn meter_fill_curve_is_tapered_not_linear() {
@@ -1705,6 +2507,40 @@ mod tests {
             vol_to_t(peak) > vol_to_t(level) + 1.0 / height,
             "the tapered display curve must keep at least one pixel between the bar and the peak line"
         );
+    }
+
+    #[test]
+    fn a_lost_release_is_detected_only_when_stale_and_outside() {
+        let now = Instant::now();
+        // Dragging, last input long ago, cursor gone: release was lost.
+        assert!(super::lost_release(
+            true,
+            Some(now - Duration::from_millis(500)),
+            now,
+            false
+        ));
+        // Recent input: a live drag.
+        assert!(!super::lost_release(
+            true,
+            Some(now - Duration::from_millis(50)),
+            now,
+            false
+        ));
+        // Cursor still over the widget: not lost, however old the move.
+        assert!(!super::lost_release(
+            true,
+            Some(now - Duration::from_secs(5)),
+            now,
+            true
+        ));
+        // Not dragging: nothing to recover.
+        assert!(!super::lost_release(
+            false,
+            Some(now - Duration::from_secs(5)),
+            now,
+            false
+        ));
+        assert!(!super::lost_release(true, None, now, false));
     }
 
     #[test]
@@ -1804,7 +2640,7 @@ mod tests {
     #[test]
     fn stereo_meter_bars_never_touch() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (left, right) = meter_split(r, 1.0, true);
+        let (left, right) = meter_split(r, 1.0, true, BAR_GAP);
         let right = right.expect("a stereo meter has a right bar");
         assert!(
             right.x >= left.x + left.width + 1.0,
@@ -1816,13 +2652,97 @@ mod tests {
     #[test]
     fn mono_meter_bar_is_centred_and_text_sized() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (mono, _) = meter_split(r, 1.0, false);
+        let (mono, _) = meter_split(r, 1.0, false, BAR_GAP);
         assert!((mono.width - r.width * MONO_BAR_RATIO).abs() < 0.01);
         assert!((mono.center_x() - r.center_x()).abs() < 0.01);
-        let (stereo_left, stereo_right) = meter_split(r, 1.0, true);
+        let (stereo_left, stereo_right) = meter_split(r, 1.0, true, BAR_GAP);
         let stereo_right = stereo_right.expect("a stereo meter has a right bar");
         assert!(stereo_left.width < mono.width);
         assert!((stereo_left.width - stereo_right.width).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn collapsed_bars_match_full_strip_bars() {
+        // The collapsed meter reuses the full strip's stereo VU
+        // column and bar gap exactly; only its position differs
+        // (centred in the collapsed channel). Mono keeps its
+        // full width, centred in the same column.
+        let full_r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (full_l, full_r2) = meter_split(full_r, 1.0, true, BAR_GAP);
+        let full_r2 = full_r2.expect("a stereo meter has a right bar");
+        let (full_mono, _) = meter_split(full_r, 1.0, false, BAR_GAP);
+        let collapsed_r =
+            Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (left, right) = meter_split(collapsed_r, 1.0, true, BAR_GAP);
+        let right = right.expect("a stereo meter has a right bar");
+        assert!((left.width - full_l.width).abs() < f32::EPSILON);
+        assert!((right.width - full_r2.width).abs() < f32::EPSILON);
+        let gap = right.x - (left.x + left.width);
+        assert!((gap - BAR_GAP).abs() < f32::EPSILON);
+        let (mono, _) = meter_split(collapsed_r, 1.0, false, BAR_GAP);
+        assert!((mono.width - full_mono.width).abs() < f32::EPSILON);
+        assert!((mono.center_x() - collapsed_r.center_x()).abs() < 0.01);
+    }
+
+    #[test]
+    fn collapsed_level_stripes_are_equal_and_detached_from_bars() {
+        // Canvas = collapsed content width (38 at scale 1); the
+        // full strip's 13-wide stereo VU column is centred in it.
+        // Stripes are COLLAPSED_STRIPE_LEN long on both sides, for
+        // a pair and for a mono bar alike, and start
+        // COLLAPSED_STRIPE_GAP out from the bars' outer edges (the
+        // guard outside the canvas stays open).
+        let canvas_w = 38.0;
+        let column_x = (canvas_w - METER_W) / 2.0;
+        let r = Rectangle::new(
+            Point::new(column_x, 10.0),
+            Size::new(METER_W, 205.0),
+        );
+        let (pair_left, pair_right) =
+            level_stripe_spans(r, canvas_w, 1.0, true, BAR_GAP);
+        let expect_len = COLLAPSED_STRIPE_LEN;
+        assert!((pair_left.width - expect_len).abs() < f32::EPSILON);
+        assert!((pair_right.width - expect_len).abs() < f32::EPSILON);
+        assert!(pair_left.x > 0.0, "pair left stripe stops short of the edge");
+        assert!(
+            pair_right.x + pair_right.width < canvas_w,
+            "pair right stripe stops short of the edge"
+        );
+        for second in [true, false] {
+            let (left, right_s) =
+                level_stripe_spans(r, canvas_w, 1.0, second, BAR_GAP);
+            let (left_bar, right_bar) =
+                meter_split(r, 1.0, second, BAR_GAP);
+            let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+            assert!(
+                (left_bar.x - (left.x + left.width) - COLLAPSED_STRIPE_GAP).abs()
+                    < f32::EPSILON,
+                "left stripe ends a little off the left bar"
+            );
+            assert!(
+                (right_s.x - right_edge - COLLAPSED_STRIPE_GAP).abs() < f32::EPSILON,
+                "right stripe starts a little off the right bar"
+            );
+            assert!(
+                (left.width - pair_left.width).abs() < f32::EPSILON,
+                "mono and pair left stripes have the same length"
+            );
+            assert!(
+                (right_s.width - pair_right.width).abs() < f32::EPSILON,
+                "mono and pair right stripes have the same length"
+            );
+            assert!(left.width > 0.0 && right_s.width > 0.0);
+            assert!(left.x >= 0.0 && right_s.x + right_s.width <= canvas_w);
+        }
+        // Pair stripes are symmetric.
+        assert!((pair_left.width - pair_right.width).abs() < f32::EPSILON);
+        // Every ruler level lands inside the meter height.
+        for db in RULER_TICKS {
+            let y = meter_y(r, db);
+            assert!(y >= r.y && y <= r.y + r.height, "{db} dB tick at {y}");
+        }
     }
 
     #[test]
@@ -1832,6 +2752,43 @@ mod tests {
         let lowest = 10f32.powf(-64.5 / 20.0);
         assert!((vol_to_t(lowest) - CAP_T).abs() < 1e-4);
         assert!((db_to_t(-64.5) - CAP_T).abs() < 1e-4);
+    }
+
+    #[test]
+    fn one_wheel_notch_follows_the_rme_curve_step() {
+        // The step TotalMix shows: about 1.2 dB at the bottom of the
+        // throw, 0.6 dB at -20 dB and 0.3 dB at and above the knee.
+        let step_at = |db: f32| {
+            let vol = 10f32.powf(db / 20.0);
+            let p = wheel_p(vol_to_p(vol), 1.0, false);
+            20.0 * p_to_vol(p).log10() - db
+        };
+        assert!((step_at(-65.0) - 1.19).abs() < 0.05, "bottom: {}", step_at(-65.0));
+        assert!((step_at(-20.0) - 0.62).abs() < 0.05, "-20 dB: {}", step_at(-20.0));
+        assert!((step_at(0.0) - 0.26).abs() < 0.05, "0 dB: {}", step_at(0.0));
+        assert!((step_at(3.0) - 0.26).abs() < 0.05, "+3 dB: {}", step_at(3.0));
+    }
+
+    #[test]
+    fn shift_wheel_divides_the_step_by_four() {
+        let vol = 10f32.powf(-20.0 / 20.0);
+        let plain = wheel_p(vol_to_p(vol), 1.0, false);
+        let fine = wheel_p(vol_to_p(vol), 1.0, true);
+        let plain_db = 20.0 * p_to_vol(plain).log10() + 20.0;
+        let fine_db = 20.0 * p_to_vol(fine).log10() + 20.0;
+        assert!(
+            (fine_db - plain_db / 4.0).abs() < 0.02,
+            "fine {fine_db} must be a quarter of plain {plain_db}"
+        );
+    }
+
+    #[test]
+    fn wheel_position_clamps_to_the_throw() {
+        assert_eq!(wheel_p(0.999, 5.0, false), 1.0);
+        assert_eq!(wheel_p(0.001, -5.0, false), 0.0);
+        // Mute is the bottom of the throw: one notch up leaves it.
+        assert!(p_to_vol(wheel_p(vol_to_p(0.0), 1.0, false)) > 0.0);
+        assert_eq!(p_to_vol(0.0), 0.0);
     }
 
     #[test]
@@ -1867,6 +2824,21 @@ mod tests {
     }
 
     #[test]
+    fn the_rms_bar_is_sine_normalised_like_totalmix() {
+        // A full-scale sine (true RMS -3.01 dB) reads 0 dB on the bar.
+        let sine_rms = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((rms_display_level(sine_rms, true) - 1.0).abs() < 1e-4);
+        // Programme at true RMS -1.6 dB (the desk tone) reads +1.4 dB:
+        // inside the red section above 0 dB, as in TotalMix.
+        let desk = 10f32.powf(-1.6 / 20.0);
+        let shown_db = 20.0 * rms_display_level(desk, true).log10();
+        assert!((shown_db - 1.4).abs() < 0.05, "desk tone bar read {shown_db} dB");
+        assert_eq!(rms_display_level(0.0, true), 0.0);
+        // RMS +3dB off: the true RMS level, unscaled.
+        assert!((rms_display_level(sine_rms, false) - sine_rms).abs() < 1e-4);
+    }
+
+    #[test]
     fn ovr_lights_from_minus_point_one_db() {
         assert!(!is_overload(10f32.powf(-0.2 / 20.0)));
         assert!(is_overload(10f32.powf(-0.1 / 20.0)));
@@ -1888,8 +2860,78 @@ mod tests {
         );
     }
 
+    /// Drive a bus meter the way the canvas does: one `advance_bus` per
+    /// frame, then draw what `shown` returns at that frame.
+    fn drive_bus(level: f32, to: f32, release: f32, frame_ms: u64, secs: f32) -> (f32, f32) {
+        let start = Instant::now();
+        let mut frame = MeterFrame {
+            prev: level,
+            value: level,
+            peak: level,
+            peak_since: start,
+            since: start,
+        };
+        let mut now = start;
+        while now.duration_since(start).as_secs_f32() < secs {
+            now += Duration::from_millis(frame_ms);
+            frame = advance_bus(
+                frame,
+                to,
+                to,
+                true,
+                MeterBallistics {
+                    bar_release_db_s: release,
+                    ..MeterBallistics::TOTALMIX_REFERENCE
+                },
+                now,
+            );
+        }
+        (frame.shown(now), now.duration_since(start).as_secs_f32())
+    }
+
     #[test]
-    fn a_disconnected_bus_falls_at_twenty_db_per_second() {
+    fn a_falling_bus_meter_releases_at_its_rate_at_any_frame_rate() {
+        for rate in [10.0, 25.0] {
+            for frame_ms in [16, 33, METER_FRAME_MS, METER_STILL_POLL_MS] {
+                let (shown, elapsed) = drive_bus(1.0, 0.0, rate, frame_ms, 1.0);
+                let db = 20.0 * shown.log10();
+                assert!(
+                    (db + rate * elapsed).abs() < 0.2,
+                    "{rate} dB/s, {frame_ms} ms frames: {db:.2} dB after {elapsed:.3} s, want {:.2}",
+                    -rate * elapsed
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_uc_bar_falls_as_fast_as_totalmix_draws_it() {
+        // Measured on TotalMix FX with the UC: from -6 dBFS into silence
+        // the bar passes -30 dB about one second later (25 dB/s).
+        let ucx_rate = MeterBallistics::TOTALMIX_REFERENCE.bar_release_db_s;
+        let uc_rate = MeterBallistics::TOTALMIX_UC.bar_release_db_s;
+        let start = 10f32.powf(-6.0 / 20.0);
+        let (shown, _) = drive_bus(start, 0.0, uc_rate, 33, 1.0);
+        let db = 20.0 * shown.log10();
+        assert!(
+            (db + 31.0).abs() < 1.0,
+            "UC bar at {db:.1} dB after 1 s, TotalMix -31"
+        );
+        let (shown, _) = drive_bus(start, 0.0, ucx_rate, 33, 1.0);
+        assert!(20.0 * shown.log10() > -17.0, "the UCX keeps its 10 dB/s");
+    }
+
+    #[test]
+    fn a_rising_bus_level_is_drawn_on_the_frame_it_arrives() {
+        let (shown, _) = drive_bus(0.01, 0.5, 10.0, METER_FRAME_MS, 0.001);
+        assert!(
+            (shown - 0.5).abs() < 1e-6,
+            "drew {shown}, the device says 0.5"
+        );
+    }
+
+    #[test]
+    fn a_disconnected_bus_falls_at_the_release_rate() {
         let start = Instant::now();
         let old = MeterFrame {
             prev: 1.0,
@@ -1898,19 +2940,43 @@ mod tests {
             peak_since: start,
             since: start,
         };
-        let next = advance_bus(
-            old,
-            1.0,
-            1.0,
-            false,
-            start + Duration::from_millis(50),
-        );
-        let expected = 10f32.powf(-20.0 * 0.05 / 20.0);
+        let rate = MeterBallistics::default().bar_release_db_s;
+        let next = advance_bus(old, 1.0, 1.0, false, MeterBallistics::default(), start + Duration::from_millis(50));
+        let expected = 10f32.powf(-rate * 0.05 / 20.0);
         assert!(
             (next.value - expected).abs() < 1e-4,
-            "disconnected meter should release 20 dB/s: {} vs {expected}",
+            "disconnected meter should release {rate} dB/s: {} vs {expected}",
             next.value
         );
+    }
+
+    #[test]
+    fn the_bus_peak_line_holds_then_falls_at_the_device_rate() {
+        // The snapshot carries the raw peak word; the canvas owns the
+        // hold (2 s) and the fall (10 dB/s on the UCX ballistics), so
+        // silence after a peak keeps the line up, then lets it down.
+        let b = MeterBallistics::TOTALMIX_REFERENCE;
+        let start = Instant::now();
+        let mut frame = MeterFrame {
+            prev: 1.0,
+            value: 1.0,
+            peak: 1.0,
+            peak_since: start,
+            since: start,
+        };
+        // Raw peak gone: the line holds through the first two seconds.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(1000));
+        assert_eq!(frame.peak, 1.0, "the line holds");
+        // Still held just inside the hold window.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(1900));
+        assert_eq!(frame.peak, 1.0, "the line still holds");
+        // One second past the hold it has fallen 10 dB.
+        frame = advance_bus(frame, 0.0, 0.0, true, b, start + Duration::from_millis(3000));
+        let db = 20.0 * frame.peak.log10();
+        assert!((db + 10.0).abs() < 1.5, "peak line at {db:.1} dB, want about -10");
+        // A fresh raw peak above the line takes over at once.
+        frame = advance_bus(frame, 0.0, 0.8, true, b, start + Duration::from_millis(3100));
+        assert_eq!(frame.peak, 0.8, "a new peak replaces the falling line");
     }
 
     #[test]

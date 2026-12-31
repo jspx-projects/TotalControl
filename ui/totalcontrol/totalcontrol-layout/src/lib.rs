@@ -13,6 +13,8 @@
 //! `docs/spec/TOTALCONTROL-GUI-SPEC.md` §2.8.  The tests here pin the
 //! invariants so documentation, preview and runtime cannot drift silently.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A rectangle in logical or scaled pixels.
@@ -73,24 +75,26 @@ pub const STRIP_H: f32 = 350.0;
 pub const CONTENT_X: f32 = 6.0;
 /// Content width at zoom 1.0.
 pub const CONTENT_W: f32 = 78.0;
+/// Gap between neighbouring strips in a mixer row at zoom 1.0.
+pub const STRIP_GAP: f32 = 5.0;
 /// Top content inset at zoom 1.0.
 pub const CONTENT_Y: f32 = 4.0;
 /// Gap between stacked rows at zoom 1.0.
 pub const ROW_GAP: f32 = 1.0;
 
-pub const NAME_H: f32 = 13.0;
+pub const NAME_H: f32 = 14.0;
 pub const PAN_X: f32 = 12.0;
 pub const PAN_W: f32 = 54.0;
 pub const PAN_H: f32 = 54.0;
 pub const BUTTON_W: f32 = 38.0;
 pub const BUTTON_GAP: f32 = 2.0;
-pub const BUTTON_H: f32 = 18.0;
-pub const READOUT_H: f32 = 18.0;
-pub const MIDDLE_H: f32 = 205.0;
+pub const BUTTON_H: f32 = 19.0;
+pub const READOUT_H: f32 = 19.0;
+pub const MIDDLE_H: f32 = 200.0;
 pub const DB_X: f32 = 20.0;
 pub const DB_W: f32 = 38.0;
-pub const DB_READOUT_H: f32 = 14.0;
-pub const SUBMIX_H: f32 = 18.0;
+pub const DB_READOUT_H: f32 = 15.0;
+pub const SUBMIX_H: f32 = 19.0;
 
 pub const VU_X: f32 = 0.0;
 pub const VU_W: f32 = 13.0;
@@ -119,6 +123,7 @@ pub const COLLAPSE_W: f32 = 19.0;
 pub struct LayoutMetrics {
     pub strip_w: f32,
     pub strip_h: f32,
+    pub strip_gap: f32,
     pub content_x: f32,
     pub content_w: f32,
     pub content_y: f32,
@@ -158,6 +163,7 @@ impl Default for LayoutMetrics {
         Self {
             strip_w: STRIP_W,
             strip_h: STRIP_H,
+            strip_gap: STRIP_GAP,
             content_x: CONTENT_X,
             content_w: CONTENT_W,
             content_y: CONTENT_Y,
@@ -242,6 +248,16 @@ impl Features {
             dynamics: false,
         }
     }
+
+    /// No optional controls at all: the playback and output no-FX shape.
+    pub const fn none() -> Self {
+        Self {
+            fx: false,
+            trim: false,
+            eq: false,
+            dynamics: false,
+        }
+    }
 }
 
 impl Default for Features {
@@ -257,10 +273,15 @@ pub enum TemplateId {
     InputMono,
     InputStereo,
     InputMonoNoFx,
+    InputStereoNoFx,
     PlaybackStereo,
+    PlaybackStereoNoFx,
     OutputStereo,
+    OutputStereoNoFx,
     OutputMono,
+    OutputMonoNoFx,
     ControlRoom,
+    ControlRoomNoFx,
 }
 
 impl TemplateId {
@@ -269,21 +290,31 @@ impl TemplateId {
             Self::InputMono => "Input mono",
             Self::InputStereo => "Input stereo",
             Self::InputMonoNoFx => "Input mono, no FX",
+            Self::InputStereoNoFx => "Input stereo, no FX",
             Self::PlaybackStereo => "Playback stereo",
+            Self::PlaybackStereoNoFx => "Playback stereo, no FX",
             Self::OutputStereo => "Output stereo",
+            Self::OutputStereoNoFx => "Output stereo, no FX",
             Self::OutputMono => "Output mono",
+            Self::OutputMonoNoFx => "Output mono, no FX",
             Self::ControlRoom => "Control Room",
+            Self::ControlRoomNoFx => "Control Room, no FX",
         }
     }
 
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::InputMono,
         Self::InputStereo,
         Self::InputMonoNoFx,
+        Self::InputStereoNoFx,
         Self::PlaybackStereo,
+        Self::PlaybackStereoNoFx,
         Self::OutputStereo,
+        Self::OutputStereoNoFx,
         Self::OutputMono,
+        Self::OutputMonoNoFx,
         Self::ControlRoom,
+        Self::ControlRoomNoFx,
     ];
 
     /// The document token for this template.
@@ -292,10 +323,57 @@ impl TemplateId {
             Self::InputMono => "InputMono",
             Self::InputStereo => "InputStereo",
             Self::InputMonoNoFx => "InputMonoNoFx",
+            Self::InputStereoNoFx => "InputStereoNoFx",
             Self::PlaybackStereo => "PlaybackStereo",
+            Self::PlaybackStereoNoFx => "PlaybackStereoNoFx",
             Self::OutputStereo => "OutputStereo",
+            Self::OutputStereoNoFx => "OutputStereoNoFx",
             Self::OutputMono => "OutputMono",
+            Self::OutputMonoNoFx => "OutputMonoNoFx",
             Self::ControlRoom => "ControlRoom",
+            Self::ControlRoomNoFx => "ControlRoomNoFx",
+        }
+    }
+
+    /// The standard template for a channel and the connection's effective
+    /// features.  A unit without the FX bus, EQ or Dynamics picks the
+    /// matching no-FX template; a layout document cannot add those elements
+    /// back.
+    pub fn for_channel(kind: ChannelKind, stereo: bool, features: Features) -> Self {
+        match kind {
+            ChannelKind::Input => {
+                if features.eq || features.dynamics {
+                    if stereo {
+                        Self::InputStereo
+                    } else {
+                        Self::InputMono
+                    }
+                } else if stereo {
+                    Self::InputStereoNoFx
+                } else {
+                    Self::InputMonoNoFx
+                }
+            }
+            ChannelKind::Playback => {
+                if features.fx {
+                    Self::PlaybackStereo
+                } else {
+                    Self::PlaybackStereoNoFx
+                }
+            }
+            ChannelKind::Output => {
+                if features.fx || features.eq || features.dynamics {
+                    if stereo {
+                        Self::OutputStereo
+                    } else {
+                        Self::OutputMono
+                    }
+                } else if stereo {
+                    Self::OutputStereoNoFx
+                } else {
+                    Self::OutputMonoNoFx
+                }
+            }
         }
     }
 
@@ -351,11 +429,28 @@ pub const TEMPLATES: &[TemplateSpec] = &[
         false,
     ),
     TemplateSpec::new(
+        TemplateId::InputStereoNoFx,
+        ChannelKind::Input,
+        Features::no_fx(),
+        true,
+    ),
+    TemplateSpec::new(
         TemplateId::PlaybackStereo,
         ChannelKind::Playback,
         Features {
             fx: true,
-            trim: false,
+            trim: true,
+            eq: false,
+            dynamics: false,
+        },
+        true,
+    ),
+    TemplateSpec::new(
+        TemplateId::PlaybackStereoNoFx,
+        ChannelKind::Playback,
+        Features {
+            fx: false,
+            trim: true,
             eq: false,
             dynamics: false,
         },
@@ -373,6 +468,12 @@ pub const TEMPLATES: &[TemplateSpec] = &[
         true,
     ),
     TemplateSpec::new(
+        TemplateId::OutputStereoNoFx,
+        ChannelKind::Output,
+        Features::none(),
+        true,
+    ),
+    TemplateSpec::new(
         TemplateId::OutputMono,
         ChannelKind::Output,
         Features {
@@ -384,6 +485,12 @@ pub const TEMPLATES: &[TemplateSpec] = &[
         false,
     ),
     TemplateSpec::new(
+        TemplateId::OutputMonoNoFx,
+        ChannelKind::Output,
+        Features::none(),
+        false,
+    ),
+    TemplateSpec::new(
         TemplateId::ControlRoom,
         ChannelKind::Output,
         Features {
@@ -392,6 +499,12 @@ pub const TEMPLATES: &[TemplateSpec] = &[
             eq: true,
             dynamics: true,
         },
+        true,
+    ),
+    TemplateSpec::new(
+        TemplateId::ControlRoomNoFx,
+        ChannelKind::Output,
+        Features::none(),
         true,
     ),
 ];
@@ -1030,9 +1143,13 @@ impl Grid {
         let vu = r(m.content_x + m.vu_x, middle_y, m.vu_w, m.middle_h);
         let fader_canvas = r(m.content_x, middle_y, m.fader_canvas_w, m.middle_h);
         let fader = r(m.content_x + m.track_x, middle_y, m.track_w, m.middle_h);
+        // The FX fader centres on the tab stack's face — the part
+        // that reaches the card's right edge, where the glyphs under
+        // it are centred — not on the narrower glyph box.
+        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let fx = has_fx.then(|| {
             r(
-                m.content_x + m.tab_x + (m.tab_w - m.fx_w) / 2.0,
+                m.content_x + m.tab_x + (tab_face_w - m.fx_w) / 2.0,
                 middle_y,
                 m.fx_w,
                 m.fx_h,
@@ -1060,7 +1177,6 @@ impl Grid {
                 m.tab_h,
             ),
         ];
-        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let tab_faces = tab_glyphs.map(|g| Rect::new(g.x, g.y, tab_face_w * scale, g.height));
 
         let db_y = middle_y + m.middle_h + m.row_gap;
@@ -1148,12 +1264,12 @@ pub struct VisualTokens {
 }
 
 pub const VISUAL: VisualTokens = VisualTokens {
-    name_size: 13.0,
-    button_text_size: 11.0,
-    readout_size: 10.0,
+    name_size: 14.0,
+    button_text_size: 12.0,
+    readout_size: 11.0,
     micro_size: 8.0,
     tab_glyph_size: 13.0,
-    gear_glyph_size: 14.0,
+    gear_glyph_size: 17.0,
     knob_diameter: 42.0,
     knob_label_size: 15.0,
     fader_slot_w: 4.34,
@@ -1352,14 +1468,14 @@ mod tests {
         let l = layout(ChannelKind::Input);
         approx(l.card.height, STRIP_H);
         approx(rect(&l, ElementPlacement::Name).y, CONTENT_Y);
-        approx(rect(&l, ElementPlacement::Pan).y, 18.0);
-        approx(rect(&l, ElementPlacement::ButtonLeft).y, 73.0);
-        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 92.0);
-        approx(rect(&l, ElementPlacement::Meter).y, 111.0);
-        approx(rect(&l, ElementPlacement::Fader).y, 111.0);
-        approx(rect(&l, ElementPlacement::Level).y, 317.0);
+        approx(rect(&l, ElementPlacement::Pan).y, 19.0);
+        approx(rect(&l, ElementPlacement::ButtonLeft).y, 74.0);
+        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 94.0);
+        approx(rect(&l, ElementPlacement::Meter).y, 114.0);
+        approx(rect(&l, ElementPlacement::Fader).y, 114.0);
+        approx(rect(&l, ElementPlacement::Level).y, 315.0);
         let submix = rect(&l, ElementPlacement::Submix);
-        approx(submix.y, 332.0);
+        approx(submix.y, 331.0);
         approx(submix.bottom(), STRIP_H);
     }
 
@@ -1415,16 +1531,63 @@ mod tests {
 
     #[test]
     fn every_tab_row_reaches_the_right_edge_without_an_element() {
-        // A playback has no Trim tab; the reserved row still has geometry.
+        // The playback template carries its Trim tab in MR2.
         let l = standard(TemplateId::PlaybackStereo);
         assert!(
-            l.rect(ElementPlacement::Stack(Panel::Trim)).is_none(),
-            "the playback template has no Trim tab"
+            l.rect(ElementPlacement::Stack(Panel::Trim)).is_some(),
+            "the playback template has a Trim tab"
         );
         for (glyph, face) in l.stack_tabs {
             approx(face.right(), STRIP_W);
             assert!(face.contains(glyph));
         }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face() {
+        for scale in [1.0, 1.5] {
+            let l = StripLayout::for_kind(
+                ChannelKind::Input,
+                scale,
+                Features {
+                    fx: true,
+                    ..Features::default()
+                },
+            );
+            let fx = rect(&l, ElementPlacement::Fx);
+            let face = l
+                .face(ElementPlacement::Stack(Panel::Trim))
+                .expect("tab face");
+            approx(fx.centre_x(), face.centre_x());
+        }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face_for_custom_geometry() {
+        // The centre comes from the grid formula, so a layout
+        // document with different strip/tab/FX widths centres the
+        // FX rect on the tab face by construction.
+        let mut m = LayoutMetrics::default();
+        m.strip_w = 104.0;
+        m.content_x = 8.0;
+        m.tab_x = 64.0;
+        m.tab_w = 18.0;
+        m.fx_w = 24.0;
+        let l = StripLayout::for_metrics(
+            ChannelKind::Output,
+            2.0,
+            Features {
+                fx: true,
+                ..Features::default()
+            },
+            &m,
+        );
+        let fx = rect(&l, ElementPlacement::Fx);
+        let face = l
+            .face(ElementPlacement::Stack(Panel::Trim))
+            .expect("tab face");
+        approx(fx.centre_x(), face.centre_x());
+        approx(fx.width, 48.0);
     }
 
     #[test]
@@ -1623,11 +1786,26 @@ fn is_hex_color(value: &str) -> bool {
     }
 }
 
+/// One optional override for a device model or family.  A present section
+/// replaces the default section as a whole; an absent one inherits it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<LayoutMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<VisualTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colors: Option<ColorScheme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub templates: Option<Vec<LayoutTemplate>>,
+}
+
 /// One JSON document for the complete GUI layout and its visual scheme.
 ///
-/// The same document is consumed by the preview and, from the next runtime
-/// step, by the GUI.  Missing fields fall back to the compiled defaults and
-/// unknown fields are rejected.
+/// The same document is consumed by the preview and by the GUI.  Missing
+/// fields fall back to the compiled defaults and unknown fields are
+/// rejected.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct GuiLayoutConfig {
@@ -1641,6 +1819,8 @@ pub struct GuiLayoutConfig {
     pub colors: ColorScheme,
     #[serde(default = "default_templates")]
     pub templates: Vec<LayoutTemplate>,
+    /// Optional per-device overrides keyed by canonical model or family.
+    pub devices: BTreeMap<String, LayoutOverride>,
 }
 
 impl Default for GuiLayoutConfig {
@@ -1652,6 +1832,7 @@ impl Default for GuiLayoutConfig {
             visual: VISUAL,
             colors: ColorScheme::default(),
             templates: default_templates(),
+            devices: BTreeMap::new(),
         }
     }
 }
@@ -1709,6 +1890,50 @@ impl GuiLayoutConfig {
         serde_json::to_string_pretty(self).expect("layout config serializes")
     }
 
+    /// The effective layout for one connected model: the document's default
+    /// sections with the longest matching device or family override applied.
+    /// Capabilities stay in the caller: an override can arrange supported
+    /// elements but cannot add an unsupported one.
+    pub fn resolve_for(&self, model: &str) -> Self {
+        let Some(over) = self.device_override(model) else {
+            return self.clone();
+        };
+        let mut resolved = self.clone();
+        resolved.devices.clear();
+        if let Some(geometry) = &over.geometry {
+            resolved.geometry = geometry.clone();
+        }
+        if let Some(visual) = &over.visual {
+            resolved.visual = visual.clone();
+        }
+        if let Some(colors) = &over.colors {
+            resolved.colors = colors.clone();
+        }
+        if let Some(templates) = &over.templates {
+            resolved.templates = templates.clone();
+        }
+        resolved
+    }
+
+    fn device_override(&self, model: &str) -> Option<&LayoutOverride> {
+        if let Some(over) = self.devices.get(model) {
+            return Some(over);
+        }
+        let model = model.to_ascii_lowercase();
+        self.devices
+            .iter()
+            .filter(|(key, _)| {
+                let key = key.to_ascii_lowercase();
+                model.starts_with(&key)
+                    && model[key.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| next.is_whitespace() || next == '-' || next == '(')
+            })
+            .max_by_key(|(key, _)| key.len())
+            .map(|(_, over)| over)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema != CONFIG_SCHEMA {
             return Err(format!(
@@ -1716,6 +1941,30 @@ impl GuiLayoutConfig {
                 self.schema
             ));
         }
+        self.validate_effective()?;
+        for (name, over) in &self.devices {
+            let mut effective = self.clone();
+            effective.devices.clear();
+            if let Some(geometry) = &over.geometry {
+                effective.geometry = geometry.clone();
+            }
+            if let Some(visual) = &over.visual {
+                effective.visual = visual.clone();
+            }
+            if let Some(colors) = &over.colors {
+                effective.colors = colors.clone();
+            }
+            if let Some(templates) = &over.templates {
+                effective.templates = templates.clone();
+            }
+            effective
+                .validate_effective()
+                .map_err(|error| format!("devices.{name}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn validate_effective(&self) -> Result<(), String> {
         let m = &self.geometry;
         let sizes = [
             ("strip_w", m.strip_w),
@@ -1747,6 +1996,7 @@ impl GuiLayoutConfig {
             }
         }
         let offsets = [
+            ("strip_gap", m.strip_gap),
             ("content_x", m.content_x),
             ("content_y", m.content_y),
             ("row_gap", m.row_gap),
@@ -1942,6 +2192,73 @@ mod config_tests {
         assert_eq!(
             ids,
             TEMPLATES.iter().map(|spec| spec.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_device_override_merges_over_the_default_document() {
+        let text = r##"{
+            "devices": {
+                "Fireface UC": {
+                    "geometry": {"strip_w": 94.0, "content_w": 82.0, "button_w": 40.0, "pan_x": 14.0, "db_x": 22.0, "track_x": 28.0},
+                    "colors": {"accent": {"solo": "#ffcc00"}}
+                },
+                "Fireface": {
+                    "geometry": {"strip_w": 96.0}
+                }
+            }
+        }"##;
+        let document = GuiLayoutConfig::from_json(text).expect("device override loads");
+        let uc = document.resolve_for("Fireface UC");
+        assert_eq!(uc.geometry.strip_w, 94.0);
+        assert_eq!(uc.colors.accent.solo, "#ffcc00");
+        assert_eq!(uc.templates, default_templates());
+        assert!(uc.devices.is_empty(), "the resolved view has no overrides");
+
+        // The exact model wins over the shorter family key.
+        let ucx = document.resolve_for("Fireface UCX");
+        assert_eq!(ucx.geometry.strip_w, 96.0);
+        assert_eq!(ucx.colors, ColorScheme::default());
+
+        // No matching key keeps the document's own default.
+        assert_eq!(
+            document.resolve_for("Babyface-classic").geometry,
+            LayoutMetrics::default()
+        );
+    }
+
+    #[test]
+    fn device_capabilities_choose_the_no_fx_template() {
+        let full = Features::all();
+        let uc = Features {
+            fx: false,
+            trim: true,
+            eq: false,
+            dynamics: false,
+        };
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Input, false, full),
+            TemplateId::InputMono
+        );
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Input, false, uc),
+            TemplateId::InputMonoNoFx
+        );
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Input, true, uc),
+            TemplateId::InputStereoNoFx
+        );
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Playback, true, uc),
+            TemplateId::PlaybackStereoNoFx
+        );
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Output, true, uc),
+            TemplateId::OutputStereoNoFx
+        );
+        assert_eq!(
+            TemplateId::for_channel(ChannelKind::Output, false, full),
+            TemplateId::OutputMono
         );
     }
 

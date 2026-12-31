@@ -33,6 +33,8 @@ pub mod req {
     pub const LOOPBACK: u8 = 0x15;
     pub const CHAN_INIT: u8 = 0x16;
     pub const LEVELS: u8 = 0x17;
+    /// Input phase: signed coefficient plus a channel code.
+    pub const PHASE: u8 = 0x18;
     pub const PGA: u8 = 0x1a;
     pub const DDS: u8 = 0x1b;
     /// IN: 32-bit firmware revision word; bits 31..16 are the revision.
@@ -65,24 +67,28 @@ impl Source {
     }
 }
 
-/// A decoded UCX meter packet kind.
+/// A decoded UCX meter packet kind.  The input and output pages come in
+/// pre-effects and post-effects pairs (TotalMix FX's Post FX meter tap):
+/// input A (`0x11111111`) and output (`0x66666666`) are the post-effects
+/// pages; input B (`0x55555555`) and output (`0x33333333`) are the
+/// pre-effects pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeterKind {
-    InputsA,
-    InputsB,
+    InputsPostEffects,
+    InputsPreEffects,
     Playback,
-    OutputsPreFader,
-    OutputsPostFader,
+    OutputsPreEffects,
+    OutputsPostEffects,
 }
 
 impl MeterKind {
     pub fn from_tag(tag: u32) -> Option<Self> {
         Some(match tag {
-            0x1111_1111 => MeterKind::InputsA,
-            0x5555_5555 => MeterKind::InputsB,
+            0x1111_1111 => MeterKind::InputsPostEffects,
+            0x5555_5555 => MeterKind::InputsPreEffects,
             0x2222_2222 => MeterKind::Playback,
-            0x3333_3333 => MeterKind::OutputsPreFader,
-            0x6666_6666 => MeterKind::OutputsPostFader,
+            0x3333_3333 => MeterKind::OutputsPreEffects,
+            0x6666_6666 => MeterKind::OutputsPostEffects,
             _ => return None,
         })
     }
@@ -135,7 +141,451 @@ impl MeterPacket {
     }
 }
 
-/// RMS dBFS from a UCX power value.  Values at or below 31 are "below range".
+/// A 324-byte Fireface UC `0x85` meter page.
+///
+/// Byte 108 begins the 54 32-bit records in display order: 8 analog input,
+/// 10 S/PDIF and ADAT input, 18 playback and 18 hardware output records.
+/// A record uses the meter ABI of the FireWire generation: the upper
+/// bits are the level, the low byte the overload field.  In a digital
+/// input record bit 31 is not level data (see `uc_digital_dbfs`).  A zero record means the
+/// channel was below the meter range, and a page whose records read zero
+/// everywhere is a filler page, not a meter page.
+///
+/// The data page header also carries the RMS power words for output
+/// channels 4..17 (AN5..ADAT8), two per output pair.  The seven 16-byte
+/// groups start at bytes 0, 16, 32, 48, 64, 80 and 96:
+///
+/// ```text
+/// +0   left RMS power (u32)
+/// +4   left status
+/// +8   right RMS power (u32)
+/// +12  right status
+/// ```
+///
+/// The last group is truncated after its right RMS word at byte 104.
+/// The flag page still carries output RMS for channels 0..3.
+///
+/// The stream alternates data pages with flag pages.  Word 1 is `0x1fff` on
+/// a data page in the original page format and `0` or `1` on a flag page.
+/// The `UC_WIN_RME` personality uses marker `0` on both page kinds, but its
+/// data page sets word 6; flag pages leave it zero.
+/// A flag page also carries digital input records, so its record region is
+/// not entirely zero; its zero playback records must not be treated as
+/// silence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UcMeterPacket {
+    pub records: [u32; 54],
+    /// Output RMS power for channels 4..17, two words per output pair.
+    pub output_rms: [u32; UC_HEADER_OUTPUT_RMS_CHANNELS],
+}
+
+fn uc_word(b: &[u8], word: usize) -> u16 {
+    u16::from_le_bytes(b[word * 2..word * 2 + 2].try_into().unwrap())
+}
+
+/// Whether a 324-byte `0x85` page is the Peak/OVR data page.
+///
+/// The original format marks it with `0x1fff` in word 1.  `UC_WIN_RME`
+/// marks neither page there, so word 6 is the discriminator: the data page
+/// always carries a non-zero status word there, while the flag page leaves
+/// it zero.
+fn uc_is_data_page(b: &[u8]) -> bool {
+    let marker = u32::from_le_bytes(b[4..8].try_into().unwrap());
+    marker == 0x1fff || uc_word(b, 6) != 0
+}
+
+
+impl Default for UcMeterPacket {
+    fn default() -> Self {
+        Self {
+            records: [0; Self::RECORD_COUNT],
+            output_rms: [0; UC_HEADER_OUTPUT_RMS_CHANNELS],
+        }
+    }
+}
+
+/// Full scale of the UC 16-bit linear meter words (analog inputs,
+/// playback and hardware outputs).  The word is linear RMS, so a
+/// -20 dBFS sine reads `0x0ccd` on this scale.
+pub const UC_LINEAR_16_FULL_SCALE: f32 = 32768.0;
+/// Full scale of the UC linear digital-input word in bits 8..30.
+/// Bit 31 is not part of the level: TotalMix FX masks the record with
+/// `0x7fffff00` before reading the level.  The level saturates at
+/// `0x7fffff`, one LSB below this full scale.
+pub const UC_DIGITAL_FULL_SCALE: f32 = 8_388_608.0;
+/// Digital-input records below this level are page filler, not a
+/// level.  The `0x00001fff` filler carries level `0x1f`; a real
+/// -90 dBFS signal is about 265.
+const UC_DIGITAL_INPUT_MIN_LEVEL: u32 = 0x100;
+impl UcMeterPacket {
+    pub const LEN: usize = 324;
+    pub const ANALOG_INPUT_COUNT: usize = 8;
+    pub const DIGITAL_INPUT_COUNT: usize = 10;
+    pub const INPUT_COUNT: usize = Self::ANALOG_INPUT_COUNT + Self::DIGITAL_INPUT_COUNT;
+    pub const PLAYBACK_COUNT: usize = 18;
+    pub const OUTPUT_COUNT: usize = 18;
+    pub const RECORD_COUNT: usize = Self::INPUT_COUNT + Self::PLAYBACK_COUNT + Self::OUTPUT_COUNT;
+
+    /// Decode a page as the peak half of a heartbeat.
+    ///
+    /// The live path uses this parser: role comes from the heartbeat
+    /// position, never from a word inside the page.
+    pub fn parse_peak_page(b: &[u8]) -> Option<Self> {
+        if b.len() != Self::LEN {
+            return None;
+        }
+        let mut records = [0u32; Self::RECORD_COUNT];
+        for (i, r) in records.iter_mut().enumerate() {
+            *r = u32::from_le_bytes(b[108 + i * 4..108 + i * 4 + 4].try_into().unwrap());
+        }
+        let mut output_rms = [0u32; UC_HEADER_OUTPUT_RMS_CHANNELS];
+        for group in 0..7 {
+            let left = group * 4;
+            let right = left + 2;
+            output_rms[group * 2] =
+                u32::from_le_bytes(b[left * 4..left * 4 + 4].try_into().unwrap());
+            output_rms[group * 2 + 1] =
+                u32::from_le_bytes(b[right * 4..right * 4 + 4].try_into().unwrap());
+        }
+        Some(Self { records, output_rms })
+    }
+
+    /// Compatibility parser for single-page fixtures.  The live meter
+    /// path never classifies a page by its content; it uses the page's
+    /// position in the heartbeat via `parse_peak_page`.
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        if b.len() != Self::LEN || b[108..Self::LEN].iter().all(|&byte| byte == 0) {
+            return None;
+        }
+        if !uc_is_data_page(b) {
+            return None;
+        }
+        Self::parse_peak_page(b)
+    }
+
+    /// Raw analog input record `AN1..AN8`.
+    pub fn analog_input(&self, channel: usize) -> u32 {
+        self.records.get(channel).copied().unwrap_or(0)
+    }
+
+    /// Raw record of a digital input channel (S/PDIF, ADAT).
+    pub fn digital_input(&self, channel: usize) -> u32 {
+        self.records
+            .get(Self::ANALOG_INPUT_COUNT + channel)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Consecutive-over count from an analog input record's low halfword.
+    /// The high byte is `0xff` while over; `0xff00` is a no-over filler.
+    pub fn analog_input_over_run(&self, channel: usize) -> u8 {
+        let ovr = self.analog_input(channel) as u16;
+        if (ovr >> 8) as u8 == 0xff {
+            (ovr & 0xff) as u8
+        } else {
+            0
+        }
+    }
+
+    /// Whether an analog input record carries the over event past the
+    /// global OVR sample gate.
+    pub fn analog_input_ovr(&self, channel: usize) -> bool {
+        self.analog_input_over_run(channel) >= UC_OVR_RUN_GATE
+    }
+
+    /// Full-scale-sample count from a digital input record.  The level
+    /// in bits 8..30 saturates at `0x7fffff`; the low nibble then carries
+    /// the count (0..15), not a half-dB over value or a fixed tag.  Bit 31
+    /// is not part of the level.  The upper nibble is a separate
+    /// status/overflow field whose packing is still being mapped; it is
+    /// not part of this count.
+    pub fn digital_input_over_run(&self, channel: usize) -> u8 {
+        let record = self.digital_input(channel);
+        if ((record >> 8) & 0x7fffff) == 0x7fffff {
+            record as u8 & 0x0f
+        } else {
+            0
+        }
+    }
+
+    /// Whether a digital input record reaches the global OVR sample gate.
+    /// The digital record has no separate `0xff` event byte; saturation of
+    /// the level is the event, and the low nibble is the count.
+    pub fn digital_input_ovr(&self, channel: usize) -> bool {
+        self.digital_input_over_run(channel) >= UC_OVR_RUN_GATE
+    }
+
+    /// Raw record of a playback channel.
+    pub fn playback(&self, channel: usize) -> u32 {
+        self.records
+            .get(Self::INPUT_COUNT + channel)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Raw record of a hardware output channel.
+    pub fn output(&self, channel: usize) -> u32 {
+        self.records
+            .get(Self::INPUT_COUNT + Self::PLAYBACK_COUNT + channel)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// RMS power word for a hardware output channel in the data-page
+    /// header.  The header covers output channels 4..17 only; channels
+    /// 0..3 use the flag-page bank and return 0 here.
+    pub fn output_header_rms(&self, channel: usize) -> u32 {
+        if !(UC_OUTPUT_RMS_CHANNELS..Self::OUTPUT_COUNT).contains(&channel) {
+            return 0;
+        }
+        self.output_rms[channel - UC_OUTPUT_RMS_CHANNELS]
+    }
+
+    /// Whether a playback channel carries the first word's OVR marker.
+    ///
+    /// The low half of the playback record is the channel's OVR word; its
+    /// high byte is `0xff` when the device reports an over.  The low byte
+    /// is status, not the configured sample count.
+    pub fn playback_ovr(&self, channel: usize) -> bool {
+        let ovr = self.playback(channel) & 0xffff;
+        (ovr >> 8) as u8 == 0xff && (ovr & 0xff) != 0
+    }
+
+    /// Consecutive full-scale samples at or above 0 dBFS for a software
+    /// playback channel, per the record's OVR word.  The device counts the
+    /// run since the last sample below full scale; it saturates at 255
+    /// (both nibbles) once the run passes the record's window and carries
+    /// the count into `0x0f..0xff` for heavier over-drive.  `0` covers the
+    /// `0xff00`/`0x0000` no-over fillers.  Verified against a sin/square
+    /// staircase: the square at +0.05 dB over lights `0xff` (100%), the
+    /// sine's measured runs 4/8/11/13/15 match `run = frac*cycle/2`.
+    pub fn playback_over_run(&self, channel: usize) -> u8 {
+        if !self.playback_ovr(channel) {
+            return 0;
+        }
+        (self.playback(channel) & 0xff) as u8
+    }
+
+    /// Whether a hardware-output channel carries the first word's OVR
+    /// marker.  The output bank uses the same layout as playback.
+    pub fn output_ovr(&self, channel: usize) -> bool {
+        let ovr = self.output(channel) & 0xffff;
+        (ovr >> 8) as u8 == 0xff && (ovr & 0xff) != 0
+    }
+
+    /// Consecutive full-scale samples at or above 0 dBFS for one hardware
+    /// output channel; same OVR-word semantics as `playback_over_run`.
+    pub fn output_over_run(&self, channel: usize) -> u8 {
+        if !self.output_ovr(channel) {
+            return 0;
+        }
+        (self.output(channel) & 0xff) as u8
+    }
+}
+
+/// The alternate UC `0x85` flag page, carrying RMS power words.
+///
+/// The page carries one 4-word slot per channel with the RMS power word at
+/// slot offset 3.  The input bank occupies words 0..71, the playback bank
+/// words 72..143 (channels 0..17); the output bank follows at words 144..161
+/// but is truncated after output channels 0..3 (AN1..AN4), so their RMS
+/// words sit at 147, 151, 155 and 159.  The page's word 1 is 0 or 1; word 6
+/// stays zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UcRmsPacket {
+    /// Input RMS bank: one power word per input at `3 + 4c` for input
+    /// channels `0..17` (AN1..8, S/PDIF L/R, ADAT 1..8).
+    pub input: [u16; 18],
+    pub playback: [u16; 18],
+    /// RMS bank for hardware output channels 0..3 (AN1..AN4); the page's
+    /// word budget ends before output channel 4's own slot.
+    pub output: [u16; 4],
+}
+
+/// Output channel count covered by the flag page's output RMS bank.
+pub const UC_OUTPUT_RMS_CHANNELS: usize = 4;
+/// Output channel count covered by the data-page header RMS bank
+/// (AN5..ADAT8; output channels 4..17).
+pub const UC_HEADER_OUTPUT_RMS_CHANNELS: usize = 14;
+
+impl UcRmsPacket {
+    /// Decode a page as the RMS half of a heartbeat.
+    ///
+    /// The live path uses this parser: role comes from the heartbeat
+    /// position, never from a word inside the page.
+    pub fn parse_rms_page(b: &[u8]) -> Option<Self> {
+        if b.len() != UcMeterPacket::LEN {
+            return None;
+        }
+        Self::build(b)
+    }
+
+    /// Compatibility parser for single-page fixtures.
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        if b.len() != UcMeterPacket::LEN {
+            return None;
+        }
+        if uc_is_data_page(b) {
+            return None;
+        }
+        // A quiet flag page can be all zero; there is simply no RMS update
+        // to apply.
+        let any_input = (0..18).any(|channel| uc_word(b, 3 + channel * 4) != 0);
+        if !any_input && (72..=161).all(|word| uc_word(b, word) == 0) {
+            return None;
+        }
+        Self::build(b)
+    }
+
+    fn build(b: &[u8]) -> Option<Self> {
+        let mut input = [0u16; 18];
+        for channel in 0..18 {
+            let word = 3 + channel * 4;
+            input[channel] = u16::from_le_bytes(
+                b[word * 2..word * 2 + 2].try_into().unwrap(),
+            );
+        }
+        let mut playback = [0u16; 18];
+        for pair in 0..9 {
+            let left = 72 + pair * 8 + 3;
+            let right = 72 + pair * 8 + 7;
+            playback[pair * 2] = u16::from_le_bytes(
+                b[left * 2..left * 2 + 2].try_into().unwrap(),
+            );
+            playback[pair * 2 + 1] = u16::from_le_bytes(
+                b[right * 2..right * 2 + 2].try_into().unwrap(),
+            );
+        }
+        let mut output = [0u16; UC_OUTPUT_RMS_CHANNELS];
+        for channel in 0..UC_OUTPUT_RMS_CHANNELS {
+            let word = 147 + channel * 4;
+            output[channel] = u16::from_le_bytes(
+                b[word * 2..word * 2 + 2].try_into().unwrap(),
+            );
+        }
+        Some(Self {
+            input,
+            playback,
+            output,
+        })
+    }
+
+    /// RMS power word of an input channel.
+    pub fn input(&self, channel: usize) -> u16 {
+        self.input.get(channel).copied().unwrap_or(0)
+    }
+
+    pub fn playback(&self, channel: usize) -> u16 {
+        self.playback.get(channel).copied().unwrap_or(0)
+    }
+
+    /// RMS power word of a hardware output channel; channels beyond the
+    /// page's truncated bank read 0 (no RMS published).
+    pub fn output(&self, channel: usize) -> u16 {
+        self.output.get(channel).copied().unwrap_or(0)
+    }
+}
+
+/// dBFS of a UC digital input meter record (S/PDIF, ADAT).
+///
+/// The level is a linear peak value in bits 8..30; `0x800000` is
+/// full scale.  Bit 31 is not part of the level.  The low byte is a
+/// full-scale-sample count and is not part of the level.  A level below
+/// the meter's own floor is page filler (`0x1fff`) and returns `None`
+/// so the meter bank holds the previous value.
+pub fn uc_digital_dbfs(record: u32) -> Option<f32> {
+    let level = (record >> 8) & 0x7fffff;
+    if level == 0 {
+        return Some(f32::NEG_INFINITY);
+    }
+    if level < UC_DIGITAL_INPUT_MIN_LEVEL {
+        return None;
+    }
+    Some(20.0 * (level as f32 / UC_DIGITAL_FULL_SCALE).log10())
+}
+
+/// dBFS of a UC software playback meter record.
+///
+/// A playback record carries the channel's 16-bit linear peak in the upper
+/// halfword; `0x8000` is full scale.  The lower halfword belongs to the
+/// separate OVR field and is not part of this peak.
+pub fn uc_playback_dbfs(record: u32) -> Option<f32> {
+    let level = record >> 16;
+    if level == 0 {
+        return Some(f32::NEG_INFINITY);
+    }
+    Some(20.0 * (level as f32 / 32768.0).log10())
+}
+
+/// Linear RMS amplitude of a UC flag-page playback RMS word.
+///
+/// The flag-page word is linear power relative to full-scale peak squared:
+/// `rms = sqrt(word / 32768)`.  A full-scale sine has word 16384 and reads
+/// `sqrt(0.5)`, i.e. -3 dBFS RMS.
+pub fn uc_playback_rms_linear(word: u16) -> f32 {
+    (word as f32 / 32768.0).max(0.0).sqrt()
+}
+
+/// Linear RMS amplitude of a data-page header output RMS word.
+///
+/// The header word is 32-bit linear power with `0x80000000` = full-scale
+/// peak squared.  A full-scale sine has word `0x40000000` and reads
+/// `sqrt(0.5)`, i.e. -3 dBFS RMS.
+pub fn uc_output_header_rms_linear(word: u32) -> f32 {
+    (word as f64 / 0x8000_0000u64 as f64).max(0.0).sqrt() as f32
+}
+
+/// Verified over-band law, OVR counter run -> peak-over-dBFS.
+///
+/// The record's OVR word counts the samples at or above full scale within
+/// the record's own update window.  Measured staircases (sine, 440 Hz, the
+/// Phones pair; `docs/work/UC-METER-DECODE.md`) give these run/over pairs,
+/// and a record whose count steps between the pairs follows this law by
+/// interpolation; a sustained pulse train (every sample over) drives both
+/// nibbles to `0xff`.  A run below 4 is inside the over gate and a byte
+/// wider than the 4-bit value domain carries the count past 15, where the
+/// device no longer resolves the over level.
+pub const UC_OVER_RUN_TABLE: [(u8, f32); 5] =
+    [(4, 0.05), (8, 0.25), (11, 0.50), (13, 0.75), (15, 1.0)];
+
+/// Peak-over-dBFS of a record's OVR count under the verified law.  `None`
+/// where the count does not describe an over value it can resolve: under
+/// the lowest table point, or in the counter's carry state.
+pub fn uc_counter_over_db(run: u8) -> Option<f32> {
+    if run < UC_OVER_RUN_TABLE[0].0 || run > 15 {
+        return None;
+    }
+    let last = (run == 15).then(|| UC_OVER_RUN_TABLE[4].1);
+    if let Some(db) = last {
+        return Some(db);
+    }
+    for pair in UC_OVER_RUN_TABLE.windows(2) {
+        let (r0, db0) = pair[0];
+        let (r1, db1) = pair[1];
+        if run < r1 {
+            let t = (run - r0) as f32 / (r1 - r0) as f32;
+            return Some(db0 + t * (db1 - db0));
+        }
+    }
+    None
+}
+
+/// The device's OVR count that lights the OVR LED: TotalMix's global
+/// "Full scale samples for OVR" preference default.  The host settings
+/// expose the rest of the 1..10 range.
+pub const UC_OVR_RUN_GATE: u8 = 3;
+
+/// dBFS of a UC analog input record.
+///
+/// The level is a linear 16-bit peak word in the upper halfword; `0x8000`
+/// is full scale and the lower halfword is packet noise.  A captured AP
+/// loopback of a -20 dBFS tone read `0x21d9` on AN5, the same linear scale
+/// as playback and output, with the input reference (`-10 dBV`) adding its
+/// gain.
+pub fn uc_analog_input_dbfs(record: u32) -> Option<f32> {
+    uc_playback_dbfs(record)
+}
+
 pub fn power_dbfs(power: u64) -> f32 {
     if power <= 31 {
         return f32::NEG_INFINITY;
@@ -214,31 +664,41 @@ pub mod uc {
     }
 
     /// UC output attenuator code -> linear gain.  Raw 0 = +6 dB,
-    /// 6 = 0 dB, 63 = about −57 dB.
+    /// 6 = 0 dB, 63 = about −57 dB, 64 = the lowest step (−58 dB),
+    /// which the host fader shows as −inf.
     pub fn output_linear(raw: u8) -> f32 {
-        let db = 6.0 - raw.min(63) as f32;
+        let raw = raw.min(64);
+        if raw == 64 {
+            return 0.0;
+        }
+        let db = 6.0 - raw as f32;
         10f32.powf(db / 20.0)
     }
 
     /// Linear 0..2 (+6 dB) -> (`wValue`, matrix address) for one crosspoint.
     pub fn matrix_word(linear: f32, address: u16) -> (u16, u16) {
+        // TMFX packing (capture-verified): the level's low two bits ride
+        // in wIndex bits 14:15 for cells and masters alike; no bank
+        // selection exists in these writes.
         let level14 = (linear.clamp(0.0, 2.0) * UC_UNITY_LEVEL14 as f32)
             .round()
-            .clamp(0.0, 65535.0) as u32;
+            .clamp(0.0, 65532.0) as u32;
         let value = (level14 >> 2) as u16;
-        let index = (((level14 & 3) << 14) as u16) | (address & 0x3fff);
+        let index = (address & 0x3fff) | (((level14 & 3) as u16) << 14);
         (value, index)
     }
 
     /// Linear gain -> UC output attenuator code (0 = +6 dB, 6 = 0 dB,
-    /// 63 = −57 dB).  The UC step is 1 dB.
+    /// 63 = −57 dB, 64 = the lowest step).  The UC step is 1 dB.
+    /// A linear value of 0 writes the lowest step; the host fader reads it
+    /// back as −inf.
     pub fn output_attenuation(linear: f32) -> u8 {
         let db = if linear <= 0.0 {
             -65.0
         } else {
             20.0 * linear.clamp(0.0, 2.0).log10()
         };
-        (6.0 - db).round().clamp(0.0, 63.0) as u8
+        (6.0 - db).round().clamp(0.0, 64.0) as u8
     }
 
     pub fn word_for_source(source: Source) -> u16 {
@@ -281,6 +741,8 @@ pub mod ucx {
         pub const FX_SEND_OR_BALANCE: u8 = 0x01;
         /// Input block: stereo/mono mode.  Output block: mute.
         pub const INPUT_STEREO: u8 = 0x02;
+        /// Input block: record enable.
+        pub const INPUT_RECORD: u8 = 0x03;
         pub const OUTPUT_MUTE: u8 = 0x02;
         pub const FX_RETURN: u8 = 0x03;
         /// Output block: stereo/mono mode.
@@ -326,13 +788,20 @@ pub mod ucx {
 
     pub mod global {
         pub const MUTE_ENABLE: u16 = 0x3d01;
+        pub const DIM_LEVEL: u16 = 0x3d02;
         pub const DIM: u16 = 0x3d03;
+        pub const RECALL_LEVEL: u16 = 0x3d04;
         pub const MONITOR_MASK: u16 = 0x3f98;
         pub const MONITOR_FLAGS: u16 = 0x3f9e;
         /// Vendor-driver IF1 heartbeat.  The unit only streams live state
         /// deltas (including the front-panel Phones volume) while this is
         /// being refreshed.
         pub const HEARTBEAT: u16 = 0x3f00;
+        /// How often the host refreshes the heartbeat while the state
+        /// endpoint is active. This is the unit's session cadence, not
+        /// a synchronization delay: capture completion never keys on it.
+        pub const HEARTBEAT_INTERVAL: std::time::Duration =
+            std::time::Duration::from_millis(100);
     }
 
     pub const MINUS_INF_TENTHS: i16 = -650;
@@ -366,6 +835,30 @@ pub mod ucx {
         })
     }
 
+    /// The output-block base byte of one internal pair in the state
+    /// dump: the DSP output channel base plus the pair's first DSP
+    /// output.  This is the block the stand-alone input-mix records
+    /// live in.
+    pub fn output_block(pair: usize) -> Option<u16> {
+        output_pair_dsp(pair).map(|dsp| OUTPUT_DSP_BASE as u16 + dsp as u16)
+    }
+
+    /// The level address of the stand-alone input-mix record for one
+    /// hardware input into one internal output pair.  The pan word is
+    /// the next address.  Inputs 0–7 sit at `0xa0 + 2n`, inputs 8–9 at
+    /// `0xc0 + 2(n−8)` and inputs 10–17 at `0xe0 + 2(n−10)` inside the
+    /// pair's output block.
+    pub fn input_mix_record_reg(pair: usize, input: usize) -> Option<u16> {
+        let block = output_block(pair)?;
+        let offset = match input {
+            0..=7 => 0xa0 + (input as u16) * 2,
+            8..=9 => 0xc0 + ((input - 8) as u16) * 2,
+            10..=17 => 0xe0 + ((input - 10) as u16) * 2,
+            _ => return None,
+        };
+        Some((block << 8) | offset)
+    }
+
     /// Map an IF1 input-gain state address (`0x0007`, `0x0107`,
     /// `0x0207`, `0x0307`) to the input index.
     pub fn input_gain_index(addr: u16) -> Option<usize> {
@@ -374,6 +867,24 @@ pub mod ucx {
         }
         let channel = (addr >> 8) as usize;
         (channel < 4).then_some(channel)
+    }
+
+    /// Map a DSP output pair index (the `0x3d00` word value: 0 = AN 1/2,
+    /// 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2,
+    /// 6..=8 = ADAT pairs) to TotalControl's Phones-first pair order.
+    pub fn internal_pair_from_dsp_pair(dsp_pair: usize) -> Option<usize> {
+        match dsp_pair {
+            3 => Some(0), // Phones 7/8
+            0 => Some(1), // AN1/2
+            1 => Some(2), // AN3/4
+            2 => Some(3), // AN5/6
+            4 => Some(4), // SPDIF
+            5 => Some(5), // AS 1/2
+            6 => Some(6), // ADAT 3/4
+            7 => Some(7), // ADAT 5/6
+            8 => Some(8), // ADAT 7/8
+            _ => None,
+        }
     }
 
     /// Map an IF1 output-volume state address (channel 0x12..0x23, offset
@@ -486,6 +997,12 @@ pub mod ucx {
         (tenths.clamp(MINUS_INF_TENTHS, 60) << 4) as u16
     }
 
+    /// The source fader level for one side of a split destination.  Bit 2
+    /// marks the mono cell; the upper bits carry the same tenths-dB level.
+    pub fn fader_split_level(tenths: i16) -> u16 {
+        fader_level(tenths) | 0x4
+    }
+
     pub fn fader_pan(pan: i16) -> u16 {
         (((pan.clamp(-100, 100) << 4) as u16) | 0x8) as u16
     }
@@ -557,6 +1074,9 @@ mod tests {
     fn ucx_fader_fields_match_captures() {
         assert_eq!(ucx::fader_level(-106), 0xf960);
         assert_eq!(ucx::fader_level(-650), 0xd760);
+        assert_eq!(ucx::fader_split_level(-120), 0xf884);
+        assert_eq!(ucx::fader_split_level(-650), 0xd764);
+        assert_eq!(ucx::fader_split_level(-60), 0xfc44);
         assert_eq!(ucx::fader_pan(-100), 0xf9c8);
         assert_eq!(ucx::fader_pan(100), 0x0648);
         assert_eq!(ucx::fader_pan(0), 0x0008);
@@ -568,6 +1088,26 @@ mod tests {
         assert_eq!(value, 0x2000);
         assert_eq!(index, 126);
         assert!((uc::linear_from_wvalue(value) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn uc_matrix_word_keeps_the_cell_address_and_14_bit_range() {
+        let address = 36 * 3 + 18;
+        for linear in [0.1, 0.25, 0.5, 0.707, 1.0, 1.5, 2.0] {
+            let (value, index) = uc::matrix_word(linear, address);
+            // TMFX packing: low two level bits ride in wIndex 14:15 and
+            // the cell address stays in bits 0..13.
+            assert_eq!(index & 0x3fff, address, "gain {linear} moved the cell");
+            assert!(value <= 0x3fff, "gain {linear} exceeded the 14-bit level");
+            let level14 = ((value as u32) << 2) | ((index >> 14) & 3) as u32;
+            let measured = level14 as f32 / UC_UNITY_LEVEL14 as f32;
+            assert!((measured - linear).abs() < 0.001, "gain {linear} -> {measured}");
+        }
+        // A level ≡ 2 (mod 4) carries bits 10 in wIndex (capture-verified
+        // master write shape: wValue 0x20e8, wIndex 0x83e0 at 992+0).
+        let (value, index) = uc::matrix_word(33698.0 / 32768.0, 992);
+        assert_eq!(value, 0x20e8);
+        assert_eq!(index, 0x83e0);
     }
 
     #[test]
@@ -583,12 +1123,14 @@ mod tests {
 
     #[test]
     fn uc_output_attenuator_code_and_linear_round_trip() {
-        for raw in 0..=63u8 {
+        for raw in 0..=64u8 {
             let linear = uc::output_linear(raw);
             assert_eq!(uc::output_attenuation(linear), raw);
         }
         assert!((uc::output_linear(0) - 1.9953).abs() < 0.001);
         assert!((uc::output_linear(6) - 1.0).abs() < 1e-6);
+        assert_eq!(uc::output_linear(64), 0.0);
+        assert_eq!(uc::output_attenuation(0.0), 64);
     }
 
     #[test]
@@ -624,7 +1166,7 @@ mod tests {
         b[236..240].copy_from_slice(&(16u32 * 30).to_le_bytes());
         b[240..244].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let p = MeterPacket::parse(&b).unwrap();
-        assert_eq!(p.kind, MeterKind::InputsA);
+        assert_eq!(p.kind, MeterKind::InputsPostEffects);
         assert_eq!(p.power[0], 512 * 10_000);
         assert_eq!(p.peak[0], 1600);
         assert_eq!(p.fx_power, [512 * 1_600, 512 * 900]);
@@ -635,4 +1177,269 @@ mod tests {
     fn ep0_revision_uses_the_upper_word() {
         assert_eq!(firmware_revision(0x002e_0103), 46);
     }
+
+    #[test]
+    fn uc_meter_records_map_display_order() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
+        b[108..112].copy_from_slice(&0x01000000u32.to_le_bytes());
+        b[140..144].copy_from_slice(&0x02000000u32.to_le_bytes());
+        b[180..184].copy_from_slice(&0x03000000u32.to_le_bytes());
+        b[252..256].copy_from_slice(&0x04000000u32.to_le_bytes());
+        let p = UcMeterPacket::parse(&b).unwrap();
+        assert_eq!(p.analog_input(0), 0x01000000, "byte 108 is AN1");
+        assert_eq!(
+            p.digital_input(0),
+            0x02000000,
+            "byte 140 is the first digital input"
+        );
+        assert_eq!(p.playback(0), 0x03000000, "byte 180 is playback 1");
+        assert_eq!(p.output(0), 0x04000000, "byte 252 is output AN1");
+        assert!(!p.playback_ovr(0));
+        assert!(UcMeterPacket::parse(&[0u8; UcMeterPacket::LEN]).is_none());
+    }
+
+    #[test]
+    fn uc_flag_page_carries_playback_rms_power() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[150..152].copy_from_slice(&16384u16.to_le_bytes());
+        b[158..160].copy_from_slice(&1u16.to_le_bytes());
+        let p = UcRmsPacket::parse(&b).expect("flag page");
+        assert_eq!(p.playback(0), 16384);
+        assert_eq!(p.playback(1), 1);
+        assert!((uc_playback_rms_linear(p.playback(0)) - 0.7071).abs() < 0.001);
+        assert!(UcRmsPacket::parse(&[0u8; UcMeterPacket::LEN]).is_none());
+
+        // Every playback pair occupies the same eight-word stride; marker
+        // 0 is a valid flag-page marker.
+        let mut all = [0u8; UcMeterPacket::LEN];
+        all[4..8].copy_from_slice(&0u32.to_le_bytes());
+        for pair in 0..9 {
+            let left = 75 + 8 * pair;
+            all[left * 2..left * 2 + 2]
+                .copy_from_slice(&(pair as u16 + 1).to_le_bytes());
+            let right = 79 + 8 * pair;
+            all[right * 2..right * 2 + 2]
+                .copy_from_slice(&(pair as u16 + 101).to_le_bytes());
+        }
+        assert!(UcMeterPacket::parse(&all).is_none());
+        let all = UcRmsPacket::parse(&all).expect("flag page marker 0");
+        for pair in 0..9 {
+            assert_eq!(all.playback(pair * 2), pair as u16 + 1);
+            assert_eq!(all.playback(pair * 2 + 1), pair as u16 + 101);
+        }
+    }
+
+    #[test]
+    fn uc_flag_page_carries_input_rms_power() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        // AN5 (c=4) and S/PDIF L (c=8) live at 3 + 4c.
+        b[(3 + 4 * 4) * 2..(3 + 4 * 4) * 2 + 2]
+            .copy_from_slice(&1098u16.to_le_bytes());
+        b[(3 + 4 * 8) * 2..(3 + 4 * 8) * 2 + 2]
+            .copy_from_slice(&159u16.to_le_bytes());
+        let p = UcRmsPacket::parse(&b).expect("flag page");
+        assert_eq!(p.input(4), 1098);
+        assert_eq!(p.input(8), 159);
+        assert_eq!(p.input(5), 0);
+        assert!((uc_playback_rms_linear(p.input(4)) - 0.1831).abs() < 0.001);
+
+        // A page with only an input RMS word still parses.
+        let mut only = [0u8; UcMeterPacket::LEN];
+        only[4..8].copy_from_slice(&1u32.to_le_bytes());
+        only[(3 + 4 * 0) * 2..(3 + 4 * 0) * 2 + 2]
+            .copy_from_slice(&1u16.to_le_bytes());
+        assert!(UcRmsPacket::parse(&only).is_some());
+    }
+
+    #[test]
+    fn uc_input_ovr_records() {
+        let mut p = UcMeterPacket::default();
+        // Analog AN1: low halfword is the OVR word, high halfword 0x7fff.
+        p.records[0] = 0x7fff_ff04;
+        assert_eq!(p.analog_input_over_run(0), 4);
+        assert!(p.analog_input_ovr(0));
+        p.records[0] = 0x7fff_ff00;
+        assert_eq!(p.analog_input_over_run(0), 0);
+        assert!(!p.analog_input_ovr(0));
+        p.records[0] = 0x7fff_1234;
+        assert_eq!(p.analog_input_over_run(0), 0);
+        // Digital S/PDIF L: the low nibble is the full-scale-sample count
+        // when the level saturates.  The upper nibble is not part
+        // of the count and must not inflate the gate.
+        p.records[8] = 0x7fffffcf;
+        assert_eq!(p.digital_input_over_run(0), 0x0f);
+        assert!(p.digital_input_ovr(0));
+        p.records[8] = 0x7fffff05;
+        assert_eq!(p.digital_input_over_run(0), 5);
+        assert!(p.digital_input_ovr(0));
+        p.records[8] = 0x7fffff67;
+        assert_eq!(p.digital_input_over_run(0), 7);
+        assert!(p.digital_input_ovr(0));
+        p.records[8] = 0x7fffff02;
+        assert!(!p.digital_input_ovr(0), "count 2 is under the gate");
+        p.records[8] = 0x0ccd0000;
+        assert!(!p.digital_input_ovr(0));
+        p.records[8] = 0x7fffff00;
+        assert!(!p.digital_input_ovr(0));
+    }
+
+    #[test]
+    fn uc_win_rme_data_page_uses_word_six_and_is_not_rms() {
+        // UC_WIN_RME marks neither page with 0x1fff.  Its data page sets
+        // word 6 and carries the Peak/OVR records; its flag page leaves
+        // word 6 zero.  A data page read as RMS would turn playback 1's
+        // peak at word 91 into fake RMS on AN5/6 and Main's peak at word
+        // 139 into fake RMS on ADAT7/8.
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&0u32.to_le_bytes());
+        b[6 * 2..6 * 2 + 2].copy_from_slice(&8191u16.to_le_bytes());
+        b[91 * 2..91 * 2 + 2].copy_from_slice(&12000u16.to_le_bytes());
+        b[139 * 2..139 * 2 + 2].copy_from_slice(&80u16.to_le_bytes());
+        b[180..184].copy_from_slice(&0x3fff0000u32.to_le_bytes());
+
+        let data = UcMeterPacket::parse(&b).expect("data page marker 0");
+        assert_eq!(data.playback(0) >> 16, 0x3fff);
+        assert!(UcRmsPacket::parse(&b).is_none(), "data page is not RMS");
+
+        // The same marker and word 6 zero is the flag page.
+        b[6 * 2..6 * 2 + 2].fill(0);
+        b[75 * 2..75 * 2 + 2].copy_from_slice(&16384u16.to_le_bytes());
+        assert!(UcMeterPacket::parse(&b).is_none());
+        assert!(UcRmsPacket::parse(&b).is_some(), "flag page carries RMS");
+    }
+
+    #[test]
+    fn uc_playback_ovr_is_the_first_word_high_byte() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
+        b[180..184].copy_from_slice(&0x7fffff03u32.to_le_bytes());
+        let p = UcMeterPacket::parse(&b).unwrap();
+        assert!(p.playback_ovr(0));
+        assert!(!p.playback_ovr(1));
+
+        // 0xff00 is the no-over filler, not an active OVR.
+        b[180..184].copy_from_slice(&0x7fffff00u32.to_le_bytes());
+        let p = UcMeterPacket::parse(&b).unwrap();
+        assert!(!p.playback_ovr(0));
+    }
+
+    #[test]
+    fn uc_meter_flag_page_is_not_a_meter_page() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        // The flag page carries live digital input records but no playback
+        // or output levels.
+        b[140..144].copy_from_slice(&0x03000000u32.to_le_bytes());
+        assert!(UcMeterPacket::parse(&b).is_none());
+
+        b[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
+        assert!(UcMeterPacket::parse(&b).is_some());
+    }
+
+    #[test]
+    fn uc_playback_records_decode_the_peak_word() {
+        // Captured with a steady 1 kHz playback stream: the upper halfword
+        // is the 16-bit peak; the lower halfword is the separate OVR field.
+        assert!((uc_playback_dbfs(0x3fff0000).unwrap() + 6.0206).abs() < 0.01);
+        assert!((uc_playback_dbfs(0x1470000).unwrap() + 40.0).abs() < 0.1);
+        assert!((uc_playback_dbfs(0x0cce0000).unwrap() + 20.0).abs() < 0.1);
+        assert_eq!(uc_playback_dbfs(0), Some(f32::NEG_INFINITY));
+    }
+
+    #[test]
+    fn uc_analog_input_records_decode_the_linear_scale() {
+        // The upper halfword is a linear 16-bit peak word: 0x8000 is full
+        // scale.  AP capture: a looped -20 dBFS tone read 0x21d9 on AN5
+        // at the -10 dBV input reference.
+        assert!((uc_analog_input_dbfs(0x21d90000).unwrap() + 11.56).abs() < 0.05);
+        assert!((uc_analog_input_dbfs(1036u32 << 16).unwrap() + 30.0).abs() < 0.05);
+        assert!(uc_analog_input_dbfs(1u32 << 16).unwrap() + 90.3 < 0.1);
+        assert_eq!(uc_analog_input_dbfs(0), Some(f32::NEG_INFINITY));
+    }
+
+    #[test]
+    fn uc_digital_input_records_decode_the_linear_scale() {
+        // Bits 8..30 are a linear peak word: 0x800000 is full scale.
+        // Bit 31 is not level data; TotalMix FX masks it out (`0x7fffff00`).
+        // AP capture: the physical S/PDIF loop at -20 dBFS read 0x0ccd0000.
+        assert!((uc_digital_dbfs(0x0ccd0000).unwrap() + 20.0).abs() < 0.05);
+        let level = (UC_DIGITAL_FULL_SCALE * 10f32.powf(-6.0 / 20.0)) as u32;
+        assert!((uc_digital_dbfs(level << 8).unwrap() + 6.0).abs() < 0.05);
+        assert_eq!(uc_digital_dbfs(0), Some(f32::NEG_INFINITY));
+        // The low byte is an over count, not a half-dB headroom value.  It
+        // does not move the level past the saturated level.  Bit 31 does
+        // not move it either.
+        assert!(uc_digital_dbfs(0x7fffff0f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0x7fffff2f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0x7fffff6f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0xffffffff).unwrap().abs() < 1e-5);
+        // No-data fillers are not levels and must not peg the meter.
+        assert_eq!(uc_digital_dbfs(0x00001fff), None);
+        assert_eq!(uc_digital_dbfs(0x00000fff), None);
+    }
+
+    #[test]
+    fn uc_data_page_header_carries_output_rms() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
+        // A nonzero record keeps the page a meter page.
+        b[252..256].copy_from_slice(&0x0100_0000u32.to_le_bytes());
+        // AN5 left/right: full-scale sine power (0.5) -> 0.7071 RMS.
+        b[0..4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        b[8..12].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        // ADAT 7/8 right is the last header word at byte 104.
+        b[104..108].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+        let p = UcMeterPacket::parse(&b).expect("data page");
+        assert_eq!(p.output_header_rms(4), 0x4000_0000);
+        assert_eq!(p.output_header_rms(5), 0x4000_0000);
+        assert_eq!(p.output_header_rms(17), 0x2000_0000);
+        assert_eq!(p.output_header_rms(0), 0, "AN1 is on the flag page");
+        assert!((uc_output_header_rms_linear(0x4000_0000) - 0.70710677).abs() < 1e-5);
+    }
+
+    /// Role comes from the heartbeat position: the peak parser accepts a
+    /// page regardless of its words, and the RMS parser does the same.
+    /// Content is never used to classify a page.
+    #[test]
+    fn uc_heartbeat_role_is_positional() {
+        let mut rms = [0u8; UcMeterPacket::LEN];
+        // A silent RMS half: all words zero.
+        let r = UcRmsPacket::parse_rms_page(&rms).expect("rms half accepted");
+        assert_eq!(r.input(0), 0);
+        // A peak half with an AN record and one header group.
+        let mut peak = [0u8; UcMeterPacket::LEN];
+        peak[108..112].copy_from_slice(&0x0000_4600u32.to_le_bytes());
+        peak[0..4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        let p = UcMeterPacket::parse_peak_page(&peak).expect("peak half accepted");
+        assert_eq!(p.analog_input(0), 0x0000_4600);
+        assert_eq!(p.output_header_rms(4), 0x4000_0000);
+        // Swapping the two halves must not be inferred from content: the
+        // positional parsers decode whatever they are given.
+        assert!(UcMeterPacket::parse_peak_page(&rms).is_some());
+        assert!(UcRmsPacket::parse_rms_page(&peak).is_some());
+        // Wrong length is rejected.
+        assert!(UcMeterPacket::parse_peak_page(&peak[..100]).is_none());
+    }
+
+    /// A record page with one valid input record is a meter page even when
+    /// the rest of the record region is silence and no-data fillers.
+    #[test]
+    fn uc_record_page_with_one_real_record_is_a_meter_page() {
+        let mut b = [0u8; UcMeterPacket::LEN];
+        b[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
+        // AN1 carries a small but valid linear peak; the playback bank is
+        // no-data fillers.
+        b[108..112].copy_from_slice(&0x0001_1000u32.to_le_bytes());
+        for slot in (180..324).step_by(4) {
+            b[slot..slot + 4].copy_from_slice(&0x0000_1fffu32.to_le_bytes());
+        }
+        let p = UcMeterPacket::parse(&b).expect("record page accepted");
+        assert_eq!(p.analog_input(0), 0x0001_1000);
+        assert!(p.output_header_rms(4) == 0, "record page header stays empty");
+    }
+
+
 }

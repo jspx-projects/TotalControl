@@ -1,0 +1,22 @@
+[
+ {
+  "link_output": {
+   "pair": 3,
+   "on": true
+  }
+ },
+ {
+  "link_input": {
+   "pair": 0,
+   "on": false
+  }
+ },
+ {
+  "cell": {
+   "source": 0,
+   "dest": 8,
+   "level": -6.0,
+   "pan": 30.0
+  }
+ }
+]

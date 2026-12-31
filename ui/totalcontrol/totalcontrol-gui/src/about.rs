@@ -13,10 +13,25 @@ use totalcontrol_core::RmeDevice;
 
 use crate::app::{Message, TotalControl};
 use crate::theme;
+use crate::widgets::strip::centered_label_auto;
+use crate::widgets::strip::centered_label_colored_auto;
 
 /// Where the source and the releases live: the same URL `totalcontrol.desktop`
 /// carries as its homepage.
 pub const REPO_URL: &str = "https://github.com/jspx-projects/TotalControl";
+
+/// The identifier of the running build (`<git hash>[-dirty]-<UTC build
+/// time>`), stamped by `build.rs`.  The release profile is deterministic, so
+/// two builds of the same sources share their checksum; this string is what
+/// distinguishes them, in About, in a bug report and in `--build-id`.
+pub const BUILD_ID: &str = env!("TC_BUILD_ID");
+
+/// The distributed revision: `0.1.0` is shown as `0.1`.  A revision names one
+/// RPM or DEB release.
+fn version() -> String {
+    let raw = env!("CARGO_PKG_VERSION");
+    raw.strip_suffix(".0").unwrap_or(raw).to_string()
+}
 
 /// The card's width cap at `ui_scale == 1.0`: wide enough for the repo URL
 /// on one line, narrow enough to read as a dialog, and capped rather than
@@ -30,7 +45,7 @@ fn header(scale: f32) -> Element<'static, Message> {
             .size(theme::TEXT_DIALOG * scale),
         Space::new().width(Length::Fill),
         // Same title/Close pair as the device popover (`app::device_panel`).
-        button(text("Close").size(theme::TEXT_DIALOG * scale))
+        button(centered_label_auto("Close", theme::TEXT_DIALOG * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .style(theme::ghost_button)
             .on_press(Message::ToggleAbout),
@@ -46,7 +61,7 @@ fn header(scale: f32) -> Element<'static, Message> {
 const SHORTCUTS: [(&str, &str); 12] = [
     ("Tab", "Next view (Quick, Mixer, Matrix)"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-    ("Ctrl + / Ctrl - / Ctrl 0", "Zoom in / out / reset (also Ctrl+wheel)"),
+    ("Ctrl + wheel", "Zoom in from fit size; out stops at fit"),
     ("Ctrl ,", "TotalControl settings (tray, autostart)"),
     ("F11", "Full screen"),
     ("Esc", "Close a dialog, cancel an edit"),
@@ -114,10 +129,10 @@ pub fn about_modal(state: &TotalControl) -> Element<'_, Message> {
 
     let identity = column![
         row![
-            text("TotalControl")
+            text("TotalControl GUI")
                 .color(theme::text_primary())
                 .size(theme::TEXT_DIALOG * scale),
-            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+            text(format!("v{}", version()))
                 .color(theme::text_sec())
                 .size(theme::TEXT_DIALOG * scale),
         ]
@@ -126,14 +141,17 @@ pub fn about_modal(state: &TotalControl) -> Element<'_, Message> {
         text("Open-source TotalMix replacement for RME audio interfaces")
             .color(theme::text_sec())
             .size(theme::TEXT_DIALOG * scale),
+        text(format!("Build {BUILD_ID}"))
+            .color(theme::text_sec())
+            .size(theme::TEXT_SM * scale),
         text(device)
             .color(theme::text_sec())
             .size(theme::TEXT_DIALOG * scale),
-        button(
-            text(REPO_URL)
-                .color(theme::ACCENT)
-                .size(theme::TEXT_DIALOG * scale)
-        )
+        button(centered_label_colored_auto(
+            REPO_URL,
+            theme::TEXT_DIALOG * scale,
+            theme::ACCENT,
+        ))
         .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
         .style(theme::plain_button)
         .on_press(Message::OpenRepoUrl),
@@ -196,4 +214,23 @@ pub fn about_modal(state: &TotalControl) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleAbout),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BUILD_ID;
+
+    /// `<hash>[-dirty]-<YYYYMMDDTHHMMSSZ>`, so a bug report can name the
+    /// exact binary. Hosts without `date` fall back to epoch seconds.
+    #[test]
+    fn the_build_id_carries_a_source_and_a_stamp() {
+        let (rest, stamp) = BUILD_ID.rsplit_once('-').expect("a build id ends in its stamp");
+        assert!(!rest.is_empty(), "the hash is missing from {BUILD_ID:?}");
+        assert!(!stamp.is_empty(), "the stamp is missing from {BUILD_ID:?}");
+        let dated = stamp.ends_with('Z') && stamp.len() == 16 && stamp.as_bytes()[8] == b'T';
+        assert!(
+            dated || stamp.chars().all(|c| c.is_ascii_digit()),
+            "unexpected stamp {stamp:?}"
+        );
+    }
 }

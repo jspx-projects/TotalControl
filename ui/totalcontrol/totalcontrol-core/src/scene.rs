@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::channel::{InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{InputChannel, InputLevel, OutputChannel, PlaybackChannel};
 use crate::device::DeviceSettings;
 use crate::error::Error;
 
@@ -127,6 +127,24 @@ pub struct Scene {
 
     /// Global device-level settings.
     pub settings: DeviceSettings,
+
+    /// Main-bus sends (destination 0), one per routed mono source.
+    /// The per-pair channel model has no Main row, so the link
+    /// projection carries these beside it. Empty for direct captures
+    /// and legacy scenes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_sends: Vec<MainSend>,
+}
+
+/// One source's send into the Main bus (destination 0).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MainSend {
+    /// 0–17 hardware input, 18–35 software playback.
+    pub source: usize,
+    /// Linear gain, 1.0 = 0 dB. Zero is no routing.
+    pub gain: f32,
+    /// Send pan/balance, -100..100.
+    pub pan: i8,
 }
 
 /// One mono matrix cell that is not implied by the per-pair channel model.
@@ -149,9 +167,11 @@ impl Scene {
             inputs: Vec::new(),
             playbacks: Vec::new(),
             outputs: Vec::new(),
+            main_sends: Vec::new(),
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
                 clock_sources: Vec::new(),
+                dsp_software_version: 0,
                 spdif_optical: false,
                 spdif_emphasis: false,
                 spdif_professional: false,
@@ -161,6 +181,8 @@ impl Scene {
                 an12: false,
                 eq_for_record: false,
                 optical_out_spdif: false,
+                optical1_spdif: false,
+                optical2_format: 0,
                 dim: false,
                 dim_amount_db: -20.0,
                 dim_saved: Vec::new(),
@@ -168,8 +190,29 @@ impl Scene {
                 main_out: None,
                 main_b_out: None,
                 mono: false,
+                output_mute_enable: true,
                 mute_fx: false,
                 external_input: false,
+                external_input_channel: None,
+                external_input_gain_db: 0.0,
+                recall_db: -10.0,
+                speaker_b_linked: false,
+                cue_target: None,
+                cue_target_pair: None,
+                pfl_mode: false,
+                pfl_exclusive: false,
+                talkback_active: false,
+                talk_channel: None,
+                listen_channel: None,
+                talkback_dim_db: -20.0,
+                listenback_dim_db: -20.0,
+                reset_balance_pan: false,
+                link_rev: true,
+                link_rev_main: false,
+                phones_out: None,
+                phones_2_out: None,
+                phones_3_out: None,
+                phones_4_out: None,
                 fx_send_db: None,
                 reverb: None,
                 echo: None,
@@ -181,6 +224,8 @@ impl Scene {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                input_source_adat2: false,
+                word_clock_output: false,
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
@@ -198,7 +243,7 @@ impl Scene {
         serde_json::from_str(json)
     }
 
-    /// Make a UCX scene match the pair-wide rules of the unit.
+    /// Make a scene match the pair-wide rules of the unit.
     ///
     /// A linked input pair has one low cut/EQ/dynamics block, one FX send
     /// and one preamp/reference group; a write to either side changes both.
@@ -206,7 +251,7 @@ impl Scene {
     /// applies to output EQ, dynamics and FX return.  Normalise the scene
     /// to the left side so the model and the device agree before any write
     /// or comparison.
-    pub fn normalize_ucx_pairs(&mut self) {
+    pub fn normalize_linked_pairs(&mut self) {
         for pair in 0..self.inputs.len() / 2 {
             if !self
                 .settings
@@ -245,6 +290,24 @@ impl Scene {
         for output in &mut self.outputs {
             output.fx_return_db = output.fx_return_db.clamp(-65.0, 0.0);
         }
+        // A linked output pair has one send per source. Its
+        // odd-destination slots follow the per-pair slots.
+        for pair in 0..self.outputs.len() / 2 {
+            if self
+                .settings
+                .output_link
+                .get(pair)
+                .copied()
+                .unwrap_or(true)
+            {
+                for input in &mut self.inputs {
+                    input.clear_odd_send(pair);
+                }
+                for playback in &mut self.playbacks {
+                    playback.clear_odd_send(pair);
+                }
+            }
+        }
         for pair in 0..self.outputs.len() / 2 {
             if !self
                 .settings
@@ -267,6 +330,28 @@ impl Scene {
             target.fx_return_db = saved.fx_return_db;
             target.mute = saved.mute;
             target.solo = saved.solo;
+        }
+
+        // The UCX reference groups.  Inputs 5-8 share one code, the three
+        // line output pairs share one code, and the Phones pair has its own.
+        // The stored group setting is authoritative; the channel leaves are
+        // its projection.
+        if self.inputs.len() >= 8 {
+            let code = self.settings.line_in_ref_58;
+            for input in self.inputs.iter_mut().take(8).skip(4) {
+                input.ref_level = code;
+                input.level = InputLevel::from_code(code);
+            }
+        }
+        if self.outputs.len() >= 8 {
+            let line = self.settings.line_out_ref;
+            for output in self.outputs.iter_mut().take(8).skip(2) {
+                output.ref_level = line as u8;
+            }
+            let phones = self.settings.phones_ref;
+            for output in self.outputs.iter_mut().take(2) {
+                output.ref_level = phones as u8;
+            }
         }
     }
 
@@ -460,9 +545,6 @@ impl Scene {
         }
         if a.an12 != b.an12 {
             h.an12 = a.an12;
-        }
-        if a.eq_for_record != b.eq_for_record {
-            h.eq_for_record = a.eq_for_record;
         }
         if a.pitch_percent != b.pitch_percent {
             h.pitch_percent = a.pitch_percent;
@@ -674,6 +756,25 @@ mod tests {
         assert_eq!(host.settings.sample_rate, 44_100);
         assert_eq!(host.settings.clock_source, "Internal");
         assert!(!host.settings.optical_out_spdif);
+    }
+
+    #[test]
+    fn device_owned_record_dry_is_not_serialized() {
+        let mut scene = Scene::new("auto");
+        scene.settings.eq_for_record = true;
+        let json = scene.to_json().unwrap();
+        assert!(
+            !json.contains("eq_for_record"),
+            "the unit reports the option; the workspace does not store it"
+        );
+        // A workspace written while the field was still a host cache loads.
+        let legacy = json.replacen(
+            "\"pitch_percent\": 0.0",
+            "\"eq_for_record\": true,\n    \"pitch_percent\": 0.0",
+            1,
+        );
+        let loaded = Scene::from_json(&legacy).unwrap();
+        assert!(loaded.settings.eq_for_record);
     }
 
     /// Point the shared auto file at a temp path so tests never touch

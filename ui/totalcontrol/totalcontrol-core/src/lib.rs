@@ -1,57 +1,58 @@
 //! `totalcontrol-core` — Abstraction layer for RME audio interfaces on Linux.
 //!
 //! This crate provides a hardware-agnostic interface for controlling
-//! RME audio interfaces through ALSA mixer controls.
+//! RME audio interfaces through the kernel hwdep control node.
 //!
 //! # Design
 //!
 //! The main entrypoint is the [`RmeDevice`] trait, implemented by each
-//! supported RME interface (e.g. [`BabyfacePro`]).
+//! supported RME interface (Fireface UC/UCX and Babyface-classic).
 //!
 //! A device exposes:
 //! - [`InputChannel`]s (physical hardware inputs)
 //! - [`PlaybackChannel`]s (software playback streams)
 //! - Global [`DeviceSettings`] (clock, SPDIF, etc.)
 
+pub mod audio_path;
 #[cfg(feature = "alsa")]
-pub mod babyface;
-#[cfg(feature = "alsa")]
-pub mod fireface;
-#[cfg(feature = "alsa")]
-pub(crate) mod capture_meter;
+pub mod babyface_classic;
 pub mod capabilities;
 pub mod channel;
-pub(crate) mod curves;
 pub mod device;
 pub mod error;
 #[cfg(feature = "alsa")]
-pub mod mixer;
+pub mod fireface;
+pub mod arc_commands;
+pub mod latency;
+pub mod menu;
 pub mod mock;
 pub mod panel;
+pub mod tray_config;
+pub mod presets;
 pub mod profile;
 pub mod profiles;
+pub mod program_keys;
 pub mod pw_clock;
-pub mod pw_follow;
-pub mod pw_input;
 pub mod pw_meter;
 pub mod scene;
-#[cfg(feature = "usb")]
-pub mod usb;
+pub mod workspace;
 
 #[cfg(feature = "alsa")]
-pub use babyface::BabyfacePro;
-#[cfg(feature = "alsa")]
-pub use fireface::{DeviceIdentity as FirefaceIdentity, DeviceInfo as FirefaceInfo, Fireface, Model as FirefaceModel};
+pub use babyface_classic::BabyfaceClassic;
 pub use capabilities::DeviceCapabilities;
 pub use channel::{
     ChannelId, ChannelType, Dynamics, Echo, InputChannel, InputLevel, OutputChannel,
-    PlaybackChannel, Reverb, Sensitivity,
+    OutputLevel, PlaybackChannel, Reverb, RoomEq, RoomEqBand, Sensitivity,
 };
-pub use device::{DeviceSettings, RmeDevice, TalkbackConfig};
+pub use device::{
+    DeviceSettings, GenerationKey, InputSyncState, MeterReading, RmeDevice, SyncInput,
+    TalkbackConfig,
+};
 pub use error::Error;
 #[cfg(feature = "alsa")]
-pub use mixer::AlsaMixer;
-pub use mock::MockBabyfacePro;
+pub use fireface::{
+    DeviceIdentity as FirefaceIdentity, DeviceInfo as FirefaceInfo, Fireface,
+    Model as FirefaceModel,
+};
+pub use mock::MockDevice;
 pub use scene::Scene;
-#[cfg(feature = "usb")]
-pub use usb::BabyfaceProUsb;

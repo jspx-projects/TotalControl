@@ -1,15 +1,14 @@
-//! The GUI's own preferences — how the window was laid out, not what the
-//! mixer is doing (that is the shared auto-saved scene, see
-//! `totalcontrol_core::scene`). One JSON file in the XDG config directory
-//! (`$XDG_CONFIG_HOME/totalcontrol/gui.json`, else `~/.config/totalcontrol/gui.json`):
-//! the open view, the sidebar's state, the mixer row count, the zoom, and
-//! the user's channel names, the PipeWire rate / buffer size forced here.
+//! The legacy `gui.json` preference format.
 //!
-//! Every field is optional on read (`#[serde(default)]`), so a file from
-//! an older build, or a hand-edited one missing keys, still loads and
-//! leaves the rest at the app's defaults. A file that does not parse at
-//! all is ignored the same way: preferences are a convenience, never a
-//! reason not to start.
+//! This module is a migration input only.  The GUI config (`.tcgui`) owns
+//! durable GUI state, and TCS settings own the operational values (OSC,
+//! engine, Remote, tray and the selected unit).  The old
+//! `gui.json` is read once when no current workspace exists and is then
+//! left untouched as a backup.
+//!
+//! Every field is optional on read (`#[serde(default)]`), so an older
+//! file, or a hand-edited one missing keys, still loads and leaves the
+//! rest at the app's defaults.
 
 use std::path::{Path, PathBuf};
 
@@ -95,11 +94,9 @@ pub struct Prefs {
     /// Control Room monitoring assignments, by `ASSIGN_DESTS` index.
     #[serde(default)]
     pub assign: [Option<usize>; 7],
-    /// Virtual 5.1/7.1 PipeWire outputs created while TotalControl runs.
+    /// Virtual 5.1 PipeWire output created while TotalControl runs.
     #[serde(default)]
     pub surround_51: bool,
-    #[serde(default)]
-    pub surround_71: bool,
     /// Control Room monitoring settings, configured in the settings dialog.
     #[serde(default)]
     pub control_room: ControlRoomSettings,
@@ -119,11 +116,10 @@ pub struct Prefs {
     /// TotalMix's "Show Names": display the original names even where the
     /// user renamed a channel.
     pub show_original_names: bool,
-    /// The PipeWire rate / buffer size forced from the Settings panel
-    /// (`0` = PipeWire's own), applied again at launch.
+    /// The PipeWire rate / buffer size stored from the Settings panel
+    /// (`0` = the graph default), applied again at launch.
     pub engine_force_rate: Option<u32>,
-    /// How the graph rate is chosen.  Missing in older files: a non-zero
-    /// `engine_force_rate` means a fixed rate, otherwise Auto.
+    /// The retired playback mode. Missing in older files; read and ignored.
     #[serde(default)]
     pub engine_rate_mode: Option<crate::app::EngineRateMode>,
     /// Logical size of the window at the last close.
@@ -153,7 +149,7 @@ pub struct Prefs {
     /// OSC control surface, enabled from the app settings.
     #[serde(default)]
     pub osc_enabled: bool,
-    /// Classic banked or absolute-channel Global OSC.
+    /// Banked OSC 1.96 or absolute-channel Global OSC.
     #[serde(default)]
     pub osc_mode: crate::osc::OscDialect,
     #[serde(default = "default_osc_recv_port")]
@@ -182,6 +178,7 @@ pub fn load(path: &Path) -> Prefs {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -209,7 +206,8 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_through_a_file() {
-        let dir = std::env::temp_dir().join(format!("totalcontrol-prefs-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("totalcontrol-prefs-test-{}", std::process::id()));
         let file = dir.join("gui.json");
         let prefs = Prefs {
             view: Some(View::Matrix),
@@ -222,12 +220,11 @@ mod tests {
             labels: vec![(ChannelId::Input(0), "Vocal".into())],
             show_original_names: true,
             engine_force_rate: Some(96_000),
-            engine_rate_mode: Some(crate::app::EngineRateMode::Follow),
+            engine_rate_mode: Some(crate::app::EngineRateMode::Auto),
             window_size: Some((1600.0, 900.0)),
             keep_in_tray: Some(false),
             engine_force_quantum: Some(128),
             surround_51: true,
-            surround_71: true,
             osc_enabled: true,
             osc_mode: crate::osc::OscDialect::Global,
             osc_recv_port: 9010,
@@ -284,7 +281,8 @@ mod tests {
 
     #[test]
     fn a_corrupt_file_is_ignored() {
-        let dir = std::env::temp_dir().join(format!("totalcontrol-prefs-bad-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("totalcontrol-prefs-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("gui.json");
         std::fs::write(&file, "{ not json").unwrap();

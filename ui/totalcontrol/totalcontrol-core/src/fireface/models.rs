@@ -1,150 +1,118 @@
-//! Per-model configuration for the hwdep Fireface backend.
+//! Personality identity and profile selection for the hwdep backend.
 //!
-//! Wire encoding lives in `protocol.rs`; channel topology lives in
-//! `crate::profiles`.  This file is the one place that combines those with
-//! the model identity and capability surface.  Generic device code must
-//! consult a `ModelSpec` rather than switch on `Model` for configuration.
+//! Wire encoding lives in `protocol.rs`; channel topology and host
+//! operations live in the profile table under `crate::profiles`.
 
-use crate::capabilities::DeviceCapabilities;
 use crate::profile::DeviceProfile;
 
 use super::device::Model;
 
-pub struct ModelSpec {
-    pub model: Model,
-    pub name: &'static str,
-    pub card_id: &'static str,
-    pub profile: &'static DeviceProfile,
-    pub capabilities: DeviceCapabilities,
-    /// The clock sources the unit's Settings dialog offers, in order.
-    pub clock_sources: &'static [&'static str],
+/// Transport/personality identity reported by the kernel for one unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Personality {
+    UcPc,
+    UcAp,
+    UcxIf0,
+    UcxIf5,
 }
 
-pub const UC: ModelSpec = ModelSpec {
-    model: Model::Uc,
-    name: "Fireface UC",
-    card_id: "FirefaceUC",
-    profile: &crate::profiles::uc::PROFILE,
-    capabilities: DeviceCapabilities {
-        protocol_features: false,
-        eq: false,
-        low_cut: false,
-        loopback: true,
-        no_trim: true,
-        talkback: false,
-        phase: true,
-        phase_without_eq: true,
-        output_phase: false,
-        output_balance: true,
-        stereo_split: true,
-        matrix_cells: true,
-        class_compliant: false,
-        input_phantom: true,
-        input_pad: true,
-        input_level: false,
-        input_autoset: false,
-        dynamics: false,
-        fx: false,
-        pitch: false,
-        width: true,
-        channel_width: false,
-        ms_proc: true,
-        an12: true,
-        input_link: true,
-        eq_for_record: false,
-        optical_out: true,
-    },
-    clock_sources: &["Internal", "SPDIF Coaxial", "Optical", "Word Clock", "LTC"],
-};
+impl Personality {
+    pub fn from_model(model: Model, iso: bool) -> Option<Self> {
+        Some(match (model, iso) {
+            (Model::Uc, false) => Personality::UcPc,
+            (Model::Uc, true) => Personality::UcAp,
+            (Model::Ucx, true) => Personality::UcxIf0,
+            (Model::Ucx, false) => Personality::UcxIf5,
+        })
+    }
 
-pub const UCX: ModelSpec = ModelSpec {
-    model: Model::Ucx,
-    name: "Fireface UCX",
-    card_id: "FirefaceUCX",
-    profile: &crate::profiles::ucx::PROFILE,
-    capabilities: DeviceCapabilities {
-        protocol_features: true,
-        eq: true,
-        low_cut: true,
-        loopback: true,
-        no_trim: true,
-        talkback: true,
-        phase: true,
-        phase_without_eq: false,
-        output_phase: true,
-        output_balance: true,
-        stereo_split: true,
-        matrix_cells: true,
-        class_compliant: false,
-        // The UCX phantom register is measured on inputs 1/2 (`NN08`).
-        // There is no PAD; Level is the pad-equivalent.
-        input_phantom: true,
-        input_pad: false,
-        input_level: true,
-        input_autoset: true,
-        dynamics: true,
-        fx: true,
-        // These globals currently have no UCX write path in this backend.
-        pitch: false,
-        width: false,
-        channel_width: true,
-        ms_proc: false,
-        an12: false,
-        input_link: true,
-        eq_for_record: true,
-        optical_out: true,
-    },
-    // The UCX has no LTC clock source (manual 7.1): Internal, Word,
-    // SPDIF coax. and Optical In.  Its clock field is two bits.
-    clock_sources: &["Internal", "SPDIF Coaxial", "Optical", "Word Clock"],
-};
+    pub fn model(self) -> Model {
+        match self {
+            Personality::UcPc | Personality::UcAp => Model::Uc,
+            Personality::UcxIf0 | Personality::UcxIf5 => Model::Ucx,
+        }
+    }
 
-pub fn for_model(model: Model) -> &'static ModelSpec {
-    match model {
-        Model::Uc => &UC,
-        Model::Ucx => &UCX,
+    pub fn label(self) -> &'static str {
+        match self {
+            Personality::UcPc => "UC PC (interrupt)",
+            Personality::UcAp => "UC AP (ISO)",
+            Personality::UcxIf0 => "UCX IF0 (ISO)",
+            Personality::UcxIf5 => "UCX IF5 (interrupt)",
+        }
+    }
+
+    /// Short form shown in the device chip.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Personality::UcPc => "PC",
+            Personality::UcAp => "AP",
+            Personality::UcxIf0 => "IF0",
+            Personality::UcxIf5 => "IF5",
+        }
+    }
+}
+
+/// Select the profile for one reported personality.
+pub fn profile_for_personality(personality: Personality) -> &'static DeviceProfile {
+    match personality {
+        Personality::UcPc => &crate::profiles::uc::PC,
+        Personality::UcAp => &crate::profiles::uc::AP,
+        Personality::UcxIf0 => &crate::profiles::ucx::IF0,
+        Personality::UcxIf5 => &crate::profiles::ucx::IF5,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::ProfileId;
 
     #[test]
-    fn uc_exposes_routing_phase_and_balance_without_dsp() {
-        let caps = UC.capabilities;
-        assert!(caps.matrix_cells);
-        assert!(caps.loopback);
-        assert!(caps.phase);
-        assert!(caps.phase_without_eq);
-        assert!(caps.output_balance);
-        assert!(!caps.protocol_features);
-        assert!(!caps.eq);
+    fn personality_is_derived_from_model_and_transport() {
+        assert_eq!(
+            Personality::from_model(Model::Uc, false),
+            Some(Personality::UcPc)
+        );
+        assert_eq!(
+            Personality::from_model(Model::Uc, true),
+            Some(Personality::UcAp)
+        );
+        assert_eq!(
+            Personality::from_model(Model::Ucx, true),
+            Some(Personality::UcxIf0)
+        );
+        assert_eq!(
+            Personality::from_model(Model::Ucx, false),
+            Some(Personality::UcxIf5)
+        );
     }
 
     #[test]
-    fn ucx_exposes_measured_strip_and_dsp_controls() {
-        let caps = UCX.capabilities;
-        assert!(caps.protocol_features);
-        assert!(caps.eq);
-        assert!(caps.phase);
-        assert!(caps.loopback);
-        assert!(!caps.phase_without_eq);
-        assert!(caps.output_balance);
-        assert!(caps.matrix_cells);
-        assert!(caps.input_phantom);
-        assert!(!caps.input_pad);
-        assert!(caps.input_level);
-        assert!(caps.input_autoset);
-        assert!(caps.dynamics);
-        assert!(caps.fx);
-        assert!(caps.matrix_cells);
-        assert!(!caps.pitch);
-        assert!(!caps.width);
-        assert!(!caps.ms_proc);
-        assert!(!caps.an12);
-        assert!(caps.input_link);
-        assert!(caps.eq_for_record);
-        assert!(caps.optical_out);
+    fn personality_short_labels_match_the_device_display() {
+        assert_eq!(Personality::UcPc.short_label(), "PC");
+        assert_eq!(Personality::UcAp.short_label(), "AP");
+        assert_eq!(Personality::UcxIf0.short_label(), "IF0");
+        assert_eq!(Personality::UcxIf5.short_label(), "IF5");
+    }
+
+    #[test]
+    fn personality_selects_its_profile() {
+        assert_eq!(
+            profile_for_personality(Personality::UcPc).id,
+            ProfileId::UcPc
+        );
+        assert_eq!(
+            profile_for_personality(Personality::UcAp).id,
+            ProfileId::UcAp
+        );
+        assert_eq!(
+            profile_for_personality(Personality::UcxIf0).id,
+            ProfileId::UcxIf0
+        );
+        assert_eq!(
+            profile_for_personality(Personality::UcxIf5).id,
+            ProfileId::UcxIf5
+        );
     }
 }

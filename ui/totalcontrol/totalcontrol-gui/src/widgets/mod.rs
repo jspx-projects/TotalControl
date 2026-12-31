@@ -1,9 +1,13 @@
 pub mod crosspoint;
+pub mod dialog;
 pub mod dynamics_plot;
 pub mod eq_plot;
 pub mod fader;
 pub mod knob;
 pub mod layout;
+pub mod menu;
 pub mod panel_icon;
-pub mod splitter;
+pub mod pause_mark;
+pub mod pitch_slider;
 pub mod strip;
+pub mod scrollbar;

@@ -17,6 +17,9 @@ pub enum ChannelType {
     Line,
     SPDIF,
     ADAT,
+    Madi,
+    Network,
+    Phones,
 }
 
 /// A single physical hardware input channel.
@@ -32,6 +35,20 @@ pub struct InputChannel {
     pub volumes: Vec<f32>,
     /// Pan per output pair (-100 .. 100). Length = number of output pairs.
     pub pans: Vec<i8>,
+    /// Send volume to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `volumes`.
+    /// A split output pair carries its own odd-destination send.
+    #[serde(default)]
+    pub odd_volumes: Vec<Option<f32>>,
+    /// Send pan to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `pans`.
+    #[serde(default)]
+    pub odd_pans: Vec<Option<i8>>,
+    /// Linked-pair balance per output block (-100 .. 100), length
+    /// 2 × output pairs. The balance is its own value, like TotalMix's
+    /// per-source per-output pan, so it survives a fader at 0.
+    #[serde(default)]
+    pub balance: Vec<i8>,
     /// FX send in dB (-65..0, 0 = max). Per channel on the UCX (`NN01`).
     #[serde(default = "default_fx_send_channel_db")]
     pub fx_send_db: f32,
@@ -46,6 +63,8 @@ pub struct InputChannel {
     pub has_pad: bool,
     #[serde(skip)]
     pub has_instrument: bool,
+    #[serde(skip)]
+    pub has_autoset: bool,
     pub sensitivity: Option<Sensitivity>,
     /// UCX input reference level (manual: `-10 dBV`, `+4 dBu`, `LoGain`).
     /// `None` on channels without a software Level control.
@@ -72,24 +91,41 @@ pub struct InputChannel {
     /// 0x100`).  Independent of [`Self::phase`].
     #[serde(default)]
     pub phase_r: bool,
+    /// Host-side "Rev Return" field `0x0003`.  The host serves and stores it
+    /// on every input; it is not a preamp control.  Default -65 dB.
+    #[serde(default = "default_fx_return_db")]
+    pub rev_return_db: f32,
+    /// Host-side talkback destination field `0x0011`.  Served on every
+    /// input; default -1 (none).
+    #[serde(default = "default_talkback_select_f32")]
+    pub talkback_select: f32,
+    /// Host-side "Chan Gain" field `0x0005` for channels with no device
+    /// preamp.  The served leaf exists on all 18 inputs.
+    #[serde(default)]
+    pub gain_value: f32,
     /// Right-side preamp gain in raw units (`NN07 + 0x100`), used only
     /// when the pair is split.  `None` means it follows [`Self::gain`].
     #[serde(default)]
     pub gain_right: Option<u32>,
     /// Ref-level code (Instr 3/4: +4dBu / -10dBV / Boost) as the raw
     /// Ref-level code (Instr 3/4): 0 = unset, 1 = +4dBu, 2 = -10dBV,
-    /// 3 = Boost (see `usb::REF_*`; labeled cap_reflevel2.pcap).
+    /// 3 = Boost.
     #[serde(default)]
     pub ref_level: u16,
-    /// Hardware 3-band + low-cut DSP EQ. `Some` only for the 4 analog
-    /// inputs (AN1-AN4 on the Babyface Pro FS — the only channels with
-    /// an EQ strip); `None` for every other input type.
+    /// Hardware 3-band + low-cut DSP EQ. `Some` only for inputs whose
+    /// profile gives them an EQ strip; `None` for every other input type.
     /// `#[serde(default)]` so old scene JSON without EQ still loads.
     #[serde(default)]
     pub eq: Option<InputEq>,
     pub mute: bool,
     pub solo: bool,
-    /// Trim (T), dB on the master curve (-65..+6, see
+    /// PFL (pre-fader listen) on the input strip.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote channel block.
+    #[serde(default)]
+    pub record: bool,
+    /// Trim (T), dB on the master curve (-65..0, see
     /// `RmeDevice::set_trim`) — every hardware input has one (TotalMix
     /// shows a "T" button on all of them, analog and digital alike),
     /// unlike `gain` which only applies to Mic/Instrument. `set_trim`'s
@@ -108,12 +144,31 @@ pub struct InputChannel {
     /// send matrix is rewritten with the M/S encoder.
     #[serde(default)]
     pub ms_proc: bool,
+    /// DURec play-channel assignment (descriptor field `0x10`):
+    /// the recorded-file track this strip plays in DURec Record
+    /// View. Stored raw as seeded from a packed-class dump.
+    /// Code 0 is Off. Code n selects channel n, or the pair
+    /// n/n+1 in the pair family.
+    #[serde(default)]
+    pub play_channel: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
 pub enum Sensitivity {
     Minus10dBV,
     Plus4dBu,
+}
+
+impl Sensitivity {
+    /// Every sensitivity value, in picker order.
+    pub const ALL: [Sensitivity; 2] = [Sensitivity::Minus10dBV, Sensitivity::Plus4dBu];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sensitivity::Minus10dBV => "-10dBV",
+            Sensitivity::Plus4dBu => "+4dBu",
+        }
+    }
 }
 
 /// Reference-level presets of a Fireface input.
@@ -129,6 +184,13 @@ pub enum InputLevel {
 }
 
 impl InputLevel {
+    /// Every input reference level, in picker order.
+    pub const ALL: [InputLevel; 3] = [
+        InputLevel::Minus10dBV,
+        InputLevel::Plus4dBu,
+        InputLevel::LoGain,
+    ];
+
     /// Raw `NN08` code.  `-10 dBV` = 0 is inferred from the three-value enum.
     pub fn code(self) -> u16 {
         match self {
@@ -156,9 +218,56 @@ impl InputLevel {
     }
 }
 
+/// Reference-level presets of a Fireface output pair.
+///
+/// The UCX output reference registers carry three values: `-10 dBV`,
+/// `+4 dBu` and `Hi Gain`. Code 2 is Hi Gain here, where an input's
+/// code 2 is LoGain, so the output picker must not reuse `InputLevel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
+pub enum OutputLevel {
+    Minus10dBV,
+    Plus4dBu,
+    HiGain,
+}
+
+impl OutputLevel {
+    /// Every output reference level, in picker order.
+    pub const ALL: [OutputLevel; 3] = [
+        OutputLevel::Minus10dBV,
+        OutputLevel::Plus4dBu,
+        OutputLevel::HiGain,
+    ];
+
+    /// Raw code. `0` = −10 dBV, `1` = +4 dBu, `2` = Hi Gain.
+    pub fn code(self) -> u16 {
+        match self {
+            OutputLevel::Minus10dBV => 0,
+            OutputLevel::Plus4dBu => 1,
+            OutputLevel::HiGain => 2,
+        }
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => OutputLevel::Minus10dBV,
+            1 => OutputLevel::Plus4dBu,
+            2 => OutputLevel::HiGain,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputLevel::Minus10dBV => "-10dBV",
+            OutputLevel::Plus4dBu => "+4dBu",
+            OutputLevel::HiGain => "HiGain",
+        }
+    }
+}
+
 /// Per-channel Compressor / Expander / Auto Level state (UCX manual §25.3.3).
 ///
-/// Values use the UI units; the device encoding is 0.1 dB / ×10 / ms + 1 and
+/// Values use the UI units; the device encoding is 0.1 dB / ×10 / raw ms and
 /// is applied in the Fireface backend.  `on` is the shared Dynamics button;
 /// `auto_level` is the independent Auto Level button.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -174,7 +283,7 @@ pub struct Dynamics {
     pub comp_threshold_db: f32,
     /// Compressor ratio, 1..10.
     pub comp_ratio: f32,
-    /// Expander threshold, −99..−30 dB.
+    /// Expander threshold, −99..−20 dB.
     pub exp_threshold_db: f32,
     /// Expander ratio, 1..10.
     pub exp_ratio: f32,
@@ -213,7 +322,7 @@ impl Dynamics {
         self.release_ms = self.release_ms.clamp(100, 999);
         self.comp_threshold_db = self.comp_threshold_db.clamp(-60.0, 0.0);
         self.comp_ratio = self.comp_ratio.clamp(1.0, 10.0);
-        self.exp_threshold_db = self.exp_threshold_db.clamp(-99.0, -30.0);
+        self.exp_threshold_db = self.exp_threshold_db.clamp(-99.0, -20.0);
         self.exp_ratio = self.exp_ratio.clamp(1.0, 10.0);
         self.auto_max_gain_db = self.auto_max_gain_db.clamp(0.0, 18.0);
         self.auto_headroom_db = self.auto_headroom_db.clamp(3.0, 12.0);
@@ -226,22 +335,34 @@ impl Dynamics {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Reverb {
     pub on: bool,
-    /// Algorithm index (measured 3 = one of the room/short types; the full
-    /// name→index list is still an oracle item).
+    /// Algorithm, model-leaf index 0..14 (block-3 property `0x2d`).
+    /// Leaf 4 is Envelope, 5 is Gated, 6 is Space/Classic. The device
+    /// register `0x3c01` uses the UI/wire ordering instead; the
+    /// permutation lives in `presets::algorithm_leaf_to_wire`.
     pub kind: u8,
+    /// Per-algorithm remembered room scale, indexed by leaf algorithm.
+    /// Selecting an algorithm restores its remembered value; writing
+    /// room scale updates the current algorithm's entry.
+    #[serde(default = "default_room_scale_by_kind")]
+    pub room_scale_by_kind: [f32; 15],
+    /// Per-algorithm remembered high cut in Hz, indexed by leaf
+    /// algorithm. Same law as `room_scale_by_kind`.
+    #[serde(default = "default_high_cut_by_kind")]
+    pub high_cut_by_kind: [f32; 15],
     /// 0..999 ms.
     pub pre_delay_ms: u16,
     /// 20..500 Hz.
     pub low_cut_hz: u16,
     /// 0.5..3.0; 0.01 units.
     pub room_scale: f32,
-    /// 5000..20000 Hz.
+    /// 2000..20000 Hz.
     pub high_cut_hz: u16,
     /// 0..100.
     pub smoothness: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// 0 = mono, 100 = stereo; 0.01 units.
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c0d`).
     pub width: f32,
     /// Envelope only: attack, 5..400 ms (`0x3c05`).
     #[serde(default = "default_attack_ms")]
@@ -270,6 +391,43 @@ fn default_width() -> f32 {
     1.0
 }
 
+/// The captured output reference-level code.
+fn default_output_ref_level() -> u8 {
+    1
+}
+
+fn default_strip_level() -> f32 {
+    1.0
+}
+
+/// Initial per-algorithm room scale, by leaf algorithm index,
+/// current-generation variant. Seeded by the host model; selecting
+/// an algorithm before any room scale write restores these values.
+pub const ROOM_SCALE_BY_KIND_INIT: [f32; 15] = [
+    1.5, 2.0, 2.0, 1.5, 2.0, 1.5, 1.7, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 1.5, 2.0,
+];
+
+/// Initial per-algorithm room scale, by leaf algorithm index,
+/// legacy-generation variant. A unit speaking the legacy
+/// seven-name reverb generation seeds this table instead.
+pub const ROOM_SCALE_BY_KIND_INIT_LEGACY: [f32; 15] = [
+    1.5, 2.5, 3.0, 1.5, 2.0, 1.5, 1.7, 3.0, 2.0, 1.0, 1.0, 3.0, 3.0, 1.5, 2.0,
+];
+
+/// Initial per-algorithm high cut in Hz, by leaf algorithm index.
+pub const HIGH_CUT_BY_KIND_INIT: [f32; 15] = [
+    8000.0, 8000.0, 6000.0, 10000.0, 10000.0, 8000.0, 12000.0, 12000.0, 16000.0, 18000.0,
+    18000.0, 18000.0, 10000.0, 14000.0, 12000.0,
+];
+
+fn default_room_scale_by_kind() -> [f32; 15] {
+    ROOM_SCALE_BY_KIND_INIT
+}
+
+fn default_high_cut_by_kind() -> [f32; 15] {
+    HIGH_CUT_BY_KIND_INIT
+}
+
 fn default_attack_ms() -> u16 {
     20
 }
@@ -291,6 +449,8 @@ impl Default for Reverb {
         Self {
             on: false,
             kind: 0,
+            room_scale_by_kind: ROOM_SCALE_BY_KIND_INIT,
+            high_cut_by_kind: HIGH_CUT_BY_KIND_INIT,
             pre_delay_ms: 22,
             low_cut_hz: 49,
             room_scale: 1.5,
@@ -323,7 +483,8 @@ pub struct Echo {
     pub high_cut: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// 0 = mono, 100 = stereo; 0.01 units.
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c26`).
     pub width: f32,
 }
 
@@ -345,8 +506,12 @@ fn default_fx_return_db() -> f32 {
     -65.0
 }
 
-/// One EQ band's type (`mixer.c`'s `bf_eq_type_texts`: "Off"/"Bell"/
-/// "Low Shelf"/"High Shelf" — enum items 0-3).
+/// One EQ band's type. The UCX-family device type registers carry
+/// Bell and Shelf on band 1 (`NN41`), Bell, Shelf and Low Pass on
+/// band 3 (`NN48`), and fix band 2 to Bell (no type register).
+/// `Off` is not a device type: it is the host model's alias for a
+/// Bell band at 0 dB, kept so scenes written with it still load; no
+/// selector offers it and no per-band setter accepts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, Default)]
 pub enum EqBandType {
     #[default]
@@ -356,6 +521,20 @@ pub enum EqBandType {
     HighShelf,
     /// Band 3 only: low-pass (the manual's Hi Cut). Device value 2.
     LowPass,
+}
+
+impl EqBandType {
+    /// The types the band's device register can carry, in register
+    /// order — the one list behind every EQ type selector and every
+    /// per-band type setter, on every backend that has EQ. Band 2
+    /// has no type register and is fixed Bell.
+    pub fn for_band(band: usize) -> &'static [EqBandType] {
+        match band {
+            0 => &[EqBandType::Bell, EqBandType::LowShelf],
+            1 => &[EqBandType::Bell],
+            _ => &[EqBandType::Bell, EqBandType::HighShelf, EqBandType::LowPass],
+        }
+    }
 }
 
 /// One of the 3 parametric bands in an [`InputEq`] strip.
@@ -422,6 +601,97 @@ impl Default for InputEq {
     }
 }
 
+impl InputEq {
+    /// The host descriptor defaults the model is built with.
+    ///
+    /// These are the values the reference writes on construction and at a
+    /// field-pass reset, so a channel that never received a served value
+    /// carries them.  They differ from [`InputEq::default`], which is the
+    /// generic starting point for a strip the host has not described.
+    pub fn factory() -> Self {
+        Self {
+            enabled: false,
+            bands: [
+                EqBand {
+                    band_type: EqBandType::LowShelf,
+                    freq_hz: 80,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+                EqBand {
+                    band_type: EqBandType::Bell,
+                    freq_hz: 1_000,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+                EqBand {
+                    band_type: EqBandType::HighShelf,
+                    freq_hz: 5_000,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+            ],
+            low_cut_freq_hz: 20,
+            low_cut_slope_db_oct: 12,
+            low_cut_enabled: false,
+        }
+    }
+}
+
+/// One RoomEQ band on a hardware output strip (the packed-class
+/// output-DSP block, fields `0x35`..`0x54`).
+///
+/// Only bands 1, 8 and 9 carry a type field; the other bands
+/// carry no type code. A band with no seeded value keeps the
+/// zero defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoomEqBand {
+    /// Band gain in dB.
+    pub gain_db: f32,
+    /// Band frequency in Hz.
+    pub freq_hz: u16,
+    /// Band Q factor.
+    pub q: f32,
+    /// Band type code as stored by fields `0x52`..`0x54`.
+    /// Codes run 0..3 and are band-relative: band 1 is
+    /// 0 Bell, 1 Shelf, 2 High Pass, 3 Low Pass; bands 8 and 9
+    /// are 0 Bell, 1 Shelf, 2 Low Pass, 3 High Pass.
+    #[serde(default)]
+    pub type_code: Option<i32>,
+}
+
+impl Default for RoomEqBand {
+    fn default() -> Self {
+        Self {
+            gain_db: 0.0,
+            freq_hz: 0,
+            q: 0.0,
+            type_code: None,
+        }
+    }
+}
+
+/// The output RoomEQ: a nine-band EQ with one enable.
+///
+/// Field meanings: FIREFFACE-UFX-II-PROTOCOL-SPEC section 5
+/// (the output-DSP block) and the vendor parameter-name table
+/// (parameter slots: enable and band 1..9 gain/frequency/Q,
+/// with type fields on bands 1, 8 and 9 only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoomEq {
+    pub enabled: bool,
+    pub bands: [RoomEqBand; 9],
+}
+
+impl Default for RoomEq {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bands: [RoomEqBand::default(); 9],
+        }
+    }
+}
+
 /// A single software playback channel (from the computer to the device).
 ///
 /// Same submix model: one volume + pan per hardware output pair.
@@ -433,6 +703,19 @@ pub struct PlaybackChannel {
     pub volumes: Vec<f32>,
     /// Pan per output pair (-100 .. 100).
     pub pans: Vec<i8>,
+    /// Send volume to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `volumes`.
+    /// A split output pair carries its own odd-destination send.
+    #[serde(default)]
+    pub odd_volumes: Vec<Option<f32>>,
+    /// Send pan to the odd destination of each output pair.
+    /// `None` at a pair means the send follows `pans`.
+    #[serde(default)]
+    pub odd_pans: Vec<Option<i8>>,
+    /// Linked-pair balance per output block (-100 .. 100), length
+    /// 2 × output pairs, kept when the pair volume is 0.
+    #[serde(default)]
+    pub balance: Vec<i8>,
     /// FX send in dB (-65..0, 0 = max). Per channel on the UCX (`0x47A0`
     /// family, linear on the wire).
     #[serde(default = "default_fx_send_channel_db")]
@@ -453,8 +736,36 @@ pub struct PlaybackChannel {
     /// the M/S encoder.  Playback has no register, only the matrix.
     #[serde(default)]
     pub ms_proc: bool,
+    /// Host-side "Rev Return" field `0x0003`.  Served and stored on every
+    /// playback; default -65 dB.
+    #[serde(default = "default_fx_return_db")]
+    pub rev_return_db: f32,
+    /// Host-side "Chan Gain" field `0x0005`.  Served and stored on every
+    /// playback; default 0.
+    #[serde(default)]
+    pub gain_value: f32,
+    /// Phase invert on the playback strip.
+    #[serde(default)]
+    pub phase: bool,
+    /// PFL (pre-fader listen) on the playback strip.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote channel block.
+    #[serde(default)]
+    pub record: bool,
+    /// Talkback channel selected for this playback strip.  `-1` = none.
+    #[serde(default = "default_talkback_select")]
+    pub talkback_select: i8,
     pub mute: bool,
     pub solo: bool,
+}
+
+fn default_talkback_select() -> i8 {
+    -1
+}
+
+fn default_talkback_select_f32() -> f32 {
+    -1.0
 }
 
 /// A physical hardware output (stereo pair) on the device.
@@ -468,10 +779,35 @@ pub struct OutputChannel {
     /// Master volume for this output as linear gain.  1.0 = 0 dB;
     /// 2.0 = +6 dB is valid on hardware outputs.
     pub volume: f32,
+    /// Reference level code stored in the Remote output block.
+    #[serde(default = "default_output_ref_level")]
+    pub ref_level: u8,
+    /// Chan Level strip leaf (Remote property 0x0004) as a raw linear
+    /// value.  On the UC this leaf is stored per channel with fractional
+    /// values and is independent of the fader column; grouped reference
+    /// writes mirror their code here as well.
+    #[serde(default = "default_strip_level")]
+    pub strip_level: f32,
+    /// M/S processing flag stored in the Remote output block.
+    #[serde(default)]
+    pub ms_proc: bool,
+    /// Stereo width, `-1..+1`, stored in the Remote output block.
+    #[serde(default = "default_width")]
+    pub width: f32,
+    /// PFL flag stored in the Remote output block.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote output block.
+    #[serde(default)]
+    pub record: bool,
     /// Per-output EQ/low cut on hardware whose DSP runs on outputs too
     /// (UCX: every hardware output).  `None` means the output has no EQ.
     #[serde(default)]
     pub eq: Option<InputEq>,
+    /// Per-output RoomEQ (the packed-class output-DSP block).
+    /// `None` means the output carries no RoomEQ block.
+    #[serde(default)]
+    pub roomeq: Option<RoomEq>,
     /// Loopback flag (the input signal is fed back into the playback
     /// path) — bReq 0x15, one mono channel per side (AN1/2 = ch 0/1).
     #[serde(default)]
@@ -499,6 +835,15 @@ pub struct OutputChannel {
     /// Host-side monitoring flag; it writes no register by itself.
     #[serde(default)]
     pub talkback: bool,
+    /// Talkback source selected for this output strip. `-1` = none.
+    #[serde(default = "default_talkback_select")]
+    pub talkback_select: i8,
+    /// Host-side "Chan Gain" field `0x0005` on the output strip.  The
+    /// output strip carries the leaf; default 0. On a RoomEQ output
+    /// the same slot is the RoomEQ volume calibration in dB
+    /// (-24..+3 dB in 0.1 dB steps).
+    #[serde(default)]
+    pub gain_value: f32,
     pub mute: bool,
     pub solo: bool,
     /// CUE engaged — this output's own dedicated playback pair (`PB
@@ -508,6 +853,23 @@ pub struct OutputChannel {
     /// same as solo); the monitor state is part of the saved scene.
     #[serde(default)]
     pub cue: bool,
+    /// DURec play-channel assignment (descriptor field `0x10`):
+    /// the recorded-file track this strip plays in DURec Record
+    /// View. Stored raw as seeded from a packed-class dump.
+    /// Code 0 is Off. Code n selects channel n, or the pair
+    /// n/n+1 in the pair family.
+    #[serde(default)]
+    pub play_channel: i32,
+    /// Crossfeed code (descriptor field `0x34`, output tails),
+    /// stored raw as seeded. Code 0 is Off. Codes 1..5 are the
+    /// five crossfeed strengths.
+    #[serde(default)]
+    pub crossfeed: i32,
+    /// Output delay in milliseconds (output-DSP field `0x36`),
+    /// seeded from a packed-class dump. Wire units are 0.01 ms.
+    /// The selector range is 0..42.5 ms in 0.01 ms steps.
+    #[serde(default)]
+    pub delay_ms: f32,
 }
 
 impl InputChannel {
@@ -516,14 +878,21 @@ impl InputChannel {
             id,
             name: name.to_string(),
             channel_type,
-            volumes: vec![1.0; outputs],
+            // No send into any output until the user routes the channel.
+            // A routing exists while its level is above -inf, so a 1.0 here
+            // would be a real 0 dB route into every bus (GUI spec 8.1.1).
+            volumes: vec![0.0; outputs],
             pans: vec![0; outputs],
+            odd_volumes: Vec::new(),
+            odd_pans: Vec::new(),
+            balance: vec![0; outputs * 2],
             fx_send_db: default_fx_send_channel_db(),
             phantom: false,
             pad: false,
             instrument: false,
             has_pad: false,
             has_instrument: false,
+            has_autoset: false,
             sensitivity: None,
             level: None,
             autoset: false,
@@ -532,14 +901,73 @@ impl InputChannel {
             gain_max: None,
             phase: false,
             phase_r: false,
+            rev_return_db: default_fx_return_db(),
+            talkback_select: default_talkback_select_f32(),
+            gain_value: 0.0,
             gain_right: None,
             ref_level: 0,
             eq: None,
             mute: false,
             solo: false,
+            pfl: false,
+            record: false,
             trim: 0.0,
             width: 1.0,
             ms_proc: false,
+            play_channel: 0,
+        }
+    }
+
+    /// The send volume to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `volumes`.
+    pub fn send_volume(&self, pair: usize, odd_destination: bool) -> Option<f32> {
+        if odd_destination {
+            if let Some(Some(volume)) = self.odd_volumes.get(pair) {
+                return Some(*volume);
+            }
+        }
+        self.volumes.get(pair).copied()
+    }
+
+    /// The send pan to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `pans`.
+    pub fn send_pan(&self, pair: usize, odd_destination: bool) -> Option<i8> {
+        if odd_destination {
+            if let Some(Some(pan)) = self.odd_pans.get(pair) {
+                return Some(*pan);
+            }
+        }
+        self.pans.get(pair).copied()
+    }
+
+    /// Store the send volume to the odd destination of a pair.
+    /// `None` returns the pair to following `volumes`.
+    pub fn set_odd_volume(&mut self, pair: usize, volume: Option<f32>) {
+        if pair >= self.odd_volumes.len() {
+            self.odd_volumes.resize(pair + 1, None);
+        }
+        self.odd_volumes[pair] = volume;
+    }
+
+    /// Store the send pan to the odd destination of a pair.
+    /// `None` returns the pair to following `pans`.
+    pub fn set_odd_pan(&mut self, pair: usize, pan: Option<i8>) {
+        if pair >= self.odd_pans.len() {
+            self.odd_pans.resize(pair + 1, None);
+        }
+        self.odd_pans[pair] = pan;
+    }
+
+    /// Return both odd-destination slots of a pair to following
+    /// the per-pair slots. A pair with no stored slot stays so.
+    pub fn clear_odd_send(&mut self, pair: usize) {
+        if pair < self.odd_volumes.len() {
+            self.odd_volumes[pair] = None;
+        }
+        if pair < self.odd_pans.len() {
+            self.odd_pans[pair] = None;
         }
     }
 }
@@ -549,15 +977,79 @@ impl PlaybackChannel {
         Self {
             id,
             name: name.to_string(),
-            volumes: vec![1.0; outputs],
+            // The straight-playback route is set by `build_playbacks`; every
+            // other bus starts unrouted.
+            volumes: vec![0.0; outputs],
             pans: vec![0; outputs],
+            odd_volumes: Vec::new(),
+            odd_pans: Vec::new(),
+            balance: vec![0; outputs * 2],
             fx_send_db: default_fx_send_channel_db(),
             split: false,
             trim: 0.0,
             width: 1.0,
             ms_proc: false,
+            phase: false,
+            pfl: false,
+            record: false,
+            rev_return_db: default_fx_return_db(),
+            gain_value: 0.0,
+            talkback_select: default_talkback_select(),
             mute: false,
             solo: false,
+        }
+    }
+
+    /// The send volume to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `volumes`.
+    pub fn send_volume(&self, pair: usize, odd_destination: bool) -> Option<f32> {
+        if odd_destination {
+            if let Some(Some(volume)) = self.odd_volumes.get(pair) {
+                return Some(*volume);
+            }
+        }
+        self.volumes.get(pair).copied()
+    }
+
+    /// The send pan to one destination of an output pair.
+    /// The odd destination uses its own slot when one is stored
+    /// and otherwise follows `pans`.
+    pub fn send_pan(&self, pair: usize, odd_destination: bool) -> Option<i8> {
+        if odd_destination {
+            if let Some(Some(pan)) = self.odd_pans.get(pair) {
+                return Some(*pan);
+            }
+        }
+        self.pans.get(pair).copied()
+    }
+
+    /// Store the send volume to the odd destination of a pair.
+    /// `None` returns the pair to following `volumes`.
+    pub fn set_odd_volume(&mut self, pair: usize, volume: Option<f32>) {
+        if pair >= self.odd_volumes.len() {
+            self.odd_volumes.resize(pair + 1, None);
+        }
+        self.odd_volumes[pair] = volume;
+    }
+
+    /// Store the send pan to the odd destination of a pair.
+    /// `None` returns the pair to following `pans`.
+    pub fn set_odd_pan(&mut self, pair: usize, pan: Option<i8>) {
+        if pair >= self.odd_pans.len() {
+            self.odd_pans.resize(pair + 1, None);
+        }
+        self.odd_pans[pair] = pan;
+    }
+
+    /// Return both odd-destination slots of a pair to following
+    /// the per-pair slots. A pair with no stored slot stays so.
+    pub fn clear_odd_send(&mut self, pair: usize) {
+        if pair < self.odd_volumes.len() {
+            self.odd_volumes[pair] = None;
+        }
+        if pair < self.odd_pans.len() {
+            self.odd_pans[pair] = None;
         }
     }
 }
@@ -568,7 +1060,14 @@ impl OutputChannel {
             id,
             name: name.to_string(),
             volume: 1.0,
+            ref_level: default_output_ref_level(),
+            strip_level: default_strip_level(),
+            ms_proc: false,
+            width: default_width(),
+            pfl: false,
+            record: false,
             eq: None,
+            roomeq: None,
             loopback: false,
             dynamics: None,
             balance: 0,
@@ -577,9 +1076,14 @@ impl OutputChannel {
             phase_r: false,
             no_trim: false,
             talkback: false,
+            talkback_select: default_talkback_select(),
+            gain_value: 0.0,
             mute: false,
             solo: false,
             cue: false,
+            play_channel: 0,
+            crossfeed: 0,
+            delay_ms: 0.0,
         }
     }
 }

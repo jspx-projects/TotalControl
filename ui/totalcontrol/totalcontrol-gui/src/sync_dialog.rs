@@ -10,6 +10,8 @@ use iced::{Alignment, Background, Color, Element, Length};
 
 use crate::app::{Message, TotalControl};
 use crate::theme;
+use crate::widgets::strip::centered_label_auto;
+use crate::widgets::strip::centered_label_colored_auto;
 
 const CARD_W: f32 = 760.0;
 /// More rows than this would make the dialog taller than the window on a
@@ -23,9 +25,9 @@ fn uses_scroll_list(items: usize) -> bool {
 
 pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    // Match the Control Room Settings dialog, which uses 16 pt for its
-    // labels, sections, pickers and values at the current UI scale.
-    let text_size = theme::TEXT_DIALOG * scale;
+    // The menu size: the font setting, the same size every menu
+    // uses.
+    let text_size = state.dialog_text_size;
     let Some(mismatch) = &state.startup_mismatch else {
         return Space::new().into();
     };
@@ -52,17 +54,23 @@ pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
     };
 
     let ucx = state.device.is_ucx_model();
+    // Link-mode questions arrive one group at a time (channel/FX, then
+    // mixer state), like the reference host's two dialogs. The direct
+    // path keeps its combined wording.
+    let subtitle = match &mismatch.group_label {
+        Some(label) => format!("{label} of device and TotalControl are different."),
+        None if ucx => "The device and TotalControl mixer states are different.".to_string(),
+        None => {
+            "Channel and FX settings of the device and TotalControl are different.".to_string()
+        }
+    };
     let card = opaque(
         container(
             column![
                 text("Mismatch detected")
                     .color(theme::text_primary())
                     .size(text_size),
-                text(if ucx {
-                    "The device and TotalControl mixer states are different."
-                } else {
-                    "Channel and FX settings of the device and TotalControl are different."
-                })
+                text(subtitle)
                 .color(theme::text_sec())
                 .size(text_size),
                 differences,
@@ -72,34 +80,40 @@ pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
                      adopts those decoded values on the unit and in TotalControl. The \
                      options word and host-only names and trims stay at the TotalControl \
                      scene."
-                } else {
+                } else if state.device.is_uc_model() {
                     "The UC stores its matrix, faders and loopback, but only the clock, \
                      optical format, 48 V, PAD and Inst registers can be read back. \
                      Choosing Device -> TotalControl applies the readable values; the matrix, \
                      faders and loopback stay at the TotalControl scene."
+                } else {
+                    // Generic-audit I9: no other backend raises this
+                    // dialog today; do not describe UC registers to it.
+                    "Choosing Use device settings adopts the readable device values. \
+                     Writing TotalControl settings applies the TotalControl scene to \
+                     the unit."
                 })
                 .color(theme::text_sec())
                 .size(text_size),
                 row![
-                    button(
-                        text("Use TotalControl settings (default)")
-                            .size(text_size)
-                    )
+                    button(centered_label_auto(
+                        "Use TotalControl settings (default)",
+                        text_size,
+                    ))
                     .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
                     .style(theme::segment_button(true))
                     .on_press(Message::MismatchUseTotalcontrol),
-                    button(text("Use device settings").size(text_size))
+                    button(centered_label_auto("Use device settings", text_size))
                         .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
                         .style(theme::ghost_button)
                         .on_press(Message::MismatchUseDevice),
                 ]
                 .spacing(theme::SPACE_LG * scale)
                 .align_y(Alignment::Center),
-                button(
-                    text("Always use TotalControl settings and do not ask again")
-                        .color(theme::text_sec())
-                        .size(text_size)
-                )
+                button(centered_label_colored_auto(
+                    "Always use TotalControl settings and do not ask again",
+                    text_size,
+                    theme::text_sec(),
+                ))
                 .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
                 .style(theme::plain_button)
                 .on_press(Message::MismatchAlwaysTotalcontrol),

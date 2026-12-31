@@ -1,7 +1,7 @@
 //! Named TotalControl workspaces.
 //!
 //! A workspace is the portable host-side configuration: the current mixer
-//! scene, the eight snapshots, channel labels, groups, layouts, view state
+//! scene, the eight snapshots, channel labels, groups, layouts
 //! and Control Room preferences.  It is deliberately separate from the
 //! mixer's auto-saved scene and from the unit's six device-side setups.  A
 //! workspace checks the device model but does not store the serial number.
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use totalcontrol_core::{ChannelId, Scene};
 
-use crate::app::{RowMode, View, OUTPUT_DESTS};
+use crate::app::{MasterSet, OUTPUT_DESTS};
 use crate::prefs::ControlRoomSettings;
 use crate::sidebar::Group;
 
@@ -24,62 +24,6 @@ pub const SCHEMA: u32 = 1;
 
 fn default_schema() -> u32 {
     SCHEMA
-}
-
-fn default_scale() -> f32 {
-    1.0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WorkspaceView {
-    pub view: View,
-    pub row_mode: RowMode,
-    pub sidebar_open: bool,
-    pub sidebar_width: f32,
-    pub panels_open: [bool; 4],
-    pub fx_panel: bool,
-    pub ui_scale: f32,
-    pub sel_out: usize,
-    pub sel_out_side: usize,
-    pub quick_channel: ChannelId,
-    pub show_original_names: bool,
-    pub matrix_mono: bool,
-    pub active_snapshot: Option<usize>,
-    pub active_layout: Option<usize>,
-    pub collapsed: HashSet<ChannelId>,
-    /// Legacy field kept for schema compatibility. Active Talkback is a
-    /// momentary performance state and is never restored from a workspace.
-    pub talkback_on: bool,
-    /// External Input is latched on in this workspace.
-    pub external_input_on: bool,
-    /// Input channels listening through PFL when the workspace was saved.
-    pub pfl_inputs: Vec<ChannelId>,
-}
-
-impl Default for WorkspaceView {
-    fn default() -> Self {
-        Self {
-            view: View::Quick,
-            row_mode: RowMode::Three,
-            sidebar_open: true,
-            sidebar_width: crate::sidebar::DEFAULT_WIDTH,
-            panels_open: [true; 4],
-            fx_panel: true,
-            ui_scale: default_scale(),
-            sel_out: 0,
-            sel_out_side: 0,
-            quick_channel: ChannelId::Input(0),
-            show_original_names: false,
-            matrix_mono: false,
-            active_snapshot: None,
-            active_layout: None,
-            collapsed: HashSet::new(),
-            talkback_on: false,
-            external_input_on: false,
-            pfl_inputs: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,15 +45,46 @@ pub struct Workspace {
     /// The eight Mix slots.
     pub snapshots: [WorkspaceSnapshot; 8],
     pub groups: [Group; 4],
+    /// The global fader group (the Shift+clicked strips), stored so a
+    /// workspace restores the whole working set, not only the four
+    /// permanent groups.
+    pub temporary_group: Vec<ChannelId>,
+    /// Whether that group was ganged (`F` lit) when saved. Missing in old
+    /// workspaces, which always stored a ganged group.
+    #[serde(default = "fader_ganged_default")]
+    pub fader_ganged: bool,
+    /// The mute and solo master sets, including whether each set is
+    /// suspended (members currently unmuted/un-soloed but remembered).
+    pub mute_master: MasterSet,
+    pub solo_master: MasterSet,
     /// The six Mixer Layout slots.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
+    /// User-visible layout slot names.  Defaults to `Layout n` when
+    /// empty.
+    pub layout_names: [String; 6],
     pub labels: Vec<(ChannelId, String)>,
-    pub view: WorkspaceView,
     pub control_room: ControlRoomSettings,
     pub assign: [Option<usize>; 7],
     pub surround_51: bool,
-    pub surround_71: bool,
-    pub window_size: Option<(f32, f32)>,
+    /// The hidden-strip set this workspace restores. `None` (older
+    /// files) keeps the current view.
+    #[serde(default)]
+    pub collapsed: Option<HashSet<ChannelId>>,
+    /// The mixer row mode this workspace restores. `None` (older files)
+    /// keeps the current row mode.
+    #[serde(default)]
+    pub row_mode: Option<crate::app::RowMode>,
+    /// The host graph quantum this workspace wants, when one is stored.
+    /// Zero keeps the host/engine default. The unit does not store it.
+    #[serde(default)]
+    pub quantum: u32,
+}
+
+/// The selectable "VU fallback" RMS bar release rates, in dB/s.
+pub const VU_RELEASE_CHOICES: [u32; 6] = [10, 15, 20, 25, 30, 40];
+
+fn fader_ganged_default() -> bool {
+    true
 }
 
 impl Default for Workspace {
@@ -122,43 +97,43 @@ impl Default for Workspace {
             scene,
             snapshots: Default::default(),
             groups: Default::default(),
+            temporary_group: Vec::new(),
+            fader_ganged: false,
+            mute_master: MasterSet::default(),
+            solo_master: MasterSet::default(),
             layouts: Default::default(),
+            layout_names: Default::default(),
             labels: Vec::new(),
-            view: WorkspaceView::default(),
             control_room: ControlRoomSettings::default(),
             assign: [None; 7],
             surround_51: false,
-            surround_71: false,
-            window_size: None,
+            collapsed: None,
+            row_mode: None,
+            quantum: 0,
         }
     }
 }
 
-/// A predefined surround workspace.  The direct layouts map the virtual
-/// sink channels one-to-one to hardware outputs; the downmix layouts fold
-/// 5.1 or 7.1 into four full-range channels (front and rear pairs).
+/// A predefined surround workspace.  The direct layout maps the virtual
+/// sink channels one-to-one to hardware outputs; the downmix layout folds
+/// 5.1 into four full-range channels (front and rear pairs).  The focused
+/// 5.1 layout routes like the direct one and shows only the surround
+/// playback channels and the configured output pairs, in the two-row view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurroundLayout {
     Direct51,
-    Direct71,
     Downmix51To40,
-    Downmix71To40,
+    Surround51,
 }
 
 impl SurroundLayout {
-    pub const ALL: [Self; 4] = [
-        Self::Direct51,
-        Self::Direct71,
-        Self::Downmix51To40,
-        Self::Downmix71To40,
-    ];
+    pub const ALL: [Self; 3] = [Self::Direct51, Self::Downmix51To40, Self::Surround51];
 
     pub fn menu_label(self) -> &'static str {
         match self {
             Self::Direct51 => "5.1 Direct",
-            Self::Direct71 => "7.1 Direct",
             Self::Downmix51To40 => "5.1 → 4.0",
-            Self::Downmix71To40 => "7.1 → 4.0",
+            Self::Surround51 => "5.1 Surround",
         }
     }
 
@@ -167,17 +142,13 @@ impl SurroundLayout {
     }
 
     fn sources(self) -> &'static [SurroundSourceSpec] {
-        match self {
-            Self::Direct51 | Self::Downmix51To40 => SOURCES_51,
-            Self::Direct71 | Self::Downmix71To40 => SOURCES_71,
-        }
+        SOURCES_51
     }
 
     fn outputs(self) -> &'static [SurroundOutputSpec] {
         match self {
-            Self::Direct51 => OUTPUTS_51,
-            Self::Direct71 => OUTPUTS_71,
-            Self::Downmix51To40 | Self::Downmix71To40 => OUTPUTS_40,
+            Self::Direct51 | Self::Surround51 => OUTPUTS_51,
+            Self::Downmix51To40 => OUTPUTS_40,
         }
     }
 
@@ -187,22 +158,12 @@ impl SurroundLayout {
             route(1, 0, 1, 1.0),
         ];
         match self {
-            Self::Direct51 => {
+            Self::Direct51 | Self::Surround51 => {
                 routes.extend([
                     route(2, 1, 0, 1.0),
                     route(3, 1, 1, 1.0),
                     route(4, 2, 0, 1.0),
                     route(5, 2, 1, 1.0),
-                ]);
-            }
-            Self::Direct71 => {
-                routes.extend([
-                    route(2, 1, 0, 1.0),
-                    route(3, 1, 1, 1.0),
-                    route(4, 2, 0, 1.0),
-                    route(5, 2, 1, 1.0),
-                    route(6, 3, 0, 1.0),
-                    route(7, 3, 1, 1.0),
                 ]);
             }
             Self::Downmix51To40 => {
@@ -215,33 +176,13 @@ impl SurroundLayout {
                     route(5, 1, 1, 1.0),
                 ]);
             }
-            Self::Downmix71To40 => {
-                routes.extend([
-                    route(2, 0, 0, 0.707),
-                    route(2, 0, 1, 0.707),
-                    route(3, 0, 0, 0.707),
-                    route(3, 0, 1, 0.707),
-                    route(4, 1, 0, 1.0),
-                    route(5, 1, 1, 1.0),
-                    route(6, 1, 0, 1.0),
-                    route(7, 1, 1, 1.0),
-                ]);
-            }
         }
         routes
     }
 
     /// Software-playback pairs that are split into two mono strips.
     fn split_pairs(self) -> &'static [usize] {
-        match self {
-            Self::Direct51 => &[1],
-            Self::Direct71 => &[1],
-            Self::Downmix51To40 | Self::Downmix71To40 => &[1],
-        }
-    }
-
-    fn seven_one(self) -> bool {
-        matches!(self, Self::Direct71 | Self::Downmix71To40)
+        &[1]
     }
 }
 
@@ -288,17 +229,6 @@ const SOURCES_51: &[SurroundSourceSpec] = &[
     SurroundSourceSpec { channel: 5, label: "Side R" },
 ];
 
-const SOURCES_71: &[SurroundSourceSpec] = &[
-    SurroundSourceSpec { channel: 0, label: "Front L" },
-    SurroundSourceSpec { channel: 1, label: "Front R" },
-    SurroundSourceSpec { channel: 2, label: "Center" },
-    SurroundSourceSpec { channel: 3, label: "LFE" },
-    SurroundSourceSpec { channel: 4, label: "Rear L" },
-    SurroundSourceSpec { channel: 5, label: "Rear R" },
-    SurroundSourceSpec { channel: 6, label: "Side L" },
-    SurroundSourceSpec { channel: 7, label: "Side R" },
-];
-
 const OUTPUTS_51: &[SurroundOutputSpec] = &[
     SurroundOutputSpec {
         pair: 0,
@@ -318,41 +248,6 @@ const OUTPUTS_51: &[SurroundOutputSpec] = &[
     },
     SurroundOutputSpec {
         pair: 2,
-        linked: true,
-        left: "Side L",
-        right: "Side R",
-        left_member: true,
-        right_member: true,
-    },
-];
-
-const OUTPUTS_71: &[SurroundOutputSpec] = &[
-    SurroundOutputSpec {
-        pair: 0,
-        linked: true,
-        left: "Front L",
-        right: "Front R",
-        left_member: true,
-        right_member: true,
-    },
-    SurroundOutputSpec {
-        pair: 1,
-        linked: false,
-        left: "Center",
-        right: "LFE",
-        left_member: true,
-        right_member: true,
-    },
-    SurroundOutputSpec {
-        pair: 2,
-        linked: true,
-        left: "Rear L",
-        right: "Rear R",
-        left_member: true,
-        right_member: true,
-    },
-    SurroundOutputSpec {
-        pair: 3,
         linked: true,
         left: "Side L",
         right: "Side R",
@@ -489,12 +384,6 @@ pub fn factory_workspace(
 ) -> Result<Workspace, String> {
     let mut workspace = Workspace::default();
     workspace.scene = factory_scene(&base.scene);
-    workspace.view.view = View::Mixer;
-    workspace.view.show_original_names = false;
-    workspace.view.ui_scale = base.view.ui_scale;
-    workspace.view.matrix_mono = true;
-    workspace.view.fx_panel = false;
-    workspace.window_size = None;
     configure_layout(&mut workspace, layout, topology)?;
     Ok(workspace)
 }
@@ -683,37 +572,60 @@ fn configure_layout(
         })
         .collect();
     workspace.groups[0] = Group {
-        members,
+        mute_members: members.clone(),
+        solo_members: members.clone(),
+        fader_members: members,
         mute_linked: true,
         solo_linked: true,
         fader_linked: true,
     };
 
-    for slot in workspace.assign[..OUTPUT_DESTS].iter_mut() {
-        if slot.is_some_and(|pair| internal_pairs.contains(&pair)) {
+    // Main always holds a pair: the surround clearing exempts the Main
+    // slot, and a missing Main assignment takes the first surround pair.
+    for (idx, slot) in workspace.assign[..OUTPUT_DESTS].iter_mut().enumerate() {
+        if idx != 0 && slot.is_some_and(|pair| internal_pairs.contains(&pair)) {
             *slot = None;
         }
     }
-    workspace.scene.settings.main_out = None;
+    if workspace.assign[0].is_none() {
+        workspace.assign[0] = Some(internal_pairs[0]);
+    }
+    workspace.scene.settings.main_out = workspace.assign[0];
     workspace.scene.settings.main_b_out = None;
     workspace.scene.settings.dim = false;
     workspace.scene.settings.speaker_b = false;
     workspace.scene.settings.mono = false;
     workspace.scene.settings.mute_fx = false;
     workspace.scene.settings.external_input = false;
-    workspace.view.talkback_on = false;
-    workspace.view.external_input_on = false;
-    workspace.view.pfl_inputs.clear();
-    workspace.view.active_snapshot = None;
-    workspace.view.active_layout = None;
-    workspace.view.collapsed.clear();
-    workspace.view.sel_out = internal_pairs[0];
-    workspace.view.sel_out_side = 0;
-    workspace.view.show_original_names = false;
-    workspace.view.matrix_mono = true;
 
-    workspace.surround_51 = !layout.seven_one();
-    workspace.surround_71 = layout.seven_one();
+    workspace.surround_51 = true;
+    // The focused 5.1 view shows only the surround playback channels and
+    // the configured output pairs: every hardware input, every other
+    // playback and every other output is hidden, and the mixer runs in
+    // the two-row view (Inputs stand beside Playbacks).
+    if matches!(layout, SurroundLayout::Surround51) {
+        let mut hidden = HashSet::new();
+        for channel in 0..workspace.scene.inputs.len() {
+            hidden.insert(ChannelId::Input(channel));
+        }
+        let sources: HashSet<usize> = sources.iter().map(|source| source.channel).collect();
+        for channel in 0..workspace.scene.playbacks.len() {
+            if !sources.contains(&channel) {
+                hidden.insert(ChannelId::Playback(channel));
+            }
+        }
+        let outputs: HashSet<usize> = internal_pairs
+            .iter()
+            .flat_map(|pair| [pair * 2, pair * 2 + 1])
+            .collect();
+        for channel in 0..workspace.scene.outputs.len() {
+            if !outputs.contains(&channel) {
+                hidden.insert(ChannelId::Output(channel));
+            }
+        }
+        workspace.collapsed = Some(hidden);
+        workspace.row_mode = Some(crate::app::RowMode::Two);
+    }
     workspace.name = layout.name().to_string();
     workspace.scene.name = workspace.name.clone();
     Ok(())
@@ -878,11 +790,9 @@ mod tests {
         });
         base.labels
             .push((ChannelId::Input(0), "Old input".into()));
-        base.groups[1].members.push(ChannelId::Output(0));
+        base.groups[1].mute_members.push(ChannelId::Output(0));
         base.snapshots[0].name = "Old".into();
         base.snapshots[0].scene = Some(base.scene.clone());
-        base.view.show_original_names = true;
-        base.view.matrix_mono = false;
 
         let workspace =
             factory_workspace(&base, SurroundLayout::Direct51, &ucx_topology()).unwrap();
@@ -916,13 +826,11 @@ mod tests {
         assert!(!workspace.scene.settings.mono);
         assert!(!workspace.scene.settings.mute_fx);
         assert_eq!(workspace.scene.settings.pitch_percent, 0.0);
-        assert_eq!(workspace.scene.settings.main_out, None);
+        // Main always holds a pair; the factory clearing spares slot 0.
+        assert_eq!(workspace.scene.settings.main_out, Some(1));
         assert!(workspace.labels.iter().all(|(id, _)| *id != ChannelId::Input(0)));
-        assert!(workspace.groups[1].members.is_empty());
+        assert!(workspace.groups[1].mute_members.is_empty());
         assert!(workspace.snapshots.iter().all(|slot| slot.scene.is_none()));
-        assert!(!workspace.view.show_original_names);
-        assert!(workspace.view.matrix_mono);
-        assert!(!workspace.view.fx_panel);
     }
 
     #[test]
@@ -931,7 +839,8 @@ mod tests {
 
         assert_eq!(workspace.name, "5.1 Direct");
         assert!(workspace.surround_51);
-        assert!(!workspace.surround_71);
+        assert!(workspace.collapsed.is_none());
+        assert!(workspace.row_mode.is_none());
 
         for (source, pair) in [(0, 1), (1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
             assert_eq!(workspace.scene.playbacks[source].volumes[pair], 1.0);
@@ -971,7 +880,7 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(7)), Some("Side R"));
 
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -982,8 +891,6 @@ mod tests {
             ]
         );
         assert!(workspace.scene.matrix_overrides.is_empty());
-        assert_eq!(workspace.view.sel_out, 1);
-        assert_eq!(workspace.view.sel_out_side, 0);
     }
 
     #[test]
@@ -997,63 +904,53 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(2)), Some("Front L"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(3)), Some("Front R"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(7)), Some("Side R"));
-        assert_eq!(workspace.view.sel_out, 1);
     }
 
     #[test]
-    fn direct_71_maps_front_centre_lfe_rear_and_side() {
-        let workspace = factory(SurroundLayout::Direct71, &ucx_topology());
+    fn surround_51_shows_only_the_surround_channels_in_two_rows() {
+        let mut base = base_workspace(18, 18);
+        for i in 0..8 {
+            base.scene
+                .inputs
+                .push(InputChannel::new(i, &format!("IN {}", i + 1), ChannelType::Line, 9));
+        }
+        let workspace =
+            factory_workspace(&base, SurroundLayout::Surround51, &ucx_topology()).unwrap();
 
-        assert_eq!(workspace.name, "7.1 Direct");
-        assert!(!workspace.surround_51);
-        assert!(workspace.surround_71);
+        assert_eq!(workspace.name, "5.1 Surround");
+        assert!(workspace.surround_51);
+        assert_eq!(workspace.row_mode, Some(crate::app::RowMode::Two));
 
-        for (source, pair) in [
-            (0, 1),
-            (1, 1),
-            (2, 2),
-            (3, 2),
-            (4, 3),
-            (5, 3),
-            (6, 0),
-            (7, 0),
-        ] {
+        // Routing and naming match the direct 5.1 layout.
+        for (source, pair) in [(0, 1), (1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
             assert_eq!(workspace.scene.playbacks[source].volumes[pair], 1.0);
         }
         assert!(workspace.scene.playbacks[2].split);
         assert!(workspace.scene.playbacks[3].split);
-        assert!(!workspace.scene.playbacks[0].split);
-        assert!(!workspace.scene.playbacks[4].split);
-        assert!(!workspace.scene.playbacks[6].split);
+        assert_eq!(channel_label(&workspace, ChannelId::Playback(0)), Some("Front L"));
+        assert_eq!(channel_label(&workspace, ChannelId::Output(4)), Some("Center"));
 
-        assert!(workspace.scene.settings.output_link[1]);
-        assert!(!workspace.scene.settings.output_link[2]);
-        assert!(workspace.scene.settings.output_link[3]);
-        assert!(workspace.scene.settings.output_link[0]);
-
-        assert_eq!(channel_label(&workspace, ChannelId::Playback(4)), Some("Rear L"));
-        assert_eq!(channel_label(&workspace, ChannelId::Playback(5)), Some("Rear R"));
-        assert_eq!(channel_label(&workspace, ChannelId::Playback(6)), Some("Side L"));
-        assert_eq!(channel_label(&workspace, ChannelId::Playback(7)), Some("Side R"));
-        assert_eq!(channel_label(&workspace, ChannelId::Output(6)), Some("Rear L"));
-        assert_eq!(channel_label(&workspace, ChannelId::Output(7)), Some("Rear R"));
-        assert_eq!(channel_label(&workspace, ChannelId::Output(0)), Some("Side L"));
-        assert_eq!(channel_label(&workspace, ChannelId::Output(1)), Some("Side R"));
-
-        assert_eq!(
-            workspace.groups[0].members,
-            vec![
-                ChannelId::Output(2),
-                ChannelId::Output(3),
-                ChannelId::Output(4),
-                ChannelId::Output(5),
-                ChannelId::Output(6),
-                ChannelId::Output(7),
-                ChannelId::Output(0),
-                ChannelId::Output(1),
-            ]
-        );
-        assert!(workspace.scene.matrix_overrides.is_empty());
+        // Every input, every other playback and every other output is
+        // hidden; the six surround playbacks and the three output pairs
+        // stay visible.
+        let hidden = workspace.collapsed.as_ref().unwrap();
+        for channel in 0..8 {
+            assert!(hidden.contains(&ChannelId::Input(channel)));
+        }
+        for channel in 0..18 {
+            assert_eq!(
+                hidden.contains(&ChannelId::Playback(channel)),
+                channel >= 6,
+                "playback {channel}"
+            );
+        }
+        for channel in 0..18 {
+            assert_eq!(
+                hidden.contains(&ChannelId::Output(channel)),
+                !(2..=7).contains(&channel),
+                "output {channel}"
+            );
+        }
     }
 
     #[test]
@@ -1062,7 +959,6 @@ mod tests {
 
         assert_eq!(workspace.name, "5.1 → 4.0");
         assert!(workspace.surround_51);
-        assert!(!workspace.surround_71);
 
         assert_eq!(workspace.scene.playbacks[0].volumes[1], 1.0);
         assert_eq!(workspace.scene.playbacks[1].volumes[1], 1.0);
@@ -1087,7 +983,7 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(4)), Some("Rear L"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(5)), Some("Rear R"));
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -1104,45 +1000,13 @@ mod tests {
                 .count(),
             1
         );
-        assert!(!workspace.groups[0].members.contains(&ChannelId::Output(6)));
-        assert!(!workspace.groups[0].members.contains(&ChannelId::Output(7)));
+        assert!(!workspace.groups[0].fader_members.contains(&ChannelId::Output(6)));
+        assert!(!workspace.groups[0].fader_members.contains(&ChannelId::Output(7)));
         assert!(workspace
             .scene
             .matrix_overrides
             .iter()
             .all(|cell| cell.block < 4));
-    }
-
-    #[test]
-    fn downmix_71_to_40_adds_rear_and_side_into_the_rear_pair() {
-        let workspace = factory(SurroundLayout::Downmix71To40, &ucx_topology());
-
-        assert_eq!(workspace.name, "7.1 → 4.0");
-        assert!(!workspace.surround_51);
-        assert!(workspace.surround_71);
-
-        assert_eq!(workspace.scene.playbacks[0].volumes[1], 1.0);
-        assert_eq!(workspace.scene.playbacks[1].volumes[1], 1.0);
-        assert_eq!(workspace.scene.playbacks[2].volumes[1], 0.707);
-        assert_eq!(workspace.scene.playbacks[3].volumes[1], 0.707);
-        for source in 4..=7 {
-            assert_eq!(
-                workspace.scene.playbacks[source].volumes[2], 1.0,
-                "rear and side sources must sum into the rear pair at unity"
-            );
-        }
-        assert_eq!(workspace.scene.matrix_overrides.len(), 2);
-        assert_eq!(
-            workspace.groups[0].members,
-            vec![
-                ChannelId::Output(2),
-                ChannelId::Output(3),
-                ChannelId::Output(4),
-                ChannelId::Output(5),
-            ]
-        );
-        assert_eq!(channel_label(&workspace, ChannelId::Output(4)), Some("Rear L"));
-        assert_eq!(channel_label(&workspace, ChannelId::Output(5)), Some("Rear R"));
     }
 
     #[test]
@@ -1163,20 +1027,19 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("seven-one-downmix.tcws");
+        let path = dir.join("five-one-surround.tcws");
 
-        let workspace = factory(SurroundLayout::Downmix71To40, &ucx_topology());
+        let workspace = factory(SurroundLayout::Surround51, &ucx_topology());
         save(&path, &workspace).unwrap();
 
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded.name, "7.1 → 4.0");
-        assert!(loaded.surround_71);
-        assert_eq!(loaded.scene.playbacks[4].volumes[2], 1.0);
-        assert_eq!(loaded.scene.matrix_overrides.len(), 2);
-        assert_eq!(channel_label(&loaded, ChannelId::Playback(4)), Some("Rear L"));
-        assert_eq!(loaded.groups[0].members, workspace.groups[0].members);
-        assert!(loaded.view.matrix_mono);
-        assert_eq!(loaded.view.sel_out_side, 0);
+        assert_eq!(loaded.name, "5.1 Surround");
+        assert!(loaded.surround_51);
+        assert_eq!(loaded.scene.playbacks[4].volumes[3], 1.0);
+        assert_eq!(channel_label(&loaded, ChannelId::Playback(4)), Some("Side L"));
+        assert_eq!(loaded.collapsed, workspace.collapsed);
+        assert_eq!(loaded.row_mode, Some(crate::app::RowMode::Two));
+        assert_eq!(loaded.groups[0].fader_members, workspace.groups[0].fader_members);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1204,9 +1067,8 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.name = "5.1".into();
         workspace.labels.push((ChannelId::Playback(0), "Front L".into()));
-        workspace.groups[0].members.push(ChannelId::Output(0));
+        workspace.groups[0].fader_members.push(ChannelId::Output(0));
         workspace.groups[0].fader_linked = true;
-        workspace.view.view = View::Mixer;
         workspace.snapshots[0].name = "Surround".into();
 
         let json = serde_json::to_string(&workspace).unwrap();
@@ -1215,7 +1077,6 @@ mod tests {
         assert_eq!(back.labels[0].1, "Front L");
         assert!(back.groups[0].fader_linked);
         assert_eq!(back.snapshots[0].name, "Surround");
-        assert_eq!(back.view.view, View::Mixer);
     }
 
     #[test]
@@ -1251,5 +1112,15 @@ mod tests {
             with_extension(PathBuf::from("a.tcws")),
             PathBuf::from("a.tcws")
         );
+    }
+
+    #[test]
+    fn an_old_workspace_restores_its_group_ganged() {
+        let mut workspace = Workspace::default();
+        workspace.temporary_group = vec![ChannelId::Input(0), ChannelId::Input(4)];
+        let mut json = serde_json::to_value(&workspace).unwrap();
+        json.as_object_mut().unwrap().remove("fader_ganged");
+        let back: Workspace = serde_json::from_value(json).unwrap();
+        assert!(back.fader_ganged, "old files always stored a ganged group");
     }
 }
