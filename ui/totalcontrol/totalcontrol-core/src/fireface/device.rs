@@ -9857,15 +9857,40 @@ impl RmeDevice for Fireface {
                 // address per channel, mirrored 0x40 higher.  -65 dB is the
                 // off position and must write 0, not the tiny non-zero
                 // amplitude of a -65 dB exponential.
-                let linear = if db <= -65.0 {
+                let mut linear = if db <= -65.0 {
                     0.0
                 } else {
                     10f32.powf(db / 20.0).clamp(0.0, 1.0)
                 };
-                let value = ucx::matrix_gain(linear as f64);
+                // The desktop flush expands the send per channel before
+                // writing the two FX destinations: phase negates, a mono
+                // channel scales by the literal 0.71 to both sides, a
+                // linked pair gives the even channel both sides and the
+                // odd channel only the right, and linked M/S halves with
+                // the odd right negated.
+                if self.playbacks[idx].phase {
+                    linear = -linear;
+                }
+                let (left, right) = if self.playback_linked(idx / 2) {
+                    if self.playbacks[idx].ms_proc {
+                        let right = if idx % 2 == 0 {
+                            linear * 0.5
+                        } else {
+                            -linear * 0.5
+                        };
+                        (linear * 0.5, right)
+                    } else if idx % 2 == 0 {
+                        (linear, linear)
+                    } else {
+                        (0.0, linear)
+                    }
+                } else {
+                    let both = linear * 0.71;
+                    (both, both)
+                };
                 let base = 0x47a0u16 + idx as u16;
-                self.write_word(base, value)?;
-                self.write_word(base + 0x40, value)?;
+                self.write_word(base, ucx::matrix_gain(left as f64))?;
+                self.write_word(base + 0x40, ucx::matrix_gain(right as f64))?;
                 self.playbacks[idx].fx_send_db = stored;
                 Ok(())
             }
@@ -17065,6 +17090,78 @@ mod tests {
         assert!(!dev.outputs()[1].phase_r);
         assert!(!dev.solo(ChannelId::Input(0)).unwrap());
         assert!(!dev.inputs()[0].solo);
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_scales_both_destinations_by_0_71() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        // The desktop flush expands a mono playback send by the literal
+        // 0.71 factor to both FX destinations (0x47a0 and its +0x40 twin).
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
+    }
+
+    #[test]
+    fn a_linked_odd_playback_fx_send_writes_zero_left_and_full_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x47a1, 0)), "words {words:?}");
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(1.0))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_linked_ms_playback_fx_send_halves_and_negates_the_odd_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].ms_proc = true;
+        dev.playbacks[1].ms_proc = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(
+            words.contains(&(0x47a1, ucx::matrix_gain(0.5))),
+            "words {words:?}"
+        );
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(-0.5))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_applies_the_phase_negate() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        dev.playbacks[0].phase = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(-0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
     }
 
     #[test]
