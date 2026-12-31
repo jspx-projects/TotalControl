@@ -15,6 +15,18 @@ use crate::widgets::strip::FlyoutKind;
 
 pub const EXTENSION: &str = "tcgui";
 
+/// The current `.tcgui` format version. Files written before
+/// versioning carry no `format_version` field; they read as
+/// version 1.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The version a missing `format_version` field reads as. This
+/// stays 1 forever: a file without the field predates every
+/// versioned format change.
+fn default_format_version() -> u32 {
+    1
+}
+
 fn default_scale() -> f32 {
     1.0
 }
@@ -117,6 +129,12 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiConfig {
+    /// `.tcgui` format version. Absent in files written before
+    /// versioning, which read as version 1. A stored field whose
+    /// meaning changes ships as a migration step in [`migrate`],
+    /// never as a reinterpretation of this file's stored values.
+    #[serde(default = "default_format_version")]
+    pub format_version: u32,
     pub view: GuiView,
     pub window_size: Option<(f32, f32)>,
     pub vu_release_db_s: Option<u32>,
@@ -146,6 +164,7 @@ pub struct GuiConfig {
 impl Default for GuiConfig {
     fn default() -> Self {
         Self {
+            format_version: FORMAT_VERSION,
             view: GuiView::default(),
             window_size: None,
             vu_release_db_s: None,
@@ -161,11 +180,34 @@ impl Default for GuiConfig {
     }
 }
 
+/// Run the format migration steps in version order and mark
+/// the config at [`FORMAT_VERSION`]. Each step rewrites the
+/// stored values of one older version into the current meaning;
+/// a step is added here when a stored field's meaning changes.
+fn migrate(config: &mut GuiConfig) {
+    while config.format_version < FORMAT_VERSION {
+        match config.format_version {
+            _ => {}
+        }
+        config.format_version += 1;
+    }
+}
+
 pub fn load(path: &Path) -> Result<GuiConfig, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    serde_json::from_str(&text)
-        .map_err(|e| format!("Could not parse {}: {e}", path.display()))
+    let mut config: GuiConfig = serde_json::from_str(&text)
+        .map_err(|e| format!("Could not parse {}: {e}", path.display()))?;
+    if config.format_version > FORMAT_VERSION {
+        return Err(format!(
+            "Could not parse {}: format version {} is newer than the supported version {}",
+            path.display(),
+            config.format_version,
+            FORMAT_VERSION
+        ));
+    }
+    migrate(&mut config);
+    Ok(config)
 }
 
 pub fn save(path: &Path, config: &GuiConfig) -> Result<(), String> {
@@ -190,7 +232,7 @@ mod tests {
     #[test]
     fn gui_config_round_trips() {
         let dir = std::env::temp_dir().join(format!(
-            "totalcontrol-gui-config-{}",
+            "totalcontrol-gui-config-roundtrip-{}",
             std::process::id()
         ));
         let path = dir.join("current-test.tcgui");
@@ -209,6 +251,35 @@ mod tests {
         assert_eq!(loaded.dialog_text_size, 18.0);
         assert!(loaded.load_rec_play_with_snapshot);
         assert!(!loaded.load_groups_with_snapshot);
+        assert_eq!(loaded.format_version, FORMAT_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unversioned_file_reads_as_version_1() {
+        let dir = std::env::temp_dir().join(format!(
+            "totalcontrol-gui-config-unversioned-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unversioned-test.tcgui");
+        std::fs::write(&path, "{}").unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.format_version, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_format_version_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "totalcontrol-gui-config-future-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("future-test.tcgui");
+        std::fs::write(&path, "{\"format_version\": 99}").unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("newer than the supported version"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

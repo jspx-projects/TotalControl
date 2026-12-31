@@ -2715,7 +2715,9 @@ expected and are not counted against the new stream.
 - GUI config per unit: `gui/current-<unit-key>.tcgui` in the data directory;
   owned by the TotalControl GUI, saved automatically and restored on the next
   start. It holds presentation state and, on a remote or standalone GUI,
-  that GUI's own-host controller settings.
+  that GUI's own-host controller settings. The file carries a format
+  version, so older files are migrated on load and a file from a newer
+  version is refused instead of misread.
 - Explicit scenes: `.tcscene` files in the folder you choose when saving.
   There is no combined workspace file.
 - Channel strip layout: `gui-layout.json` in the same directory. It holds the

@@ -5580,6 +5580,7 @@ fn persisted_window_size(state: &TotalControl) -> Option<(f32, f32)> {
 fn capture_gui_config(state: &TotalControl) -> GuiConfig {
     let panels = state.sidebar_panels_open;
     GuiConfig {
+        format_version: crate::gui_config::FORMAT_VERSION,
         view: GuiView {
             view: state.view,
             row_mode: state.row_mode,
