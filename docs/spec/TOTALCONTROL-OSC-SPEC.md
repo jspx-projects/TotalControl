@@ -71,6 +71,14 @@ change a GUI's selected submix.
 A message is a single OSC message or an OSC bundle. Bundles contain
 length-prefixed messages and may be nested.
 
+TCS binds the receive socket at spawn.
+A failed bind retries after about 10.5 seconds with the same configuration.
+A configuration change spawns immediately.
+A worker whose transport threads have exited is dead.
+The manager replaces a dead worker under the same 10.5 second backoff.
+Three consecutive receive errors or three consecutive send errors mark the worker dead.
+A disconnected inbound or outbound channel also marks the worker dead.
+
 The host application sends feedback only when state changes or when a page is selected.
 A command that changes no state may produce no reply. The controller reads
 state from feedback; it does not poll.
