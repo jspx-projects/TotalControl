@@ -393,12 +393,16 @@ Writing room scale updates the current algorithm's remembered room
 scale.
 Writing high cut updates the current algorithm's remembered high cut.
 
-Initial remembered values on the UCX, by leaf algorithm 0..14.
-The legacy generation reaches leaves 0..6 only.
+Initial remembered values, by leaf algorithm 0..14 and by reverb
+generation. The legacy generation reaches leaves 0..6 only.
+The dump seed reseeds the whole room-scale table for the unit's
+generation before the dumped word overwrites the current
+algorithm's entry.
 
 | Algorithm | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Room scale | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 3.0 | 1.5 | 2.0 |
+| Room scale, current | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 2.0 | 1.5 | 2.0 |
+| Room scale, legacy | 1.5 | 2.5 | 3.0 | 1.5 | 2.0 | 1.5 | 1.7 | 3.0 | 2.0 | 1.0 | 1.0 | 3.0 | 3.0 | 1.5 | 2.0 |
 | High cut (Hz) | 8000 | 8000 | 6000 | 10000 | 10000 | 8000 | 12000 | 12000 | 16000 | 18000 | 18000 | 18000 | 10000 | 14000 | 12000 |
 
 Leaf 4 is Envelope.
@@ -515,6 +519,11 @@ Implemented behaviour:
   or the field value is `Unknown`;
 - a saved input gain is clamped to the target profile range on load, and the
   action clamps it before the write;
+- an input gain on a channel with a gain floor drops to zero when written
+  strictly between zero and the floor, and rises to the floor when written
+  below it while the instrument input is active (`ProfileId::gain_floor_db`:
+  bit 2 → 10 dB, bit 1 → 9 dB, bit 15 → 8 dB, bit 27 with instrument active
+  → 8 dB; MADIface XT bit 1 below version 0x35, bit 27 at and above it);
 - the output-fader and monitor hearing fields take the same rule when their
   actions are implemented.
 
@@ -712,7 +721,9 @@ channel. Phase is per side. FX return is pair-wide on a linked pair, and the
 action writes both sides. A write is `InSync` with the requested value on an
 acknowledged device write; a lagging immediate read-back does not diverge it.
 The poll reconcile remains the authority for genuine divergence. A clamp or
-failed write is `Divergent`.
+failed write is `Divergent`. Writing the Main Out or Speaker B pair's FX
+return above −65 dB while Mute FX is on clears Mute FX; a write at −65 dB
+does not.
 
 Playback phase is host-owned. It has no device register; the action writes the
 device model that the projection reads and stores the field with authority
@@ -748,9 +759,9 @@ Playback mute is model-owned. It zeroes the channel's sends on the device and
 restores them on unmute. The stored cell leaves do not change. A linked pair
 mutes both sides.
 
-Playback and output record are host-owned. A record-enable write is gated
+Playback and output record are host-owned. A Record write is gated
 by the profile record-arm capability: a unit without the record-arm
-feature refuses record enables on every family and accepts disables. The
+feature refuses Record writes in both directions on every family. The
 UCX carries the feature; the UC does not. Record arm is distinct from
 DURec storage, which neither unit has. Output talkback select is host-owned
 and pair-wide on a linked pair.
@@ -778,8 +789,10 @@ A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A split output pair stores both mono destination rows. A join writes
 the folded cell to the even row only. The folded leaf is stored verbatim:
 a matrix level leaf carries no maximum, so a fold average or energy sum
-above the fader maximum is stored as computed. The odd row keeps its stored level, pan
-and flags. The read projection hides the odd row while the pair is linked,
+above the fader maximum is stored as computed. The folded cell takes the odd row's
+flags leaf. A mono fold of two silent rows keeps the even row's pan, or
+centres it under the ResetBalPan preference. The odd row keeps its stored
+level, pan and flags. The read projection hides the odd row while the pair is linked,
 except a mono odd source's parity row, which is served as that source's
 send cell. A
 later split reveals all stored odd leaves again. The split body rewrites the
@@ -985,8 +998,9 @@ block-3 `0x0027`. Dim is block-3 `0x001a`. A dim write engages the dim in
 the Main display: the Main fader value moves by the dim level (block-3
 `0x001b`). A dim engage saves the assigned Main cell level. A dim release
 restores the saved level. A Talk source move while Talkback and Dim are engaged follows
-the Talk source-cell law unchanged. An external-input enable with no
-source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
+the Talk source-cell law unchanged. A Talk or Listen source selection
+splits the selected input pair when it is linked. An external-input
+enable with no source assigned (block-3 `0x0025` unset) is forced to 0. A talkback
 enable is forced to 0 only when Talk and Listen are both unset. A
 Speaker B enable is forced to 0 when either Main assignment is unset.
 A block-3 monitor action refreshes the `MonitorState` path
@@ -1247,8 +1261,11 @@ every destination row including Main; unchanged levels emit no record.
 A Main-row write shifts every routed hardware send of the source whose old
 level is above −200 and whose destination is not a No Trim output by the
 raw Main delta, then enters the fan-out from each shifted send's own leaf.
-The mover's own source cells are excluded; the destination-0 leaf carries
-no group bit and gates nothing. The large-rise exception above applies
+The pan shift carries the same gates: a No Trim destination keeps its pan,
+and the hidden odd row of a linked output pair is skipped for every source
+with no source-parity exception. The mover's own source cells are
+excluded; the destination-0 leaf carries no group bit and gates nothing.
+The large-rise exception above applies
 only to a direct write, not to the Main loop.
 
 Destination groups are a separate coupling. An output channel whose
@@ -1263,12 +1280,28 @@ copy runs after the fader-group fan-out and does not gang a second
 time. No law is gated on the device model: every profile supplies
 only counts, links, display order and assignments through the trait.
 
-Under the ResetBalPan preference, a follower write at the MainA
-destination also shifts that source's FX send. The shift is the level
-change with both endpoints clamped to [-65, +6]. A shift below 0.1 dB
-is dropped. A linked partner source receives the same absolute send.
-The law applies only for products in the host predicate set. The
-profile supplies the product value; no device branch sits in the law.
+Three FX-send follow laws apply only for products in the host predicate
+set. The profile supplies the product value; no device branch sits in the
+laws. Every shift drops deltas below 0.1 dB, requires the FX send to read
+above −200, and writes the same absolute send to a linked partner source.
+
+Under the LinkRevMain preference (default off), a level or pan write at
+the MainA or MainB destination shifts the written source's FX send. A
+fader-group follower landing on a Main row shifts its FX send the same
+way. The shift is the written field's change with both endpoints clamped
+to [-65, +6]; for a pan write the endpoints are the pan values.
+
+A Main-row (destination-0) level or pan write shifts the mover's own FX
+send by the raw delta, with no preference gate, when the source counts at
+least one routed, displayed, non-No Trim destination. A Listen source
+never counts.
+
+Under the LinkRev preference (default on), a Main-display recompute
+shifts the source's FX send by the display change. The follow runs on the
+final recompute of a hardware write only: never on a scene apply or a
+load, and never for a group follower write. When LinkRevMain and LinkRev
+are both on, a Main-row hardware write shifts the FX send by both
+deltas.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
@@ -2437,14 +2470,17 @@ working sub-law names, not `LawId` values.
 | Sub-law | Trigger | Writes | Postcondition | Evidence |
 |---|---|---|---|---|
 | `SetDimMainFader` | Dim `0x001a` | Main Out fader-column level; pre-dim cache | the Main Out fader reflects Dim on/off with the stored Dim level | `set_dim_with` tests |
-| `SetMuteFxMainReturn` | Mute FX `0x0020` | Main A FX-return leaf; saved level | the Main A FX return is -65 dB while Mute FX is on and returns exactly on off | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `set_mute_fx` tests |
-| `SetExternalInMuteFx` | External Input `0x0024` | Main A FX-return leaf | External Input drives the same single-Main FX-return write as Mute FX, gated on Mute FX off | `cr-extin-2.pcap`; `set_external_input` tests |
+| `SetMuteFxMainReturn` | Mute FX `0x0020` | Main A FX-return leaf; saved level | every monitor FX return is -65 dB while Mute FX is on; only the Main pair levels are saved, and on off the Main pair returns its saved levels while both Main B sides take the saved Main-left level | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `ucx_mute_fx_mutes_both_monitor_pairs` |
+| `SetExternalInMuteFx` | External Input `0x0024` | Main A FX-return leaf | External Input drives the same single-Main FX-return write as Mute FX, gated on Mute FX off; the release restores the Main pair from its saved levels and writes the saved Main-left level to both Main B sides | `cr-extin-2.pcap`; `ucx_external_input_routes_the_source_pair_and_sets_the_monitor_flag` |
+| `SetMonitorAssignmentCopy` | Main Out `0x0011`; Main B `0x0012` | Main B destination-group cells; Main B FX-return strip | with both assignments set, the Main B cells equal the Main row cells and the Main B FX returns equal the Main strip; with either assignment unset, Speaker B is off | `assigning_main_b_copies_the_main_row_cells_and_fx_return`; `clearing_main_b_turns_speaker_b_off` |
 | `SetCuePflListen` | Cue `0x0018` in DAW Mode | input PF Listen field `0x0a` | exactly one input keeps PF Listen after the cue change | cue tests |
 | `SetTalkSourceCells` | Talk source `0x0028` | old and new source cells; both Main rows | the old Talk source has no routing and the new source is at unity | talkback tests |
 | `SetListenSourceCells` | Listen source `0x0029` | old Main row; new source Main cell | the Listen source starts with a clean Main display | listenback tests |
 
 `SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
-implemented by the core device setters. `SetCuePflListen` applies only in
+implemented by the core device setters. `SetMonitorAssignmentCopy`
+runs in the backend Monitor link law on assignments and does not
+run on a scene load or apply. `SetCuePflListen` applies only in
 TotalMix DAW Mode and is not a TCS mode. DAW Mode is a
 straight-playback routing mode: software playback routes straight to the
 hardware outputs instead of through an input mix. In DAW Mode the served

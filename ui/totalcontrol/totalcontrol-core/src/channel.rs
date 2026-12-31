@@ -400,11 +400,18 @@ fn default_strip_level() -> f32 {
     1.0
 }
 
-/// Initial per-algorithm room scale (UCX), by leaf algorithm index.
-/// Seeded by the host model; selecting an algorithm before any room
-/// scale write restores these values.
+/// Initial per-algorithm room scale, by leaf algorithm index,
+/// current-generation variant. Seeded by the host model; selecting
+/// an algorithm before any room scale write restores these values.
 pub const ROOM_SCALE_BY_KIND_INIT: [f32; 15] = [
-    1.5, 2.0, 2.0, 1.5, 2.0, 1.5, 1.7, 2.0, 2.0, 1.0, 1.0, 2.0, 3.0, 1.5, 2.0,
+    1.5, 2.0, 2.0, 1.5, 2.0, 1.5, 1.7, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 1.5, 2.0,
+];
+
+/// Initial per-algorithm room scale, by leaf algorithm index,
+/// legacy-generation variant. A unit speaking the legacy
+/// seven-name reverb generation seeds this table instead.
+pub const ROOM_SCALE_BY_KIND_INIT_LEGACY: [f32; 15] = [
+    1.5, 2.5, 3.0, 1.5, 2.0, 1.5, 1.7, 3.0, 2.0, 1.0, 1.0, 3.0, 3.0, 1.5, 2.0,
 ];
 
 /// Initial per-algorithm high cut in Hz, by leaf algorithm index.

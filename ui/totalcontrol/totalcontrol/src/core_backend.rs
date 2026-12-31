@@ -2100,10 +2100,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
@@ -2846,10 +2845,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -3251,10 +3249,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         // Record-arm is feature-gated: a unit without the record-arm feature
-        // refuses record enables on every family (verified refused on the
-        // UC, accepted on the UCX).
-        // Disables proceed, as in the reference feature gate.
-        if field_id == FieldId::Record && on && !profile.record_arm {
+        // refuses Record writes in both directions on every family
+        // (verified refused on the UC, accepted on the UCX).
+        if field_id == FieldId::Record && !profile.record_arm {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -3670,6 +3667,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
+        // Writing the Main or Speaker B pair's FX return above the
+        // -65 dB floor while Mute FX is on clears Mute FX (the
+        // kind-0 field-3 guard in the reference setter).
+        if field_id == FieldId::FxReturn
+            && requested > -65.0
+            && !self.loading
+            && !self.scene_apply
+            && self.device.settings().mute_fx
+        {
+            let settings = self.device.settings();
+            if settings.main_out == Some(index / 2) || settings.main_b_out == Some(index / 2) {
+                self.device.settings_mut().mute_fx = false;
+            }
+        }
         let plan = WritePlan::from_ops(
             targets
                 .iter()
@@ -3978,6 +3989,44 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         Some((0.0, steps))
     }
 
+    /// The gain-floor dead zone in device steps: a written gain
+    /// strictly between zero and the floor drops to zero, and a
+    /// written gain below the floor while the instrument input is
+    /// active rises to the floor. The floor itself is profile
+    /// data (`ProfileId::gain_floor_db`), converted here from dB
+    /// by the preamp step.
+    fn snap_input_gain(&self, index: usize, steps: f32) -> f32 {
+        let profile = &mixer_profile::for_device(self.device.as_device());
+        let Some(preamp) = profile.preamps.iter().find(|preamp| preamp.input == index) else {
+            return steps;
+        };
+        if preamp.gain_step <= 0.0 {
+            return steps;
+        }
+        let instrument_active = self
+            .device
+            .inputs()
+            .get(index)
+            .map_or(false, |channel| channel.instrument);
+        let floor_db = profile.id.gain_floor_db(
+            index,
+            self.device.as_device().firmware_version(),
+            instrument_active,
+        );
+        if floor_db <= 0.0 {
+            return steps;
+        }
+        let floor = floor_db / preamp.gain_step;
+        let mut value = steps;
+        if value > 0.0 && value < floor {
+            value = 0.0;
+        }
+        if instrument_active && value < floor {
+            value = floor;
+        }
+        value
+    }
+
     /// Whether one input has a selectable reference level in the profile.
     fn input_has_level(&self, index: usize) -> bool {
         let profile = &mixer_profile::for_device(self.device.as_device());
@@ -4190,7 +4239,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Some((_, max)) = self.input_gain_range(index) else {
                     return WriteOutcome::Rejected;
                 };
-                requested.round().clamp(0.0, max)
+                self.snap_input_gain(index, requested.round().clamp(0.0, max))
             }
             FieldId::ReferenceLevel => {
                 let code = requested.round();
@@ -8592,9 +8641,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
             // The fan-out loop skips the hidden odd row of a linked output
-            // pair (model_setter 0x14001ecb5..0x14001ecec). A mono
-            // odd source's parity row (below) is its send cell and
-            // shifts with it.
+            // pair (model_setter 0x14001ecb5..0x14001ecec), for every
+            // source; there is no source-parity exception.
             // NoTrim outputs contribute nothing to a Main shift
             // (reference gate: output strip field 0x12 < 0.5).
             let internal =
@@ -8608,9 +8656,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 continue;
             }
             for &src in &sources {
-                if !self.destination_displayed(dest)
-                    && !self.mono_odd_parity_row(block, src, dest)
-                {
+                if !self.destination_displayed(dest) {
                     continue;
                 }
                 let cell = self.cell(block, src, dest);
@@ -8719,6 +8765,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 continue;
             }
             let internal = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
+            // The NoTrim gate covers the pan shift too (output strip
+            // field 0x12 < 0.5), as it covers the level shift.
+            if self
+                .device
+                .outputs()
+                .get(internal)
+                .is_some_and(|channel| channel.no_trim)
+            {
+                continue;
+            }
             let pair = internal / 2;
             for &src in &sources {
                 let materialised = self.cell_displayed(block, src, dest);
@@ -8883,17 +8939,36 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         source: usize,
         force_linked_pair: Option<usize>,
     ) {
+        self.recompute_main_source_follow(source_block, source, force_linked_pair, false);
+    }
+
+    /// The `cell_helper_a` projection with its internal RevSend follow:
+    /// when the LinkRev preference is on and the recomputed display
+    /// level differs from the stored leaf, the source's FX send shifts
+    /// by the display change (cell_helper_b form). Only the final
+    /// Main-scan site runs the follow.
+    fn recompute_main_source_follow(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        force_linked_pair: Option<usize>,
+        fx_follow: bool,
+    ) {
         let Some((level, pan)) =
             self.main_display_value_forced(source_block, source, None, force_linked_pair)
         else {
             return;
         };
+        let old_level = self.main_cell(source_block, source as u8, 0);
         // cell_helper_a writes both Main leaves through the normal
         // setter: the delta carries them like any other cell record
         // (the reference tick builder serves dirty dest-0 leaves;
         // silent suppression would strand them in snapshots only).
         self.set_main_cell(source_block, source as u8, 0, level);
         self.set_main_cell(source_block, source as u8, 1, pan);
+        if fx_follow && self.device.settings().link_rev && level != old_level {
+            self.revsend_shift_by_delta(source_block, source, level - old_level);
+        }
     }
 
     /// Rebuild the Main display for one written source pair.  A group-0/1
@@ -9782,6 +9857,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn set_reset_balance_pan(&mut self, on: bool) {
         self.device.settings_mut().reset_balance_pan = on;
+    }
+
+    fn set_link_rev(&mut self, on: bool) {
+        self.device.settings_mut().link_rev = on;
+    }
+
+    fn set_link_rev_main(&mut self, on: bool) {
+        self.device.settings_mut().link_rev_main = on;
     }
 
     fn device_present(&self) -> bool {
@@ -12632,8 +12715,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let written_linked = matches!(family, Family::Input | Family::Playback)
             && self.source_linked(source_block, source);
         // The RevSend follow gate (cell_followup 14001c6f0 site):
-        // ResetBalPan preference on, product predicate true.
-        let revsend_on = self.device.settings().reset_balance_pan && self.fx_follow_product();
+        // LinkRevMain preference on, product predicate true.
+        let revsend_on = self.device.settings().link_rev_main && self.fx_follow_product();
         let (main_a_dest, main_b_dest) = self.main_row_dests();
         let mut pending_cells: Vec<(u8, usize, usize, f32)> = Vec::new();
         let mut pending_outputs: Vec<(usize, f32)> = Vec::new();
@@ -12880,11 +12963,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// The RevSend follow (cell_helper_c 14001c6f0): shift one
     /// source's RevSend leaf (channel property 0x000b) by the
-    /// clamped level delta of a cell write at a Main row. The leaf
-    /// must read above -200 (a live send, not the -300 off
-    /// sentinel); a delta below 0.1 does nothing. A linked source
-    /// pair's partner receives the same new absolute send.
+    /// clamped level delta of a cell write at a Main row.
     fn revsend_shift(&mut self, source_block: u8, source: usize, old_level: f32, new_level: f32) {
+        let delta = new_level.clamp(-65.0, 6.0) - old_level.clamp(-65.0, 6.0);
+        self.revsend_shift_by_delta(source_block, source, delta);
+    }
+
+    /// Shift one source's RevSend leaf by a raw delta (cell_helper_b
+    /// 14001c5c0): the Main-row write follow and the display-change
+    /// follow. The leaf must read above -200 (a live send, not the
+    /// -300 off sentinel); a delta below 0.1 does nothing. A linked
+    /// source pair's partner receives the same new absolute send.
+    fn revsend_shift_by_delta(&mut self, source_block: u8, source: usize, delta: f32) {
         let current = match source_block {
             serialize::BLOCK_SOURCE_INPUT => self
                 .device
@@ -12902,7 +12992,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if current <= -200.0 {
             return;
         }
-        let delta = new_level.clamp(-65.0, 6.0) - old_level.clamp(-65.0, 6.0);
         if delta.abs() < 0.1 {
             return;
         }
@@ -12919,6 +13008,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let key = crate::state_map::channel_key(source_block, partner as u8, 0x000b, 0);
             self.write_record(key, crate::record::f32_value(new_send));
         }
+    }
+
+    /// Whether the Main scan counts at least one destination for the
+    /// source (cell_helper_a's counted return): a routed, displayed,
+    /// non-NoTrim destination that contributes to the pan mean. A
+    /// Listen source is never counted.
+    fn main_row_revsend_counted(&self, source_block: u8, source: usize) -> bool {
+        if source_block == serialize::BLOCK_SOURCE_INPUT
+            && self.device.settings().listen_channel == Some(source)
+        {
+            return false;
+        }
+        let linked = self.source_linked(source_block, source);
+        let outputs = self.device.outputs().len();
+        (HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs).any(|dest| {
+            let offset = dest - HARDWARE_DESTINATION_BASE;
+            let internal = display_to_internal(self.device.as_device(), offset);
+            let no_trim = self
+                .device
+                .outputs()
+                .get(internal)
+                .is_some_and(|channel| channel.no_trim);
+            !no_trim
+                && self.destination_displayed(dest)
+                && self.cell(source_block, source, dest).level > -200.0
+                && (offset % 2 == 0 || linked || self.device.output_linked(internal / 2))
+        })
     }
 
     /// The destination-group follow (model_setter after the
@@ -13083,18 +13199,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         let context = context.clone();
                         self.destination_group_follow_law(&context);
                         // RevSend follow, direct-write site
-                        // (model_setter 14001e6xx tail): a level write
-                        // at a Main row shifts the written source's
-                        // own send by the clamped delta. Follower
-                        // writes do not re-enter it.
-                        if field == 0
+                        // (model_setter 14001e6xx tail): a level or pan
+                        // write at a Main row shifts the written
+                        // source's own send by the clamped delta.
+                        // Follower writes do not re-enter it.
+                        if field <= 1
                             && !self.group_fanout
                             && !self.loading
                             && !self.scene_apply
                         {
                             if let Some(old) = context.fader_old {
                                 let (main_a_dest, main_b_dest) = self.main_row_dests();
-                                if self.device.settings().reset_balance_pan
+                                if self.device.settings().link_rev_main
                                     && self.fx_follow_product()
                                     && (Some(context.dest) == main_a_dest
                                         || Some(context.dest) == main_b_dest)
@@ -13208,7 +13324,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // `cell_helper_a` always recomputes the display from the scanned
         // cell leaves.  The write itself never assigns the display value; a
         // first routing is a `cell_followup` send move, not a Main write.
-        self.recompute_main_source(context.source_block, main_source);
+        // This is the final-helper_a site: its internal LinkRev follow
+        // runs here (never on a scene apply, a load, or a group
+        // follower write — follower cells are written directly, with
+        // no helper_a call).
+        self.recompute_main_source_follow(
+            context.source_block,
+            main_source,
+            None,
+            !self.scene_apply && !self.group_fanout,
+        );
     }
 
     /// The `MainMirror` law.  The hidden odd Main row follows the even row of
@@ -13409,9 +13534,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         if no_trim {
                             return false;
                         }
-                        if !self.destination_displayed(dest)
-                            && !self.mono_odd_parity_row(source_block, addressed_source, dest)
-                        {
+                        if !self.destination_displayed(dest) {
                             return false;
                         }
                         self.cell(source_block, addressed_source, dest).level > -200.0
@@ -13439,6 +13562,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     Some(hw_leaf_union),
                 );
                 self.apply_main_delta(channel, main_delta);
+                // The mover's own RevSend follow (cell_helper_b): on an
+                // allow-listed product with a counted destination, the
+                // written source's FX send shifts by the raw Main delta.
+                if !self.loading
+                    && !self.scene_apply
+                    && self.fx_follow_product()
+                    && self.main_row_revsend_counted(source_block, source)
+                {
+                    self.revsend_shift_by_delta(source_block, source, main_delta);
+                }
             }
             if field == 1 {
                 if !self.source_is_routed(source_block, source) {
@@ -13452,6 +13585,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 let old = self.main_cell(source_block, source as u8, 1);
                 self.apply_main_pan(channel, number - old);
+                // The mover's own RevSend follow for a pan write: the
+                // raw delta is the pan delta (cell_helper_b).
+                if !self.loading
+                    && !self.scene_apply
+                    && self.fx_follow_product()
+                    && self.main_row_revsend_counted(source_block, source)
+                {
+                    self.revsend_shift_by_delta(source_block, source, number - old);
+                }
                 // The sends carry the shifted pan; the display settles to
                 // the mean of the shifted cells.  The mean differs from the
                 // written value when a send clamps or does not contribute.
@@ -13576,6 +13718,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // full offset into every group follower each time.
             let basis_source = if linked { source & !1 } else { source };
             Some(self.cell(source_block, basis_source, dest).level)
+        } else if field == 1 {
+            // The pan delta basis, on the same store basis as the
+            // level: the RevSend follow clamps its endpoints, which
+            // for a pan write are the old and requested pan values.
+            let basis_source = if linked { source & !1 } else { source };
+            Some(self.cell(source_block, basis_source, dest).pan)
         } else {
             None
         };
@@ -13997,7 +14145,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // profile bound before it reaches the device and the model.
             let number = if block == 0 && property == 0x0005 {
                 match self.input_gain_range(channel) {
-                    Some((_, max)) => number.round().clamp(0.0, max),
+                    Some((_, max)) => {
+                        self.snap_input_gain(channel, number.round().clamp(0.0, max))
+                    }
                     None => return false,
                 }
             } else {
@@ -14966,17 +15116,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     } else {
                         (even.pan + odd.pan) * 0.5
                     };
-                    self.set_cell(block, source, dest, level, pan, even.flags);
+                    // The folded cell takes the odd destination row's
+                    // flags (`model_setter` M2 copies `[r15+0x190]` to the
+                    // even cell).
+                    self.set_cell(block, source, dest, level, pan, odd.flags);
                 } else {
                     // A mono source folds the two destination rows through
                     // the stereo combiner `FUN_140006840`.  Two silent rows
-                    // give the -65 dB display default and keep the pan; a
-                    // single routed side keeps that side's pan; two routed
-                    // sides give the energy sum and the equal-power pan.
+                    // give the -65 dB display default and keep the pan
+                    // (ResetBalPan centres it); a single routed side keeps
+                    // that side's pan; two routed sides give the energy
+                    // sum and the equal-power pan.
                     let amp_even = Self::cell_amp(even.level);
                     let amp_odd = Self::cell_amp(odd.level);
                     let (level, pan) = if amp_even <= 0.0 && amp_odd <= 0.0 {
-                        (-65.0, even.pan)
+                        (
+                            -65.0,
+                            if reset_balance_pan { 0.0 } else { even.pan },
+                        )
                     } else {
                         (
                             Self::level_from_amp(
@@ -16250,10 +16407,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             0x0013..=0x0016 => {
                 let slot = (property - 0x0013 + 1) as usize;
+                let old_assignment = self.phones_assignment(slot);
                 if let Some(assignment) = self.phones_assignment_mut(slot) {
                     // A monitor path is a stereo pair.  Store the pair's base
                     // display channel, as the host does for Main Out.
                     *assignment = (value >= 0.0).then_some(value as usize & !1);
+                }
+                // A Phones assignment also rewrites output strip leaf 0x11:
+                // the previous assignment is cleared and the new assignment
+                // is set.  An unset new assignment clears only.
+                if let Some(old) = old_assignment {
+                    let index = display_to_internal(self.device.as_device(), old);
+                    let _ = self.set_output_number(index, FieldId::TalkbackSelect, 0.0);
+                }
+                if value >= 0.0 {
+                    let index =
+                        display_to_internal(self.device.as_device(), value as usize);
+                    let _ = self.set_output_number(index, FieldId::TalkbackSelect, 1.0);
                 }
                 true
             }
@@ -16270,12 +16440,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.confirm_monitor_link(Some(pair));
                     self.apply_main_to_device();
                 }
+                self.monitor_assignment_copy_law();
                 true
             }
             0x0012 => {
                 if let Some(pair) = self.device.settings().main_b_out {
                     self.confirm_monitor_link(Some(pair));
                 }
+                self.monitor_assignment_copy_law();
                 true
             }
             0x0013..=0x0016 => {
@@ -16293,6 +16465,73 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The Main/MainB assignment copy law.
+    ///
+    /// When both monitor assignments are set, every Main-row source
+    /// cell (level, pan, flags for each input and playback source)
+    /// is copied to the Speaker B destination group, and the Main
+    /// strip FX returns are copied to the Speaker B strip.  When
+    /// either assignment is unset, Speaker B is turned off.  A scene
+    /// load or apply writes the cells directly and does not run this
+    /// law.
+    fn monitor_assignment_copy_law(&mut self) {
+        if self.loading || self.scene_apply {
+            return;
+        }
+        let settings = self.device.settings();
+        let (main_out, main_b_out, speaker_b) =
+            (settings.main_out, settings.main_b_out, settings.speaker_b);
+        let (Some(main_out), Some(main_b_out)) = (main_out, main_b_out) else {
+            if speaker_b {
+                let _ = self.device.submit_now(WriteOp::SpeakerB(false));
+            }
+            return;
+        };
+        let main_dest = self.wire_dest_of_output(main_out * 2);
+        let main_b_dest = self.wire_dest_of_output(main_b_out * 2);
+        let mut dests = self.destination_group_dests(main_b_dest);
+        dests.push(main_b_dest);
+        dests.retain(|&dest| dest != main_dest);
+        let group = self.group_fanout;
+        let solo = self.solo_group_fanout;
+        self.group_fanout = true;
+        self.solo_group_fanout = true;
+        let inputs = self.device.inputs().len();
+        let playbacks = self.device.playbacks().len();
+        for (block, count) in [
+            (serialize::BLOCK_SOURCE_INPUT, inputs),
+            (serialize::BLOCK_SOURCE_PLAYBACK, playbacks),
+        ] {
+            for source in 0..count {
+                // A linked source pair is addressed by its even base
+                // channel; the odd member's own cell is hidden mirror
+                // state the pair mirror owns.
+                let linked_pair = if block == serialize::BLOCK_SOURCE_INPUT {
+                    self.device.input_pair_linked(source / 2)
+                } else {
+                    self.device.playback_linked(source / 2)
+                };
+                if linked_pair && source % 2 == 1 {
+                    continue;
+                }
+                let cell = self.cell(block, source, main_dest);
+                let fields = [(0u16, cell.level), (1, cell.pan), (2, cell.flags)];
+                for &dest in &dests {
+                    for (field, number) in fields {
+                        self.run_cell_laws(block, source, dest, field, number);
+                    }
+                }
+            }
+        }
+        self.group_fanout = group;
+        self.solo_group_fanout = solo;
+        for side in 0..2 {
+            if let Some(value) = self.output_number(main_out * 2 + side, FieldId::FxReturn) {
+                self.set_output_number(main_b_out * 2 + side, FieldId::FxReturn, value);
+            }
         }
     }
 
@@ -16377,27 +16616,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 LawId::SetDerivedReconcile => {
                     handled = self.write_monitor_inner(property, value);
                     if handled {
-                        // A Talk or Listen source selection relinks the
-                        // selected input pair.  The pair is a Monitor input,
-                        // so it stays linked while it is selected.
+                        // A Talk or Listen source selection splits the
+                        // selected input pair when it is linked.
                         if matches!(property, 0x0028 | 0x0029) && value >= 0.0 {
                             let pair = value as usize / 2;
-                            if self.device
-                                .submit_now(WriteOp::Link {
-                                    family: Family::Input,
-                                    pair,
-                                    linked: true,
-                                })
-                                .is_ok()
+                            if self.device.input_pair_linked(pair)
+                                && self
+                                    .device
+                                    .submit_now(WriteOp::Link {
+                                        family: Family::Input,
+                                        pair,
+                                        linked: false,
+                                    })
+                                    .is_ok()
                             {
-                                self.sync_link(Family::Input, pair * 2, true);
+                                self.sync_link(Family::Input, pair * 2, false);
                                 self.link_leaves.insert(
                                     (serialize::BLOCK_SOURCE_INPUT, (pair * 2) as u8),
-                                    true,
+                                    false,
                                 );
                                 self.link_leaves.insert(
                                     (serialize::BLOCK_SOURCE_INPUT, (pair * 2 + 1) as u8),
-                                    true,
+                                    false,
                                 );
                             }
                         }
@@ -16428,7 +16668,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.sync_monitor_state();
                         if property == 0x0027 {
                             if let Some(field) = serialize::monitor_field(property) {
-                                self.store_monitor_field(field, value);
+                                // Store the effective value: a talkback
+                                // enable with Talk and Listen both unset is
+                                // forced to 0.
+                                let settings = self.device.settings();
+                                let effective = value >= 0.5
+                                    && (settings.talk_channel.is_some()
+                                        || settings.listen_channel.is_some());
+                                self.store_monitor_field(
+                                    field,
+                                    if effective { value } else { 0.0 },
+                                );
                             }
                         }
                     }
@@ -16455,7 +16705,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         // An External Input enable with no source assigned is forced to
         // 0.0 in the reference setter (the 0x25 leaf guard).
+        // A Speaker B enable with either Main assignment unset is forced
+        // to 0.0 the same way.
         let value = if property == 0x0024 && self.ext_in.1.is_none() {
+            0.0
+        } else if property == 0x0017
+            && value >= 0.5
+            && (self.device.settings().main_out.is_none()
+                || self.device.settings().main_b_out.is_none())
+        {
             0.0
         } else {
             value
@@ -16687,9 +16945,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0020 => self.device.submit_now(WriteOp::MuteFx(on)).is_ok(),
             0x0022 => self.device.submit_now(WriteOp::Mono(on)).is_ok(),
             0x0027 => {
-                // Talkback enable is forced off while no talk source is
-                // assigned (the 0x28 leaf guard, as for External Input).
-                let on = on && self.device.settings().talk_channel.is_some();
+                // Talkback enable is forced off only while Talk and
+                // Listen are both unset.
+                let settings = self.device.settings();
+                let on = on
+                    && (settings.talk_channel.is_some()
+                        || settings.listen_channel.is_some());
                 let config = self.talkback_config();
                 self.device
                     .submit_now(WriteOp::Talkback { on, config })
@@ -18919,6 +19180,19 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_record_disable_is_refused_without_record_arm() {
+        // The UC profile has no record-arm feature: record disables are
+        // refused too, in both directions. A same-value write produces
+        // no delta either way, so the write outcome is the discriminator.
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_playback_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(false));
+    }
+
+    #[test]
     fn a_playback_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -18934,6 +19208,18 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.playback_bool(0, FieldId::Record), Some(before));
+    }
+
+    #[test]
+    fn an_output_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        assert_eq!(
+            backend.set_output_bool(internal, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(false));
     }
 
     #[test]
@@ -21407,6 +21693,61 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_balance_join_of_two_silent_rows_centres_the_pan() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Playback pair 0 is split so
+        // the two destination rows fold through the mono combiner.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split playback pair 0");
+        backend
+            .device_mut()
+            .settings_mut()
+            .reset_balance_pan = true;
+        // Both destination rows are silent; the even row carries a hard pan.
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 2, -300.0, 0.7, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 3, -300.0, -0.2, 0.0);
+
+        backend.normalise_output_pair(2, true);
+
+        // The fold keeps the -65 dB display default, and ResetBalPan
+        // centres the pan instead of keeping the even row's old pan.
+        let folded = backend.cell(1, 0, 2);
+        assert!((folded.level + 65.0).abs() < 0.01, "level {}", folded.level);
+        assert!(folded.pan.abs() < 0.01, "pan {}", folded.pan);
+    }
+
+    #[test]
+    fn a_linked_fold_copies_the_odd_destination_flags() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Input pair 0 is linked, so
+        // its two destination rows fold as one stereo send.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link input pair 0");
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, -6.0, 0.0, 0.0);
+        backend.set_cell(input, 0, 3, -6.0, 0.0, 8.0);
+
+        backend.normalise_output_pair(2, true);
+
+        // The folded even cell takes the odd destination row's flags.
+        assert_eq!(backend.cell(input, 0, 2).flags, 8.0);
+    }
+
+    #[test]
     fn an_output_split_keeps_the_main_display() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
@@ -21928,12 +22269,14 @@ mod tests {
         );
         assert_eq!(
             backend.state.monitor.global.fields[&FieldId::TalkbackEnabled].value,
-            Value::Bool(true)
+            Value::Bool(false),
+            "a talkback enable with Talk and Listen both unset is forced to 0"
         );
+        let _ = backend.device_mut().set_input_pair_linked(1, true);
         let _ = backend.write_monitor(0x0028, 2.0);
         assert!(
-            backend.device_mut().input_pair_linked(1),
-            "a Talk source selection relinks its input pair"
+            !backend.device_mut().input_pair_linked(1),
+            "a Talk source selection splits its input pair"
         );
         assert_eq!(
             backend.law_violations, 0,
@@ -21942,6 +22285,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_talkback_enable_with_only_listen_assigned_engages() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.write_monitor(0x0029, 2.0), "listen source is handled");
+        assert!(backend.write_monitor(0x0027, 1.0), "talkback is handled");
+        assert_eq!(backend.device().talkback_active(), Some(true));
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::TalkbackEnabled].value,
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn a_speaker_b_enable_with_a_main_unset_is_stored_off() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Mock defaults leave both Main assignments unset, so the device
+        // refuses the enable and the stored Speaker B value is forced 0.
+        let _ = backend.write_monitor(0x0017, 1.0);
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::SpeakerB].value,
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn a_phones_reassignment_moves_the_talkback_select_leaf() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.write_monitor(0x0013, 2.0), "phones assign is handled");
+        let old_index = display_to_internal(backend.device(), 2);
+        let new_index = display_to_internal(backend.device(), 4);
+        assert_eq!(
+            backend.output_number(old_index, FieldId::TalkbackSelect),
+            Some(1.0)
+        );
+        assert!(backend.write_monitor(0x0013, 4.0), "phones reassign is handled");
+        assert_eq!(
+            backend.output_number(old_index, FieldId::TalkbackSelect),
+            Some(0.0),
+            "the previous assignment leaf is cleared"
+        );
+        assert_eq!(
+            backend.output_number(new_index, FieldId::TalkbackSelect),
+            Some(1.0),
+            "the new assignment leaf is set"
+        );
+    }
 
     #[test]
     fn a_talkback_config_write_while_engaged_updates_the_served_values() {
@@ -22468,9 +22857,10 @@ mod tests {
         // Against the decode: the Talk/Listen source arrives as a
         // block-3 record (0x0028/0x0029), the join as a link record.
         // For every input pair, for a source on either member of the
-        // pair, held as Talk or as Listen: the decoded join links the
-        // pair on load, and both link directions then run through a
-        // direct apply. No pair is special.
+        // pair, held as Talk or as Listen: loading the source does not
+        // join the pair (a selection splits a linked pair instead),
+        // and both link directions then run through a direct apply.
+        // No pair is special.
         let pair_count = {
             let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
             (backend.device().inputs().len() + 1) / 2
@@ -22485,19 +22875,24 @@ mod tests {
                         .set_input_pair_linked(pair, false)
                         .expect("split the pair");
                     let join = channel_key(0, (pair * 2) as u8, 0, 0);
-                    backend.load_state(&[
-                        (serialize::block3_key(property), f32_value(channel as f32)),
-                        (join, f32_value(1.0)),
-                    ]);
+                    backend.load_state(&[(
+                        serialize::block3_key(property),
+                        f32_value(channel as f32),
+                    )]);
                     assert!(
                         backend.is_monitor_input_pair(pair),
                         "pair {pair} holds the decoded source on channel {channel}"
                     );
                     assert!(
-                        backend.device().input_pair_linked(pair),
-                        "decoded join links pair {pair} (source property {property:#x}, channel {channel})"
+                        !backend.device().input_pair_linked(pair),
+                        "a loaded source does not join pair {pair} (source property {property:#x}, channel {channel})"
                     );
                     assert_eq!(backend.load_failure(), None);
+                    backend.apply(&[(join, f32_value(1.0))]);
+                    assert!(
+                        backend.device().input_pair_linked(pair),
+                        "direct join joins pair {pair}"
+                    );
                     backend.apply(&[(join, f32_value(0.0))]);
                     assert!(
                         !backend.device().input_pair_linked(pair),
@@ -25041,9 +25436,9 @@ mod tests {
     }
 
     #[test]
-    fn a_main_row_level_write_shifts_the_rev_send_under_reset_bal_pan() {
+    fn a_main_row_level_write_shifts_the_rev_send_under_link_rev_main() {
         // RevSend follow, direct-write site (cell_helper_c): under
-        // the ResetBalPan preference and a predicate product, a
+        // the LinkRevMain preference and a predicate product, a
         // level write at the MainA row shifts the source's RevSend
         // by the clamped delta. With the preference off the send
         // does not move.
@@ -25057,9 +25452,12 @@ mod tests {
             .set_input_pair_linked(0, false)
             .expect("split input pair");
         backend.device_mut().settings_mut().main_out = Some(0);
-        backend.device_mut().settings_mut().reset_balance_pan = true;
+        backend.device_mut().settings_mut().link_rev_main = true;
+        // Isolate the direct-write site from the Main-scan follow.
+        backend.device_mut().settings_mut().link_rev = false;
         backend.device_mut().inputs_mut()[0].fx_send_db = -20.0;
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
 
         backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-14.0))]);
         assert_eq!(
@@ -25067,11 +25465,177 @@ mod tests {
             "the send shifts by the +6 dB level delta"
         );
 
-        backend.device_mut().settings_mut().reset_balance_pan = false;
+        backend.device_mut().settings_mut().link_rev_main = false;
+        backend.device_mut().settings_mut().link_rev = false;
         backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-10.0))]);
         assert_eq!(
             backend.device().inputs()[0].fx_send_db, -14.0,
             "with the preference off the send stays"
+        );
+    }
+
+    #[test]
+    fn a_main_row_level_write_shifts_the_movers_own_fx_send() {
+        // A dest-0 (Main row) level write shifts the written source's
+        // own FX send by the raw Main delta on an allow-listed product.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().inputs_mut()[0].fx_send_db = -20.0;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
+
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(-14.0))]);
+        assert_eq!(
+            backend.device().inputs()[0].fx_send_db, -14.0,
+            "the mover's FX send follows the Main-row delta"
+        );
+    }
+
+    #[test]
+    fn a_main_row_pan_write_at_a_main_row_shifts_the_fx_send_by_the_pan_delta() {
+        // The Main-row RevSend follow fires for a pan write too: the
+        // clamped endpoint delta of a field-1 write is the pan delta.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().link_rev_main = true;
+        backend.device_mut().inputs_mut()[0].fx_send_db = -20.0;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1, 0.0);
+
+        backend.apply(&[(cell_key(0, 8, 1, 0), f32_value(0.5))]);
+        assert_eq!(
+            backend.device().inputs()[0].fx_send_db, -19.5,
+            "the send shifts by the pan delta"
+        );
+    }
+
+    #[test]
+    fn a_hardware_level_write_shifts_the_fx_send_by_the_display_change() {
+        // The Main-scan recompute follows a display change with the
+        // source's FX send (LinkRev on, LinkRevMain off).
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().inputs_mut()[0].fx_send_db = -20.0;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -20.0);
+
+        backend.apply(&[(cell_key(0, 8, 0, 0), f32_value(-14.0))]);
+        assert_eq!(
+            backend.device().inputs()[0].fx_send_db, -14.0,
+            "the send follows the display maximum change"
+        );
+    }
+
+    #[test]
+    fn a_main_drag_does_not_shift_a_mono_odd_sources_hidden_parity_row() {
+        // The Main-row fan-out has no source-parity exception: the
+        // hidden odd row of a linked output pair is skipped for a
+        // mono odd source too.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4 (mono AN4)");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 3, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 3, 0, -20.0);
+
+        backend.apply(&[(cell_key(3, 0, 0, 0), f32_value(-10.0))]);
+        assert_eq!(
+            backend.cell(0, 3, 2).level, -10.0,
+            "the displayed even row shifts"
+        );
+        assert_eq!(
+            backend.cell(0, 3, 3).level, -20.0,
+            "the hidden parity row does not shift"
+        );
+    }
+
+    #[test]
+    fn a_main_pan_drag_skips_no_trim_destinations() {
+        // The NoTrim gate covers the pan shift as well as the level
+        // shift: a routed send to a No Trim destination keeps its pan.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -30.0, 0.0, 0.0);
+        let output = display_to_internal(backend.device(), 4 - HARDWARE_DESTINATION_BASE);
+        for side in 0..2 {
+            backend.device_mut().outputs_mut()[output + side].no_trim = true;
+        }
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1, 0.0);
+
+        backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(0.5))]);
+        assert_eq!(
+            backend.cell(0, 0, 2).pan, 0.5,
+            "the trimmed destination pans with the Main drag"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 4).pan, 0.0,
+            "the No Trim destination does not pan"
+        );
+    }
+
+    #[test]
+    fn an_fx_return_write_above_the_floor_clears_mute_fx_on_the_main_pair() {
+        // Writing the Main pair's FX return above -65 dB while Mute FX
+        // is on clears Mute FX; writing -65 dB does not.
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend.device_mut().settings_mut().mute_fx = true;
+        backend.device_mut().outputs_mut()[0].fx_return_db = -30.0;
+        backend.device_mut().outputs_mut()[1].fx_return_db = -30.0;
+        let wire = display_channel(backend.device(), 0);
+        let key = channel_key(2, wire as u8, 0x0003, 0);
+
+        backend.apply(&[(key, f32_value(-65.0))]);
+        assert!(
+            backend.device().settings().mute_fx,
+            "a write at the floor keeps Mute FX"
+        );
+        backend.apply(&[(key, f32_value(-10.0))]);
+        assert!(
+            !backend.device().settings().mute_fx,
+            "a write above the floor clears Mute FX"
         );
     }
 
@@ -26290,6 +26854,71 @@ mod tests {
     }
 
     #[test]
+    fn assigning_main_b_copies_the_main_row_cells_and_fx_return() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        let main = order[0];
+        let main_b = order[1];
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = Some(main);
+            settings.main_b_out = Some(main_b);
+        }
+        let main_dest = backend.wire_dest_of_output(main * 2);
+        let main_b_dest = backend.wire_dest_of_output(main_b * 2);
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        let playback = serialize::BLOCK_SOURCE_PLAYBACK;
+        backend.set_cell(input, 0, main_dest, -10.0, 0.5, 0.0);
+        backend.set_cell(input, 0, main_b_dest, -30.0, -0.5, 8.0);
+        backend.set_cell(playback, 2, main_dest, -12.0, 0.25, 0.0);
+        backend.set_cell(playback, 2, main_b_dest, -33.0, -0.25, 8.0);
+        for side in 0..2 {
+            backend.device_mut().outputs_mut()[main * 2 + side].fx_return_db = -9.0;
+            backend.device_mut().outputs_mut()[main_b * 2 + side].fx_return_db = -45.0;
+        }
+        let display_main_b = order.iter().position(|&pair| pair == main_b).unwrap() * 2;
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0012),
+            crate::record::f32_value(display_main_b as f32),
+        )]);
+        let copied = backend.cell(input, 0, main_b_dest);
+        assert_eq!(copied.level, -10.0);
+        assert_eq!(copied.pan, 0.5);
+        assert_eq!(copied.flags, 0.0);
+        let copied = backend.cell(playback, 2, main_b_dest);
+        assert_eq!(copied.level, -12.0);
+        assert_eq!(copied.pan, 0.25);
+        assert_eq!(copied.flags, 0.0);
+        assert_eq!(
+            backend.output_number(main_b * 2, FieldId::FxReturn),
+            Some(-9.0)
+        );
+        assert_eq!(
+            backend.output_number(main_b * 2 + 1, FieldId::FxReturn),
+            Some(-9.0)
+        );
+    }
+
+    #[test]
+    fn clearing_main_b_turns_speaker_b_off() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = Some(order[0]);
+            settings.main_b_out = None;
+            settings.speaker_b = true;
+        }
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0011),
+            crate::record::f32_value(0.0),
+        )]);
+        assert!(!backend.device().settings().speaker_b);
+    }
+
+    #[test]
     fn speaker_b_link_cross_writes_the_other_monitor_pair_by_raw_delta() {
         use totalcontrol_core::RmeDevice as _;
         let (mut backend, main, main_b) = speaker_b_test_backend(-20.0, -30.0);
@@ -27433,6 +28062,16 @@ mod tests {
             })
             .collect();
         assert_eq!(name, "Vocal");
+    }
+
+    #[test]
+    fn an_input_record_disable_is_refused_without_record_arm() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        assert_eq!(
+            backend.set_input_bool_inner(0, FieldId::Record, false),
+            WriteOutcome::Rejected
+        );
+        assert!(!backend.device().inputs()[0].record);
     }
 
     #[test]
@@ -28620,6 +29259,83 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(-5.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert_eq!(backend.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_gain_in_the_floor_dead_zone_snaps_to_zero() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(21.0))]);
+
+        // UCX inputs 0-1 carry a 10 dB floor: strictly between zero
+        // and the floor drops to zero.
+        let changed = backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+
+        // The floor itself is a usable gain.
+        backend.apply(&[(key, f32_value(10.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+
+        // One step below the floor drops to zero again.
+        let changed = backend.apply(&[(key, f32_value(9.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_gain_below_an_instrument_floor_rises_to_the_floor() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        backend.device_mut().inputs_mut()[0].instrument = true;
+        let key = channel_key(0, 0, 0x0005, 0);
+
+        backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+
+        // Zero also rises to the floor while the instrument input
+        // is active.
+        backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(10));
+    }
+
+    #[test]
+    fn a_gain_without_a_floor_row_is_not_snapped() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        // UCX input 2 carries no floor row.
+        let key = channel_key(0, 2, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(5.0))]);
+        assert_eq!(changed, vec![(key, f32_value(5.0))]);
+        assert_eq!(backend.device().inputs()[2].gain, Some(5));
+    }
+
+    #[test]
+    fn a_babyface_classic_gain_dead_zone_uses_device_steps() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend =
+            CoreBackend::new(MockDevice::open_babyface_classic().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(6.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(6));
+
+        // The 9 dB floor is 3 steps at 3 dB per step: 2 steps drops
+        // to zero, 3 steps is usable.
+        let changed = backend.apply(&[(key, f32_value(2.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+
+        backend.apply(&[(key, f32_value(3.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(3));
     }
 
     #[test]
