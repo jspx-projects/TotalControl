@@ -74,6 +74,8 @@ Client mode (drive a running TotalMix FX):
     --no-gui           do not launch the same-host GUI child
     --no-tray          serve without the TotalControl tray (headless)
     --reset-bal-pan    serve with the ResetBalPan host preference on
+    --no-link-rev      serve with the LinkRev host preference off
+    --link-rev-main    serve with the LinkRevMain host preference on
     --dump-after <path>  write the state after the probe
 ";
 
@@ -111,6 +113,8 @@ struct Config {
     no_tray: bool,
     dump_after: Option<PathBuf>,
     reset_balance_pan: bool,
+    link_rev: bool,
+    link_rev_main: bool,
 }
 
 impl Config {
@@ -145,6 +149,8 @@ impl Config {
             no_tray: false,
             dump_after: None,
             reset_balance_pan: false,
+            link_rev: true,
+            link_rev_main: false,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -199,6 +205,9 @@ impl Config {
                 "--no-gui" => config.no_gui = true,
                 "--no-tray" => config.no_tray = true,
                 "--reset-bal-pan" => config.reset_balance_pan = true,
+                "--link-rev" => config.link_rev = true,
+                "--no-link-rev" => config.link_rev = false,
+                "--link-rev-main" => config.link_rev_main = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -1224,6 +1233,8 @@ fn open_core_unit(
     mismatch: &MismatchSlot,
     settings: &Arc<Mutex<TcsSettings>>,
     reset_balance_pan: bool,
+    link_rev: bool,
+    link_rev_main: bool,
     ephemeral: bool,
 ) -> Result<Opened, String> {
     if kind == "mock" && ephemeral {
@@ -1232,9 +1243,17 @@ fn open_core_unit(
         let device = CoreDevice::open_identity(kind, model, None)
             .map_err(|error| format!("cannot open {kind}: {error}"))?;
         let served_name = device.default_name();
-        let backend = if reset_balance_pan {
+        let backend = if reset_balance_pan || !link_rev || link_rev_main {
             let mut backend = device.backend();
-            backend.set_reset_balance_pan(true);
+            if reset_balance_pan {
+                backend.set_reset_balance_pan(true);
+            }
+            if !link_rev {
+                backend.set_link_rev(false);
+            }
+            if link_rev_main {
+                backend.set_link_rev_main(true);
+            }
             backend
         } else {
             device.backend()
@@ -1412,6 +1431,12 @@ fn open_core_unit(
     let mut backend = device.backend_with(extra.clone());
     if reset_balance_pan {
         backend.set_reset_balance_pan(true);
+    }
+    if !link_rev {
+        backend.set_link_rev(false);
+    }
+    if link_rev_main {
+        backend.set_link_rev_main(true);
     }
     let mut recovered = false;
     let mut adopted = false;
@@ -1820,6 +1845,8 @@ fn switch_unit(
         None,
         mismatch,
         settings,
+        false,
+        true,
         false,
         is_mock_switch,
     ) {
@@ -3230,6 +3257,8 @@ fn main() {
             &mismatch,
             &tcs_settings,
             config.reset_balance_pan,
+            config.link_rev,
+            config.link_rev_main,
             false,
         ) {
             Ok(opened) => opened,
@@ -3616,7 +3645,10 @@ mod presence_tests {
             })
         };
         let opened =
-            open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false);
+            open_core_unit(
+                kind, model, None, None, None, None, &mismatch, &settings, false, true, false,
+                false,
+            );
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = answerer.join();
         opened

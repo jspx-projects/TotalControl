@@ -126,7 +126,13 @@ fn linear_to_db(v: f32) -> f32 {
 }
 
 fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+    if db >= 6.0 {
+        2.0
+    } else if db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
 }
 
 /// The two channel volumes for a linked pair fader move.
@@ -340,6 +346,16 @@ pub struct DeviceSettings {
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
     pub reset_balance_pan: bool,
+    /// TotalMix preference `LinkRev`: a Main-display recompute shifts the
+    /// source's FX send by the display change.  Defaults on, as in the
+    /// reference preference load.  Host-side; no Remote record.
+    #[serde(default = "default_link_rev")]
+    pub link_rev: bool,
+    /// TotalMix preference `LinkRevMain`: a level or pan write at a Main
+    /// row shifts the source's FX send by the clamped delta.  Defaults
+    /// off.  Host-side; no Remote record.
+    #[serde(default)]
+    pub link_rev_main: bool,
     /// Control-room Phones 1 assignment, as the Remote channel value.
     #[serde(default)]
     pub phones_out: Option<usize>,
@@ -440,6 +456,10 @@ fn default_dim_amount_db() -> f32 {
 }
 
 fn default_output_mute_enable() -> bool {
+    true
+}
+
+fn default_link_rev() -> bool {
     true
 }
 
@@ -2854,7 +2874,7 @@ pub trait RmeDevice {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_revision_word;
+    use super::*;
 
     #[test]
     fn revision_word_decodes_the_high_word_of_a_little_endian_reply() {
@@ -2870,5 +2890,22 @@ mod tests {
         assert_eq!(decode_revision_word(&[0, 0, 0, 0]), None);
         assert_eq!(decode_revision_word(&[0x03, 0x00]), None);
         assert_eq!(decode_revision_word(&[]), None);
+    }
+
+    #[test]
+    fn db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(db_to_linear(-65.0), 0.0);
+        assert_eq!(db_to_linear(-300.0), 0.0);
+        assert_eq!(db_to_linear(6.0), 2.0);
+        assert_eq!(db_to_linear(12.0), 2.0);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert!((db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn linked_output_volumes_silences_a_silent_side() {
+        let (left, right) = linked_output_volumes(1.0, 1.0, 0.0, 0);
+        assert_eq!(left, 1.0);
+        assert_eq!(right, 0.0);
     }
 }

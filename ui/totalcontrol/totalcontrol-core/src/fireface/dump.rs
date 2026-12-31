@@ -664,11 +664,7 @@ impl DecodedDump {
                 let effective_source = if source_linked { source & !1 } else { source };
                 let destination = pair * 2;
                 if let Some(&scaled) = level_of.get(&(destination, effective_source)) {
-                    volumes[pair] = if scaled <= -65.0 {
-                        0.0
-                    } else {
-                        UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
-                    };
+                    volumes[pair] = UcxDump::db_to_linear(scaled);
                 }
                 if pair < pans.len() {
                     if let Some(&scaled) = pan_of.get(&(destination, effective_source)) {
@@ -688,11 +684,7 @@ impl DecodedDump {
                         if pair >= odd_volumes.len() {
                             odd_volumes.resize(pair + 1, None);
                         }
-                        odd_volumes[pair] = Some(if scaled <= -65.0 {
-                            0.0
-                        } else {
-                            UcxDump::db_to_linear(scaled.clamp(-65.0, 0.0))
-                        });
+                        odd_volumes[pair] = Some(UcxDump::db_to_linear(scaled));
                     }
                     if let Some(&scaled) = pan_of.get(&(odd_destination, effective_source)) {
                         if pair >= odd_pans.len() {
@@ -1484,7 +1476,13 @@ impl UcxDump {
     }
 
     fn db_to_linear(db: f32) -> f32 {
-        10f32.powf(db / 20.0)
+        if db >= 6.0 {
+            2.0
+        } else if db <= -65.0 {
+            0.0
+        } else {
+            10f32.powf(db / 20.0)
+        }
     }
 
     /// Compare the dump with `scene` and return human-readable differences.
@@ -2425,9 +2423,10 @@ fn apply_packed_reverb(
     version: Option<u8>,
     reverb: &mut Reverb,
 ) {
+    let version = version.map(u16::from).unwrap_or(1000);
+    let fifteen = crate::presets::reverb_fifteen_name_generation(product, version);
+    reverb.room_scale_by_kind = crate::presets::room_scale_init(product, version);
     if let Some(&wire) = effects.get(&0x2d) {
-        let version = version.map(u16::from).unwrap_or(1000);
-        let fifteen = crate::presets::reverb_fifteen_name_generation(product, version);
         let wire = wire.round().clamp(0.0, 14.0) as u8;
         reverb.kind = crate::presets::algorithm_wire_to_leaf_gen(wire, fifteen);
     }
@@ -2503,6 +2502,12 @@ fn apply_packed_echo(effects: &HashMap<u16, f32>, echo: &mut Echo) {
 
 fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb) {
     let get = |addr: u16| words.get(&addr).copied();
+    // UCX (product 6): the version word is this dump's 0x3f00 high
+    // byte, defaulting to the host constructor word (1000). The
+    // room-scale table is reseeded for the unit's reverb generation
+    // before the dumped word overwrites the current kind's entry.
+    let version = get(0x3f00).map(|word| (word >> 8) as u16).unwrap_or(1000);
+    reverb.room_scale_by_kind = crate::presets::room_scale_init(6, version);
     if let Some(w) = get(0x3c00) {
         let on = w != 0;
         if reverb.on != on {
@@ -2650,6 +2655,16 @@ mod tests {
     use super::*;
     use crate::channel::{ChannelType, InputChannel, InputEq, OutputChannel, PlaybackChannel};
     use std::collections::HashMap;
+
+    #[test]
+    fn dump_db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(UcxDump::db_to_linear(-65.0), 0.0);
+        assert_eq!(UcxDump::db_to_linear(-300.0), 0.0);
+        assert_eq!(UcxDump::db_to_linear(6.0), 2.0);
+        assert_eq!(UcxDump::db_to_linear(12.0), 2.0);
+        assert_eq!(UcxDump::db_to_linear(0.0), 1.0);
+        assert!((UcxDump::db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
 
     fn scene() -> Scene {
         let mut scene = Scene::new("test");
@@ -4204,6 +4219,53 @@ mod tests {
         assert!(echo.on);
         assert_eq!(echo.delay_ms, 600);
         assert_eq!(echo.width, 25.0);
+    }
+
+    #[test]
+    fn legacy_generation_dump_seeds_the_high_room_scale_table() {
+        // UCX at DSP SW 24 (legacy generation): the room-scale table is
+        // reseeded with the high variant before the current kind's entry
+        // is overwritten from the dump word. Wire 1 is leaf 1 here.
+        let mut words = HashMap::new();
+        words.insert(0x3f00u16, 24u16 << 8);
+        words.insert(0x3c01u16, 1u16);
+        words.insert(0x3c04u16, 175u16);
+        let mut reverb = Reverb::default();
+        apply_reverb(&words, &mut reverb);
+        assert_eq!(reverb.kind, 1);
+        assert_eq!(reverb.room_scale_by_kind[1], 1.75);
+        assert_eq!(reverb.room_scale_by_kind[2], 3.0);
+        assert_eq!(reverb.room_scale_by_kind[7], 3.0);
+        assert_eq!(reverb.room_scale_by_kind[12], 3.0);
+    }
+
+    #[test]
+    fn current_generation_dump_seeds_the_low_room_scale_table() {
+        // UCX at DSP SW 26 (current generation): wire 4 is leaf 7; the
+        // table is the low variant apart from the dumped kind's entry.
+        let mut words = HashMap::new();
+        words.insert(0x3f00u16, 26u16 << 8);
+        words.insert(0x3c01u16, 4u16);
+        words.insert(0x3c04u16, 150u16);
+        let mut reverb = Reverb::default();
+        apply_reverb(&words, &mut reverb);
+        assert_eq!(reverb.kind, 7);
+        assert_eq!(reverb.room_scale_by_kind[7], 1.5);
+        assert_eq!(reverb.room_scale_by_kind[1], 2.0);
+        assert_eq!(reverb.room_scale_by_kind[12], 2.0);
+    }
+
+    #[test]
+    fn legacy_packed_dump_seeds_the_high_room_scale_table() {
+        // UFX (product 4) before version 160: legacy generation.
+        let mut effects = HashMap::new();
+        effects.insert(0x2du16, 1.0f32);
+        effects.insert(0x34u16, 1.75f32);
+        let mut reverb = Reverb::default();
+        apply_packed_reverb(&effects, 4, Some(159), &mut reverb);
+        assert_eq!(reverb.room_scale_by_kind[1], 1.75);
+        assert_eq!(reverb.room_scale_by_kind[2], 3.0);
+        assert_eq!(reverb.room_scale_by_kind[12], 3.0);
     }
 
     #[test]

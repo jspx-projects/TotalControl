@@ -515,6 +515,78 @@ impl ProfileId {
         }
     }
 
+    /// The input-gain floor in dB: the dead-zone edge below the
+    /// first usable gain step. The capability mask bit for the
+    /// channel sets it — bit 2 gives 10 dB, bit 1 gives 9 dB,
+    /// bit 15 gives 8 dB, and bit 27 gives 8 dB while the
+    /// instrument input is active. MADIface XT carries bit 1
+    /// below version 0x35 and bit 27 at and above it. Zero means
+    /// no floor. An unreported version resolves above the
+    /// threshold, as in `GainMax::resolve`.
+    pub fn gain_floor_db(
+        self,
+        input: usize,
+        version: Option<u32>,
+        instrument_active: bool,
+    ) -> f32 {
+        match self.tmfx_product() {
+            0x03 | 0x06 => {
+                if input < 2 {
+                    10.0
+                } else {
+                    0.0
+                }
+            }
+            0x04 => {
+                if (8..12).contains(&input) {
+                    10.0
+                } else {
+                    0.0
+                }
+            }
+            0x05 => {
+                if input < 2 {
+                    9.0
+                } else {
+                    0.0
+                }
+            }
+            0x08 => {
+                if input >= 2 {
+                    0.0
+                } else if version.is_some_and(|v| v < 0x35) {
+                    9.0
+                } else if instrument_active {
+                    8.0
+                } else {
+                    0.0
+                }
+            }
+            0x1c | 0x1f | 0x28 => {
+                if (8..12).contains(&input) {
+                    8.0
+                } else {
+                    0.0
+                }
+            }
+            0x24 | 0x25 | 0x2b => {
+                if input < 2 && instrument_active {
+                    8.0
+                } else {
+                    0.0
+                }
+            }
+            0x26 => {
+                if (4..6).contains(&input) && instrument_active {
+                    8.0
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
     /// The reference host's settings class for this profile.
     /// Derived from the product id in this one place, following the
     /// reference host's product-to-class factory table. Gates that

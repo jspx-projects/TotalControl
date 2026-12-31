@@ -300,7 +300,11 @@ pub(crate) fn t_to_vol(t: f32) -> f32 {
     if t <= 0.0 {
         0.0
     } else {
-        (10f32.powf(t_to_db(t) / 20.0)).clamp(0.0, 2.0)
+        let db = t_to_db(t);
+        // Unity snap in the dB domain: a converted level strictly
+        // within 0.06 dB of 0 dB publishes exactly unity.
+        let db = if db.abs() < 0.06 { 0.0 } else { db };
+        (10f32.powf(db / 20.0)).clamp(0.0, 2.0)
     }
 }
 
@@ -2432,6 +2436,23 @@ pub fn fx_meter<'a, Message: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_position_within_0_06_db_of_unity_snaps_to_unity() {
+        // A position whose converted level is within 0.06 dB of 0 dB
+        // publishes exactly unity, on both sides of centre.  The snap
+        // boundary itself (exactly 0.06 dB) is kept.
+        for db in [-0.05_f32, 0.05, 0.0] {
+            let vol = t_to_vol(db_to_t(db));
+            assert_eq!(vol, 1.0, "{db} dB must snap to unity, got {vol}");
+        }
+        let kept = t_to_vol(db_to_t(0.06));
+        assert!(
+            (kept - 10f32.powf(0.06 / 20.0)).abs() < 1e-4,
+            "exactly 0.06 dB is kept, got {kept}"
+        );
+        assert_ne!(kept, 1.0);
+    }
 
     #[test]
     fn paint_moved_ignores_changes_the_eye_cannot_see() {
