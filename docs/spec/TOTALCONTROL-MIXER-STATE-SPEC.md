@@ -1040,6 +1040,10 @@ input FX send stores `-300 dB` for off and clamps a live send to `-65..0 dB`.
 The device reports the off send at `-65 dB`. The startup comparison treats
 `-300 dB` and `-65 dB` as the same off state.
 
+The dB-to-linear conversion maps a level at or below `-65 dB` to `0`, a level
+at or above `+6 dB` to `2.0`, and every other level to `10^(dB/20)`. The
+conversion carries the boundary law itself; callers do not clamp first.
+
 ### 7.2 Link and split
 
 An input or playback pair link or split writes the link through the write
