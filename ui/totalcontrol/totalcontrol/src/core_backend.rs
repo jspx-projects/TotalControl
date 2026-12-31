@@ -4087,6 +4087,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Clamp one numeric EQ field to the device range.
     fn clamp_eq_number(&self, field: FieldId, requested: f32) -> Option<f32> {
+        let q_limits = totalcontrol_core::presets::eq_q_range(
+            self.device.as_device().reverb_generation_key(),
+        );
         Some(match field {
             FieldId::LowCutSlope => requested.round().clamp(0.0, 3.0),
             FieldId::LowCutFreq => requested.round().clamp(20.0, 500.0),
@@ -4094,7 +4097,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 requested.round().clamp(20.0, 20_000.0)
             }
             FieldId::EqBand1Q | FieldId::EqBand2Q | FieldId::EqBand3Q => {
-                requested.clamp(0.7, 5.0)
+                requested.clamp(q_limits.0, q_limits.1)
             }
             FieldId::EqBand1Gain | FieldId::EqBand2Gain | FieldId::EqBand3Gain => {
                 requested.clamp(-20.0, 20.0)
@@ -9441,8 +9444,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn reverb_fifteen_name(&self) -> bool {
-        let (product, version) = self.device.as_device().reverb_generation_key();
-        totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
+        let key = self.device.as_device().reverb_generation_key();
+        totalcontrol_core::presets::reverb_fifteen_name_generation(key.product, key.version)
     }
 
     fn surround_51(&self) -> bool {
@@ -10244,7 +10247,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // name at connect and corrects it from that record only for
         // the two ambiguous HDSP names.  The server currently serves
         // its state-change counter at that key (REMOTE-SPEC §6.8).
-        let (_, version_word) = self.device.as_device().reverb_generation_key();
+        let version_word = self.device.as_device().reverb_generation_key().version;
         records.push((
             serialize::block5_key(0x0002),
             f32_value(version_word as f32),

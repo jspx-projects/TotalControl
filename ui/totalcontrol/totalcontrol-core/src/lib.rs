@@ -45,7 +45,8 @@ pub use channel::{
     OutputLevel, PlaybackChannel, Reverb, RoomEq, RoomEqBand, Sensitivity,
 };
 pub use device::{
-    DeviceSettings, InputSyncState, MeterReading, RmeDevice, SyncInput, TalkbackConfig,
+    DeviceSettings, GenerationKey, InputSyncState, MeterReading, RmeDevice, SyncInput,
+    TalkbackConfig,
 };
 pub use error::Error;
 #[cfg(feature = "alsa")]

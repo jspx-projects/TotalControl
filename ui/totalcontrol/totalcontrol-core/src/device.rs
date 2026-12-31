@@ -589,6 +589,15 @@ pub type MeterReading = (f32, f32, bool);
 ///
 /// The device exposes a matrix (submix) mixer: each input and playback
 /// channel has its own volume and pan towards every hardware output pair.
+/// The generation pair generation-gated laws select on: the
+/// TMFX product id and the DSP-software version word. Each
+/// backend supplies its own pair; laws take the pair as values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenerationKey {
+    pub product: u32,
+    pub version: u16,
+}
+
 pub trait RmeDevice {
     /// Human-readable model name, decorated per backend for display in the
     /// UI (for example "Fireface UCX (mock)"). Not what scene compatibility
@@ -617,8 +626,11 @@ pub trait RmeDevice {
     /// default is the TMFX host constructor state — an
     /// unthresholded product at version 1000, i.e. the current
     /// generation — for backends with no device reverb block.
-    fn reverb_generation_key(&self) -> (u32, u16) {
-        (0, 1000)
+    fn reverb_generation_key(&self) -> GenerationKey {
+        GenerationKey {
+            product: 0,
+            version: 1000,
+        }
     }
 
     /// The device profile this handle serves, when the backend carries

@@ -315,7 +315,7 @@ use crate::payload::{
 
 impl RmeDevice for Recorder {
     fn model_name(&self) -> &str { self.inner.model_name() }
-    fn reverb_generation_key(&self) -> (u32, u16) { self.inner.reverb_generation_key() }
+    fn reverb_generation_key(&self) -> totalcontrol_core::GenerationKey { self.inner.reverb_generation_key() }
     fn input_sync_status(&self) -> Vec<totalcontrol_core::InputSyncState> { self.inner.input_sync_status() }
     fn hardware_revision(&self) -> Option<u32> { self.inner.hardware_revision() }
     fn output_pair_count(&self) -> usize { self.inner.output_pair_count() }

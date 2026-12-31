@@ -230,6 +230,15 @@ pub fn reverb_product_id(model_name: &str) -> u32 {
 /// The version word defaults to 1000 before any device-info
 /// reply arrives (the TMFX host constructor preset), which
 /// selects the current generation on every product.
+/// The admitted EQ band Q range for one generation key.
+/// Every generation admits 0.7..=5.0 today. Callers clamp
+/// through this law so a generation-dependent range lands in
+/// one place.
+pub fn eq_q_range(key: crate::device::GenerationKey) -> (f32, f32) {
+    let _ = key;
+    (0.7, 5.0)
+}
+
 pub fn reverb_fifteen_name_generation(product: u32, version: u16) -> bool {
     match product {
         4 => version >= 160,
@@ -448,6 +457,14 @@ mod tests {
         assert!(reverb_fifteen_name_generation(0, 0));
         // The pre-info default word (1000) selects current everywhere.
         assert!(reverb_fifteen_name_generation(6, 1000));
+        // Every generation admits the same EQ band Q range today.
+        for key in [
+            crate::device::GenerationKey { product: 6, version: 25 },
+            crate::device::GenerationKey { product: 7, version: 24 },
+            crate::device::GenerationKey { product: 8, version: 36 },
+        ] {
+            assert_eq!(eq_q_range(key), (0.7, 5.0));
+        }
     }
 
     #[test]
