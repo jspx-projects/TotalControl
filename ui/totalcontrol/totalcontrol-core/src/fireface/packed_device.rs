@@ -705,8 +705,36 @@ fn extract_cells(
         matrix,
         triples,
         playback_fx,
-        input_names: inner.inputs().iter().map(|c| c.name.clone()).collect(),
-        output_names: inner.outputs().iter().map(|c| c.name.clone()).collect(),
+        input_names: inner
+            .inputs()
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let linked_odd = index % 2 == 1
+                    && settings
+                        .input_pair_link
+                        .get(index / 2)
+                        .copied()
+                        .unwrap_or(true);
+                if linked_odd {
+                    String::new()
+                } else {
+                    channel.name.clone()
+                }
+            })
+            .collect(),
+        output_names: inner
+            .outputs()
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                if index % 2 == 1 && output_linked(index / 2) {
+                    String::new()
+                } else {
+                    channel.name.clone()
+                }
+            })
+            .collect(),
         selector,
         loopbacks: inner.outputs().iter().map(|c| c.loopback).collect(),
     }
@@ -2798,6 +2826,24 @@ mod tests {
             words.contains(&0x0040_0001),
             "expected input mute word, got {words:04x?}"
         );
+    }
+
+    #[test]
+    fn linked_odd_channel_names_blank_in_the_snapshot() {
+        let mut device = ucx_ii();
+        device
+            .set_channel_name(ChannelId::Input(0), "EVEN")
+            .unwrap();
+        device
+            .set_channel_name(ChannelId::Input(1), "ODD")
+            .unwrap();
+        device
+            .set_channel_name(ChannelId::Output(1), "ODDO")
+            .unwrap();
+        let cells = device.extract();
+        assert_eq!(cells.input_names[0], "EVEN");
+        assert!(cells.input_names[1].is_empty());
+        assert!(cells.output_names[1].is_empty());
     }
 
     #[test]

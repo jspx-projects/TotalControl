@@ -93,6 +93,16 @@ pub trait Backend: Send {
     /// harness sets it on the model endpoint to match the reference host.
     fn set_reset_balance_pan(&mut self, _on: bool) {}
 
+    /// Set the LinkRev host preference (FX-send follow on a
+    /// Main-display recompute).  The preference is host state, not a
+    /// Remote record.
+    fn set_link_rev(&mut self, _on: bool) {}
+
+    /// Set the LinkRevMain host preference (FX-send follow on a
+    /// Main-row write).  The preference is host state, not a Remote
+    /// record.
+    fn set_link_rev_main(&mut self, _on: bool) {}
+
     /// Wait until every queued control write has reached the device.
     ///
     /// A backend with an asynchronous writer reports when the device holds
