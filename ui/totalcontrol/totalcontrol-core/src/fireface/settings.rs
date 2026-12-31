@@ -147,7 +147,7 @@ impl ChannelSettings {
                 release_ms: d.release_ms.clamp(100, 999),
                 comp_threshold_tenths: d.comp_threshold_tenths.clamp(-600, 0),
                 comp_ratio10: d.comp_ratio10.clamp(10, 100),
-                exp_threshold_tenths: d.exp_threshold_tenths.clamp(-990, -300),
+                exp_threshold_tenths: d.exp_threshold_tenths.clamp(-990, -200),
                 exp_ratio10: d.exp_ratio10.clamp(10, 100),
             },
             auto_level: AutoLevel {
@@ -185,9 +185,10 @@ impl ChannelSettings {
             (q3, b3.q10 as u16),
             (offset::DYN_ON, d.on as u16),
             (offset::DYN_GAIN, d.gain_tenths as u16),
-            // Measured on the UCX: value ≈ ms + 1 for both fields.
-            (offset::DYN_ATTACK, d.attack_ms.saturating_add(1)),
-            (offset::DYN_RELEASE, d.release_ms.saturating_add(1)),
+            // Raw milliseconds: the TMFX model stores raw ms and its
+            // flush scales by factor 1 only, with no +1 transform.
+            (offset::DYN_ATTACK, d.attack_ms),
+            (offset::DYN_RELEASE, d.release_ms),
             (offset::COMP_THRESHOLD, d.comp_threshold_tenths as u16),
             (offset::COMP_RATIO, d.comp_ratio10 as u16),
             (offset::EXP_THRESHOLD, d.exp_threshold_tenths as u16),
@@ -222,8 +223,8 @@ impl ChannelSettings {
             o if o == q3 => self.eq.bands[2].q10 = value as u8,
             offset::DYN_ON => self.dynamics.on = value != 0,
             offset::DYN_GAIN => self.dynamics.gain_tenths = i,
-            offset::DYN_ATTACK => self.dynamics.attack_ms = value.saturating_sub(1),
-            offset::DYN_RELEASE => self.dynamics.release_ms = value.saturating_sub(1),
+            offset::DYN_ATTACK => self.dynamics.attack_ms = value,
+            offset::DYN_RELEASE => self.dynamics.release_ms = value,
             offset::COMP_THRESHOLD => self.dynamics.comp_threshold_tenths = i,
             offset::COMP_RATIO => self.dynamics.comp_ratio10 = value as u8,
             offset::EXP_THRESHOLD => self.dynamics.exp_threshold_tenths = i,

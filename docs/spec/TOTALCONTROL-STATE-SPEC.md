@@ -1,169 +1,384 @@
-# State, workspace and persistence
+# State, settings and persistence
 
 This specification defines where TotalControl keeps its state, which file is
 authoritative, how the state is written and restored, and the boundary
-between workspace state, host settings and the GUI layout document.
+between TCS-state, TCS settings, GUI config and the GUI layout document.
 
 Visible behaviour is in
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md); device profiles and
 host operations are in
 [`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md);
-the mixer model is in
-[`../TOTALCONTROL-ARCHITECTURE.md`](../TOTALCONTROL-ARCHITECTURE.md) §9.
+the mixer state model is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md).
 
 ## 1. Terms
 
 | Term | Meaning |
 |---|---|
-| Current workspace | The complete live workspace for one unit: mixer scene, GUI state, snapshots, layouts, groups and masters. It is the single source of truth for workspace state. |
-| Explicit workspace | A `.tcws` file the user saves or loads. It has the same schema as the current workspace. |
-| Host settings | Installation and per-unit operational settings that are not workspace state. |
-| GUI layout | The presentation definition: geometry, colours and strip templates, with a global default and optional per-device overrides. |
-| Device state | The unit's own mixer/setup state and its six device setups. It is not a host workspace file. |
-| Scene | The serialised mixer model (`inputs`, `playbacks`, `outputs`, `settings`, matrix overrides). |
+| TotalControl | The server product: the process and tray surface that owns the device, TCS-state, TCS settings, the Remote listeners, OSC, MIDI and the startup dialogs. TCS survives only in the compound identifiers TCS-state and TCS settings. |
+| TotalControl GUI | The native mixer client. It owns only its GUI config. |
+| TC | The suite of TotalControl and its GUI clients. |
+| Device state | The unit's own settings and its six device setups. The unit is the physical owner. |
+| TCS-state | The complete state TotalControl owns for one unit: the mixer, Control Room, snapshots, layouts, groups and masters, labels, the opaque Remote records and the optional device observation. TotalControl is the owner. |
+| TCS-state file | `state-<unit-key>.tcstate`, TotalControl's persistence of TCS-state. |
+| TCS settings | Global and per-unit operational settings that change TotalControl behaviour: selected unit, Remote listener, OSC, MIDI, audio engine, meter OVR and the per-unit startup policy. TotalControl is the owner. |
+| Tray config | Desktop and tray behaviour: autostart, keep-in-tray and popup preferences. The TotalControl tray surface is the owner. |
+| GUI config | The presentation state of one GUI client: window, view, selection, panels, zoom, last file folder, VU display and the configuration name. Each GUI is the owner. |
+| Scene | A saved projection of TCS-state that is meaningful to recall: the mixer values and the recallable device settings. |
+| Scene file | `scene-<name>.tcscene`, a saved scene. TCS-state is not a scene. |
+| Snapshot | A scene stored in a slot. The slot and its name are TCS-state; the data is a scene. |
+| GUI layout | The presentation definition: geometry, colours and strip templates, with a global default and optional per-device overrides. Each GUI is the owner. |
+| Device settings | Unit-owned values: preamp gain, 48 V, PAD, Inst, reference levels, clock source, rate and the switch register. The recallable values are in a scene's device section; the unit remains the physical owner. |
+| Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change, used for comparison and mismatch detection. |
+| Device setup | A scene plus the device-held settings the scene does not carry, stored in a unit memory slot. |
+| Device profile | Static capabilities, ranges and omissions for one model. |
+| Telemetry | Meters, status flags, meter calibration and the state sequence. It is not persisted. |
 
 ## 2. Single source of truth
 
-The current workspace is the only source of workspace state. It holds the
-mixer scene and every durable GUI field. The host settings file and the GUI
-layout document do not duplicate workspace state.
+TCS-state is the only source of the mixer, Control Room, snapshots, layouts,
+groups, masters, labels, opaque Remote records and device observation. TotalControl
+settings are the only source of global and per-unit TotalControl behaviour, including
+the startup policy. Each GUI config is the only source of that GUI's presentation
+state. The TCS settings file, tray config, GUI config and GUI layout document
+do not duplicate TCS-state.
 
-The former `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json`
-files are migration inputs only. They are not read or written once the
-current workspace exists.
+A field that TotalControl controls is TCS-state, whether or not it is recallable. A
+field that only a GUI can change is GUI config. Clock source, sample rate and
+pitch are not scene state; the device specification defines whether the unit
+or TotalControl owns each. Device identity, the six unit setups and telemetry are
+device state. None of these is TCS-state.
 
-An explicit workspace is a saved copy of the current workspace. Saving does
-not change which state is live; loading replaces the current workspace with
-the explicit file.
+No field is persisted by both TCS-state and a GUI config. No field is
+persisted by both TCS-state and TCS settings.
 
-## 3. Current workspace file
+The reference groups are device settings in TCS-state. On the UCX they are
+`line_in_ref_58` for inputs 5-8, `line_out_ref` for AN 1/2, AN 3/4 and
+AN 5/6, and `phones_ref` for the Phones pair. Their per-channel
+`ReferenceLevel` leaves are the group projection. A write to any member
+updates the whole group. The startup mismatch reports each group once. Inputs
+3 and 4 keep one reference leaf per channel. On the UC they are
+`line_in_ref` for the line inputs, `line_out_ref` for the line outputs and
+`phones_ref` for the Phones pair.
 
-There is one current workspace per unit:
+The Reverb and Echo blocks are monitor fields in TCS-state. They are the
+UCX block-3 properties `0x2c..0x40` and the requested dump words
+`0x3c00..0x3c0d` and `0x3c20..0x3c26`. The UC has no effect block.
 
-`<data>/workspaces/current-<unit-key>.tcws`
+A typed document carries a defaults version. When a field is introduced after
+that version, the first start takes the unit value from the connect snapshot
+and saves it. A field that existed at the document version and is absent keeps
+its model default. The snapshot is the baseline for absent new fields; it does
+not hide a difference in a field the document carries.
 
-`unit-key` is derived from the unit identity (canonical model and serial when
-available). The active `unit-key` is recorded in the host settings.
+TotalControl works with no GUI process attached. A GUI receives the current TCS-state
+when it connects. A GUI config stores no copy of TCS-state and no reference to
+a stored TCS-state.
 
-The file uses the `.tcws` workspace schema. It contains:
+### 2.1 Representations and owners
+
+State has one persisted owner per field:
+
+| Representation | Contents | Persisted |
+|---|---|---|
+| The unit | Device settings the unit holds: preamp gain, 48 V, PAD, Inst, references, clock/rate and the six setups | In the unit |
+| TCS-state | Every value TotalControl controls: the mixer, Control Room, snapshots, layouts, groups and masters, labels, the opaque Remote records and the optional device observation | TCS-state file |
+| Scene | A saved projection of TCS-state: the mixer values and the device settings a scene recalls | Snapshot slot or `.tcscene` file |
+| GUI config | Window, view, selection, panels and the other presentation-only fields | GUI config file |
+| Device read-back | The unit's current settings, read at connect and on a device change | Transient, for comparison |
+| Device observation | Last-known device values, timestamp and firmware, for diagnostics | Optional in the TCS-state file |
+| TCS settings | Global and per-unit operational settings that change TotalControl behaviour, including the startup policy | TCS settings file |
+| Tray config | Desktop and tray behaviour | Tray config file |
+| Device profile | Static capabilities, ranges and omissions | Profile |
+| Telemetry | Meters, status flags, meter calibration and the state sequence | Not persisted |
+
+The device read-back is ground truth for startup comparison and mismatch
+detection. It is not a second persisted model of TCS-state. TCS-state may
+carry the last-known device observation with its timestamp and firmware. It is
+diagnostic; it is never authoritative and never authorizes a write. A scene
+load writes the recallable device settings it carries; a scene does not change
+the clock source, the sample rate or the pitch. A scene load recalls preamp
+gain and 48 V. A scene that omits the `device` section leaves the unit's
+device settings unchanged.
+
+The former `auto.json`, `gui.json`, `Mix <n>.json`, `Layout <n>.json`,
+`host-settings.json` and `.tcws` files are migration inputs only. They are not
+read or written once the TCS-state, TCS settings and GUI config exist.
+
+## 3. Stores
+
+TCS-state is per unit and is keyed by `unit-key`. `unit-key` is derived from
+the unit identity: the canonical model and serial when a serial is available,
+otherwise the canonical model.
+
+| Store | Owner | File |
+|---|---|---|
+| TCS-state | TotalControl | `<data>/state/state-<unit-key>.tcstate` |
+| TCS settings | TotalControl | `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` |
+| GUI config | TotalControl GUI | `<data>/gui/current-<unit-key>.tcgui` |
+| Tray config | TotalControl tray surface | `$XDG_CONFIG_HOME/totalcontrol/tray.json` |
+| GUI layout | TotalControl GUI | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` |
+
+TCS-state carries:
 
 | Field group | Contents |
 |---|---|
-| Scene | The current mixer model and device settings |
-| Snapshots | The eight Mix slots and their names |
-| Groups | The four mute/solo/fader groups |
-| Layout slots | The six layout presets and the active slot |
-| Labels | User channel names and "show original names" |
-| Masters | The mute and solo master sets, including suspended state |
-| Temporary group | The `F` membership and its ganged flag |
-| View | View, row mode, sidebar, panels, FX panel, zoom, quick channel, matrix mode |
+| Mixer | Channels, matrix cells, fader values, links and the derived Main row |
+| Control Room | Assignments, monitor paths, monitor globals and Cue target |
+| Libraries | Eight snapshots and their names, six layout slots, four mute, four solo and four fader groups, the global fader group and the mute/solo masters |
+| Names | Channel labels and name buffers |
+| Host stores | Cell leaves, hidden sides, link leaves, block 5, effect presets, opaque records and runtime Control Room values |
+| Device observation | Last-known device values, timestamp and firmware, for diagnostics |
+
+TCS-state does not carry GUI presentation, global TCS settings or device-owned
+clock, rate and preamp values.
+
+The GUI config contains:
+
+| Field group | Contents |
+|---|---|
+| View | View, row mode, routing mode and free targets, sidebar, panels, FX panel, UI scale, quick channel, matrix mode |
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
-| Monitoring | Control Room settings and assignments |
-| Surround | Virtual-surround state |
-| Name | The workspace display name |
+| Monitoring | Control Room panel open state; the Control Room mixer settings are TCS-state |
+| Names | Whether original channel names are shown |
+| Meter display | The VU fallback release rate and the numeric readout source (peak or RMS) |
+| Files | The last file-dialog folder |
+| Name | The GUI configuration display name |
 
-The file does not store the source workspace path. After a recovered start,
-Save uses Save As until the user chooses a file.
+The GUI config does not carry the mixer, Control Room settings, snapshots,
+layouts, groups, masters, channel labels, effect presets, startup policy or
+the OVR full-scale sample count. It carries no copy of, and no reference to, a
+stored TCS-state.
 
-The file does not store active Talkback or Listenback, audio meters, fader
-animations, pointer hover/drag state, modal dialogs, notices or undo/redo
-history.
+The sample rate is read from the device and is not part of any host store.
+The host graph quantum and the source-rate lock are TCS settings, not
+TCS-state or GUI config.
+
+TCS-state does not store active Talkback or Listenback, audio meters, fader
+animations, pointer hover/drag state, modal dialogs, notices, undo/redo
+history or the actual window-hidden state.
 
 ## 4. Autosave
 
-The application marks the current workspace dirty on every user change to
-workspace state. Meter updates and other transient readouts do not dirty it.
+TotalControl marks TCS-state dirty on every accepted change: a client write, a
+front-panel event that changes the model, a restored scene or an accepted
+mismatch choice. Meter updates and other transient readouts do not dirty it.
 
-A 60-second periodic check writes the current workspace when it is dirty.
-There is no user setting for this interval; a change can wait up to 60 seconds
-for the periodic write. The check runs while the application is running,
-including while its window is hidden in the tray.
+A 60-second periodic check writes a dirty TCS-state. There is no user setting
+for this interval; a change can wait up to 60 seconds for the periodic write.
+The check runs while TotalControl is running, with or without a GUI.
 
 The write is also forced immediately on:
 
-- quit;
-- window close;
-- hide to the system tray;
 - device disconnect, before the device handle is released;
 - device switch, for the outgoing unit;
-- workspace load, for the outgoing unit and for the loaded state;
-- explicit workspace Save;
+- mismatch adoption of device values;
+- scene load, for the outgoing state and the loaded state;
+- explicit scene Save;
+- clean shutdown on `SIGTERM` or `SIGINT`;
 - system session end when the process receives it.
 
-A clean workspace is not rewritten. At most one write is in flight; a write
-failure leaves the workspace dirty and is retried at the next interval or
-event. The write is atomic and does not run on the audio path.
+A clean TCS-state is not rewritten. At most one write is in flight; a write
+failure leaves it dirty and is retried at the next interval or event. A write
+failure is visible to the tray. The write is atomic and does not run on the
+audio path.
 
-Mock and development sessions use a temporary workspace location and never
-overwrite a real unit's current workspace.
+`SIGKILL` cannot be handled. The last successful save is the recovery point.
+
+Each GUI saves its own GUI config while dirty. TotalControl never writes a GUI config.
+A GUI config write failure leaves it dirty and is retried by that GUI.
+
+TCS settings are saved atomically on change and at clean shutdown. Tray config
+is saved on change.
+
+Mock and development sessions use a temporary location and never overwrite a
+real unit's TCS-state or GUI config.
 
 ## 5. Restore
 
-### 5.1 Application start
+### 5.1 TotalControl start
 
-The application loads the current workspace for the active unit. The scene
-is applied to the device under the existing startup sync rules (readback,
-mismatch prompt and "Always init the device with TotalControl settings").
-The GUI fields are restored as saved. If no unit is connected at start, the
-last active unit's workspace is loaded and is applied when that unit appears;
-a different unit switches to its own current workspace.
+TotalControl starts without any GUI. It selects a unit from TCS settings and from the
+available units, then restores that unit's TCS-state.
 
-If no current workspace exists, the application builds one from the old
-`auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json` state when
-present, then writes it. If none exists, it starts from a new workspace.
+If TCS-state is missing, TotalControl builds the default TCS-state for the unit. If
+TCS-state is invalid or does not match the unit, TotalControl rejects it without
+writing the unit and starts from the default TCS-state. TotalControl records the reason
+and continues.
 
-If the current workspace is missing or invalid, the migration/default path is
-used and the file is replaced on the next write. If the scene model does not
-match the connected unit, the workspace is not applied to that unit; a new
-workspace is started for the connected unit.
+Within one TCS-state, TotalControl applies Monitor assignments, then mutes, then pair
+links, then cell pans and cell levels. The assignment runs first so a link
+record is evaluated against the pair the saved state assigns. A mute runs
+before the sends so a muted source receives no device send. A split rewrites
+the mono pans hard left/right; applying the saved cells afterwards leaves the
+restored mix independent of the record order in the file. A refused Monitor
+pair split stops a clean load and is reported.
+
+When a GUI connects, TotalControl pushes the current TCS-state. The GUI restores its
+own GUI config for that unit. The GUI config does not restore mixer values.
+
+On every load path (typed document and legacy record blob), TotalControl clamps each
+restored cell level into its leaf range before the level reaches the cell store, the
+model or a device write. The lower bound is the cell off level, −300 dB. The upper
+bound is the cell's own maximum: +6.02 dB, or +12.04 dB for a linked source pair at a
+split destination. TotalControl clamps each restored cell pan into [−1, 1]. The same
+clamp applies when a document is written: the host cell store and the persisted mixer
+cells carry only in-range levels and pans. A client write during operation keeps the
+live store law; the next save and the next load sanitize its result at those
+boundaries.
 
 ### 5.2 Device reconnect
 
-A reconnect while the application is running keeps the live in-memory
-workspace. The scene is reapplied to the device under the startup sync rules.
-The current workspace file is not reread, so a file from an earlier save
-cannot replace newer in-memory changes.
+A reconnect while TotalControl is running keeps TCS-state in memory. TotalControl applies it to
+the device under the startup sync rules. It captures the unit's pre-connect
+state for the comparison; the read-back is transient and does not replace
+TCS-state. The files are not reread, so a file from an earlier save cannot
+replace newer in-memory changes.
+
+At connect the pre-connect dump establishes the unit's pair links before any
+saved link is applied. The saved link leaves are written from the unit's
+current pair links, so a link changed on the unit is in the next TCS-state.
+
+The same mismatch transition runs after a USB reconnect as after a cold start.
 
 ### 5.3 Device switch
 
-The outgoing unit's workspace is saved first. The incoming unit's current
-workspace is loaded if it exists; otherwise a new workspace is started for
-that unit. Device-specific host settings follow the incoming unit.
+The outgoing unit's TCS-state is saved first. The incoming unit's TCS-state is
+loaded if it exists; otherwise the default TCS-state is started for that unit.
+Per-unit TCS settings follow the incoming unit.
 
-### 5.4 Workspace load and Save
+### 5.4 Scene load and Save
 
-Loading an explicit workspace saves the outgoing current workspace, applies
-the explicit scene, replaces the GUI state and writes the loaded state to the
-current workspace. A workspace stores the current graph rate. Loading applies
-the stored rate while no stream runs; a running stream keeps its rate.
+A scene load sends the scene to TotalControl. TotalControl validates it, applies it through the
+same semantic actions as a client write, and saves the resulting TCS-state.
+A snapshot copies the current TCS-state into a slot; it does not read a file.
 
-Save writes the current workspace to the chosen `.tcws` file and to the
-current workspace file.
+A snapshot payload carries mixer values only. It excludes the layout
+fields (`0x0030`, `0x0031`, `0x0032` and the computed `0x0033`) and the
+host-only channel trim. A recall preserves the current values of those
+fields. A recall also preserves the current groups and the current
+Record/Play values on input and output channels. The Include
+Record/Play preference turns the Record/Play preservation off: on, a
+recall applies the stored Record/Play values. The Include Groups
+preference turns the group preservation off: on, a recall applies the
+stored groups and per-cell group bits. The Include Room EQ preference
+works the other way: on (the default), a recall applies the stored
+output Room EQ fields (block 2, properties `0x34`–`0x54`); off, a
+recall preserves the current Room EQ fields. The Do not load preference
+adds a Control Room preservation: `Main Volume` keeps the current Main
+monitor level, `Main/Phones volume` also keeps the current Phones
+monitor levels, and `Control Room settings` keeps all Control Room
+state. Record/Play and Groups default to off. Room EQ defaults to on.
+Do not load defaults to off (`—`, load everything). All four preferences
+are GUI-local settings sent as parameters of the recall that uses them.
+They are never snapshot content and never TCS-state. A recall with no
+parameters (a Remote recall) uses the defaults.
 
-## 6. Complete GUI state
+The current snapshot slot is shared TCS-state. A store or a recall from
+any client sets it, and TCS serves it to every GUI. Every GUI reads the
+same current slot. Only the load preferences and the transient store
+target are GUI-local.
 
-The current workspace restores the durable GUI state:
+A scene Save writes the chosen scene to a `.tcscene` file. TotalControl owns the scene
+format and the write.
+
+There is no combined workspace file or command. The Scene menu saves and
+loads scenes through TotalControl, and each GUI saves its own GUI config. The two parts
+remain separate files with separate owners.
+
+### 5.5 Complete client record set
+
+TCS-state is complete relative to the Remote client state. TotalControl persists every
+record a client can change. A mapped record updates the model; a block 3 or
+block 5 record the model does not interpret is stored opaquely with its value.
+Both are part of TCS-state and are autosaved.
+
+On startup TotalControl restores TCS-state and serves the stored records in the state
+blob. A client change therefore survives a TotalControl restart, including user names,
+preset and layout tables, and Control Room static fields. A change is not lost
+because the model has no field for it.
+
+The factory block 3 defaults and block 5 name tables are served when neither
+TCS-state nor a profile supplies a value. A profile supplies the block 3 and
+block 5 records the model does not generate; TCS-state and the profile take
+precedence over the factory defaults.
+
+TCS-state is the per-unit store. It carries the same complete record set as
+the scene projection, so the scene layer changes the representation, not the
+record coverage.
+
+Host-only state that the Remote protocol does not carry is persisted in the
+same TCS-state file as private records. The effect preset pool is the first
+such state: a store or recall changes it, but a client never receives it. A
+private record is filtered out before a client load and is never served in the
+state blob.
+
+Group membership and the group enable flags are host control state in
+TCS-state. The typed host store carries `groups` and `free_fader`. Each of the
+four mute, four solo and four fader groups stores its own set of stable
+channel identities and its enable flag. The shift-click global fader group is
+carried as `global_fader_members` and `global_fader_enabled`. The block-3
+group flags are served records. Membership is served in the cell and
+fader masks (§7.5 of the mixer-state specification).
+
+One channel field is host-only TCS state with no served record: the
+channel trim. TCS-state persists it as a typed channel field, and TC
+GUIs receive the non-zero trims on the link status plane
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §8).
+The remote-controls mask (leaf `0x0031`) is GUI config (§6): TCS has
+no field for it, never serves it, and drops an inbound set of the
+leaf. A layout slot member stores the channel's hide value only.
+
+## 6. GUI config
+
+The GUI config restores the durable presentation state:
 
 - window size, position, fullscreen/maximised state;
 - scroll positions;
-- view, row mode, sidebar state and width;
+- view, row mode, routing mode and free targets, and sidebar state;
 - open sidebar panels, FX panel and channel panels/flyouts;
 - collapsed strips;
-- zoom/UI scale;
+- UI scale, as the value for frames before the first window-size
+  event; the scale is derived from window height and row mode after
+  that event (GUI spec §2.8.2);
 - selected output and split side, quick channel and matrix mono mode;
-- active snapshot and active layout;
-- channel labels and name display;
-- all groups, master sets and the temporary fader group;
-- Control Room and surround state;
-- the meter VU fallback release rate.
+- active layout reference;
+- whether original channel names are shown;
+- Control Room panel open state;
+- the meter VU fallback release rate, the peak-hold time and the RMS
+  +3dB choice, and the numeric readout source (peak or RMS);
+- the snapshot load preferences: Include Record/Play, Include Groups,
+  Include Room EQ and the Do not load level;
+- the settings-dialog text size (GUI-SPEC §16.11.1);
+- GUI-owned controller configuration: the USB MIDI ports and ARC USB of
+  this GUI's own host, only when this GUI's TCS is remote or absent
+  ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1);
+- the per-channel controller-visibility masks (GUI-local in every
+  mode, including tc-client mode);
+- the assigned name-field colour of every channel;
+- the last file-dialog folder.
+
+Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
+A restore applies the mode first, then the size, then the position.
+The GUI confirms the size against the live window.
+A refused size retries the whole transition with growing settle delays.
+The retries are bounded.
+On final refusal the layout adopts the live size.
+The saved size stays the requested size until a real resize supersedes it.
+
+The GUI saves its config on a window quit and on SIGTERM or SIGINT, before exiting. The save is GUI-host-local. It runs identically with and without TCS. A launch that restored no config merges only the live window geometry into the active unit's existing local config file. Every other field of that file is preserved.
 
 The following is transient and is not restored:
 
+- connected state. It is derived live from whether a unit is served. It is never saved.
+
 - audio meters and peak holds;
 - fader and panel animations;
+- the sidebar hide/show slide;
 - pointer hover, drag and pending click state;
+- sidebar zoom and the Ctrl+wheel zoom factor;
 - modal dialogs and notices;
 - active Talkback and Listenback;
 - the actual hidden/tray state (a normal launch opens the window; the session
@@ -172,20 +387,20 @@ The following is transient and is not restored:
 
 ### 6.1 Adding a durable GUI preference
 
-A durable GUI preference is workspace state. It is a normal setting stored
-as a value with a default, not host settings (§7) and not an override layer
-on top of device state. An `Option` whose `None` means "use the device or
-factory default" is a normal setting, like the forced rate.
+A durable GUI preference is GUI config. It is a normal setting stored as a
+value with a default, not a TotalControl setting and not an override layer on top of
+device state. An `Option` whose `None` means "use the device or factory
+default" is a normal setting, like the forced rate.
 
 Wire a new preference through the same path as the existing ones:
 
 | Step | Where |
 |---|---|
-| State field | the application state, initialized to the default |
-| Workspace field | the workspace schema, with a serde default so older files load |
-| Capture | `capture_workspace` copies the state field into the workspace |
-| Restore | the workspace-load path copies it back and applies it |
-| Dirty marking | the message is listed in `changes_prefs`, so the workspace autosaves |
+| State field | the GUI application state, initialized to the default |
+| GUI config field | the GUI config schema, with a serde default so older files load |
+| Capture | the GUI capture path copies the state field into the GUI config |
+| Restore | the GUI config load path copies it back and applies it |
+| Dirty marking | the message is listed as a GUI preference change, so the GUI config autosaves |
 | Control | the settings UI; the message sets the state field and applies it |
 
 The stored value is validated against the choices the control offers; a
@@ -196,63 +411,85 @@ profile or ballistics, not from a second copy in the preference.
 Explanation belongs in the manual and in control tooltips, not in GUI help
 text.
 
-## 7. Host settings
+## 7. TCS settings
 
-Host settings are stored in:
+TCS settings are stored in:
 
-`$XDG_CONFIG_HOME/totalcontrol/host-settings.json`
+`$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json`
 
-They are saved atomically on change and at application exit. They contain no
+They are saved atomically on change and at clean shutdown. They contain no
 mixer scene, labels, groups, snapshots, layouts or window layout.
 
 ### 7.1 Global
 
+The audio-path authority and the semantics of the desired rate, the desired
+quantum or period and the source-rate lock are in
+[`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md).
+
 | Setting | Contents |
 |---|---|
-| Active unit | Last selected unit key |
-| OSC | Enabled, dialect, ports and feedback destination address |
-| MIDI controllers | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol |
-| Engine | Current rate and quantum. The quantum is the buffer setting and is pinned as the ALSA period on both directions; there is no playback mode. The current values are the last values a host stream ran at; a later launch reuses them and does not restore an older value. While a host stream runs, its running graph quantum wins and is used for the period pin and the cushion. The legacy playback-mode key is read, ignored and written back unchanged. |
-| Meters | OVR full-scale sample count (global, 1–15, default 3) |
-| Startup | Session autostart (starts hidden in the tray) and keep in tray |
-| Files | Last workspace folder |
+| Selected unit | The model and serial of the unit TotalControl serves. A successful unit switch records it. Selection priority is: the unit served in this process, the command-line identity, the stored selected unit, the tray last-requested hint, then the only present unit |
+| Remote | The Remote server enable flag (default on), the user-management enable flag (default on), and the stored Remote listener port. The port binds at the next TCS start. An explicit `--http` or `--udp` address wins over the stored port |
+| Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. Each entry stores the plaintext token beside its hashes when written through the settings plane. A full settings session receives that stored token for editing. A hash-only legacy entry serves an empty token. A blank password on save keeps the existing credential. |
+| MIDI controllers (TCS-owned) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports and the TCS host's USB MIDI |
+| OSC | Enabled, dialect, receive port, send port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
+| Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
+| Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. The store range covers every value a device can report. The GUI selection offers 1–9. |
 
-The OSC receive port defaults to 7001 and the send port to 9001, matching
-the host application. A MIDI controller instance is one enabled input port
-with its protocol; its navigation state (row, window, submix, trim) is
-runtime state, not persisted. The device key is `device:<i>` for the open
-unit's ports and `<card_id>:<i>` for a separate USB card. The controller
-model is in
+The OSC receive port defaults to 7001 and the send port to 9001.
+OSC configuration is a TCS setting (the `osc` settings page), not GUI
+config.
+A MIDI controller instance is one enabled input port with its protocol; its
+navigation state (row, window, submix, trim) is runtime state, not persisted.
+The device key is `device:<i>` for the open unit's ports and `<card_id>:<i>`
+for a separate USB card.
+`device:<i>` counts the unit card's ports only, in rawmidi order.
+It never counts a USB card.
+`<card_id>:<i>` counts that card's ports only.
+The controller model is in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md).
 
 ### 7.2 Per unit
 
 | Setting | Contents |
 |---|---|
-| Current workspace | The unit's current workspace file |
-| Startup sync | Sync direction and "Always init the device with TotalControl settings" |
+| `startup_sync` | The startup policy for both dialog groups: `ask` (compare and present the question) or `totalcontrol` (write TCS-state without asking). Stored values from older files (`device`, and the retired per-group mixer field) read as `ask`; the mixer field is dropped on load |
+| State key | The unit key that names the TCS-state file |
 
-Host settings may carry other unit-specific operational values. They must not
-duplicate the mixer scene or a GUI field listed in §6.
+TCS settings may carry other unit-specific operational values. They must not
+duplicate TCS-state or a GUI field listed in §6.
 
-### 7.3 Startup visibility
+### 7.3 Tray config
 
-A normal launch opens the window. The session autostart setting installs an
-autostart entry that launches the application with `--minimized`, which starts
-it hidden in the tray at login. An explicit `--minimized` also starts hidden.
-With no tray the window is always shown.
+The tray config is stored in `$XDG_CONFIG_HOME/totalcontrol/tray.json`. It
+carries:
 
-The actual window-hidden state is runtime state. It is not saved in the
-current workspace; the next normal launch opens the window.
+| Setting | Contents |
+|---|---|
+| Autostart | Start TotalControl with the session, hidden in the tray |
+| Keep in tray | Keep the tray process running when its window closes |
+| Last requested unit | A hint for the unit the tray last asked TotalControl to serve |
+
+The last requested unit is not authoritative. TCS settings own the selected
+unit.
+
+### 7.4 Startup visibility
+
+A normal launch opens the tray popup. The session autostart setting installs
+an autostart entry that starts TotalControl hidden in the tray at login. An explicit
+`--minimized` also starts hidden. With no tray, the status surface is shown.
+
+The actual window-hidden state is runtime state. It is not saved in GUI
+config or TCS-state.
 
 ## 8. GUI layout document
 
-The layout definition is a separate file:
+The layout definition is a separate GUI-owned file:
 
 `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json`
 
 It defines geometry, visual tokens, colours and strip templates. It is not
-workspace state and is not copied into workspace files.
+TCS-state or GUI config and is not copied into scene files.
 
 The document has a global default and optional per-device overrides:
 
@@ -267,36 +504,82 @@ The built-in layout applies when the file is missing or invalid.
 Device capabilities are authoritative. A template may contain only elements
 the connection can actually use: a unit without the FX bus, EQ or Dynamics
 uses a template without those elements, and a layout override cannot add them
-back. Unsupported elements are not drawn and have no action. A device template may
-arrange the supported elements; it cannot add an unsupported one.
+back. Unsupported elements are not drawn and have no action. A device template
+may arrange the supported elements; it cannot add an unsupported one.
 
-The workspace stores layout presets, the active preset and the channel
-visibility/collapse state. The layout document supplies the templates those
-presets render with; it is not another workspace.
+TCS-state stores the layout presets (their contents and names). The active
+layout reference is GUI config.
+Each GUI stores its own collapsed-strip state in its GUI config. Two GUIs
+connected to one unit therefore keep independent collapse presentations.
+The layout document supplies the templates those presets render with; it is not another state store.
 
 ## 9. Migration
 
-The migration is performed when the current workspace does not yet exist:
+The migration is performed when TCS-state, TCS settings or the GUI config does
+not yet exist:
 
-1. Read the old auto scene, GUI preferences, snapshot slots and layout slots.
-2. Build the current workspace for the active unit.
-3. Write the current workspace and host settings.
-4. Keep the old files untouched as a fallback for that release.
+1. Read the old auto scene, GUI preferences, snapshot slots, layout slots,
+   the tray document (`tray.json`, with its legacy
+   `totaldaemon.json` name) and `.tcws` workspace.
+2. Build TCS-state, TCS settings, the tray config and the GUI config for the
+   active unit.
+3. Write the new stores under their unit keys.
+4. Write the tray config to `tray.json`; once it is written, remove the legacy
+   `totaldaemon.json`.
+5. Keep the old stores untouched as a fallback for that release.
 
-After migration the application reads and writes only the current workspace,
-the host settings file and the optional GUI layout document. The old files
-remain on disk as backups and are not a source. The TUI reads the mixer scene
-from the current workspace; it has no separate auto scene.
+After migration TotalControl reads and writes only TCS-state, TCS settings and the tray
+config. A GUI reads and writes only its GUI config and layout document. The
+old files remain on disk as backups and are not a source. The TUI reads
+TCS-state from TotalControl; it has no separate auto scene.
 
-Explicit workspaces remain as user-saved copies.
+A `.tcws` workspace is split into a `.tcscene` scene and a GUI config. There is
+no combined workspace file after migration.
+
+`host-settings.json` is not read by any component.
+TCS settings and the GUI config start from defaults when their stores do
+not exist.
 
 ## 10. File summary
 
 | File | Role | Required |
 |---|---|---|
-| `<data>/workspaces/current-<unit-key>.tcws` | Live workspace for one unit; autosaved | yes |
-| `$XDG_CONFIG_HOME/totalcontrol/host-settings.json` | Global and per-unit operational settings | yes |
+| `<data>/state/state-<unit-key>.tcstate` | TCS-state for one unit, owned by TotalControl; includes snapshots, groups, layouts, the optional device observation and the opaque Remote records | yes |
+| `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | Global and per-unit TCS settings | yes |
+| `<data>/gui/current-<unit-key>.tcgui` | GUI config for one unit; autosaved by that GUI | yes |
+| `$XDG_CONFIG_HOME/totalcontrol/tray.json` | Tray config | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` | Presentation/layout definitions | no |
-| User `.tcws` files | Explicit workspace saves | no |
+| User `.tcscene` files | Exported scenes | no |
 
-The unit's six device setups and its own mixer state remain device state.
+A `.tcgui` file carries a format version (`format_version`).
+A file without the field reads as version 1.
+Loading a file with a version above the current format version fails.
+Loading an older file runs the migration steps in version order.
+A migrated config reads at the current format version.
+A change to a stored field's meaning ships as a migration step.
+
+The unit's six device setups and its own settings remain device state. The
+recallable device settings are mirrored in TCS-state and in a scene's device
+section. The device read-back is transient. Clock source, sample rate and
+pitch are not scene state.
+
+## 11. Implementation status
+
+| Item | Status |
+|---|---|
+| Product vocabulary and visible names use TotalControl and TotalControl GUI; compatibility identifiers keep their historical names | implemented |
+| TCS-state uses `state/state-<unit-key>.tcstate`; the legacy `remote/<name>.bin` file is a migration input | implemented |
+| Default TCS-state on first run and invalid-state recovery | implemented |
+| One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented |
+| Snapshot dirty flag: TCS computes it under the default recall scope and serves it on the engine-status plane | implemented |
+| Visibility mask (leaf `0x31`) and snapshot load preferences: GUI config only; TCS stores neither | implemented |
+| Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
+| TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
+| OVR full-scale samples in TCS settings (store 1–15, the device-reportable range); the GUI holds a live copy fed by the `startup` page and selects 1–9 | implemented |
+| Store snapshots, layouts and groups in TCS-state | implemented |
+| Per-unit startup policy in TCS settings | implemented |
+| Startup mismatch: channel/FX group and pending tray question | implemented |
+| Startup mismatch: hardware-input mixer-send group | implemented |
+| Defaults-version migration and seeded startup baseline | implemented |
+| `.tcgui` format version and load migration | implemented |
+| Controller ownership: TCS-host USB MIDI, co-hosted GUI deferral, shared engine library (CONTROLLER-SPEC §2.1) | specified, implementation pending |

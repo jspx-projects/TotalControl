@@ -22,10 +22,16 @@ pub mod device;
 pub mod error;
 #[cfg(feature = "alsa")]
 pub mod fireface;
+pub mod arc_commands;
+pub mod latency;
+pub mod menu;
 pub mod mock;
 pub mod panel;
+pub mod tray_config;
+pub mod presets;
 pub mod profile;
 pub mod profiles;
+pub mod program_keys;
 pub mod pw_clock;
 pub mod pw_meter;
 pub mod scene;
@@ -36,9 +42,12 @@ pub use babyface_classic::BabyfaceClassic;
 pub use capabilities::DeviceCapabilities;
 pub use channel::{
     ChannelId, ChannelType, Dynamics, Echo, InputChannel, InputLevel, OutputChannel,
-    PlaybackChannel, Reverb, Sensitivity,
+    OutputLevel, PlaybackChannel, Reverb, RoomEq, RoomEqBand, Sensitivity,
 };
-pub use device::{DeviceSettings, RmeDevice, TalkbackConfig};
+pub use device::{
+    DeviceSettings, GenerationKey, InputSyncState, MeterReading, RmeDevice, SyncInput,
+    TalkbackConfig,
+};
 pub use error::Error;
 #[cfg(feature = "alsa")]
 pub use fireface::{

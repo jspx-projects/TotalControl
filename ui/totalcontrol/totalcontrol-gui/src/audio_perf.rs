@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// The allowed CPU wake latency choices in microseconds, exposed as the
-/// "Max sleep time" setting. `0` forbids every idle state above C0: the
+/// "Max sleep" setting. `0` forbids every idle state above C0: the
 /// strongest effect, the highest idle power. `10` allows the shallowest
 /// idle states.
 pub const LATENCY_CHOICES: [i32; 2] = [0, 10];

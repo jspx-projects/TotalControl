@@ -9,7 +9,6 @@
 #[cfg(feature = "alsa")]
 fn main() {
     use std::collections::HashMap;
-    use std::time::Duration;
     use totalcontrol_core::fireface::{Fireface, Model};
     use totalcontrol_core::{ChannelId, InputLevel, RmeDevice};
 
@@ -22,7 +21,7 @@ fn main() {
         .find(|info| info.card == card && info.model == Model::Ucx)
         .expect("no UCX on that card");
     let mut dev = Fireface::open_identity(&found.identity()).expect("open UCX");
-    dev.capture_state_dump(Duration::from_millis(2500))
+    dev.capture_state_dump()
         .expect("baseline dump");
     let mut prev = dev.state_words().clone();
     if prev.is_empty() {
@@ -41,7 +40,7 @@ fn main() {
         U: FnOnce(&mut Fireface),
     {
         apply(dev);
-        dev.capture_state_dump(Duration::from_millis(2500))
+        dev.capture_state_dump()
             .expect("changed dump");
         let now = dev.state_words().clone();
         let mut diff: Vec<_> = now
@@ -58,7 +57,7 @@ fn main() {
             );
         }
         undo(dev);
-        dev.capture_state_dump(Duration::from_millis(2500))
+        dev.capture_state_dump()
             .expect("restore dump");
         *prev = dev.state_words().clone();
     }
@@ -291,7 +290,7 @@ fn main() {
     );
     // Link pair 0, then isolate MS Proc on the linked pair.
     dev.set_input_pair_linked(0, true).unwrap();
-    dev.capture_state_dump(Duration::from_millis(2500)).unwrap();
+    dev.capture_state_dump().unwrap();
     prev = dev.state_words().clone();
     run(
         &mut dev,
@@ -301,7 +300,7 @@ fn main() {
         |d| d.set_input_ms_proc(0, false).unwrap(),
     );
     dev.set_input_pair_linked(0, false).unwrap();
-    dev.capture_state_dump(Duration::from_millis(2500)).unwrap();
+    dev.capture_state_dump().unwrap();
 
     println!("\nrestored");
 }

@@ -39,11 +39,16 @@ another card.
 ### Device diagnostics (hwdep)
 | Tool | Purpose |
 |---|---|
-| `ffuc-diag.c` | full hwdep counters + achievable-envelope dump. |
-| `ffuc-0x19-probe.c` | read the readiness/status word (`0x19`) and `0x11`. |
+| `ff-diag.c` | full hwdep counters + achievable-envelope dump. |
+| `ff-0x19-probe.c` | read the readiness/status word (`0x19`) and `0x11`. |
 | `rdopts.c` | read `0x19` / `0x11` / `0x10` words once. |
 | `burst19.c`, `burst19r.c` | fast timestamped `0x19` sampling; `burst19r` reopens across a USB reset. |
-| `ffuc-xrun-probe.c` | host-ring xrun + clock-diagnostic counters. |
+| `ff-xrun-probe.c` | host-ring xrun + clock-diagnostic counters. |
+
+### Protocol (link and Remote)
+| Tool | Purpose |
+|---|---|
+| `tc-bench.py` | native TCS link socket: snapshot dump, filtered delta listen, reversible one-record writes. Remote protocol: state fetch, single/multi-record get/set, and a burst write with restore for change-log resync verification. |
 
 ### Host / ALSA measurement
 | Tool | Purpose |
@@ -69,6 +74,8 @@ another card.
 | `fireface-rtl-measure.sh` | multi-device RTL measurement: stop the stack, save the scene, route, measure, restore. |
 | `fireface-rtl-analyze.py` | correlate the captured stream against the chirp; derive the device span. |
 | `fireface-scene-ctl/` | multi-device scene control (list / save / route / restore) used by the RTL measurement. |
+| `ucx-state-prepare/` | load a typed TCS-state into a UCX and apply links, cells, mute, record, reference or effect changes for a startup mismatch trial. |
+| `ucx-mismatch-matrix/` | prepared source/destination startup matrix; answers TotalControl for every group and checks the clean final state. |
 | `loopback-measure.sh` | reproducible UCX loopback measurement using `fireface-hwdep` + `alsa-latency-probe` (in `tools/`). |
 
 Read `RTL-MEASUREMENT.md` (method, operating point, pitfalls) and
@@ -80,12 +87,12 @@ C tools build against the checkout's kernel headers. From this directory:
 
 ```sh
 R=$(git rev-parse --show-toplevel)
-gcc -O2 -I"$R/kernel" -o ffuc-diag        ffuc-diag.c
-gcc -O2 -I"$R/kernel" -o ffuc-0x19-probe  ffuc-0x19-probe.c
+gcc -O2 -I"$R/kernel" -o ff-diag        ff-diag.c
+gcc -O2 -I"$R/kernel" -o ff-0x19-probe  ff-0x19-probe.c
 gcc -O2 -I"$R/kernel" -o rdopts           rdopts.c
 gcc -O2 -I"$R/kernel" -o burst19          burst19.c
 gcc -O2 -I"$R/kernel" -o burst19r         burst19r.c
-gcc -O2 -I"$R/kernel" -o ffuc-xrun-probe  ffuc-xrun-probe.c
+gcc -O2 -I"$R/kernel" -o ff-xrun-probe  ff-xrun-probe.c
 gcc -O2 -I"$R/kernel" -o cpu-dma-latency  cpu-dma-latency.c
 gcc -O2 -I"$R/kernel" -o clock-write      clock-write.c -lm
 gcc -O2 -I"$R/kernel" -o alsa-fill-probe  alsa-fill-probe.c -lasound
@@ -98,7 +105,7 @@ gcc -O2 -o pw-stream-rate pw-stream-rate.c \
 Runtime dependencies: the PipeWire CLI tools (`pw-dump`, `pw-cli`,
 `pw-metadata`, `pw-play`, `pw-record`), `alsa-lib` for the ALSA probes, and
 `libpipewire-0.3` for `pw-stream-rate`. The shell scripts use the lab helpers
-(`ffuc-lab`) and `pactl` where noted; see `docs/DEVELOPMENT-TOOLS.md`.
+(`ff-lab`) and `pactl` where noted; see `docs/DEVELOPMENT-TOOLS.md`.
 
 ## Measurement trap
 

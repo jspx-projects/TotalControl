@@ -208,12 +208,13 @@ impl Hwdep {
         Ok(())
     }
 
-    pub fn counters(&self) -> io::Result<HwdepCounters> {
-        let mut c = MaybeUninit::<HwdepCounters>::zeroed();
+    /// Accumulated diagnostics and watermarks (ABI 9).
+    pub fn diagnostics(&self) -> io::Result<HwdepDiagnostics> {
+        let mut c = MaybeUninit::<HwdepDiagnostics>::zeroed();
         let ret = unsafe {
             libc::ioctl(
                 self.file.as_raw_fd(),
-                IOCTL_COUNTERS as libc::c_ulong,
+                IOCTL_DIAGNOSTICS as libc::c_ulong,
                 c.as_mut_ptr(),
             )
         };
@@ -221,6 +222,30 @@ impl Hwdep {
             return Err(io::Error::last_os_error());
         }
         Ok(unsafe { c.assume_init() })
+    }
+
+    /// Historical name for the diagnostics record.
+    pub fn counters(&self) -> io::Result<HwdepCounters> {
+        self.diagnostics()
+    }
+
+    /// One atomic sample of both PCM directions and the device clock.
+    pub fn snapshot(&self) -> io::Result<HwdepSnapshot> {
+        let mut s = HwdepSnapshot {
+            size: size_of::<HwdepSnapshot>() as u32,
+            ..Default::default()
+        };
+        let ret = unsafe {
+            libc::ioctl(
+                self.file.as_raw_fd(),
+                IOCTL_SNAPSHOT as libc::c_ulong,
+                &mut s,
+            )
+        };
+        if ret < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(s)
     }
 
     /// Wait until at least one event is ready.  Returns `false` on timeout.
@@ -283,7 +308,14 @@ impl Hwdep {
 
     /// True if the card still exists and the driver still answers INFO.
     pub fn is_connected(&self) -> bool {
-        self.info().is_ok()
+        if self.info().is_err() {
+            return false;
+        }
+        use std::os::unix::fs::MetadataExt;
+        match (self.file.metadata(), std::fs::metadata(&self.path)) {
+            (Ok(open), Ok(live)) => open.dev() == live.dev() && open.ino() == live.ino(),
+            _ => false,
+        }
     }
 }
 
@@ -317,14 +349,80 @@ fn enumerate_with(include_incompatible: bool) -> Vec<Discovered> {
         let Ok(hw) = opened else {
             continue;
         };
-        let Ok(info) = hw.info() else {
-            continue;
-        };
-        if info.model == MODEL_UC || info.model == MODEL_UCX {
-            out.push(Discovered { card, info });
+        match hw.info() {
+            Ok(info) if is_uc(info.product) || is_ucx(info.product) => {
+                out.push(Discovered { card, info });
+            }
+            Ok(_) => {}
+            // The hwdep node exists but does not answer the current INFO
+            // layout: an older driver.  The unit is still present, so list
+            // it from its sysfs identity instead of hiding it.
+            Err(_) if include_incompatible => {
+                if let Some(info) = sysfs_info(card) {
+                    out.push(Discovered { card, info });
+                }
+            }
+            Err(_) => {}
         }
     }
     out
+}
+
+/// Identity of a present card, read from sysfs rather than the hwdep INFO
+/// ioctl.  Used when an older driver does not answer the current INFO layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SysfsIdentity {
+    pub vendor: u32,
+    pub product: u32,
+    pub serial: String,
+}
+
+/// Read the USB vendor and product ids plus the serial for a sound card from
+/// sysfs.
+///
+/// `/sys/class/sound/cardN/device` is the USB interface; its parent is the
+/// USB device that carries the serial.  `uevent` carries `PRODUCT=idVendor/
+/// idProduct/bcdDevice` in hex.
+pub fn sysfs_identity(card: i32) -> Option<SysfsIdentity> {
+    let base = PathBuf::from(format!("/sys/class/sound/card{card}"));
+    let uevent = std::fs::read_to_string(base.join("device/uevent")).ok()?;
+    let product_line = uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("PRODUCT="))?;
+    let mut parts = product_line.split('/');
+    let vendor = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let product = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let serial = std::fs::read_to_string(base.join("device/../serial"))
+        .map(|serial| serial.trim().to_string())
+        .unwrap_or_default();
+    Some(SysfsIdentity {
+        vendor,
+        product,
+        serial,
+    })
+}
+
+/// Synthesize the INFO record for a card identified through sysfs.  The ABI
+/// is unknown, so it is reported as zero: present but not served by this
+/// build, which is exactly the warning the selector shows.
+fn sysfs_info(card: i32) -> Option<HwdepInfo> {
+    let identity = sysfs_identity(card)?;
+    if !is_uc(identity.product) && !is_ucx(identity.product) {
+        return None;
+    }
+    let mut serial = [0u8; 32];
+    let bytes = identity.serial.as_bytes();
+    let len = bytes.len().min(serial.len() - 1);
+    serial[..len].copy_from_slice(&bytes[..len]);
+    Some(HwdepInfo {
+        abi: 0,
+        transport: XPORT_INTERRUPT,
+        vendor: identity.vendor,
+        product: identity.product,
+        serial,
+        card: card as u32,
+        ..HwdepInfo::default()
+    })
 }
 
 /// Cards listed as RME/Fireface in `/proc/asound/cards`, with a fallback to
@@ -393,7 +491,7 @@ pub fn class_compliant_cards() -> Vec<ClassCompliantCard> {
         }
         if let Ok(hw) = Hwdep::open(card) {
             if let Ok(info) = hw.info() {
-                if info.model == MODEL_UC || info.model == MODEL_UCX {
+                if is_uc(info.product) || is_ucx(info.product) {
                     continue; // proprietary mode, not CC
                 }
             }
@@ -416,11 +514,13 @@ fn parse_card_number(s: &str) -> Option<i32> {
 }
 
 /// One supported rate and the driver's achievable geometry at it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RateEnv {
     pub rate: u32,
     pub period_floor: u32,
     pub buffer_min: u32,
+    pub capture_channels: u32,
+    pub playback_channels: u32,
 }
 
 /// The driver-reported achievable envelope for the loaded module and device.
@@ -431,6 +531,9 @@ pub struct RateEnvelope {
     pub urb_frames: u32,
     pub nurbs: u32,
     pub iso: bool,
+    /// ISO packets in one URB. The pitch ceiling is one microframe capacity,
+    /// so the per-URB period floor is divided by this count.
+    pub iso_packets: u32,
     pub rates: Vec<RateEnv>,
 }
 
@@ -457,12 +560,15 @@ pub fn query_rate_envelope(card: i32) -> Option<RateEnvelope> {
         urb_frames: env.urb_frames,
         nurbs: env.nurbs,
         iso: env.iso != 0,
+        iso_packets: env.iso_packets,
         rates: env.rates[..n]
             .iter()
             .map(|r| RateEnv {
                 rate: r.rate,
                 period_floor: r.period_floor,
                 buffer_min: r.buffer_min,
+                capture_channels: r.capture_channels,
+                playback_channels: r.playback_channels,
             })
             .collect(),
     })
@@ -484,9 +590,10 @@ mod tests {
             urb_frames: 48,
             nurbs: 2,
             iso: true,
+            iso_packets: 8,
             rates: vec![
-                RateEnv { rate: 48_000, period_floor: 48, buffer_min: 336 },
-                RateEnv { rate: 96_000, period_floor: 96, buffer_min: 576 },
+                RateEnv { rate: 48_000, period_floor: 48, buffer_min: 336, capture_channels: 18, playback_channels: 18 },
+                RateEnv { rate: 96_000, period_floor: 96, buffer_min: 576, capture_channels: 14, playback_channels: 14 },
             ],
         };
         assert_eq!(env.rate_list(), vec![48_000, 96_000]);

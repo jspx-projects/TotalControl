@@ -1,17 +1,17 @@
 # Documentation
 
 TotalControl has one architecture document, a GUI specification, a state and
-workspace specification, a shared channel-template schema, one protocol
+settings specification, a shared channel-template schema, one protocol
 specification per device, an OSC specification and a user manual.
 
 ## Core documents
 
 | Document | Contents |
 |---|---|
-| [`TOTALCONTROL-ARCHITECTURE.md`](TOTALCONTROL-ARCHITECTURE.md) | runtime layers, device service, data flow, state ownership, driver and latency model |
+| [`TOTALCONTROL-ARCHITECTURE.md`](TOTALCONTROL-ARCHITECTURE.md) | runtime layers, TCS device service, data flow, state ownership, driver and latency model |
 | [`spec/TOTALCONTROL-GUI-SPEC.md`](spec/TOTALCONTROL-GUI-SPEC.md) | layout, controls, panels, gestures and motion |
-| [`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md) | state ownership, current workspace, autosave, restore, host settings and layout files |
-| [`spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md) | profile table, selection, host operations, capabilities and scene compatibility |
+| [`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md) | TCS-state, TCS settings and GUI config ownership, autosave, restore and layout files |
+| [`spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md) | profile table, selection, TCS operations, capabilities and scene compatibility |
 | [`spec/TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md`](spec/TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md) | shared channel-template schema, layout configuration, per-device overrides, invariants and preview |
 | [`spec/TOTALCONTROL-OSC-SPEC.md`](spec/TOTALCONTROL-OSC-SPEC.md) | OSC 1.96 and Global OSC transport, address spaces, scales and feedback |
 | [`TOTALCONTROL-Manual.md`](TOTALCONTROL-Manual.md) | installation, setup, use and troubleshooting |

@@ -1,22 +1,102 @@
 //! Userspace ABI for the kernel driver's `snd-hwdep` control node.
 //!
-//! This file mirrors `kernel/ffuc-uapi.h` and must be updated with it.
+//! This file mirrors `kernel/ff-uapi.h` and must be updated with it.
 //! The kernel owns USB and PCM; this ABI carries raw vendor requests,
-//! IF1 register words and raw meter/state/status events.  All parsing and
-//! device policy lives in this crate.
+//! register words, raw meter/state/status events, live stream snapshots and
+//! diagnostics.  All device models, names and policy live in this crate.
 
 use std::mem::size_of;
 
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 pub const HWDEP_MAX_DATA: usize = 64;
 pub const HWDEP_MAX_WORDS: usize = 63;
 pub const HWDEP_MAX_RATES: usize = 16;
 pub const EVENT_MAX: usize = 704;
 
-pub const MODEL_UNKNOWN: u32 = 0;
-pub const MODEL_UC: u32 = 1;
-pub const MODEL_UCX: u32 = 2;
-pub const MODEL_BABYFACE_CLASSIC: u32 = 3;
+/* USB product ids are hardware facts.  The host maps them to a profile;
+ * the kernel does not name a model. */
+pub const PRODUCT_UC_PC: u32 = 0x3fc5;
+pub const PRODUCT_UC_MAC: u32 = 0x3fc6;
+pub const PRODUCT_UC_WIN: u32 = 0x3fce;
+pub const PRODUCT_UCX: u32 = 0x3fc9;
+pub const PRODUCT_BABYFACE_CLASSIC: u32 = 0x3fc7;
+
+pub fn is_uc(product: u32) -> bool {
+    matches!(product, PRODUCT_UC_PC | PRODUCT_UC_MAC | PRODUCT_UC_WIN)
+}
+
+pub fn is_ucx(product: u32) -> bool {
+    product == PRODUCT_UCX
+}
+
+pub fn is_babyface_classic(product: u32) -> bool {
+    product == PRODUCT_BABYFACE_CLASSIC
+}
+
+pub fn is_babyface_pro(product: u32) -> bool {
+    product == PRODUCT_BABYFACE_PRO
+}
+
+/* Packed-class USB product ids (vendor `0x2a39`, or `0x0424` on the
+ * USB 3.0 alternate descriptors).  Each entry maps a USB product id
+ * to the reference-host product id of the unit. */
+pub const PRODUCT_MULTIFACE_III: u32 = 0x3f80;
+pub const PRODUCT_MULTIFACE_DANTE: u32 = 0x3f88;
+pub const PRODUCT_UC_II: u32 = 0x3f81;
+pub const PRODUCT_UCX_II: u32 = 0x3f82;
+pub const PRODUCT_DIGIFACE_AES: u32 = 0x3f89;
+pub const PRODUCT_BABYFACE_PRO_FX: u32 = 0x3f87;
+pub const PRODUCT_UFX_PLUS_USB3: u32 = 0x3fc1;
+pub const PRODUCT_UFX_PLUS_USB2: u32 = 0x3fc2;
+pub const PRODUCT_UFX_II: u32 = 0x3fc4;
+pub const PRODUCT_UFX_III_USB3: u32 = 0x3f83;
+pub const PRODUCT_UFX_III_USB2: u32 = 0x3f84;
+pub const PRODUCT_MADIFACE_XT_USB3: u32 = 0x3fca;
+pub const PRODUCT_MADIFACE_XT_USB2: u32 = 0x3fcb;
+pub const PRODUCT_MADIFACE_USB: u32 = 0x3fcc;
+pub const PRODUCT_DIGIFACE_USB: u32 = 0x3fa0;
+pub const PRODUCT_USB_MADI: u32 = 0x3f8f;
+pub const PRODUCT_DIGIFACE_AVB_USB2: u32 = 0x3ff2;
+pub const PRODUCT_DIGIFACE_AVB_USB3: u32 = 0x3ff1;
+pub const PRODUCT_DIGIFACE_DANTE_USB2: u32 = 0x3fa1;
+pub const PRODUCT_DIGIFACE_DANTE_USB3: u32 = 0x3fa2;
+pub const PRODUCT_DIGIFACE_RAVENNA_USB2: u32 = 0x3f8a;
+pub const PRODUCT_DIGIFACE_RAVENNA_USB3: u32 = 0x3f8b;
+pub const PRODUCT_RME_USB_IO_USB2: u32 = 0x3f8d;
+pub const PRODUCT_RME_USB_IO_USB3: u32 = 0x3f8e;
+pub const PRODUCT_UFX: u32 = 0x3fc8;
+pub const PRODUCT_FIREFACE_802: u32 = 0x3fcd;
+pub const PRODUCT_BABYFACE_PRO: u32 = 0x3fc0;
+pub const PRODUCT_MADIFACE_PRO: u32 = 0x3fc3;
+
+/// The reference-host product id a packed-class USB product id
+/// selects, or `None` when the USB product id states no packed unit.
+pub fn packed_tmfx_product(usb_product: u32) -> Option<u32> {
+    Some(match usb_product {
+        PRODUCT_MULTIFACE_III => 0x22,
+        PRODUCT_MULTIFACE_DANTE => 0x23,
+        PRODUCT_UC_II => 0x24,
+        PRODUCT_UCX_II => 0x25,
+        PRODUCT_DIGIFACE_AES => 0x26,
+        PRODUCT_BABYFACE_PRO_FX => 0x2b,
+        PRODUCT_UFX_PLUS_USB3 | PRODUCT_UFX_PLUS_USB2 => 0x1c,
+        PRODUCT_UFX_II => 0x1f,
+        PRODUCT_UFX_III_USB3 | PRODUCT_UFX_III_USB2 => 0x28,
+        PRODUCT_MADIFACE_XT_USB3 | PRODUCT_MADIFACE_XT_USB2 => 0x08,
+        PRODUCT_MADIFACE_USB => 0x09,
+        PRODUCT_DIGIFACE_USB => 0x20,
+        PRODUCT_USB_MADI => 0x2c,
+        PRODUCT_DIGIFACE_AVB_USB2 | PRODUCT_DIGIFACE_AVB_USB3 => 0x1e,
+        PRODUCT_DIGIFACE_DANTE_USB2 | PRODUCT_DIGIFACE_DANTE_USB3 => 0x21,
+        PRODUCT_DIGIFACE_RAVENNA_USB2 | PRODUCT_DIGIFACE_RAVENNA_USB3 => 0x27,
+        PRODUCT_RME_USB_IO_USB2 | PRODUCT_RME_USB_IO_USB3 => 0x29,
+        PRODUCT_UFX => 0x04,
+        PRODUCT_FIREFACE_802 => 0x0a,
+        PRODUCT_BABYFACE_PRO => 0x1b,
+        PRODUCT_MADIFACE_PRO => 0x1d,
+        _ => return None,
+    })
+}
 
 pub const XPORT_INTERRUPT: u32 = 0;
 pub const XPORT_ISO: u32 = 1;
@@ -26,6 +106,8 @@ pub const CAP_WORDS: u32 = 1 << 1;
 pub const CAP_METERS: u32 = 1 << 2;
 pub const CAP_STATUS: u32 = 1 << 3;
 pub const CAP_PCM: u32 = 1 << 4;
+pub const CAP_SNAPSHOT: u32 = 1 << 5;
+pub const CAP_DIAGNOSTICS: u32 = 1 << 6;
 
 pub const EV_METER: u32 = 1;
 pub const EV_STATE: u32 = 2;
@@ -41,9 +123,8 @@ pub const EV_FLAG_METER_PAIR: u32 = 2;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HwdepInfo {
     pub abi: u32,
-    pub model: u32,
-    pub transport: u32,
     pub caps: u32,
+    pub transport: u32,
     pub channels: u32,
     pub inputs: u32,
     pub outputs: u32,
@@ -57,9 +138,17 @@ pub struct HwdepInfo {
     pub firmware: u32,
     pub card: u32,
     pub pcm_device: u32,
-    pub name: [u8; 32],
+    pub vendor: u32,
+    pub product: u32,
+    pub bcd_device: u32,
     pub serial: [u8; 32],
-    pub reserved: [u32; 16],
+    /// Packed-class register `0x1c` word (zero until the kernel
+    /// packed binding fills it).
+    pub info_reg1c: u32,
+    /// Packed-class register `0x11` block, five dwords in block
+    /// order (zero until the kernel packed binding fills it).
+    pub info_reg11: [u32; 5],
+    pub reserved: [u32; 10],
 }
 
 #[repr(C)]
@@ -98,9 +187,20 @@ pub struct HwdepEventHdr {
     pub flags: u32,
 }
 
+/// Accumulated diagnostics and watermarks.  `run_seq` scopes the per-run
+/// values; `urb_errors` is a consecutive-error gauge, not a total.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HwdepCounters {
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct HwdepDiagnostics {
     pub out_urbs: u32,
     pub out_gaps: u32,
     pub out_shorts: u32,
@@ -132,22 +232,44 @@ pub struct HwdepCounters {
     pub out_fb_stale: u32,
     pub hw_ptr_mismatch: u32,
     pub delta_zero: u32,
-    /// Engine-run epoch; increments on every engine start. Per-run detail
-    /// counters reset with it; cumulative counters do not.
     pub run_seq: u32,
+    pub ring_min_filled: u32,
+    pub ring_missed: u32,
+    pub ring_starved: u32,
+    pub ring_max_stall_ns: u64,
+    pub gate_deferred: u32,
+    pub gate_overdue: u32,
+    pub gate_max_pending: u32,
+    pub out_lag_min: i32,
+    pub out_lag_max: i32,
+    pub out_prefills: u32,
+    pub out_prefill_timeouts: u32,
+    pub meter_paused: u32,
+    pub meter_pairs: u32,
+    pub meter_realigns: u32,
+    pub in_total: u64,
+    pub pitch_clamps: u32,
+    pub dds_words: u32,
+    pub family_writes: u32,
+    pub rate_commits: u32,
+    pub option_writes: u32,
+    pub status_restarts: u32,
+    pub status_notices: u32,
+    pub reserved: [u32; 1],
 }
 
+/// Historical name kept for the device/diagnostics call sites.
+pub type HwdepCounters = HwdepDiagnostics;
+
 /// One supported rate and the ALSA geometry the driver accepts at it.
-/// `period_floor` is one URB (the smallest period and, with disable-tsched,
-/// the smallest graph quantum); `buffer_min` is the smallest ring. The driver
-/// computes these with the same functions that refine `hw_params`, so it is
-/// the single owner of the achievable envelope.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HwdepRateEnv {
     pub rate: u32,
     pub period_floor: u32,
     pub buffer_min: u32,
+    pub capture_channels: u32,
+    pub playback_channels: u32,
 }
 
 #[repr(C)]
@@ -157,13 +279,60 @@ pub struct HwdepEnvelope {
     pub urb_frames: u32,
     pub nurbs: u32,
     pub iso: u32,
+    pub iso_packets: u32,
+    pub fb_delay: u32,
+    pub out_lead: u32,
+    pub lead_bias: u32,
+    pub reserved: [u32; 4],
     pub rates: [HwdepRateEnv; HWDEP_MAX_RATES],
 }
 
-/// Set the device clock rate while the engine is idle (no PCM owner). The
-/// driver adopts the rate, commits it, confirms it from the state-word rate
-/// readback and bumps `run_seq`. Idle-only: `-EBUSY` while an owner holds the
-/// PCM. `confirmed` returns the state-word rate after the write. ABI 8.
+/// One direction of the live stream snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HwdepStream {
+    pub present: u32,
+    pub state: u32,
+    pub appl_ptr: u64,
+    pub hw_ptr: u64,
+    pub fill: u32,
+    pub inflight: u32,
+    pub delay: u32,
+    pub period: u32,
+    pub buffer: u32,
+    pub urb_frames: u32,
+    pub nurbs: u32,
+    pub iso_packets: u32,
+    pub last_complete_ns: u64,
+    pub device_pos: u64,
+    pub xruns: u32,
+    pub flags: u32,
+    pub reserved: [u32; 8],
+}
+
+/// Atomic live snapshot: queue state for both directions and the device
+/// clock in one sample.  `size` is set by the caller to the struct size;
+/// the driver writes the prefix it knows.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HwdepSnapshot {
+    pub abi: u32,
+    pub size: u32,
+    pub run_seq: u32,
+    pub rate: u32,
+    pub timestamp_ns: u64,
+    pub timestamp_pos: u64,
+    pub timestamp_phase: u32,
+    pub rate_meas: u32,
+    pub anchor_ns: u64,
+    pub frames: u64,
+    pub wrap: u32,
+    pub flags: u32,
+    pub out: HwdepStream,
+    pub input: HwdepStream,
+    pub reserved: [u32; 16],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HwdepSetRate {
@@ -174,6 +343,17 @@ pub struct HwdepSetRate {
     /// Out: the state-word rate after the write, Hz.
     pub confirmed: u32,
     pub reserved: [u32; 5],
+}
+
+impl HwdepInfo {
+    pub fn serial_str(&self) -> String {
+        cstr(&self.serial)
+    }
+}
+
+fn cstr(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
 /// Linux `_IOC` encoding (the generic asm-generic layout used on x86_64,
@@ -191,37 +371,13 @@ const IOC_WRITE: u32 = 1;
 pub const IOCTL_INFO: u64 = ioc(IOC_READ, b'F', 0x10, size_of::<HwdepInfo>());
 pub const IOCTL_VENDOR: u64 = ioc(IOC_READ | IOC_WRITE, b'F', 0x11, size_of::<HwdepVendor>());
 pub const IOCTL_WRITE_WORDS: u64 = ioc(IOC_WRITE, b'F', 0x12, size_of::<HwdepWords>());
-pub const IOCTL_COUNTERS: u64 = ioc(IOC_READ, b'F', 0x13, size_of::<HwdepCounters>());
+pub const IOCTL_DIAGNOSTICS: u64 =
+    ioc(IOC_READ, b'F', 0x13, size_of::<HwdepDiagnostics>());
 pub const IOCTL_ENVELOPE: u64 = ioc(IOC_READ, b'F', 0x14, size_of::<HwdepEnvelope>());
 pub const IOCTL_SET_RATE: u64 =
     ioc(IOC_READ | IOC_WRITE, b'F', 0x16, size_of::<HwdepSetRate>());
-
-impl HwdepInfo {
-    pub fn name_str(&self) -> String {
-        cstr(&self.name)
-    }
-
-    pub fn serial_str(&self) -> String {
-        cstr(&self.serial)
-    }
-
-    /// Human-readable transport/personality identity reported by the driver.
-    pub fn personality_label(&self) -> &'static str {
-        match (self.model, self.transport) {
-            (MODEL_UC, XPORT_INTERRUPT) => "UC PC (interrupt)",
-            (MODEL_UC, XPORT_ISO) => "UC AP (ISO)",
-            (MODEL_UCX, XPORT_ISO) => "UCX ISO",
-            (MODEL_UCX, XPORT_INTERRUPT) => "UCX IF5 (interrupt)",
-            (MODEL_BABYFACE_CLASSIC, XPORT_ISO) => "Babyface classic (ISO)",
-            _ => "unknown",
-        }
-    }
-}
-
-fn cstr(b: &[u8]) -> String {
-    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf8_lossy(&b[..end]).into_owned()
-}
+pub const IOCTL_SNAPSHOT: u64 =
+    ioc(IOC_READ | IOC_WRITE, b'F', 0x17, size_of::<HwdepSnapshot>());
 
 #[cfg(test)]
 mod tests {
@@ -229,27 +385,47 @@ mod tests {
 
     #[test]
     fn ioctl_sizes_match_the_c_header() {
-        // ffuc_hwdep_info: 17*4 + 32 + 32 + 16*4 = 196
-        assert_eq!(size_of::<HwdepInfo>(), 196);
-        // ffuc_hwdep_vendor: 1 + 1 + 2 + 2 + 2 + 2 + 64 = 74, aligned to 2
+        assert_eq!(size_of::<HwdepInfo>(), 172);
         assert_eq!(size_of::<HwdepVendor>(), 74);
         assert_eq!(size_of::<HwdepWords>(), 4 + 4 + 63 * 4);
-        // ffuc_hwdep_counters: 32 * 4 = 128 (31 counters + run_seq)
-        assert_eq!(size_of::<HwdepCounters>(), 128);
-        // ffuc_hwdep_rate_env: 3 * 4 = 12; envelope: 4 * 4 + 16 * 12 = 208
-        assert_eq!(size_of::<HwdepRateEnv>(), 12);
-        assert_eq!(size_of::<HwdepEnvelope>(), 208);
-        // ffuc_hwdep_set_rate: 8 * 4 = 32
+        assert_eq!(size_of::<HwdepDiagnostics>(), 232);
+        assert_eq!(size_of::<HwdepRateEnv>(), 20);
+        assert_eq!(size_of::<HwdepEnvelope>(), 368);
+        assert_eq!(size_of::<HwdepStream>(), 112);
+        assert_eq!(size_of::<HwdepSnapshot>(), 352);
         assert_eq!(size_of::<HwdepSetRate>(), 32);
     }
 
     #[test]
+    fn dual_speed_product_ids_match_the_descriptor_roms() {
+        // SuperSpeed personality first, HighSpeed second, per ROM block 0
+        // and block 0x400 of each dual-speed packed product.
+        assert_eq!(PRODUCT_DIGIFACE_AVB_USB3, 0x3ff1);
+        assert_eq!(PRODUCT_DIGIFACE_AVB_USB2, 0x3ff2);
+        assert_eq!(PRODUCT_UFX_PLUS_USB3, 0x3fc1);
+        assert_eq!(PRODUCT_UFX_PLUS_USB2, 0x3fc2);
+        assert_eq!(PRODUCT_UFX_III_USB3, 0x3f83);
+        assert_eq!(PRODUCT_UFX_III_USB2, 0x3f84);
+        assert_eq!(PRODUCT_MADIFACE_XT_USB3, 0x3fca);
+        assert_eq!(PRODUCT_MADIFACE_XT_USB2, 0x3fcb);
+        assert_eq!(PRODUCT_DIGIFACE_DANTE_USB3, 0x3fa2);
+        assert_eq!(PRODUCT_DIGIFACE_DANTE_USB2, 0x3fa1);
+        assert_eq!(PRODUCT_DIGIFACE_RAVENNA_USB3, 0x3f8b);
+        assert_eq!(PRODUCT_DIGIFACE_RAVENNA_USB2, 0x3f8a);
+        assert_eq!(PRODUCT_RME_USB_IO_USB3, 0x3f8e);
+        assert_eq!(PRODUCT_RME_USB_IO_USB2, 0x3f8d);
+        assert_eq!(PRODUCT_BABYFACE_PRO, 0x3fc0);
+        assert_eq!(PRODUCT_MADIFACE_PRO, 0x3fc3);
+        assert_eq!(packed_tmfx_product(PRODUCT_BABYFACE_PRO), Some(0x1b));
+        assert_eq!(packed_tmfx_product(PRODUCT_MADIFACE_PRO), Some(0x1d));
+    }
+
+    #[test]
     fn ioc_number_is_stable() {
-        // _IOR('F', 0x10, 196) = 0x80c44610
-        assert_eq!(IOCTL_INFO, 0x80c4_4610);
-        // _IOR('F', 0x14, 208) = 0x80d04614
-        assert_eq!(IOCTL_ENVELOPE, 0x80d0_4614);
-        // _IOWR('F', 0x16, 32) = 0xc0204616
+        assert_eq!(IOCTL_INFO, 0x80ac_4610);
+        assert_eq!(IOCTL_DIAGNOSTICS, 0x80e8_4613);
+        assert_eq!(IOCTL_ENVELOPE, 0x8170_4614);
         assert_eq!(IOCTL_SET_RATE, 0xc020_4616);
+        assert_eq!(IOCTL_SNAPSHOT, 0xc160_4617);
     }
 }

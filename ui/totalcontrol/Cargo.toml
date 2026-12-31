@@ -1,10 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
+    "totalcontrol-mixer",
+    "totalcontrol-protocol",
     "totalcontrol-core",
     "totalcontrol-tui",
     "totalcontrol-gui",
+    "totaldaemon",
+    "totalcontrol-settings",
     "totalcontrol-layout",
+    "totalcontrol-link",
+    "totalcontrol",
 ]
 
 # The GUI is a retained-mode view rebuilt on every interaction: unoptimized

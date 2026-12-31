@@ -264,7 +264,7 @@ enabled.
 |---|---|
 | Transport | one worker per enabled port opens the rawmidi pair; input bytes are parsed on the UI thread |
 | Parser | running status expanded, SysEx framed, realtime passed through |
-| Navigation | per-remote row, window offset, submix and trim state; not part of the workspace |
+| Navigation | per-remote row, window offset, submix and trim state; not part of TCS-state or GUI config |
 | Actions | dispatched as the ordinary mixer messages, shared with the GUI and OSC |
 | Toggles | resolved against the confirmed model, like OSC |
 | Loopback guard | trips on the detection note, disables that remote, logs |
@@ -295,7 +295,7 @@ not hard-coded in the dialog.
 
 | Key | Label | Form | Default | Behaviour |
 |---|---|---|---|---|
-| `protocol` | Enable Mackie protocol | checkbox | on | Accept the full Mackie protocol, and the surface buttons of §8. When off, only the simple CC commands of §9 work, and the surface LED, fader, ring, LCD and loopback feedback stops. |
+| `protocol` | Full Mackie protocol | checkbox | on | Accept the full Mackie protocol, and the surface buttons of §8. When off, only the simple CC commands of §9 work, and the surface LED, fader, ring, LCD and loopback feedback stops. |
 | `submix_linked` | Submix linked | checkbox | on | The remote follows the submix selected in the mixer. `maps_to` `submix_linked`. |
 
 ### 12.2 Surface
@@ -321,7 +321,7 @@ surface is online.
 
 ### 12.4 Stored values
 
-Each row writes one boolean to the host settings under the controller `id`
+Each row writes one boolean to TCS settings under the controller `id`
 and the option `key`,
 [`../TOTALCONTROL-CONTROLLER-SPEC.md`](../TOTALCONTROL-CONTROLLER-SPEC.md)
 §10. A missing value reads as `default`.

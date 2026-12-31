@@ -18,8 +18,25 @@ use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 use crate::profiles::babyface_classic::PROFILE as CLASSIC_PROFILE;
+use crate::profiles::babyface_pro::PROFILE as BFPRO_PROFILE;
+use crate::profiles::babyface_pro_fx::PROFILE as BFPROFX_PROFILE;
+use crate::profiles::digiface_aes::PROFILE as DIGIFACE_AES_PROFILE;
+use crate::profiles::digiface_dante::PROFILE as DIGIFACE_DANTE_PROFILE;
+use crate::profiles::digiface_ravenna::PROFILE as DIGIFACE_RAVENNA_PROFILE;
+use crate::profiles::digiface_usb::PROFILE as DIGIFACE_PROFILE;
+use crate::profiles::fireface_802::PROFILE as FIREFFACE802_PROFILE;
+use crate::profiles::madiface_pro::PROFILE as MADIFACE_PRO_PROFILE;
+use crate::profiles::madiface_usb::PROFILE as MADIFACE_USB_PROFILE;
+use crate::profiles::multiface_dante::PROFILE as MULTIFACE_DANTE_PROFILE;
+use crate::profiles::multiface_iii::PROFILE as MULTIFACE_III_PROFILE;
+use crate::profiles::uc_ii::PROFILE as UCII_PROFILE;
+use crate::profiles::ufx_plus::PROFILE as UFXPLUS_PROFILE;
 use crate::profiles::uc::PC as UC_PROFILE;
-use crate::profiles::ucx::ISO as UCX_PROFILE;
+use crate::profiles::ucx::IF0 as UCX_PROFILE;
+use crate::profiles::ucx_ii::PROFILE as UCXII_PROFILE;
+use crate::profiles::ufx::PROFILE as UFX_PROFILE;
+use crate::profiles::ufx_ii::PROFILE as UFXII_PROFILE;
+use crate::profiles::ufx_iii::PROFILE as UFXIII_PROFILE;
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -44,6 +61,9 @@ pub struct MockDevice {
     playbacks: Vec<PlaybackChannel>,
     outputs: Vec<OutputChannel>,
     settings: DeviceSettings,
+    /// The Control Room Talkback switch state.  It is momentary host state,
+    /// not a saved mixer leaf.
+    talkback_active: bool,
     input_meters: Vec<f32>,
     playback_meters: Vec<f32>,
     tick: u64,
@@ -60,16 +80,52 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Source fader gains written for one side of a split destination.
+    split_source_faders: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Coefficients written through `set_matrix_coefficient`.  These reach
+    /// the DSP only; they do not change the stored cells.
+    main_coefficients: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Solo state scoped to one output pair (submix).
+    soloed_at: std::collections::HashSet<(ChannelId, usize)>,
+    /// Matrix cells silenced by an enabled mute group.  The stored send
+    /// level stays in `volumes`/`matrix_overrides`; this is only the
+    /// effective-send override.
+    cell_mutes: std::collections::HashSet<(ChannelId, usize)>,
     /// The actual clock pitch, distinct from the stored host setting
     /// (`settings.pitch_percent`). `write_pitch_clock` moves this without
     /// touching the saved setting, mirroring the Fireface backend.
     clock_pitch: f32,
+    /// Front-panel moves queued while the host was away, as the real
+    /// backend's event drain reports them. Only `simulate_*` writes here.
+    drained_gains: std::collections::HashMap<usize, u32>,
+    drained_volumes: std::collections::HashMap<usize, f32>,
 }
 
 impl MockDevice {
+    fn mock_dynamics_field(
+        &mut self,
+        input: usize,
+        mutate: impl Fn(&mut Dynamics),
+    ) -> Result<(), Error> {
+        let Some(d) = self
+            .inputs
+            .get_mut(input)
+            .and_then(|channel| channel.dynamics.as_mut())
+        else {
+            return Err(Error::InvalidChannel(format!(
+                "input {input} has no dynamics"
+            )));
+        };
+        mutate(d);
+        let copy = *d;
+        self.set_dynamics(ChannelId::Input(input), &copy)
+    }
     /// Whether this in-memory device is the UCX rather than the UC.
     pub fn is_ucx(&self) -> bool {
-        std::ptr::eq(self.profile, &UCX_PROFILE)
+        matches!(
+            self.profile.id,
+            crate::profile::ProfileId::UcxIf0 | crate::profile::ProfileId::UcxIf5
+        )
     }
 
     /// The actual clock pitch (test accessor), distinct from the saved setting.
@@ -77,14 +133,35 @@ impl MockDevice {
         self.clock_pitch
     }
 
+    /// The last coefficient written through `set_matrix_coefficient`.
+    pub fn main_coefficient(&self, channel: ChannelId, block: usize) -> Option<f32> {
+        self.main_coefficients.get(&(channel, block)).copied()
+    }
+
+    /// The split-destination source fader gain written for one channel/block.
+    pub fn split_source_fader(&self, channel: ChannelId, block: usize) -> Option<f32> {
+        self.split_source_faders.get(&(channel, block)).copied()
+    }
+
     /// Whether this in-memory device is the Fireface UC.
     pub fn is_uc(&self) -> bool {
-        std::ptr::eq(self.profile, &UC_PROFILE)
+        matches!(
+            self.profile.id,
+            crate::profile::ProfileId::UcPc | crate::profile::ProfileId::UcAp
+        )
     }
 
     /// Whether this in-memory device is the Babyface-classic.
     pub fn is_babyface_classic(&self) -> bool {
-        std::ptr::eq(self.profile, &CLASSIC_PROFILE)
+        self.profile.id == crate::profile::ProfileId::BabyfaceClassic
+    }
+
+    /// Whether output balance is derived from the two channel volumes
+    /// instead of read from a balance register. Profile data: the
+    /// profile carries it, so a new derived-balance profile needs no
+    /// new model branch here.
+    fn balance_derived(&self) -> bool {
+        self.profile.balance_derived
     }
 
     /// The Fireface UCX: same in-memory device, UCX topology and
@@ -105,6 +182,112 @@ impl MockDevice {
         Self::open_with(&CLASSIC_PROFILE)
     }
 
+    /// The Babyface Pro simulation (experimental profile).
+    pub fn open_babyface_pro() -> Result<Self, Error> {
+        Self::open_with(&BFPRO_PROFILE)
+    }
+
+    /// The Babyface Pro FX simulation (experimental profile).
+    pub fn open_babyface_pro_fx() -> Result<Self, Error> {
+        Self::open_with(&BFPROFX_PROFILE)
+    }
+
+    /// The Fireface UFX simulation (experimental profile).
+    pub fn open_ufx() -> Result<Self, Error> {
+        Self::open_with(&UFX_PROFILE)
+    }
+
+    /// The Fireface UFX II simulation (experimental profile).
+    pub fn open_ufx_ii() -> Result<Self, Error> {
+        Self::open_with(&UFXII_PROFILE)
+    }
+
+    /// The Fireface UFX III simulation (experimental profile).
+    pub fn open_ufx_iii() -> Result<Self, Error> {
+        Self::open_with(&UFXIII_PROFILE)
+    }
+
+    /// The Fireface UCX II simulation (experimental profile).
+    pub fn open_ucx_ii() -> Result<Self, Error> {
+        Self::open_with(&UCXII_PROFILE)
+    }
+
+    /// The Digiface USB simulation (experimental profile).
+    pub fn open_digiface_usb() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_PROFILE)
+    }
+
+    /// The Fireface UFX+ simulation (experimental profile).
+    pub fn open_ufx_plus() -> Result<Self, Error> {
+        Self::open_with(&UFXPLUS_PROFILE)
+    }
+
+    /// The Fireface 802 simulation (experimental profile).
+    pub fn open_fireface_802() -> Result<Self, Error> {
+        Self::open_with(&FIREFFACE802_PROFILE)
+    }
+
+    /// The Fireface UC II simulation (experimental profile).
+    pub fn open_uc_ii() -> Result<Self, Error> {
+        Self::open_with(&UCII_PROFILE)
+    }
+
+    /// The MADIface Pro simulation (experimental profile).
+    pub fn open_madiface_pro() -> Result<Self, Error> {
+        Self::open_with(&MADIFACE_PRO_PROFILE)
+    }
+
+    /// The MADIface USB simulation (experimental profile).
+    pub fn open_madiface_usb() -> Result<Self, Error> {
+        Self::open_with(&MADIFACE_USB_PROFILE)
+    }
+
+    /// The Digiface AES simulation (experimental profile).
+    pub fn open_digiface_aes() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_AES_PROFILE)
+    }
+
+    /// The Digiface Dante simulation (experimental profile).
+    pub fn open_digiface_dante() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_DANTE_PROFILE)
+    }
+
+    /// The Digiface Ravenna simulation (experimental profile).
+    pub fn open_digiface_ravenna() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_RAVENNA_PROFILE)
+    }
+
+    /// The Multiface III simulation (experimental profile).
+    pub fn open_multiface_iii() -> Result<Self, Error> {
+        Self::open_with(&MULTIFACE_III_PROFILE)
+    }
+
+    /// The Multiface Dante simulation (experimental profile).
+    pub fn open_multiface_dante() -> Result<Self, Error> {
+        Self::open_with(&MULTIFACE_DANTE_PROFILE)
+    }
+
+    /// Open the simulation for a canonical model name, resolved
+    /// through the profile table ([`crate::profiles::by_model_name`]).
+    /// `None` when no profile carries that name — callers decide
+    /// their own unknown-model law instead of silently taking
+    /// another model's topology (generic-audit B4).
+    pub fn open_for_model(model: &str) -> Option<Result<Self, Error>> {
+        crate::profiles::by_model_name(model).map(Self::open_with)
+    }
+
+    /// Open the simulation for one exact profile id.
+    pub fn open_for_profile(id: crate::profile::ProfileId) -> Result<Self, Error> {
+        Self::open_with(crate::profiles::profile(id))
+    }
+
+    /// Open the simulation for a profile slug, resolved through the
+    /// profile table ([`crate::profiles::by_slug`]). `None` when no
+    /// profile carries that slug.
+    pub fn open_for_slug(slug: &str) -> Option<Result<Self, Error>> {
+        crate::profiles::by_slug(slug).map(Self::open_with)
+    }
+
     pub(crate) fn open_with(
         profile: &'static crate::profile::DeviceProfile,
     ) -> Result<Self, Error> {
@@ -114,16 +297,33 @@ impl MockDevice {
         // default: the first two (Mic) inputs start with phantom power
         // on, so the UI has something interesting to show immediately.
         let mut inputs = profile.build_inputs();
-        for preamp in profile.preamps {
+        // An instrument input whose preamp carries a pad or a level
+        // switch is controlled by that switch, not by the generic
+        // sensitivity switch. The preamp row is the law's input; no
+        // model name is consulted.
+        for (index, input) in inputs.iter_mut().enumerate() {
+            let switched = profile
+                .preamps
+                .iter()
+                .any(|p| p.input == index && (p.pad || p.level));
+            if switched {
+                input.sensitivity = None;
+            }
+        }
+        // The simulation reports no version word; a version-gated
+        // maximum resolves to its at-or-above branch.
+        for preamp in profile.preamps_at(None) {
             let Some(ch) = inputs.get_mut(preamp.input) else {
                 continue;
             };
             ch.has_pad = preamp.pad;
             ch.has_instrument = preamp.instrument;
+            ch.has_autoset = preamp.autoset;
             ch.autoset = preamp.autoset;
             ch.phantom = preamp.phantom;
-            if preamp.gain_max > preamp.gain_min {
-                let steps = ((preamp.gain_max - preamp.gain_min) / preamp.gain_step).round() as u32;
+            let gain_max = preamp.gain_max_at(None);
+            if gain_max > preamp.gain_min {
+                let steps = ((gain_max - preamp.gain_min) / preamp.gain_step).round() as u32;
                 ch.gain_max = Some(steps);
                 ch.gain = Some(0);
             } else {
@@ -143,19 +343,57 @@ impl MockDevice {
         }
 
         // A unit with the DSP (the UCX) carries EQ/low cut and dynamics on
-        // every hardware input and output, matching `Fireface::open`.
+        // every hardware input and output, matching `Fireface::open`.  The
+        // host builds its model from the descriptor defaults, so the fields a
+        // served state does not carry (the hidden odd side of a linked pair)
+        // hold these values, not the generic strip defaults.
         if capabilities.dynamics {
             for ch in inputs.iter_mut() {
-                ch.eq = Some(InputEq::default());
+                ch.eq = Some(InputEq::factory());
                 ch.dynamics = Some(Dynamics::default());
             }
         }
         let mut outputs = profile.build_outputs();
         if capabilities.dynamics {
             for ch in outputs.iter_mut() {
-                ch.eq = Some(InputEq::default());
+                ch.eq = Some(InputEq::factory());
                 ch.dynamics = Some(Dynamics::default());
             }
+        }
+        // The descriptor defaults of the host-owned strip leaves.  A served
+        // state overrides every displayed channel; the hidden leaves keep
+        // these values and become served when a pair splits.
+        for (index, ch) in inputs.iter_mut().enumerate() {
+            // The line reference is one group on the UC and one group for
+            // inputs 5-8 on the UCX.  Reference leaves follow the group.
+            ch.ref_level = if index >= 4 {
+                0
+            } else if !capabilities.input_level {
+                0
+            } else {
+                1
+            };
+            ch.fx_send_db = -300.0;
+        }
+        let mut playbacks = profile.build_playbacks();
+        for ch in playbacks.iter_mut() {
+            ch.fx_send_db = -300.0;
+        }
+        for (index, ch) in outputs.iter_mut().enumerate() {
+            // Phones uses its pair reference; the three line-output pairs
+            // share the line-output reference.
+            ch.ref_level = match index {
+                0 | 1 => 1,
+                2..=7 => 2,
+                _ => 1,
+            };
+            // The strip leaf defaults to 1.0 on every output unless the
+            // profile states that it carries the output reference code.
+            ch.strip_level = if profile.output_strip_level_is_ref_code {
+                ch.ref_level as f32
+            } else {
+                1.0
+            };
         }
 
         let fx = capabilities.fx;
@@ -164,7 +402,7 @@ impl MockDevice {
             profile,
             capabilities,
             inputs,
-            playbacks: profile.build_playbacks(),
+            playbacks,
             outputs,
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
@@ -176,6 +414,7 @@ impl MockDevice {
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect(),
+                dsp_software_version: 0,
                 spdif_optical: false,
                 spdif_emphasis: false,
                 spdif_professional: false,
@@ -185,6 +424,8 @@ impl MockDevice {
                 an12: false,
                 eq_for_record: false,
                 optical_out_spdif: false,
+                optical1_spdif: false,
+                optical2_format: 0,
                 dim: false,
                 dim_amount_db: -20.0,
                 dim_saved: Vec::new(),
@@ -192,8 +433,29 @@ impl MockDevice {
                 main_out: None,
                 main_b_out: None,
                 mono: false,
+                output_mute_enable: true,
                 mute_fx: false,
                 external_input: false,
+                external_input_channel: None,
+                external_input_gain_db: 0.0,
+                recall_db: -10.0,
+                speaker_b_linked: false,
+                cue_target: None,
+                cue_target_pair: None,
+                pfl_mode: false,
+                pfl_exclusive: false,
+                talkback_active: false,
+                talk_channel: None,
+                listen_channel: None,
+                talkback_dim_db: -20.0,
+                listenback_dim_db: -20.0,
+                reset_balance_pan: false,
+                link_rev: true,
+                link_rev_main: false,
+                phones_out: None,
+                phones_2_out: None,
+                phones_3_out: None,
+                phones_4_out: None,
                 fx_send_db: None,
                 // A unit with an FX bus starts with both effects in the
                 // block's default state, the way the real one does.
@@ -207,10 +469,13 @@ impl MockDevice {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                input_source_adat2: false,
+                word_clock_output: false,
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
             },
+            talkback_active: false,
             input_meters: vec![0.0; profile.input_count()],
             playback_meters: vec![0.0; profile.output_pair_count() * 2],
             tick: 0,
@@ -226,7 +491,13 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            split_source_faders: std::collections::HashMap::new(),
+            main_coefficients: std::collections::HashMap::new(),
+            soloed_at: std::collections::HashSet::new(),
+            cell_mutes: std::collections::HashSet::new(),
             clock_pitch: 0.0,
+            drained_gains: std::collections::HashMap::new(),
+            drained_volumes: std::collections::HashMap::new(),
         })
     }
     /// Point this mock at the class-compliant personality's feature set, or
@@ -239,6 +510,64 @@ impl MockDevice {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// Queue a front-panel gain move as the real backend's drain would
+    /// report it (the move also lands on the model, as an event does).
+    pub fn simulate_drained_gain(&mut self, idx: usize, gain: u32) {
+        self.drained_gains.insert(idx, gain);
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.gain = Some(gain);
+        }
+    }
+
+    /// Queue a front-panel output-level move, as above.
+    pub fn simulate_drained_volume(&mut self, idx: usize, volume: f32) {
+        self.drained_volumes.insert(idx, volume);
+        if let Some(output) = self.outputs.get_mut(idx) {
+            output.volume = volume;
+        }
+    }
+
+    /// The readable device-settings snapshot: settings and switches from
+    /// the model, gains and volumes only where a front-panel move was
+    /// simulated as drained. Mirrors the UC branch of the real backend.
+    pub fn readable_state(&self) -> crate::fireface::device::ReadableState {
+        let mut input_gain: Vec<(usize, u32)> =
+            self.drained_gains.iter().map(|(&i, &g)| (i, g)).collect();
+        input_gain.sort_unstable_by_key(|(i, _)| *i);
+        let mut output_volume: Vec<(usize, f32)> =
+            self.drained_volumes.iter().map(|(&i, &v)| (i, v)).collect();
+        output_volume.sort_unstable_by_key(|(i, _)| *i);
+        crate::fireface::device::ReadableState {
+            // The dump flag names the readable format: a DSP unit's
+            // full-dump format, versus the sparse format this snapshot
+            // carries for a unit without the DSP surface.
+            from_word_dump: self.profile.dsp,
+            clock_source: self.settings.clock_source.clone(),
+            optical_out_spdif: self.settings.optical_out_spdif,
+            spdif_professional: self.settings.spdif_professional,
+            word_clock_termination: self.settings.word_clock_termination,
+            word_clock_single_speed: self.settings.word_clock_single_speed,
+            line_out_ref: self.settings.line_out_ref,
+            line_in_ref: self.settings.line_in_ref,
+            phones_ref: self.settings.phones_ref,
+            phantom: [
+                self.inputs.first().map(|i| i.phantom).unwrap_or(false),
+                self.inputs.get(1).map(|i| i.phantom).unwrap_or(false),
+            ],
+            pad: [
+                self.inputs.get(2).map(|i| i.pad).unwrap_or(false),
+                self.inputs.get(3).map(|i| i.pad).unwrap_or(false),
+            ],
+            instrument: [
+                self.inputs.get(2).map(|i| i.instrument).unwrap_or(false),
+                self.inputs.get(3).map(|i| i.instrument).unwrap_or(false),
+            ],
+            input_gain,
+            output_volume,
+            ..Default::default()
+        }
     }
 
     fn update_meters(&mut self) {
@@ -329,24 +658,62 @@ impl MockDevice {
         Ok(())
     }
 
+    pub fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.input_source_adat2 = on;
+        Ok(())
+    }
+
+    pub fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_output = on;
+        Ok(())
+    }
+
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let base = idx & !1;
-        for i in [base, base ^ 1] {
-            if let Some(input) = self.inputs.get_mut(i) {
-                input.ms_proc = on;
+        // M/S is stored per channel with no pair-state gate, split pair or
+        // not.  A linked pair mirrors the value to the partner, as the
+        // device setter does.
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.ms_proc = on;
+        }
+        if self.input_pair_linked(idx / 2) {
+            if let Some(partner) = self.inputs.get_mut(idx ^ 1) {
+                partner.ms_proc = on;
             }
         }
         Ok(())
     }
 
     pub fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let base = idx & !1;
-        for i in [base, base ^ 1] {
-            if let Some(playback) = self.playbacks.get_mut(i) {
-                playback.ms_proc = on;
+        if let Some(playback) = self.playbacks.get_mut(idx) {
+            playback.ms_proc = on;
+        }
+        if self.playback_linked(idx / 2) {
+            if let Some(partner) = self.playbacks.get_mut(idx ^ 1) {
+                partner.ms_proc = on;
             }
         }
         Ok(())
+    }
+
+    /// The EQ slot of one input.  The mock profile decides whether the
+    /// channel carries EQ; the index alone does not.
+    fn input_eq_mut(&mut self, idx: usize) -> Result<&mut InputEq, Error> {
+        self.inputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?
+            .eq
+            .as_mut()
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))
+    }
+}
+
+/// Mirror of the server's band-type code map for the mock machine.
+fn mock_band_type(band: usize, code: u32) -> EqBandType {
+    match (band, code.min(3)) {
+        (0, 1) => EqBandType::LowShelf,
+        (2, 1) => EqBandType::HighShelf,
+        (2, 2) => EqBandType::LowPass,
+        _ => EqBandType::Bell,
     }
 }
 
@@ -355,8 +722,25 @@ impl RmeDevice for MockDevice {
         &self.model_name
     }
 
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(self.profile.id)
+    }
+
     fn output_pair_count(&self) -> usize {
         self.profile.output_pair_count()
+    }
+
+    fn main_display_pairs(&self) -> usize {
+        self.profile
+            .main_display_pairs_at(self.settings.sample_rate)
+    }
+
+    fn meters(&self) -> Option<Vec<f32>> {
+        Some(self.input_meters.clone())
+    }
+
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        Some(self.playback_meters.clone())
     }
 
     fn protocol_features(&self) -> bool {
@@ -380,7 +764,33 @@ impl RmeDevice for MockDevice {
     }
 
     fn low_cut_supported(&self) -> bool {
-        true
+        self.capabilities().low_cut
+    }
+
+    fn matrix_cells_supported(&self) -> bool {
+        self.capabilities().matrix_cells
+    }
+
+    // The stored profile capabilities are the mock's answers, like
+    // the hardware backend's profile.  Without these overrides the
+    // trait defaults answer false, and a client that captures its
+    // capability info from a mock profile (the TC client's served
+    // info) loses phase, loopback, stereo split and output
+    // balance even though the profile declares them.
+    fn phase_supported(&self) -> bool {
+        self.capabilities().phase
+    }
+
+    fn loopback_supported(&self) -> bool {
+        self.capabilities().loopback
+    }
+
+    fn stereo_split_supported(&self) -> bool {
+        self.capabilities().stereo_split
+    }
+
+    fn output_balance_supported(&self) -> bool {
+        self.capabilities().output_balance
     }
 
     fn is_connected(&self) -> bool {
@@ -416,15 +826,104 @@ impl RmeDevice for MockDevice {
     }
 
     fn output_display_order(&self) -> Vec<usize> {
-        if self.is_uc() {
-            self.profile.output_order().to_vec()
-        } else {
-            (0..self.output_pair_count()).collect()
+        // Match the transport backend: the profile owns the display row and
+        // the model keeps its output array in device order.
+        self.profile.output_order().to_vec()
+    }
+
+    fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] {
+        // The matrix block of a pair is its position in the profile's
+        // output order (the DSP/display row), translated back when the
+        // order is the identity. One law for every profile: the order
+        // row supplies the mapping, the pair supplies the index.
+        if let Some(dsp) = self
+            .profile
+            .output_order()
+            .iter()
+            .position(|&internal| internal == pair)
+        {
+            return [dsp * 2, dsp * 2 + 1];
         }
+        [pair * 2, pair * 2 + 1]
+    }
+
+    fn factory_main_out_channel(&self) -> f32 {
+        // The verified models factory-reset to display channel 6
+        // (TMFX Total Reset, 2026-12-10).
+        6.0
+    }
+
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        self.profile.block5
     }
 
     fn matrix_uses_display_order(&self) -> bool {
-        self.is_uc()
+        // The matrix columns are already in display order exactly when
+        // the profile's output order is the identity permutation: every
+        // consumer's display translation is then the identity either
+        // way, and a permuted order reports false.
+        self.profile
+            .output_order()
+            .iter()
+            .enumerate()
+            .all(|(display, &internal)| display == internal)
+    }
+
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let Some(input) = self.inputs.get_mut(idx) else {
+            return Err(Error::InvalidChannel(format!("input {idx}")));
+        };
+        input.record = on;
+        Ok(())
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.line_in_ref = code;
+        Ok(())
+    }
+
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        if self.profile.line_in_ref_split {
+            self.settings.line_in_ref_58 = code;
+        } else {
+            self.settings.line_in_ref = code;
+        }
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.line_out_ref = code;
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.phones_ref = code;
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.spdif_professional = on;
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_single_speed = on;
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.input_source_adat2 = on;
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_output = on;
+        Ok(())
     }
 
     fn settings(&self) -> &DeviceSettings {
@@ -435,12 +934,131 @@ impl RmeDevice for MockDevice {
         &mut self.settings
     }
 
+    fn set_output_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        if self.output_linked(pair) == linked {
+            return Ok(());
+        }
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        if right >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output pair {pair}")));
+        }
+        // TotalMix keeps the even member of a split pair authoritative.  A
+        // join makes the linked pair the even fader volume and balance; a
+        // split reveals those same two values on both mono members.  The
+        // balance leaf is neither derived from the two volumes nor
+        // flattened into them.
+        let even_volume = self.outputs[left].volume;
+        let even_balance = self.outputs[left].balance;
+        let derived = self.balance_derived();
+        let pair_volume = if derived {
+            even_volume.max(self.outputs[right].volume)
+        } else {
+            even_volume
+        };
+        let balance = if derived {
+            crate::device::output_balance_from_volumes(
+                even_volume,
+                self.outputs[right].volume,
+            )
+        } else {
+            even_balance
+        };
+        let saved = self.outputs.get(left).cloned();
+        {
+            let v = &mut self.settings.output_link;
+            if v.len() <= pair {
+                v.resize(pair + 1, true);
+            }
+            v[pair] = linked;
+        }
+        if linked {
+            if let Some(saved) = saved {
+                self.set_mute(ChannelId::Output(right), saved.mute)?;
+                // The join mirror copies the written member's whole strip
+                // (record, PFL, phase, M/S, width and the rest) to the
+                // partner, as on inputs and playbacks.
+                if let Some(right_ch) = self.outputs.get_mut(right) {
+                    right_ch.record = saved.record;
+                    right_ch.pfl = saved.pfl;
+                    right_ch.phase_l = saved.phase_l;
+                    right_ch.phase_r = saved.phase_r;
+                    right_ch.ms_proc = saved.ms_proc;
+                    right_ch.width = saved.width;
+                    right_ch.gain_value = saved.gain_value;
+                    right_ch.talkback_select = saved.talkback_select;
+                    right_ch.no_trim = saved.no_trim;
+                    right_ch.solo = saved.solo;
+                    right_ch.strip_level = saved.strip_level;
+                }
+                // The strip copies are best-effort: a backend without output
+                // EQ or dynamics still links the pair.
+                if let Some(eq) = saved.eq {
+                    let _ = self.set_output_eq(right, &eq);
+                }
+                if let Some(dynamics) = saved.dynamics {
+                    let _ = self.set_dynamics(ChannelId::Output(right), &dynamics);
+                }
+                let _ = self.set_fx_return(right, saved.fx_return_db);
+            }
+            self.fold_pair_sources(pair)?;
+        } else {
+            self.split_pair_sources(pair)?;
+            self.reset_pair_block_balances(pair);
+        }
+        if derived {
+            if linked {
+                // No balance register on these models; the derived
+                // balance rebuilds both volumes from the pair level.
+                let (gl, gr) =
+                    crate::device::output_balance_to_volumes(pair_volume, balance);
+                self.outputs[left].volume = gl;
+                self.outputs[right].volume = gr;
+                self.outputs[left].balance = balance;
+                self.outputs[right].balance = balance;
+            }
+        } else {
+            // UCX: both members carry the even fader volume and balance.
+            for ch in [left, right] {
+                self.outputs[ch].volume = pair_volume;
+                self.outputs[ch].balance = balance;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        if !self.output_linked(pair) {
+            return self.set_volume(
+                ChannelId::Output(if which == 0 { left } else { right }),
+                0,
+                volume,
+            );
+        }
+        if !self.balance_derived() {
+            // Balance is a register separate from the two channel levels.
+            self.set_volume(ChannelId::Output(left), 0, volume)?;
+            return self.set_volume(ChannelId::Output(right), 0, volume);
+        }
+        // The UC derives balance from the two channel levels.
+        let (new_left, new_right) = crate::device::linked_output_volumes(
+            volume,
+            self.outputs[left].volume,
+            self.outputs[right].volume,
+            self.outputs[left].balance,
+        );
+        self.set_volume(ChannelId::Output(left), 0, new_left)?;
+        self.set_volume(ChannelId::Output(right), 0, new_right)
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         let vol = volume.clamp(0.0, 2.0);
         // A pair-level write replaces the custom mono cells for this source
         // and output pair, exactly as the UCX model does.
-        self.matrix_overrides
-            .retain(|&(cell_channel, block), _| !(cell_channel == channel && block / 2 == output));
+        let blocks = self.matrix_blocks_for_pair(output);
+        self.matrix_overrides.retain(|&(cell_channel, block), _| {
+            !(cell_channel == channel && blocks.contains(&block))
+        });
         match channel {
             ChannelId::Input(idx) => {
                 let ch = self
@@ -468,6 +1086,24 @@ impl RmeDevice for MockDevice {
                     .get_mut(idx)
                     .ok_or_else(|| Error::InvalidChannel(format!("Output {}", idx)))?;
                 ch.volume = vol;
+                if self.balance_derived() && self.output_linked(idx / 2) {
+                    let left = idx & !1;
+                    let right = left | 1;
+                    // Only a pair with both sides audible carries a
+                    // balance.  A zero crossing must not overwrite the
+                    // stored value with an extreme ratio.
+                    if right < self.outputs.len()
+                        && self.outputs[left].volume > 0.0
+                        && self.outputs[right].volume > 0.0
+                    {
+                        let balance = crate::device::output_balance_from_volumes(
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        );
+                        self.outputs[left].balance = balance;
+                        self.outputs[right].balance = balance;
+                    }
+                }
             }
         }
         Ok(())
@@ -498,25 +1134,75 @@ impl RmeDevice for MockDevice {
             // A zero-gain override is a removed routing, not a cell at 0 dB.
             return (*gain > 0.0).then_some(*gain);
         }
-        let pair = block / 2;
+        // The matrix block is in DSP order; the output array is in
+        // device order. The profile's output order is the one mapping
+        // (identity for most profiles), inverse to
+        // `matrix_blocks_for_pair`.
+        let pair = self
+            .profile
+            .output_order()
+            .get(block / 2)
+            .copied()
+            .unwrap_or(block / 2);
         let side = block % 2;
-        // A cell exists while it has a level: a zero send is no routing, and
-        // the off side of a linked pair carries nothing (GUI spec 8.1.1).
-        let cell_level = |volume: f32, linked: bool, own_side: bool| {
-            if linked {
-                (own_side && volume > 0.0).then_some(volume)
+        // An unlinked source is mono and its pan into a stereo destination
+        // uses the equal-power law; a linked source pair feeds the split
+        // mono blocks with its pair level.
+        let equal_power = |volume: f32, pan: i8| {
+            let v = volume.clamp(0.0, 2.0);
+            let theta = (pan.clamp(-100, 100) as f32 / 100.0 + 1.0) * std::f32::consts::FRAC_PI_4;
+            (v * theta.cos(), v * theta.sin())
+        };
+        let balance = |volume: f32, pan: i8| {
+            let v = volume.clamp(0.0, 2.0);
+            let p = pan.clamp(-100, 100) as f32 / 100.0;
+            let left = v * if p > 0.0 { 1.0 - p } else { 1.0 };
+            let right = v * if p < 0.0 { 1.0 + p } else { 1.0 };
+            (left, right)
+        };
+        let pan_law = |volume: f32, pan: i8| {
+            if self.profile.equal_power_pan_only {
+                // No balance pan table on this profile: the cell
+                // carries the equal-power pan.
+                equal_power(volume, pan)
+            } else if self.output_linked(pair) {
+                balance(volume, pan)
             } else {
-                (volume > 0.0).then_some(volume)
+                equal_power(volume, pan)
             }
         };
         match channel {
             ChannelId::Input(idx) => {
-                let volume = *self.inputs.get(idx)?.volumes.get(pair)?;
-                cell_level(volume, self.input_pair_linked(idx / 2), side == idx % 2)
+                let ch = self.inputs.get(idx)?;
+                let volume = *ch.volumes.get(pair)?;
+                if self.input_pair_linked(idx / 2) {
+                    if self.output_linked(pair) {
+                        (side == idx % 2 && volume > 0.0).then_some(volume)
+                    } else {
+                        (volume > 0.0).then_some(volume)
+                    }
+                } else {
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_law(volume, pan);
+                    let gain = if side == 0 { left } else { right };
+                    (gain > 0.0).then_some(gain)
+                }
             }
             ChannelId::Playback(idx) => {
-                let volume = *self.playbacks.get(idx)?.volumes.get(pair)?;
-                cell_level(volume, self.playback_linked(idx / 2), side == idx % 2)
+                let ch = self.playbacks.get(idx)?;
+                let volume = *ch.volumes.get(pair)?;
+                if self.playback_linked(idx / 2) {
+                    if self.output_linked(pair) {
+                        (side == idx % 2 && volume > 0.0).then_some(volume)
+                    } else {
+                        (volume > 0.0).then_some(volume)
+                    }
+                } else {
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_law(volume, pan);
+                    let gain = if side == 0 { left } else { right };
+                    (gain > 0.0).then_some(gain)
+                }
             }
             ChannelId::Output(_) => None,
         }
@@ -542,6 +1228,53 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        self.split_source_faders
+            .insert((channel, block), gain.clamp(0.0, 2.0));
+        Ok(())
+    }
+
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        self.main_coefficients
+            .insert((channel, block), gain.clamp(0.0, 2.0));
+        Ok(())
+    }
+
+    fn clear_all_routings(&mut self) {
+        // The host matrix clear writes level -300, pan 0 and flags 0 for
+        // every input and playback source.  The model stores the level in
+        // `volumes`, the pan in `pans`/`balance` and the flag in the solo
+        // scope, so all three are cleared here as one transition.
+        for input in &mut self.inputs {
+            input.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+            input.pans.iter_mut().for_each(|pan| *pan = 0);
+            input.balance.iter_mut().for_each(|balance| *balance = 0);
+        }
+        for playback in &mut self.playbacks {
+            playback.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+            playback.pans.iter_mut().for_each(|pan| *pan = 0);
+            playback.balance.iter_mut().for_each(|balance| *balance = 0);
+        }
+        self.matrix_overrides.clear();
+        self.cell_mutes.clear();
+    }
+
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         let pan = pan.clamp(-100, 100);
         match channel {
@@ -565,7 +1298,35 @@ impl RmeDevice for MockDevice {
                 }
                 ch.pans[output] = pan;
             }
-            ChannelId::Output(_) => return Err(Error::InvalidChannel("Output has no pan".into())),
+            ChannelId::Output(idx) => {
+                if idx >= self.outputs.len() {
+                    return Err(Error::InvalidChannel(format!("Output {}", idx)));
+                }
+                let pair = idx / 2;
+                let (left, right) = (pair * 2, pair * 2 + 1);
+                if self.balance_derived() {
+                    // No balance register on these models: a linked pair
+                    // carries the balance as the difference between its
+                    // two volumes.
+                    if !self.output_linked(pair) {
+                        return Ok(());
+                    }
+                    let current = self.outputs[left].volume.max(self.outputs[right].volume);
+                    let (gl, gr) =
+                        crate::device::output_balance_to_volumes(current, pan);
+                    self.outputs[left].volume = gl;
+                    self.outputs[right].volume = gr;
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
+                } else if self.output_linked(pair) {
+                    // A linked UCX pair writes both members; a split pair
+                    // writes only the addressed mono channel.
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
+                } else {
+                    self.outputs[idx].balance = pan;
+                }
+            }
         }
         Ok(())
     }
@@ -582,7 +1343,21 @@ impl RmeDevice for MockDevice {
                 .get(idx)
                 .and_then(|c| c.pans.get(output).copied())
                 .ok_or_else(|| Error::InvalidChannel(format!("Channel {}", idx))),
-            ChannelId::Output(_) => Err(Error::InvalidChannel("Output has no pan".into())),
+            ChannelId::Output(idx) => {
+                if !self.output_linked(idx / 2) {
+                    return Ok(0);
+                }
+                if self.balance_derived() {
+                    let left = idx & !1;
+                    let right = left + 1;
+                    Ok(crate::device::output_balance_from_volumes(
+                        self.outputs[left].volume,
+                        self.outputs[right].volume,
+                    ))
+                } else {
+                    Ok(self.outputs.get(idx).map(|o| o.balance).unwrap_or(0))
+                }
+            }
         }
     }
 
@@ -597,15 +1372,134 @@ impl RmeDevice for MockDevice {
         Ok(*ch.0)
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile.factory_channel_name(channel)
+    }
+
+    fn reset_names(&mut self) -> Result<(), Error> {
+        let channels = self.profile.channels;
+        for (index, spec) in channels.inputs.iter().enumerate() {
+            if let Some(channel) = self.inputs.get_mut(index) {
+                channel.name = spec.name.to_string();
+            }
+        }
+        for (pair, spec) in channels.playback_pairs.iter().enumerate() {
+            if let Some(channel) = self.playbacks.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.playbacks.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        for (pair, spec) in channels.outputs.iter().enumerate() {
+            if let Some(channel) = self.outputs.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.outputs.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
+        self.settings.pfl_mode = pfl;
+        self.settings.pfl_exclusive = exclusive;
+        Ok(())
+    }
+
+    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(idx) => {
+                let input = self
+                    .inputs
+                    .get_mut(idx)
+                    .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+                input.pfl = on;
+            }
+            ChannelId::Playback(idx) => {
+                let playback = self
+                    .playbacks
+                    .get_mut(idx)
+                    .ok_or_else(|| Error::InvalidChannel(format!("Playback {idx}")))?;
+                playback.pfl = on;
+            }
+            ChannelId::Output(_) => {}
+        }
+        Ok(())
+    }
+
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, usize::MAX));
+        } else {
+            self.soloed_at.remove(&(channel, usize::MAX));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
         let ch = self.channel_mut(channel)?;
-        *ch.1 = solo;
+        *ch.1 = any;
         Ok(())
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
         let ch = self.channel(channel)?;
         Ok(*ch.1)
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed_at.contains(&(channel, usize::MAX))
+            || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, pair));
+        } else {
+            self.soloed_at.remove(&(channel, pair));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
+        match channel {
+            ChannelId::Input(idx) => {
+                if let Some(channel) = self.inputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Playback(idx) => {
+                if let Some(channel) = self.playbacks.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Output(idx) => {
+                if let Some(channel) = self.outputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_cell_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        mute: bool,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        if matches!(channel, ChannelId::Output(_)) {
+            return Err(Error::InvalidChannel("output is not a matrix source".into()));
+        }
+        if mute {
+            self.cell_mutes.insert((channel, block));
+        } else {
+            self.cell_mutes.remove(&(channel, block));
+        }
+        Ok(())
+    }
+
+    fn cell_muted(&self, channel: ChannelId, block: usize) -> Result<bool, Error> {
+        Ok(self.cell_mutes.contains(&(channel, block)))
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -628,7 +1522,9 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if inp.channel_type != ChannelType::Mic {
+        // Mic inputs carry the model pad field; the UC instrument
+        // inputs 3/4 have a real pad switch per their profile.
+        if inp.channel_type != ChannelType::Mic && !inp.has_pad {
             return Err(Error::InvalidChannel(format!(
                 "Input {} has no pad switch",
                 idx
@@ -643,7 +1539,7 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if !matches!(inp.channel_type, ChannelType::Mic | ChannelType::Instrument) {
+        if inp.gain_max.is_none() {
             return Err(Error::InvalidChannel(format!(
                 "Input {} has no gain control",
                 idx
@@ -714,6 +1610,11 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        self.settings.sample_rate = rate;
+        Ok(rate)
+    }
+
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
         let o = self
             .outputs
@@ -733,9 +1634,22 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_input_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_playback_ms_proc(self, idx, on)
+    }
+
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.settings.dim = on;
         Ok(())
+    }
+
+    fn set_dim_with(&mut self, on: bool, amount_db: f32) -> Result<(), Error> {
+        self.settings.dim_amount_db = amount_db.clamp(-65.0, 0.0);
+        self.set_dim(on)
     }
 
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
@@ -743,7 +1657,9 @@ impl RmeDevice for MockDevice {
             .settings
             .main_out
             .ok_or_else(|| Error::InvalidChannel("Recall needs a Main Out".into()))?;
-        let level = 10f32.powf(db.clamp(-65.0, 6.0) / 20.0);
+        let db = db.clamp(-65.0, 6.0);
+        self.settings.recall_db = db;
+        let level = 10f32.powf(db / 20.0);
         self.set_volume(ChannelId::Output(pair * 2), 0, level)?;
         self.set_volume(ChannelId::Output(pair * 2 + 1), 0, level)
     }
@@ -753,6 +1669,7 @@ impl RmeDevice for MockDevice {
             if pair >= self.output_pair_count() {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            self.set_output_linked(pair, true)?;
         }
         if self.settings.main_out != pair {
             self.settings.speaker_b = false;
@@ -766,6 +1683,7 @@ impl RmeDevice for MockDevice {
             if pair >= self.output_pair_count() {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            self.set_output_linked(pair, true)?;
         }
         if self.settings.main_b_out != pair {
             self.settings.speaker_b = false;
@@ -785,21 +1703,26 @@ impl RmeDevice for MockDevice {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
-        let _ = (source, gain_db);
         self.settings.external_input = on;
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         Ok(())
     }
 
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
-        if self.settings.main_out.is_none() {
-            return Err(Error::InvalidChannel(
-                "Speaker B needs an assigned Main Out".into(),
-            ));
-        }
-        if self.settings.main_b_out.is_none() {
-            return Err(Error::InvalidChannel(
-                "Speaker B needs an assigned output".into(),
-            ));
+        // Turning Speaker B on needs both assignments; turning it off
+        // only clears the flag, as on the Fireface backend.
+        if on {
+            if self.settings.main_out.is_none() {
+                return Err(Error::InvalidChannel(
+                    "Speaker B needs an assigned Main Out".into(),
+                ));
+            }
+            if self.settings.main_b_out.is_none() {
+                return Err(Error::InvalidChannel(
+                    "Speaker B needs an assigned output".into(),
+                ));
+            }
         }
         self.settings.speaker_b = on;
         Ok(())
@@ -810,7 +1733,13 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
-    fn set_speaker_b_linked(&mut self, _on: bool) -> Result<(), Error> {
+    fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
+        self.settings.cue_target_pair = pair;
+        Ok(())
+    }
+
+    fn set_speaker_b_linked(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.speaker_b_linked = on;
         Ok(())
     }
 
@@ -824,27 +1753,169 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= self.output_pair_count() {
-            return Err(Error::InvalidChannel(format!("Output {idx}")));
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        self.settings.optical1_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        self.settings.optical2_format = format;
+        self.settings.optical_out_spdif = format == 1;
+        Ok(())
+    }
+
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        if channel >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("Output {channel}")));
         }
         for out in self.outputs.iter_mut() {
             out.cue = false;
         }
+        // Cueing the target pair itself engages nothing, as on the
+        // Fireface devices: the previous cue is released above and
+        // CueChannel serves -1.
+        if on && self.settings.cue_target_pair == Some(channel / 2) {
+            return Ok(());
+        }
         if on {
-            if let Some(l) = self.outputs.get_mut(idx * 2) {
-                l.cue = true;
-            }
-            if let Some(r) = self.outputs.get_mut(idx * 2 + 1) {
-                r.cue = true;
+            if self.output_linked(channel / 2) {
+                // A linked pair is one output and cues both DSP sides.
+                for side in 0..2 {
+                    if let Some(output) = self.outputs.get_mut(channel / 2 * 2 + side) {
+                        output.cue = true;
+                    }
+                }
+            } else if let Some(output) = self.outputs.get_mut(channel) {
+                output.cue = true;
             }
         }
         Ok(())
     }
 
+    fn cue(&self) -> Option<usize> {
+        self.outputs.iter().position(|output| output.cue)
+    }
+
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
         self.settings.input_link = linked;
         Ok(())
+    }
+
+    fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        channel: ChannelId,
+        _dest: Option<u8>,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{FieldId, Scalar};
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "mock binding requires an input channel, got {channel:?}"
+            )));
+        };
+        match (binding.field, scalar) {
+            (FieldId::Phase, Scalar::Bool(on)) => self.set_phase(input, on),
+            (FieldId::AutoSet, Scalar::Bool(on)) => self.set_autoset(input, on),
+            (FieldId::Record, Scalar::Bool(on)) => self.set_input_record(input, on),
+            (FieldId::Phantom, Scalar::Bool(on)) => self.set_input_phantom(input, on),
+            (FieldId::Instrument, Scalar::Bool(on)) => {
+                self.set_input_instrument(input, on)
+            }
+            (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
+                self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
+            }
+            (FieldId::PreampGain, Scalar::Index(gain)) => self.set_input_gain(input, gain),
+            (FieldId::FxSend, Scalar::Number(db)) => {
+                self.set_channel_fx_send(ChannelId::Input(input), db)
+            }
+            (FieldId::EqEnabled, Scalar::Bool(on)) => self.set_eq_enabled(input, on),
+            (FieldId::LowCutEnabled, Scalar::Bool(on)) => {
+                self.set_eq_low_cut_enabled(input, on)
+            }
+            (FieldId::LowCutFreq, Scalar::Number(hz)) => {
+                self.set_eq_low_cut_freq(input, hz.round().clamp(20.0, 500.0) as u16)
+            }
+            (FieldId::LowCutSlope, Scalar::Index(slope)) => {
+                self.set_eq_low_cut_slope(input, slope.min(255) as u8)
+            }
+            (FieldId::EqBand1Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 0, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand2Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 1, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand3Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 2, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand1Q, Scalar::Number(q)) => self.set_eq_band_q(input, 0, q),
+            (FieldId::EqBand2Q, Scalar::Number(q)) => self.set_eq_band_q(input, 1, q),
+            (FieldId::EqBand3Q, Scalar::Number(q)) => self.set_eq_band_q(input, 2, q),
+            (FieldId::EqBand1Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 0, db)
+            }
+            (FieldId::EqBand2Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 1, db)
+            }
+            (FieldId::EqBand3Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 2, db)
+            }
+            (FieldId::EqBand1Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 0, mock_band_type(0, code))
+            }
+            (FieldId::EqBand3Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 2, mock_band_type(2, code))
+            }
+            (FieldId::DynamicsEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.on = v >= 0.5)
+            }
+            (FieldId::AutoLevelEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_level = v >= 0.5)
+            }
+            (FieldId::AutoMaxGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_max_gain_db = v.clamp(0.0, 18.0))
+            }
+            (FieldId::AutoHeadroom, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_headroom_db = v.clamp(3.0, 12.0))
+            }
+            (FieldId::AutoRise, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_rise_s = v.clamp(0.1, 9.9))
+            }
+            (FieldId::CompGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.gain_db = v.clamp(-30.0, 30.0))
+            }
+            (FieldId::CompAttack, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.attack_ms = v.round().clamp(0.0, 200.0) as u16
+                })
+            }
+            (FieldId::CompRelease, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.release_ms = v.round().clamp(100.0, 999.0) as u16
+                })
+            }
+            (FieldId::CompThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_threshold_db = v.clamp(-60.0, 0.0))
+            }
+            (FieldId::CompRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_ratio = v.clamp(1.0, 10.0))
+            }
+            (FieldId::ExpThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_threshold_db = v.clamp(-99.0, -20.0))
+            }
+            (FieldId::ExpRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_ratio = v.clamp(1.0, 10.0))
+            }
+            (FieldId::Pad, Scalar::Bool(on)) => self.set_input_pad(input, on),
+            (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
+                // UCX arm above matches first for UCX bindings; the UC
+                // reference binding reaches here only via its own row.
+                self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
+            }
+            (other, _) => Err(Error::InvalidChannel(format!(
+                "no mock machine update for field {other:?}"
+            ))),
+        }
     }
 
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -893,8 +1964,41 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+        if !inp.has_autoset {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no AutoSet"
+            )));
+        }
         inp.autoset = on;
         Ok(())
+    }
+
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // The mock carries the same Level Range law as the served
+        // profiles: template on UCX inputs 3/4, +13/+19 dBu on
+        // UCX II inputs 3-8, nothing elsewhere.
+        use crate::profile::ProfileId;
+        match self.profile.id {
+            ProfileId::BabyfacePro if (2..4).contains(&idx) => {
+                crate::babyface_classic::PRO_REF_OPTIONS.to_vec()
+            }
+            ProfileId::UcxIf0 | ProfileId::UcxIf5 if (2..4).contains(&idx) => InputLevel::ALL
+                .iter()
+                .map(|level| (level.label(), level.code()))
+                .collect(),
+            ProfileId::UcxIi if (2..8).contains(&idx) => {
+                crate::fireface::packed::packed_input_level_range(0x25, idx).to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn sample_rates(&self) -> &'static [u32] {
+        if self.profile.id == crate::profile::ProfileId::DigifaceAvb {
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        } else {
+            &crate::pw_clock::DEVICE_SAMPLE_RATES
+        }
     }
 
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
@@ -903,6 +2007,25 @@ impl RmeDevice for MockDevice {
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
         inp.level = Some(level);
+        Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        let out = self
+            .outputs
+            .get_mut(output)
+            .ok_or_else(|| Error::InvalidChannel(format!("Output {output}")))?;
+        out.talkback = on;
+        Ok(())
+    }
+
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.talkback_active)
+    }
+
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        self.talkback_active = on;
+        self.settings.talkback_active = on;
         Ok(())
     }
 
@@ -943,16 +2066,20 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
-        let db = db.clamp(-65.0, 0.0);
+        let stored = if db <= -300.0 {
+            -300.0
+        } else {
+            db.clamp(-65.0, 0.0)
+        };
         match channel {
             ChannelId::Input(idx) => {
                 if let Some(ch) = self.inputs.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Playback(idx) => {
                 if let Some(ch) = self.playbacks.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Output(_) => {}
@@ -982,16 +2109,20 @@ impl RmeDevice for MockDevice {
                 if base + 1 >= self.inputs.len() {
                     return Err(Error::InvalidChannel(format!("Input {idx}")));
                 }
-                self.inputs[base].width = width;
-                self.inputs[base + 1].width = width;
+                self.inputs[idx].width = width;
+                if self.input_pair_linked(base / 2) {
+                    self.inputs[idx ^ 1].width = width;
+                }
             }
             ChannelId::Playback(idx) => {
                 let base = idx & !1;
                 if base + 1 >= self.playbacks.len() {
                     return Err(Error::InvalidChannel(format!("Playback {idx}")));
                 }
-                self.playbacks[base].width = width;
-                self.playbacks[base + 1].width = width;
+                self.playbacks[idx].width = width;
+                if self.playback_linked(base / 2) {
+                    self.playbacks[idx ^ 1].width = width;
+                }
             }
             ChannelId::Output(_) => {
                 return Err(Error::InvalidChannel("Output has no width".into()))
@@ -1001,16 +2132,24 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        let every_input = self.profile.ref_level_without_input_level;
+        let has_options = !self.input_level_options(idx).is_empty();
         let inp = self
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        if inp.channel_type != ChannelType::Instrument {
+        // A profile may carry a reference-level switch on every input;
+        // otherwise only inputs with the level selector this models
+        // accept the write.
+        if inp.level.is_none() && !every_input && !has_options {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
         }
         inp.ref_level = raw;
+        if inp.level.is_some() {
+            inp.level = InputLevel::from_code(raw);
+        }
         Ok(())
     }
 
@@ -1053,126 +2192,79 @@ impl RmeDevice for MockDevice {
         band: usize,
         band_type: EqBandType,
     ) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
-        let supported = match band {
-            0 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
-            ),
-            1 => matches!(band_type, EqBandType::Off | EqBandType::Bell),
-            2 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::HighShelf | EqBandType::LowPass
-            ),
-            _ => false,
-        };
-        if !supported {
+        if !EqBandType::for_band(band).contains(&band_type) {
             return Err(Error::InvalidChannel(format!(
                 "EQ band {} has no {band_type} type",
                 band + 1
             )));
         }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        let eq = inp.eq.get_or_insert_with(InputEq::default);
+        let eq = self.input_eq_mut(idx)?;
         eq.bands[band].band_type = band_type;
-        if band_type == EqBandType::Off {
-            eq.bands[band].gain_db = 0.0;
+        Ok(())
+    }
+
+    fn set_output_eq(
+        &mut self,
+        idx: usize,
+        eq: &InputEq,
+    ) -> Result<(), Error> {
+        // The simulation carries output EQ like the Fireface it
+        // stands in for: the whole block lands in the model, so a
+        // read-modify-write reads back what it just wrote.
+        let out = self
+            .outputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
+        if out.eq.is_none() {
+            return Err(Error::InvalidChannel(format!("output {idx} has no EQ")));
         }
+        out.eq = Some(*eq);
         Ok(())
     }
 
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
+        self.input_eq_mut(idx)?.bands[band].freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = q.clamp(0.05, 10.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
+        self.input_eq_mut(idx)?.bands[band].q = clamped;
         Ok(())
     }
 
     fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = gain_db.clamp(-24.0, 24.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
+        self.input_eq_mut(idx)?.bands[band].gain_db = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_enabled = on;
+        self.input_eq_mut(idx)?.low_cut_enabled = on;
         Ok(())
     }
 
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
+        self.input_eq_mut(idx)?.low_cut_freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq
-            .get_or_insert_with(InputEq::default)
-            .low_cut_slope_db_oct = slope_db_oct;
+        self.input_eq_mut(idx)?.low_cut_slope_db_oct = slope_db_oct;
         Ok(())
     }
 
@@ -1187,6 +2279,18 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn readable_device_settings(
+        &mut self,
+    ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
+        // The sparse readable path exists only on a unit without the
+        // DSP surface; a DSP unit's readable state comes from its full
+        // dump, not from this snapshot.
+        if self.profile.dsp {
+            return Ok(None);
+        }
+        Ok(Some(self.readable_state()))
+    }
+
     fn capture_scene(&self) -> Scene {
         Scene {
             name: "Untitled".into(),
@@ -1196,6 +2300,7 @@ impl RmeDevice for MockDevice {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            main_sends: Vec::new(),
         }
     }
 
@@ -1205,6 +2310,7 @@ impl RmeDevice for MockDevice {
         self.playbacks = scene.playbacks.clone();
         self.outputs = scene.outputs.clone();
         self.settings = scene.settings.clone();
+        self.cell_mutes.clear();
         Ok(())
     }
 
@@ -1231,7 +2337,23 @@ mod tests {
         assert!(!dev.capabilities().dynamics);
         assert!(!dev.capabilities().fx);
         assert!(dev.capabilities().input_phantom);
-        assert_eq!(dev.inputs()[0].gain_max, Some(18));
+        assert_eq!(dev.inputs()[0].gain_max, Some(20));
+        assert!(!dev.inputs()[0].has_instrument);
+        assert!(dev.inputs()[1].has_instrument);
+    }
+
+    #[test]
+    fn babyface_output_balance_is_derived_from_the_volumes() {
+        // TMFX folds the Babyface output pan leaf into the per-channel
+        // masters (no balance register), like the UC.
+        let mut dev = MockDevice::open_babyface_classic().unwrap();
+        assert!(dev.output_balance_supported());
+        dev.set_output_volume(0, 0, 1.0).unwrap();
+        dev.set_pan(ChannelId::Output(0), 0, -50).unwrap();
+        let left = dev.outputs()[0].volume;
+        let right = dev.outputs()[1].volume;
+        assert!(left > right, "left {left} must exceed right {right} at L50");
+        assert_eq!(dev.pan(ChannelId::Output(0), 0).unwrap(), -50);
     }
 
     #[test]
@@ -1239,6 +2361,19 @@ mod tests {
         let dev = MockDevice::open_ucx().unwrap();
         assert_eq!(dev.inputs().len(), 18);
         assert_eq!(dev.playbacks().len(), 18);
+    }
+
+    #[test]
+    fn the_fireface_instrument_inputs_use_the_pad_or_level_switch() {
+        for dev in [MockDevice::open_ucx().unwrap(), MockDevice::open_uc().unwrap()] {
+            assert_eq!(dev.inputs()[2].channel_type, ChannelType::Instrument);
+            assert_eq!(dev.inputs()[3].channel_type, ChannelType::Instrument);
+            assert!(dev.inputs()[2].sensitivity.is_none());
+            assert!(dev.inputs()[3].sensitivity.is_none());
+            for input in &dev.inputs()[4..8] {
+                assert_eq!(input.channel_type, ChannelType::Line);
+            }
+        }
     }
 
     #[test]
@@ -1256,6 +2391,12 @@ mod tests {
         // shows is the one the real UC gets.
         let uc = MockDevice::open_uc().unwrap();
         assert!(uc.is_uc() && !uc.is_ucx());
+        // The second personalities classify by profile id, not by
+        // pointer equality with the first personality's profile.
+        let uc_ap = MockDevice::open_for_slug("uc_ap").expect("uc_ap mock").expect("uc_ap opens");
+        assert!(uc_ap.is_uc() && !uc_ap.is_ucx());
+        let ucx_if5 = MockDevice::open_for_slug("ucx_if5").expect("ucx_if5 mock").expect("ucx_if5 opens");
+        assert!(ucx_if5.is_ucx() && !ucx_if5.is_uc());
         assert!(!uc.capabilities().protocol_features);
         assert!(!uc.capabilities().eq);
         assert!(!uc.capabilities().low_cut);
@@ -1279,9 +2420,172 @@ mod tests {
     }
 
     #[test]
+    fn every_profile_mock_conforms_to_its_profile_row() {
+        // One table-driven pass over the whole profile spec table: the
+        // mock built from a row must answer with that row's identity,
+        // counts, capabilities and matrix mapping — no second model
+        // list and no per-model answers in the mock.
+        for profile in crate::profiles::ALL {
+            let label = profile.id.label();
+            let dev = MockDevice::open_with(profile).unwrap();
+            assert_eq!(dev.profile_id(), Some(profile.id), "{label}");
+            assert_eq!(
+                dev.model_name(),
+                format!("{} (mock)", profile.model_name),
+                "{label}"
+            );
+            assert_eq!(dev.inputs().len(), profile.input_count(), "{label}");
+            assert_eq!(
+                dev.playbacks().len(),
+                profile.channels.playback_pairs.len() * 2,
+                "{label}"
+            );
+            assert_eq!(
+                dev.outputs().len(),
+                profile.output_pair_count() * 2,
+                "{label}"
+            );
+            assert_eq!(dev.meters().unwrap().len(), profile.input_count(), "{label}");
+            assert_eq!(
+                dev.playback_meters().len(),
+                profile.output_pair_count() * 2,
+                "{label}"
+            );
+
+            // Capabilities are the profile row's, narrowed only by the
+            // documented class-compliant personality switch: the
+            // protocol answer follows the personality flag, and a
+            // non-protocol personality loses eq/low_cut/loopback/
+            // phase/stereo_split.
+            let caps = dev.capabilities();
+            let mut expected = profile.capabilities();
+            expected.protocol_features = dev.protocol_features();
+            expected.class_compliant = !dev.protocol_features();
+            if !dev.protocol_features() {
+                expected.eq = false;
+                expected.low_cut = false;
+                expected.loopback = false;
+                expected.phase = false;
+                expected.stereo_split = false;
+            }
+            assert_eq!(caps, expected, "{label}");
+            assert_eq!(caps.midi_ports, profile.midi_ports, "{label}");
+            assert_eq!(
+                caps.output_balance_derived, profile.balance_derived,
+                "{label}"
+            );
+
+            // Every supported-method answer agrees with the capability
+            // set served beside it.
+            assert_eq!(dev.low_cut_supported(), caps.low_cut, "{label}");
+            assert_eq!(dev.phase_supported(), caps.phase, "{label}");
+            assert_eq!(dev.loopback_supported(), caps.loopback, "{label}");
+            assert_eq!(
+                dev.stereo_split_supported(),
+                caps.stereo_split,
+                "{label}"
+            );
+            assert_eq!(
+                dev.output_balance_supported(),
+                caps.output_balance,
+                "{label}"
+            );
+            assert_eq!(
+                dev.matrix_cells_supported(),
+                caps.matrix_cells,
+                "{label}"
+            );
+            assert_eq!(dev.class_compliant(), caps.class_compliant, "{label}");
+
+            // The matrix mapping is the profile output order, in both
+            // directions, and the display-order flag is its identity.
+            let order = profile.output_order();
+            for pair in 0..profile.output_pair_count() {
+                let dsp = order.iter().position(|&i| i == pair).unwrap_or(pair);
+                assert_eq!(
+                    dev.matrix_blocks_for_pair(pair),
+                    [dsp * 2, dsp * 2 + 1],
+                    "{label} pair {pair}"
+                );
+            }
+            assert_eq!(
+                dev.matrix_uses_display_order(),
+                order.iter().enumerate().all(|(d, &i)| d == i),
+                "{label}"
+            );
+
+            // The output strip default follows the profile row.
+            for output in dev.outputs() {
+                if profile.output_strip_level_is_ref_code {
+                    assert_eq!(output.strip_level, output.ref_level as f32, "{label}");
+                } else {
+                    assert_eq!(output.strip_level, 1.0, "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mock_level_options_and_avb_rates_follow_the_profile_law() {
+        use crate::profile::ProfileId;
+        // UCX II: +13/+19 dBu on inputs 3-8, nothing on 1/2.
+        let mut ucx2 = MockDevice::open_for_profile(ProfileId::UcxIi).unwrap();
+        assert_eq!(
+            ucx2.input_level_options(2),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        assert_eq!(
+            ucx2.input_level_options(7),
+            vec![("+13dBu", 0), ("+19dBu", 1)]
+        );
+        assert!(ucx2.input_level_options(0).is_empty());
+        assert!(ucx2.input_level_options(1).is_empty());
+        assert!(ucx2.set_ref_level(3, 1).is_ok());
+        assert_eq!(ucx2.inputs()[3].ref_level, 1);
+        // Every offered code writes; an unoffered code is refused.
+        for (_, code) in ucx2.input_level_options(4) {
+            assert!(ucx2.set_ref_level(4, code).is_ok());
+        }
+        // UCX template on inputs 3/4 only.
+        let ucx = MockDevice::open_ucx().unwrap();
+        assert_eq!(ucx.input_level_options(2).len(), 3);
+        assert!(ucx.input_level_options(4).is_empty());
+        // Digiface AVB: six network-domain rates.
+        let avb = MockDevice::open_for_profile(ProfileId::DigifaceAvb).unwrap();
+        assert_eq!(
+            avb.sample_rates(),
+            &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        );
+        assert_eq!(ucx.sample_rates().len(), 9);
+    }
+
+    #[test]
     fn test_output_pair_count() {
         let dev = MockDevice::open_ucx().unwrap();
         assert_eq!(dev.output_pair_count(), 9);
+    }
+
+    #[test]
+    fn the_ucx_mock_uses_the_profile_display_row_and_dsp_blocks() {
+        let ucx = MockDevice::open_ucx().unwrap();
+        assert_eq!(ucx.output_display_order(), vec![1, 2, 3, 0, 4, 5, 6, 7, 8]);
+        assert_eq!(ucx.matrix_blocks_for_pair(0), [6, 7]);
+        assert_eq!(ucx.matrix_blocks_for_pair(1), [0, 1]);
+        assert_eq!(ucx.matrix_blocks_for_pair(3), [4, 5]);
+
+        let uc = MockDevice::open_uc().unwrap();
+        assert_eq!(uc.output_display_order(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(uc.matrix_blocks_for_pair(3), [6, 7]);
+    }
+
+    #[test]
+    fn the_ucx_mock_reads_a_dsp_block_through_its_internal_pair() {
+        let mut dev = MockDevice::open_ucx().unwrap();
+        // Internal pair 1 is AN 1/2 and its DSP blocks are 0 and 1.
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
+        // DSP pair 3 is the internal Phones pair, which is unrouted.
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 6), None);
     }
 
     #[test]
@@ -1730,5 +3034,49 @@ mod tests {
 
         dev.apply_scene(&scene).unwrap();
         assert!((dev.volume(ChannelId::Input(0), 0).unwrap() - 0.42).abs() < 1e-6);
+    }
+
+    fn db(v: f32) -> f32 {
+        10f32.powf(v / 20.0)
+    }
+
+    #[test]
+    fn test_relink_folds_a_linked_pair_to_the_geometric_mean() {
+        let mut dev = MockDevice::open_uc().unwrap();
+        dev.set_output_linked(0, false).unwrap();
+        // Split block displays 0 dB and -20 dB, i.e. device gains -6.02 and
+        // -26.02 dB.
+        for channel in [ChannelId::Input(4), ChannelId::Input(5)] {
+            dev.set_matrix_cell(channel, 0, db(-6.02)).unwrap();
+            dev.set_matrix_cell(channel, 1, db(-26.02)).unwrap();
+        }
+        dev.set_output_linked(0, true).unwrap();
+        let volume = dev.volume(ChannelId::Input(4), 0).unwrap();
+        assert!(
+            (20.0 * volume.log10() + 16.02).abs() < 0.05,
+            "level {}",
+            20.0 * volume.log10()
+        );
+        assert_eq!(dev.pan(ChannelId::Input(4), 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_relink_folds_a_mono_source_to_energy_and_equal_power_pan() {
+        let mut dev = MockDevice::open_uc().unwrap();
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.set_output_linked(0, false).unwrap();
+        dev.set_matrix_cell(ChannelId::Input(0), 0, db(-12.0))
+            .unwrap();
+        dev.set_matrix_cell(ChannelId::Input(0), 1, db(-20.0))
+            .unwrap();
+        dev.set_output_linked(0, true).unwrap();
+        let volume = dev.volume(ChannelId::Input(0), 0).unwrap();
+        assert!(
+            (20.0 * volume.log10() + 11.36).abs() < 0.05,
+            "level {}",
+            20.0 * volume.log10()
+        );
+        let pan = dev.pan(ChannelId::Input(0), 0).unwrap();
+        assert!((pan as f32 + 51.8).abs() < 1.0, "pan {pan}");
     }
 }

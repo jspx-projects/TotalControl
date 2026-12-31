@@ -6,6 +6,7 @@
 //! The active UC path is interrupt IF5; the ISO IF0 description in
 //! `docs/DRIVER-SPEC.md` is the parked UCX path.
 
+use crate::channel::ChannelType;
 use crate::profile::{
     ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
     Operation, OperationSet, OutputPairSpec, PreampSpec, ProfileId, ReadPolicy, Requirements,
@@ -14,58 +15,29 @@ use crate::profile::{
 
 use super::ucx;
 
-pub const CHANNELS: ChannelTable = ChannelTable {
-    // The channel names and TotalMix row order are shared with the UCX.
-    // Only the DSP/FX feature set differs, and that lives in the backend.
-    inputs: ucx::CHANNELS.inputs,
-    // The UC numbers its hardware outputs ascending, so Phones sits at
-    // Out 7/8 (its default TotalMix name is "AN 7/8"), not first as on the
-    // UCX.  Same nine pairs, same names, device block order.
-    outputs: &[
-        OutputPairSpec {
-            left: "AN1",
-            right: "AN2",
-        },
-        OutputPairSpec {
-            left: "AN3",
-            right: "AN4",
-        },
-        OutputPairSpec {
-            left: "AN5",
-            right: "AN6",
-        },
-        OutputPairSpec {
-            left: "Phones 7",
-            right: "Phones 8",
-        },
-        OutputPairSpec {
-            left: "SPDIF",
-            right: "SPDIF",
-        },
-        OutputPairSpec {
-            left: "AS 1",
-            right: "AS 2",
-        },
-        OutputPairSpec {
-            left: "ADAT 3",
-            right: "ADAT 4",
-        },
-        OutputPairSpec {
-            left: "ADAT 5",
-            right: "ADAT 6",
-        },
-        OutputPairSpec {
-            left: "ADAT 7",
-            right: "ADAT 8",
-        },
-    ],
-    playback_pairs: ucx::CHANNELS.playback_pairs,
-    // TotalMix FX lists the UC's hardware outputs numerically ascending:
-    // Out 1/2 = AN1/2, 3/4 = AN3/4, 5/6 = AN5/6, 7/8 = Phones (default name
-    // "AN 7/8"), 9/10 = SPDIF, 11/12..17/18 = ADAT.  The block order the
-    // device uses for `outputs` is the same, so the display order is the
-    // identity and no permutation applies.
-    output_order: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+const fn pair(left: &'static str, right: &'static str, kind: ChannelType) -> OutputPairSpec {
+    OutputPairSpec { left, right, kind }
+}
+
+/// Hardware output pairs in device order, each with the
+/// interconnect it carries.
+const PAIRS: &[OutputPairSpec] = &[
+    pair("AN 1", "AN 2", ChannelType::Line),
+    pair("AN 3", "AN 4", ChannelType::Line),
+    pair("AN 5", "AN 6", ChannelType::Line),
+    pair("PH 7", "PH 8", ChannelType::Phones),
+    pair("SPDIF L", "SPDIF R", ChannelType::SPDIF),
+    pair("AS 1", "AS 2", ChannelType::ADAT),
+    pair("ADAT 3", "ADAT 4", ChannelType::ADAT),
+    pair("ADAT 5", "ADAT 6", ChannelType::ADAT),
+    pair("ADAT 7", "ADAT 8", ChannelType::ADAT),
+];
+
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: (ucx::CHANNELS.inputs),
+    outputs: (PAIRS),
+    playback: (ucx::CHANNELS.playback_pairs),
+    order: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
 };
 
 const INPUT_OPS: OperationSet = OperationSet::new(
@@ -109,17 +81,19 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Volume,
         Operation::Mute,
-        Operation::Solo,
         Operation::Balance,
         Operation::Phase,
         Operation::Link,
         Operation::NoTrim,
         Operation::Loopback,
         Operation::TalkbackReceive,
+        Operation::Cue,
     ],
     &[Operation::Volume, Operation::Balance],
 );
 
+// User-operable device settings. The options-word transport bits (MIDI,
+// stream/interface mode, large buffer) are not controls.
 const GLOBALS: GlobalSet = GlobalSet::new(
     &[
         GlobalControl::ClockSource,
@@ -141,7 +115,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -153,7 +127,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 1,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -165,7 +139,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 2,
         gain_min: 0.0,
-        gain_max: 18.0,
+        gain_max: crate::profile::GainMax::Fixed(18.0),
         gain_step: 0.5,
         phantom: false,
         pad: true,
@@ -177,7 +151,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 3,
         gain_min: 0.0,
-        gain_max: 18.0,
+        gain_max: crate::profile::GainMax::Fixed(18.0),
         gain_step: 0.5,
         phantom: false,
         pad: true,
@@ -206,6 +180,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PC: DeviceProfile = DeviceProfile {
     id: ProfileId::UcPc,
     model_name: "Fireface UC",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,
@@ -216,10 +191,23 @@ pub const PC: DeviceProfile = DeviceProfile {
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: Some([9, 7, 6]),
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: true,
     channel_width: true,
     dsp: false,
+    record_arm: false,
+    balance_derived: true,
+    line_in_ref_split: false,
+    ref_level_without_input_level: true,
+    equal_power_pan_only: true,
+    output_strip_level_is_ref_code: false,
+    // Two logical MIDI ports (FIREFFACE-UC-PROTOCOL-SPEC §11.3).
+    midi_ports: 2,
+    phones_paths: 4,
+    dsp_weights: crate::profile::DspWeights::ZERO,
 };
 
 pub const AP: DeviceProfile = DeviceProfile {
@@ -230,6 +218,16 @@ pub const AP: DeviceProfile = DeviceProfile {
 #[cfg(test)]
 mod tests {
     use super::CHANNELS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs_not_line_inputs() {
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
 
     #[test]
     fn uc_capabilities_match_the_implemented_channel_controls() {
@@ -245,12 +243,12 @@ mod tests {
 
     #[test]
     fn hardware_output_row_is_numeric_ascending_with_phones_at_out_7_8() {
-        // Out 1/2 AN1/2, 3/4 AN3/4, 5/6 AN5/6, 7/8 Phones, then SPDIF and
-        // ADAT.  The display order is the block order, so Phones is third
-        // pair in display terms and eighth/ninth channel.
+        // Out 1/2 AN1/2, 3/4 AN3/4, 5/6 AN5/6, 7/8 the phones (TotalMix
+        // default name "PH 7/8", the unbalanced front-panel jack pair), then
+        // SPDIF and ADAT.  The display order is the block order.
         assert_eq!(CHANNELS.output_order, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(CHANNELS.outputs[3].left, "Phones 7");
-        assert_eq!(CHANNELS.outputs[3].right, "Phones 8");
-        assert_eq!(CHANNELS.outputs[4].left, "SPDIF");
+        assert_eq!(CHANNELS.outputs[3].left, "PH 7");
+        assert_eq!(CHANNELS.outputs[3].right, "PH 8");
+        assert_eq!(CHANNELS.outputs[4].left, "SPDIF L");
     }
 }

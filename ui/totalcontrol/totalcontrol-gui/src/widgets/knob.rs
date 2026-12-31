@@ -26,7 +26,7 @@ pub(crate) const DIAMETER: f32 = 42.0;
 const BORDER_WIDTH: f32 = 1.5;
 /// Every arc segment on a knob — the faint range track and both value arcs —
 /// uses this width.
-const ARC_WIDTH: f32 = 2.0;
+const ARC_WIDTH: f32 = 2.5;
 const TICK_LEN: f32 = 5.0;
 const TICK_WIDTH: f32 = 1.5;
 /// The tick extends past `DIAMETER`'s own edge (see `draw`); the canvas
@@ -83,6 +83,10 @@ pub struct Knob<Message> {
     /// knob uses the 48 V orange so its position reads at a glance without
     /// tinting the text or filling the face.
     pub level_arc_color: Option<Color>,
+    /// Overrides the readout text colour at rest; the hover-lit
+    /// white still wins while its line is hovered. `None` leaves
+    /// the secondary text colour every other knob uses.
+    pub label_color: Option<Color>,
     /// `false` renders a dimmed, inert knob that ignores all mouse
     /// input — for a slot the reference visually has a knob in, but
     /// `totalcontrol-core` has no real control backing yet (e.g.
@@ -94,6 +98,15 @@ pub struct Knob<Message> {
     /// clearer, more honest signal than either a working-looking fake or
     /// nothing at all.
     pub interactive: bool,
+    /// Wheel step in t-space per line notch, overriding the default
+    /// 0.03 (pixels scale by 1/20). The pan/balance knob sets this to
+    /// 1/200 of its range so one notch moves the value by exactly 1.
+    pub wheel_step: Option<f32>,
+    /// `true` when the value is a dB level on the RME fader curve
+    /// (trim, FX send and FX return knobs): the wheel then steps in
+    /// RME normalised position like a fader (see `fader::WHEEL_STEP_P`),
+    /// and `wheel_step` is ignored. Dragging stays linear, as drawn.
+    pub db_curve: bool,
     /// `true` maps `value`↔drag-position logarithmically instead of
     /// linearly — for frequency knobs (EQ band freq, low-cut freq),
     /// where `range` spans 20-20,000 Hz. A linear mapping there
@@ -131,12 +144,16 @@ pub struct State {
     /// See `Fader::State::drag_pos` — re-read fresh every move rather than
     /// anchored at press time, so Shift can toggle mid-drag without a jump.
     drag_pos: Option<f32>,
+    last_drag_move: Option<Instant>,
     /// See `Fader::State::drag_t` — accumulated across the drag rather
     /// than re-derived from `self.value`, so a batch of several
     /// `CursorMoved` events per rendered frame doesn't drop all but the
     /// last one.
     drag_t: Option<f32>,
     scroll_t: Option<f32>,
+    /// Wheel accumulator for a `db_curve` knob, in RME normalised
+    /// position (see `State::scroll_t` on the fader).
+    scroll_p: Option<f32>,
     /// Which readout the current wheel gesture started on.  A gesture that
     /// moves from one readout to the other starts from that readout's value.
     scroll_readout: Option<bool>,
@@ -322,15 +339,32 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     state.last_click = None;
                     state.drag_pos = None;
                     state.drag_t = None;
+                    state.last_drag_move = None;
                     return Some(canvas::Action::publish((self.on_reset)()).and_capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(self.value_to_t(self.position_value(self.value)));
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                // A drag whose release was lost: this move is plain
+                // hover now, not a continuation. Clear the stale drag
+                // instead of following the pointer without a button.
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if !state.dragging {
                     let hover = self.hover_at(cursor, bounds);
                     if hover == state.hover {
@@ -352,10 +386,23 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     .unwrap_or_else(|| self.value_to_t(self.position_value(self.value)));
                 let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
                 state.drag_pos = Some(pos.y);
+                state.last_drag_move = Some(Instant::now());
                 state.drag_t = Some(t);
                 Some(canvas::Action::publish((self.on_change)(self.t_to_value(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.hover == HoverTarget::None {
                     return None;
                 }
@@ -373,6 +420,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging = false;
                 state.drag_pos = None;
                 state.drag_t = None;
+                state.last_drag_move = None;
                 state.display = if self.secondary_value.is_some() {
                     None
                 } else {
@@ -390,8 +438,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     return None;
                 }
                 let (dy, base_step) = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => (*y, 0.03),
-                    mouse::ScrollDelta::Pixels { y, .. } => (*y, 0.0015),
+                    mouse::ScrollDelta::Lines { y, .. } => (*y, self.wheel_step.unwrap_or(0.03)),
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        (*y, self.wheel_step.map_or(0.0015, |s| s / 20.0))
+                    }
                 };
                 if dy == 0.0 {
                     return None;
@@ -411,22 +461,52 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     Some(false) => self.value,
                     None => self.position_value(self.value),
                 };
-                let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
                 let fresh_gesture = state
                     .last_scroll
                     .is_none_or(|t| now.duration_since(t) > SCROLL_IDLE)
                     || state.scroll_readout != target;
-                let base_t = if fresh_gesture {
-                    self.value_to_t(value)
+                let value = if self.db_curve {
+                    // A dB level on the RME fader curve: step in
+                    // normalised position like a fader (Pixels are
+                    // twentieths of a detent), clamped to this knob's
+                    // range. The drag position stays the linear one.
+                    let notches = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => *y,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y / 20.0,
+                    };
+                    let base_p = if fresh_gesture {
+                        crate::osc_rme::fader_norm(value)
+                    } else {
+                        state
+                            .scroll_p
+                            .unwrap_or_else(|| crate::osc_rme::fader_norm(value))
+                    };
+                    let p = super::fader::wheel_p(base_p, notches, self.modifiers.shift());
+                    state.scroll_p = Some(p);
+                    let db = crate::osc_rme::fader_db(p).clamp(self.range.0, self.range.1);
+                    if state.dragging {
+                        state.drag_t = Some(self.value_to_t(db));
+                    }
+                    state.scroll_t = None;
+                    db
                 } else {
-                    state.scroll_t.unwrap_or_else(|| self.value_to_t(value))
+                    let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
+                    let base_t = if fresh_gesture {
+                        self.value_to_t(value)
+                    } else {
+                        state.scroll_t.unwrap_or_else(|| self.value_to_t(value))
+                    };
+                    let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
+                    state.scroll_t = Some(t);
+                    state.scroll_p = None;
+                    if state.dragging {
+                        state.drag_t = Some(t);
+                    }
+                    self.t_to_value(t)
                 };
-                let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
-                state.scroll_t = Some(t);
                 state.scroll_readout = target;
                 state.last_scroll = Some(now);
-                let value = self.t_to_value(t);
                 let message = match (target, self.on_readout_change.as_ref()) {
                     (Some(side), Some(change)) => change(side, value),
                     _ => (self.on_change)(value),
@@ -435,6 +515,18 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             }
             // See `Fader::update`'s identical arm.
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.dragging {
                     return None;
                 }
@@ -500,9 +592,14 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging,
                 self.interactive,
                 self.arc_from_center,
-                self.level_arc_color.is_some(),
                 state.hover,
             )
+                .hash(&mut h);
+            // The arc colour itself, not just its presence: a knob
+            // whose colour changes (FX arcs gray off, coloured on)
+            // must invalidate its cached geometry.
+            self.level_arc_color
+                .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
                 .hash(&mut h);
             (bounds.width.to_bits(), bounds.height.to_bits()).hash(&mut h);
             h.finish()
@@ -532,15 +629,21 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // lighten instead keeps the face dark enough that the label/tick/
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
-            const DRAG_LIGHTEN: f32 = 0.18;
+            const DRAG_LIGHTEN: f32 = 0.24;
+            const HOVER_LIGHTEN: f32 = 0.08;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
+            } else if state.hover != HoverTarget::None {
+                theme::blend(theme::knob_face(), Color::WHITE, HOVER_LIGHTEN)
             } else {
                 theme::knob_face()
             };
             frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+            // Hover brightens the rim only slightly: a full white
+            // ring swamped the value arc drawn on it (the default
+            // arc colour is white itself).
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                theme::FADER
+                theme::blend(theme::knob_border(), theme::text_sec(), 0.18)
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
@@ -594,7 +697,12 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                             })
                         }),
                         Stroke::default()
-                            .with_color(Color { a: dim, ..color })
+                            // The colour's own alpha carries the
+                            // desaturation (`theme::muted`): multiply
+                            // it in, never overwrite it, or a muted
+                            // arc (a bypassed EQ band, an off low cut)
+                            // renders at full saturation.
+                            .with_color(Color { a: dim * color.a, ..color })
                             .with_width(ARC_WIDTH * self.scale),
                     );
                 }
@@ -624,7 +732,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                         })
                     }),
                     Stroke::default()
-                        .with_color(self.level_arc_color.unwrap_or(theme::ACCENT))
+                        .with_color({
+                            let c = self.level_arc_color.unwrap_or(theme::ACCENT);
+                            Color { a: dim * c.a, ..c }
+                        })
                         .with_width(ARC_WIDTH * self.scale),
                 );
             }
@@ -650,9 +761,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // Value labels, centered in the face — the knob doubles as its
             // own readout instead of a separate text element below it.
             // A linked gain pair prints two lines; each line is drawn from
-            // the same measured cell used by the wheel hit test, and the
-            // line under the pointer keeps full opacity while the other
-            // dims.
+            // the same measured cell used by the wheel hit test. The line
+            // under the pointer lights up white; the other dims. At rest
+            // a line sits in the secondary text colour, the brightness
+            // of a slideout tab's glyph at rest.
             let (primary, secondary) = self.label_parts();
             let layout = self.label_layout(Self::local_bounds(bounds));
             let alpha = |is_secondary: bool| {
@@ -666,13 +778,25 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     1.0
                 }
             };
+            let lit = |is_secondary: bool| {
+                self.interactive
+                    && ((is_secondary && state.hover == HoverTarget::Secondary)
+                        || (!is_secondary && state.hover == HoverTarget::Primary))
+            };
             let mut draw_line = |line: &str, cell: Rectangle, is_secondary: bool| {
+                let base = if lit(is_secondary) {
+                    Color::WHITE
+                } else {
+                    self.label_color.unwrap_or_else(theme::text_sec)
+                };
                 frame.fill_text(canvas::Text {
                     content: line.to_owned(),
                     position: iced::Point::new(center.x, cell.y + cell.height / 2.0),
                     color: Color {
-                        a: dim * alpha(is_secondary),
-                        ..theme::text_primary()
+                        // As on the value arc: a muted label colour's
+                        // alpha is the desaturation, multiplied in.
+                        a: dim * alpha(is_secondary) * base.a,
+                        ..base
                     },
                     size: layout.font_size.into(),
                     align_x: text::Alignment::Center,
@@ -701,7 +825,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
 }
 
 /// A knob's total footprint (at `scale == 1.0`).
-const BOX_SIZE: f32 = DIAMETER + MARGIN * 2.0;
+pub(crate) const BOX_SIZE: f32 = DIAMETER + MARGIN * 2.0;
 
 pub fn knob<'a, Message: 'a>(knob: Knob<Message>) -> Element<'a, Message>
 where
@@ -727,7 +851,10 @@ mod tests {
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
+            wheel_step: None,
+            db_curve: false,
             log_scale,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -747,7 +874,10 @@ mod tests {
             })),
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
+            wheel_step: None,
+            db_curve: false,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -825,7 +955,10 @@ mod tests {
             on_readout_change: None,
             arc_from_center: false,
             level_arc_color: None,
+            label_color: None,
             interactive: true,
+            wheel_step: None,
+            db_curve: false,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -837,6 +970,47 @@ mod tests {
             next > 40.0,
             "whole-knob wheel must start from the higher readout, got {next}"
         );
+    }
+
+    #[test]
+    fn a_db_curve_knob_wheel_steps_on_the_rme_curve() {
+        // Trim/FX send/FX return knobs carry a dB level on the fader
+        // curve: one notch at -20 dB moves about 0.6 dB, Shift a
+        // quarter of that, and the wheel stops at the top of the range.
+        let db_knob = |value: f32, modifiers: Modifiers| Knob {
+            value,
+            range: (-65.0, 0.0),
+            label: String::new(),
+            secondary_value: None,
+            on_readout_change: None,
+            arc_from_center: false,
+            level_arc_color: None,
+            label_color: None,
+            interactive: true,
+            wheel_step: None,
+            db_curve: true,
+            log_scale: false,
+            modifiers,
+            scale: 1.0,
+            on_change: Box::new(|v| v),
+            on_reset: Box::new(|| 0.0),
+        };
+        let knob = db_knob(-20.0, Modifiers::default());
+        let next = wheel_at(&knob, iced::Point::new(101.0, 51.0));
+        assert!(
+            (next - -19.38).abs() < 0.05,
+            "one notch from -20 dB must land near -19.38 dB, got {next}"
+        );
+
+        let fine = db_knob(-20.0, Modifiers::SHIFT);
+        let next = wheel_at(&fine, iced::Point::new(101.0, 51.0));
+        assert!(
+            (next - -19.85).abs() < 0.05,
+            "Shift notch from -20 dB must land near -19.85 dB, got {next}"
+        );
+
+        let top = db_knob(0.0, Modifiers::default());
+        assert_eq!(wheel_at(&top, iced::Point::new(101.0, 51.0)), 0.0);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+[
+ {
+  "solo_cell": {
+   "source": 0,
+   "dest": 8,
+   "on": true
+  }
+ },
+ {
+  "mute_input": {
+   "channel": 0,
+   "on": true
+  }
+ }
+]

@@ -124,6 +124,13 @@ pub fn text_sec() -> Color {
     palette().text_sec
 }
 
+/// The channel name at the top of a strip at rest: halfway between the
+/// secondary and primary text tones, so the name reads brighter than the
+/// values around it without taking the full primary tone that hover uses.
+pub fn strip_name() -> Color {
+    blend(text_sec(), text_primary(), 0.5)
+}
+
 pub fn knob_face() -> Color {
     palette().knob_face
 }
@@ -157,6 +164,19 @@ pub fn group_fader(index: usize) -> Color {
     }
 }
 
+/// The fader-group colours as they paint the fader caps themselves:
+/// [`group_fader`] lifted slightly toward white, because the cap is a
+/// small mark on a moving knob and reads dimmer than the same colour
+/// on a card cell. The Groups card cells keep [`group_fader`].
+pub fn group_fader_mark(index: usize) -> Color {
+    match index {
+        0 => Color::from_rgb8(0xbe, 0x7f, 0x7f),
+        1 => Color::from_rgb8(0x6b, 0x93, 0xc1),
+        2 => Color::from_rgb8(0x80, 0xa0, 0x7c),
+        _ => Color::from_rgb8(0x9c, 0x85, 0xae),
+    }
+}
+
 pub fn group_mute() -> Color {
     Color::from_rgb8(0x6f, 0x86, 0x9e)
 }
@@ -165,8 +185,8 @@ pub fn group_solo() -> Color {
     Color::from_rgb8(0xb0, 0x95, 0x4f)
 }
 
-/// The temporary fader group: RME marks its faders yellow, and it outranks
-/// a stored group colour while it exists.
+/// The temporary fader group: RME marks its faders yellow. A stored
+/// group tint replaces the gold on a channel that belongs to both.
 pub fn group_temporary() -> Color {
     Color::from_rgb8(0xc2, 0xae, 0x57)
 }
@@ -189,6 +209,33 @@ pub fn eq_band() -> [Color; 3] {
     [mred(), mgreen(), mute_color()]
 }
 
+/// A band's colour in the EQ slideout, in both states: the band colour
+/// while the EQ is enabled, its muted form while bypassed. This is the
+/// one place the EQ muting law lives; every consumer — the response
+/// plot curve and handles, the knob arcs, the type buttons — takes its
+/// band colour from here, so all of them dim identically.
+pub fn eq_band_color(band: usize, enabled: bool) -> Color {
+    let color = eq_band()[band.min(2)];
+    if enabled {
+        color
+    } else {
+        muted(color)
+    }
+}
+
+/// A band's colour as *text* (the type buttons and their dropdown):
+/// the same muting law, one step gentler, so the words stay readable
+/// while bypassed. Fills and arcs take `eq_band_color`; text takes
+/// this.
+pub fn eq_band_text_color(band: usize, enabled: bool) -> Color {
+    let color = eq_band()[band.min(2)];
+    if enabled {
+        color
+    } else {
+        Color { a: 0.7, ..color }
+    }
+}
+
 pub fn bg_deep() -> Color {
     palette().bg_deep
 }
@@ -198,6 +245,34 @@ pub const SURFACE_HI: Color = Color::from_rgb8(0x2d, 0x2e, 0x33);
 /// Name tint of a channel under Mackie Control remote control — TotalMix
 /// turns the name field brown for the channels in the remote's window.
 pub const MACKIE_NAME: Color = Color::from_rgb8(0xc4, 0x8a, 0x5a);
+/// The assigned strip colours of the Channel Layout dialog
+/// (CONTROLLER-SPEC §9.1), by index; index 0 is `white (default)` and
+/// renders in the default appearance, so it has no colour here.
+pub const ASSIGNED_COLOUR_NAMES: [&str; 8] = [
+    "white (default)",
+    "grey",
+    "orange",
+    "red",
+    "blue",
+    "green",
+    "yellow",
+    "pink",
+];
+
+/// The colour an index of [`ASSIGNED_COLOUR_NAMES`] paints, or `None`
+/// for the default appearance.
+pub fn assigned_colour(index: u8) -> Option<Color> {
+    Some(match index {
+        1 => Color::from_rgb8(0x8a, 0x8d, 0x93),
+        2 => Color::from_rgb8(0xd9, 0x7a, 0x2b),
+        3 => Color::from_rgb8(0xc4, 0x3a, 0x3a),
+        4 => Color::from_rgb8(0x3a, 0x6d, 0xc4),
+        5 => Color::from_rgb8(0x3f, 0x9e, 0x4d),
+        6 => Color::from_rgb8(0xd9, 0xc4, 0x2b),
+        7 => Color::from_rgb8(0xd9, 0x6d, 0xa8),
+        _ => return None,
+    })
+}
 /// VU well on a normal strip: one shade below `surface()`, not a black cut-out.
 pub const METER_WELL: Color = Color::from_rgb8(0x1e, 0x1f, 0x23);
 /// VU well on an active input/playback strip: one shade below
@@ -216,6 +291,15 @@ pub const ACCENT_DIM: Color = Color::from_rgb8(0x37, 0x38, 0x3e);
 /// Fader cap and rail silver, from the icon's highlight: the brightest
 /// neutral in the chrome.
 pub const FADER: Color = Color::from_rgb8(0xc9, 0xcb, 0xd1);
+
+/// The muted form of a thin (scale-less) fader's coloured fill: the
+/// colour blended toward the secondary text gray by one fixed step,
+/// so every thin fader — strip FX sends and returns, the FX panel's
+/// volume sliders — is muted in the same manner, whatever hue it
+/// carries. The main channel fader's fill keeps `fader_fill`.
+pub fn muted_fader_fill(color: Color) -> Color {
+    blend(color, text_sec(), 0.45)
+}
 
 /// The filled part of a channel fader slot: the card blended a step toward
 /// the cap, so it stays visible on both the normal and the active surface.
@@ -236,6 +320,10 @@ pub const GCONN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 /// colour against a dark strip instead of washing out next to the value text.
 pub const KNOB_BLUE: Color = Color::from_rgb8(0x2f, 0x7a, 0xc4);
 pub const KNOB_GREEN: Color = Color::from_rgb8(0x2f, 0xa8, 0x6e);
+/// FX knob arcs while their effect is off: a lighter gray that still
+/// shows the value, so the blue/green colour appears only when the
+/// effect is selected.
+pub const FX_OFF_ARC: Color = Color::from_rgb8(0x8f, 0x95, 0xa1);
 /// Text on an engaged (white) toggle and on the active nav pill: the
 /// near-black of the tile behind the mark.
 pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
@@ -256,37 +344,48 @@ pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
 /// size, only used where the fader canvas has no room for anything
 /// bigger.
 pub const TEXT_MICRO: f32 = 8.0;
-/// Tertiary annotations: type tags, dB readouts, the pan L/R/C label,
+/// Tertiary annotations: type tags, the pan L/R/C label,
 /// matrix-view row/column labels.
 pub const TEXT_XS: f32 = 10.0;
-/// Buttons and compact controls: M/S, 48V/PAD, the collapse toggle,
-/// the dB edit input.
+/// Buttons and compact controls: 48V/PAD, the dB edit input, and the
+/// strip's numeric readouts (the M1 strength cells, the dB readout
+/// under the fader and the submix selector label).
 pub const TEXT_SM: f32 = 11.0;
-/// Default body text: channel names, section headers, top-bar labels,
+/// The strip's master-button labels: `M`/`S`/`CUE`/`LINK` on the
+/// strips, the collapse and expand glyphs, the global `M`/`S`/`F`
+/// masters and the groups-card buttons. One definition for every
+/// master button, so they all grow and shrink together.
+pub const TEXT_STRIP_BUTTON: f32 = 12.0;
+/// Default body text: section headers, top-bar labels,
 /// pick lists, and the sidebar's device-chip model name (originally
 /// sized a tier up for emphasis, but that read as too big for the
 /// sidebar's dense 210px column — dropped back down to this tier).
 pub const TEXT_MD: f32 = 13.0;
+/// The channel name at the top of a strip, one point above the body
+/// tier.
+pub const TEXT_STRIP_NAME: f32 = 14.0;
 /// One size for menu items and dialog text, matching the Control Room
 /// Settings dialog.
 pub const TEXT_DIALOG: f32 = 16.0;
+/// The menu dialog's fixed text size (GUI-SPEC §16.11.1): slightly
+/// below `TEXT_DIALOG`, never scaled with the mixer. The menu dialog
+/// defines the standard settings-dialog text size.
+pub const TEXT_MENU: f32 = 14.0;
 /// The "TotalControl" wordmark.
 pub const TEXT_XL: f32 = 22.0;
 
-/// Adaptive UI scale — recomputed on every window resize (see
-/// `recompute_ui_scale`) so the widest strip row always fits the window
-/// without horizontal scrolling, TotalMix-2.0-style; not a manual zoom
-/// control. Multiplied into every text size and widget dimension in the
-/// mixer/matrix views — see `TotalControl::ui_scale`. `SCALE_DEFAULT` is the
-/// fallback when there's nothing to size against yet (no channels); `MIN`/
-/// `MAX` bound how far the auto-fit math is allowed to shrink/grow it.
+/// Adaptive UI scale — derived from the window height and the mixer
+/// row mode (see `mixer_fit_scale`) so the mixer always fills the
+/// available vertical space. There is no manual zoom. Multiplied into
+/// every text size and widget dimension — see `TotalControl::ui_scale`.
+/// `SCALE_DEFAULT` is the fallback before the first window-size event;
+/// `MIN`/`MAX` bound how far the fit math is allowed to shrink/grow it.
 pub const SCALE_DEFAULT: f32 = 1.0;
-/// Bounds for the *manual* UI zoom (Ctrl+molette / Ctrl+= / Ctrl+-). The
-/// scale is no longer tied to window size at all — window resizing just
-/// shows more or less via scroll, so these only constrain how far the user
-/// can zoom by hand (a readability floor and a sane ceiling).
-pub const SCALE_MIN: f32 = 0.75;
-pub const SCALE_MAX: f32 = 1.75;
+/// Bounds for the derived UI scale: a readability floor (below it the
+/// mixer rows scroll vertically) and a ceiling at the layout preview's
+/// maximum, where the strips are already very large.
+pub const SCALE_MIN: f32 = 0.375;
+pub const SCALE_MAX: f32 = 3.0;
 
 // ── Corner radius scale ─────────────────────────────────────────────
 // Same idea as the type scale: before this, `panel` used 7 and `chip`
@@ -337,6 +436,9 @@ pub const SPACE_XL: f32 = 12.0;
 /// The top bar's outer padding and the gap between its identity/nav/
 /// session groups.
 pub const SPACE_XXL: f32 = 16.0;
+/// The gap between two stacks of a menu column (GUI-SPEC §16.11.1),
+/// and the margin a tabbed page keeps inside its backing.
+pub const SPACE_XXXL: f32 = 24.0;
 
 /// The top bar's height at scale 1. The sidebar's title row is laid out
 /// against it (`sidebar::title_row`), so the two read as one header line.
@@ -454,7 +556,7 @@ pub fn dialog(_theme: &iced::Theme) -> container::Style {
         background: Some(Background::Color(surface())),
         border: Border {
             color: border(),
-            width: 1.0,
+            width: MENU_DIALOG_OUTLINE,
             radius: RADIUS_MD.into(),
         },
         text_color: Some(text_primary()),
@@ -511,6 +613,7 @@ pub fn strip_panel(
     hovered: bool,
     tint: Option<Color>,
     active_surface: bool,
+    assigned: Option<Color>,
 ) -> impl Fn(&iced::Theme) -> container::Style {
     move |theme| {
         let base = panel(theme);
@@ -536,6 +639,18 @@ pub fn strip_panel(
             }
         } else {
             base
+        };
+        // An assigned strip colour (Channel Layout dialog) tints the
+        // whole card end to end, over the active-surface tone: the
+        // reference paints the entire strip in the assigned colour.
+        // The blend stays a little under the name colour's strength so
+        // the card reads as a tint, not a solid block.
+        let base = match assigned {
+            Some(a) => container::Style {
+                background: Some(Background::Color(blend(surface(), a, 0.38))),
+                ..base
+            },
+            None => base,
         };
         if hovered {
             container::Style {
@@ -615,11 +730,15 @@ pub fn db_slider(
     _status: slider::Status,
 ) -> slider::Style {
     let fill = Background::Color(text_primary());
+    // The channel recedes: the filled part is a mid gray, well below
+    // the white handle.
+    let rail_fill = Background::Color(blend(text_primary(), bg_deep(), 0.55));
     slider::Style {
         rail: Rail {
             // The empty part is the same near-black slot as a channel
-            // fader; the filled part and handle carry the white chrome.
-            backgrounds: (Background::Color(bg_deep()), fill),
+            // fader; the filled part is a dim gray and the handle
+            // carries the white chrome.
+            backgrounds: (Background::Color(bg_deep()), rail_fill),
             width: 6.0,
             border: Border {
                 color: bg_deep(),
@@ -863,6 +982,52 @@ pub fn armed_outline_toggle(
     }
 }
 
+/// The sidebar master face in three states, as in TotalMix: while
+/// suspended (`paused`) the dim tint with the pause mark; while engaged
+/// with members acting (`has_members`) the bright outline of the Stereo
+/// switch, with no fill; while engaged with an empty set the dimmed
+/// outline in the same hue. The bright outline is brighter than the
+/// paused state.
+pub fn master_toggle(
+    paused: bool,
+    has_members: bool,
+    active_color: Color,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if paused {
+            return armed_outline_toggle(false, true, active_color)(theme, status);
+        }
+        if has_members {
+            // The lit letter and edge sit a little above the plain
+            // outline colour, lightened toward white.
+            const MASTER_BRIGHTEN: f32 = 0.10;
+            let bright = blend(active_color, Color::WHITE, MASTER_BRIGHTEN);
+            return outline_toggle(true, bright)(theme, status);
+        }
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let pressed = matches!(status, button::Status::Pressed);
+        let mut background = if hovered { SURFACE_HI } else { button_face() };
+        if pressed {
+            background = blend(background, Color::BLACK, PRESS_DARKEN);
+        }
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: if matches!(status, button::Status::Disabled) {
+                disabled_text()
+            } else {
+                blend(text_sec(), active_color, 0.65)
+            },
+            border: Border {
+                color: blend(border(), active_color, 0.6),
+                width: 1.0,
+                radius: RADIUS_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
 fn plain_toggle(
     active: bool,
     active_color: Color,
@@ -967,6 +1132,223 @@ pub fn tab_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> butt
             shadow: Shadow::default(),
             snap: false,
         }
+    }
+}
+
+/// One tab of a settings tab strip, as in the tray settings window
+/// (`totalcontrol-settings`): the selected tab has the page's own
+/// surface and a square bottom edge, so it joins the page below.
+/// An unselected tab is a darker face with a visible outline.
+/// Menu dialogs use this strip, not `tab_toggle` (GUI-SPEC §16.11).
+pub fn settings_tab(
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            surface()
+        } else if hovered {
+            blend(tab_face(), surface(), 0.45)
+        } else {
+            tab_face()
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: if selected || hovered {
+                text_primary()
+            } else {
+                text_sec()
+            },
+            border: Border {
+                color: if selected { surface() } else { border() },
+                width: 1.0,
+                radius: iced::border::Radius {
+                    top_left: RADIUS_MD,
+                    top_right: RADIUS_MD,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                },
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// The outline width of a menu dialog card. A dialog body that
+/// fills its card to the edges paints over the outline, so the
+/// card insets its body by this width and the outline stands
+/// clear on all four sides. Two pixels, not the panel's one: the
+/// card stands centred at a fractional position, where a 1 px
+/// border anti-aliases away, corners first.
+pub const MENU_DIALOG_OUTLINE: f32 = 2.0;
+
+/// The standard distance a dialog's footer actions stand from the
+/// card's right and bottom edges. The standard settings dialogs
+/// get it from their card padding (`centered_dialog`). A menu
+/// dialog card insets its body only by `MENU_DIALOG_OUTLINE`, so a
+/// menu dialog footer adds this guard itself.
+pub const DIALOG_EDGE_PAD: f32 = SPACE_XL;
+
+/// The vertical space above a section heading after the first heading
+/// in a settings dialog column (GUI-SPEC §16.11, level 3). The first
+/// heading carries no extra space.
+pub const DIALOG_SECTION_GAP: f32 = SPACE_XL;
+
+/// The vertical space above a subsection heading inside a section,
+/// such as a definition group heading. Smaller than
+/// `DIALOG_SECTION_GAP`.
+pub const DIALOG_SUBSECTION_GAP: f32 = SPACE_LG;
+
+/// The vertical space between rows inside one section of a settings
+/// dialog.
+pub const DIALOG_ROW_GAP: f32 = SPACE_MD;
+
+/// The dialog text sizes offered in TotalControl settings (points).
+/// One value drives every settings dialog (GUI-SPEC §16.11.1).
+pub const DIALOG_TEXT_SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+
+/// The default settings-dialog text size in points.
+pub const DIALOG_TEXT_DEFAULT: f32 = 14.0;
+
+/// Clamp a stored dialog text size to the offered sizes: the nearest
+/// offered size, or the default when the value is not finite.
+pub fn dialog_text_size(value: f32) -> f32 {
+    if !value.is_finite() {
+        return DIALOG_TEXT_DEFAULT;
+    }
+    DIALOG_TEXT_SIZES
+        .iter()
+        .copied()
+        .min_by_key(|size| ((*size - value).abs() * 100.0) as i32)
+        .unwrap_or(DIALOG_TEXT_DEFAULT)
+}
+
+/// Settings-dialog spacing as multiples of the dialog text size
+/// (GUI-SPEC §16.11, levels 3-4). 1.5 lines above a section heading
+/// (never above the first), 0.1 lines below it, half a line above
+/// a subsection heading (never above the first in a section), and
+/// half a line between rows. The larger space sits above the
+/// heading so the heading is visually identified with its section.
+/// A section heading renders at the dialog text size, so these
+/// multiples are with respect to the heading's point size.
+pub const DIALOG_SECTION_GAP_EM: f32 = 1.5;
+pub const DIALOG_SECTION_BELOW_EM: f32 = 0.15;
+pub const DIALOG_SUBSECTION_GAP_EM: f32 = 0.5;
+pub const DIALOG_ROW_GAP_EM: f32 = 0.5;
+
+/// The gap between two stacks, as a multiple of the dialog text
+/// size (GUI-SPEC §16.11.1). 24 px at the 14 pt default.
+pub const DIALOG_STACK_GAP_EM: f32 = 24.0 / 14.0;
+
+/// The listbox chrome beyond the longest entry, as multiples of the
+/// dialog text size (GUI-SPEC §16.11.1): left padding, the handle
+/// zone and right padding. The closed listbox width is the longest
+/// entry plus this chrome; there is no other minimum width.
+pub const DIALOG_PICK_PAD_EM: f32 = 0.5;
+pub const DIALOG_PICK_HANDLE_EM: f32 = 1.0;
+pub const DIALOG_PICK_CHROME_EM: f32 = 2.0 * DIALOG_PICK_PAD_EM + DIALOG_PICK_HANDLE_EM;
+
+/// The listbox chrome width in px at dialog text size `ts`.
+pub fn dialog_pick_chrome(text_size: f32) -> f32 {
+    DIALOG_PICK_CHROME_EM * text_size
+}
+
+/// The card of a menu dialog: the deep background with a thin
+/// gray outline around the whole tabbed area. The gray surface
+/// stands only in the header band on top (`menu_header`); the
+/// backing's black border around the page reaches the card
+/// edges at the sides and the bottom (GUI-SPEC §16.11).
+pub fn menu_dialog_card(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        border: Border {
+            color: border(),
+            width: MENU_DIALOG_OUTLINE,
+            radius: RADIUS_MD.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow {
+            color: Color {
+                a: 0.35,
+                ..Color::BLACK
+            },
+            offset: iced::Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+        snap: false,
+    }
+}
+
+/// The dark backing a settings tab strip rests on: the deep
+/// background, forming the black border around the page. The
+/// strip and the page stand on it, so the selected tab (page
+/// surface) joins the page visibly and an unselected tab
+/// (darker face, outline) reads against it. A menu dialog whose
+/// own card already uses the page surface needs this backing;
+/// without it the selected tab and the page disappear into the
+/// card (GUI-SPEC §16.11).
+pub fn tabbed_backing(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        // Bottom corners rounded concentric with the dialog card
+        // outline, so the square backing corner cannot paint over
+        // the outline arc.
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD - MENU_DIALOG_OUTLINE,
+                bottom_right: RADIUS_MD - MENU_DIALOG_OUTLINE,
+            },
+            ..Border::default()
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The gray header band on top of a menu dialog: the page
+/// surface with the card's top corners rounded. The dialog name
+/// stands centred in it (GUI-SPEC §16.11).
+pub fn menu_header(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            // Concentric with the dialog card outline arc.
+            radius: iced::border::Radius {
+                top_left: RADIUS_MD - MENU_DIALOG_OUTLINE,
+                top_right: RADIUS_MD - MENU_DIALOG_OUTLINE,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+            ..Border::default()
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The page below a settings tab strip: the same surface as the
+/// selected tab, with the bottom corners rounded instead of square.
+pub fn tabbed_page(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            color: surface(),
+            width: 0.0,
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD,
+                bottom_right: RADIUS_MD,
+            },
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
     }
 }
 
@@ -1121,7 +1503,16 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
             background: Some(Background::Color(background)),
             text_color: text_primary(),
             border: Border {
-                color: if open || hovered { FADER } else { border() },
+                // Open (the settings window stands on this chip's tab)
+                // lights the border orange, like the Control Room
+                // settings cell; hover alone only brightens it.
+                color: if open {
+                    PHANTOM
+                } else if hovered {
+                    FADER
+                } else {
+                    border()
+                },
                 width: 1.0,
                 radius: RADIUS_MD.into(),
             },
@@ -1134,15 +1525,15 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
 /// A flat, textual button: no box at rest, brightening to `SURFACE_HI`
 /// under the cursor.
 ///
-/// For secondary actions and utilities (undo/redo, a panel's "store", its
-/// "−"/"+") that were previously the same bordered box as a real control.
+/// For secondary actions and utilities (a panel's "store", its "−"/"+")
+/// that were previously the same bordered box as a real control.
 /// In a 210px column that added up to nothing but boxes, and a row of
 /// equally-sized boxes carries no information about which of them matters.
 ///
-/// `Disabled` (a button with no `on_press`, e.g. undo with an empty stack)
-/// drops to a quarter-opacity label: the flat look has no border to gray
-/// out, so that is what keeps "nothing to undo" from reading as "click
-/// me".
+/// `Disabled` (a button with no `on_press`, e.g. "store" with no slot
+/// selected) drops to a quarter-opacity label: the flat look has no border
+/// to gray out, so that is what keeps an inert action from reading as
+/// "click me".
 pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
         button::Status::Pressed => (
@@ -1168,6 +1559,138 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
     }
 }
 
+/// One menu item's face (`widgets::menu`): the single hover and
+/// selected law for every menu in the app. A hovered item lights a
+/// step brighter than the shared ghost hover — the pointer's item
+/// is unmistakable inside a card. A selected (active) item takes a
+/// desaturated accent face — light, but greyed toward the surface,
+/// so it marks the selection without shouting over the hovered
+/// item beside it. An item's own text colour (a band colour, say)
+/// still overrides the text colour here.
+pub fn menu_item_button(
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        // Hover always wins, at the same brightness for every item:
+        // a hovered expandable (or selected) item reads exactly as
+        // bright as any other hovered item, never brighter. The
+        // selected face shows only while the item is not hovered.
+        let (background, text_color) = match status {
+            button::Status::Hovered => (
+                Background::Color(blend(SURFACE_HI, Color::WHITE, 0.07)),
+                text_primary(),
+            ),
+            button::Status::Pressed => (
+                Background::Color(blend(SURFACE_HI, Color::BLACK, PRESS_DARKEN)),
+                text_primary(),
+            ),
+            button::Status::Disabled => {
+                (Background::Color(Color::TRANSPARENT), disabled_text())
+            }
+            _ if active => (
+                Background::Color(blend(ACCENT, SURFACE_HI, 0.30)),
+                ON_ACTIVE,
+            ),
+            _ => (Background::Color(Color::TRANSPARENT), text_primary()),
+        };
+        button::Style {
+            background: Some(background),
+            text_color,
+            border: Border {
+                radius: RADIUS_SM.into(),
+                ..Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// The Undo/Redo pair: a persistent slot-like face, like the mixer's
+/// snapshot buttons, so the pair always reads as buttons rather than bare
+/// text. Available carries the snapshot's selected surface (`SURFACE_HI`),
+/// a little lighter than the resting button so an available control reads
+/// as engaged; unavailable a step darker, recessed toward the app
+/// background. The label carries the "lit" signal: primary text when
+/// available, the shared disabled gray when not. Press darkens.
+pub fn undo_redo_button(available: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let pressed = matches!(status, button::Status::Pressed);
+        let background = if available {
+            // The lit face is the snapshot slot's selected surface: a
+            // little lighter than the resting button so an available
+            // Undo/Redo reads as an engaged control (GUI-SPEC §1).
+            SURFACE_HI
+        } else {
+            blend(button_face(), bg_deep(), 0.5)
+        };
+        button::Style {
+            background: Some(Background::Color(if pressed {
+                blend(background, Color::BLACK, PRESS_DARKEN)
+            } else {
+                background
+            })),
+            text_color: if available {
+                text_primary()
+            } else {
+                disabled_text()
+            },
+            border: Border {
+                color: if available {
+                    border()
+                } else {
+                    blend(border(), bg_deep(), 0.5)
+                },
+                width: 1.0,
+                radius: RADIUS_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// A button of a menu dialog: the listbox outline, so the button
+/// reads as a button before it is pressed (GUI-SPEC §16.11). The
+/// border is the pick list's border (`border()`, 1 px, `RADIUS_SM`);
+/// hover and press take the pick list's hover border. A disabled
+/// button keeps the outline in the disabled colour.
+pub fn menu_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
+    let (background, text_color, border_color) = match status {
+        button::Status::Pressed => (
+            Background::Color(blend(surface(), Color::BLACK, PRESS_DARKEN)),
+            text_primary(),
+            FADER,
+        ),
+        button::Status::Hovered => (
+            Background::Color(surface()),
+            text_primary(),
+            FADER,
+        ),
+        button::Status::Disabled => (
+            Background::Color(surface()),
+            disabled_text(),
+            disabled_text(),
+        ),
+        _ => (
+            Background::Color(surface()),
+            text_primary(),
+            border(),
+        ),
+    };
+    button::Style {
+        background: Some(background),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
 /// The small white tick to the left of a section header label.
 pub fn accent_bar(_theme: &iced::Theme) -> container::Style {
     container::Style {
@@ -1180,6 +1703,9 @@ pub fn accent_bar(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// The always-present scrollbar channel face: the border colour the
+/// overlay bars paint their tracks in. Used for the Control Room's
+/// inert band, which carries no thumb.
 /// A recessed group container — used to visually cluster related top-bar
 /// controls (e.g. the scene name/save/load trio) against the flatter
 /// top-bar background.
@@ -1260,8 +1786,10 @@ pub fn checkbox(
         }),
         icon_color: if disabled { disabled_text() } else { ACCENT },
         border: Border {
-            color: border(),
-            width: 1.0,
+            // The unchecked box needs a contrasting outline; the dialog
+            // surface and the default border are too close in value.
+            color: if disabled { disabled_text() } else { text_sec() },
+            width: 1.5,
             radius: RADIUS_SM.into(),
         },
         text_color: Some(if disabled {
@@ -1355,7 +1883,7 @@ pub fn grayed_field(_theme: &iced::Theme) -> container::Style {
 /// The width of the thin scrollbar's rail and scroller. A scrollable reserves
 /// this much horizontal space when the scrollbar appears, so a fixed-width
 /// panel must add it to its width to keep the content's right edge clear.
-pub const THIN_SCROLLBAR_WIDTH: f32 = 4.0;
+pub const THIN_SCROLLBAR_WIDTH: f32 = 6.0;
 
 /// The default 10px scrollbar/scroller reads chunky next to everything
 /// else we've thinned down — 4px is still comfortably grabbable but looks
@@ -1410,7 +1938,13 @@ pub fn scrollable(
         background: Some(Background::Color(Color::TRANSPARENT)),
         border: Border::default(),
         scroller: Scroller {
-            background: Background::Color(if active { FADER } else { border() }),
+            background: Background::Color(if active {
+                FADER
+            } else {
+                // Visible at rest: the window scrollbars stand at the
+                // border between the windows and must read there.
+                blend(border(), FADER, 0.45)
+            }),
             border: Border {
                 radius: RADIUS_SM.into(),
                 ..Border::default()
@@ -1432,9 +1966,28 @@ pub fn scrollable(
     }
 }
 
+/// The container face of the definition-dialog listbox menu
+/// (GUI-SPEC §16.11.1): the same surface and outline as the stock
+/// pick-list menu (`menu`).
+pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        // A menu is never transparent.
+        background: Some(Background::Color(Color { a: 1.0, ..surface() })),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
 pub fn menu(_theme: &iced::Theme) -> menu::Style {
     menu::Style {
-        background: Background::Color(surface()),
+        // A menu is never transparent.
+        background: Background::Color(Color { a: 1.0, ..surface() }),
         border: Border {
             color: border(),
             width: 1.0,

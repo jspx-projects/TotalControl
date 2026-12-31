@@ -594,25 +594,17 @@ fn db_text(vol: f32) -> String {
 /// Matches `totalcontrol-gui`'s `strip::full_strip` pan readout formatting.
 fn pan_text(pan: i8) -> String {
     match pan.cmp(&0) {
-        std::cmp::Ordering::Less => format!("L{}", -pan),
-        std::cmp::Ordering::Greater => format!("R{}", pan),
+        std::cmp::Ordering::Less => format!("L{:02}", -pan),
+        std::cmp::Ordering::Greater => format!("R{:02}", pan),
         std::cmp::Ordering::Equal => "C".to_string(),
     }
 }
 
-/// The current workspace the GUI and TUI share.  The active unit recorded in
-/// `host-settings.json` names it; without that file the model-level file is
-/// the fallback, matching a unit that has no serial.
+/// The current workspace the TUI shares with the GUI: the
+/// model-level per-unit file.
 fn current_workspace(dev: &DeviceHandle) -> Option<PathBuf> {
     if dev.is_mock() {
         return None;
-    }
-    if let Some(path) = totalcontrol_core::workspace::active_current_path() {
-        if let Some(scene) = totalcontrol_core::workspace::read_scene(&path) {
-            if scene.check_compatible(dev.canonical_model()).is_ok() {
-                return Some(path);
-            }
-        }
     }
     let key = totalcontrol_core::workspace::unit_key(dev.canonical_model(), None);
     let path = totalcontrol_core::workspace::current_path(&key);
@@ -1103,13 +1095,13 @@ fn run(
                         KeyCode::Char('c') => {
                             if section == 2 {
                                 if let Some(item) = output_items(dev).get(channel).copied() {
-                                    let (pair, ch) = match item {
-                                        PairItem::Linked(p) => (p, p * 2),
-                                        PairItem::Single(c) => (c / 2, c),
+                                    let ch = match item {
+                                        PairItem::Linked(p) => p * 2,
+                                        PairItem::Single(c) => c,
                                     };
                                     if let Some(oc) = dev.outputs().get(ch) {
                                         let new_state = !oc.cue;
-                                        let _ = dev.set_cue(pair, new_state);
+                                        let _ = dev.set_cue(ch, new_state);
                                     }
                                 }
                             }
@@ -2080,6 +2072,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pan_text_is_centre_or_zero_padded() {
+        assert_eq!(pan_text(0), "C");
+        assert_eq!(pan_text(-1), "L01");
+        assert_eq!(pan_text(9), "R09");
+        assert_eq!(pan_text(100), "R100");
+    }
+
+    #[test]
     fn output_meters_reads_the_right_pair_for_every_individual_channel() {
         // Same scenario as totalcontrol-gui's identical test: 3 output pairs
         // (6 individual channels), one input routed at full volume into
@@ -2152,9 +2152,9 @@ mod tests {
     fn matrix_input_groups_splits_mic_solo_and_pairs_the_rest() {
         let dev = DeviceHandle::Mock(MockDevice::open().unwrap());
         let groups = matrix_input_groups(&dev);
-        // AN1, AN2 (Mic) each solo; everything else in pairs of 2.
-        assert_eq!(groups[0], ("AN1".to_string(), 0, 1));
-        assert_eq!(groups[1], ("AN2".to_string(), 1, 1));
+        // Mic 1, Mic 2 each solo; everything else in pairs of 2.
+        assert_eq!(groups[0], ("Mic 1".to_string(), 0, 1));
+        assert_eq!(groups[1], ("Mic 2".to_string(), 1, 1));
         assert_eq!(groups[2].1, 2);
         assert_eq!(groups[2].2, 2);
         // Every group after the first two should be a pair (count 2).

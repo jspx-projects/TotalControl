@@ -29,10 +29,9 @@ use crate::widgets::fader::{t_to_vol, vol_to_t, DOUBLE_CLICK, FINE_SENSITIVITY};
 const DRAG_TRAVEL: f32 = 150.0;
 /// Within this many dB of 0 a crosspoint counts as unity (green).
 const UNITY_DB: f32 = 0.05;
-/// One wheel notch moves a cell this far along the fader travel.
-const WHEEL_STEP: f32 = 0.04;
-/// Shift+wheel.
-const WHEEL_FINE: f32 = 0.008;
+/// Wheel law: see `fader::WHEEL_STEP_P`. A cell is a gain on the same
+/// -65..+6 dB fader curve as a strip fader, so its wheel steps in RME
+/// normalised position too, Shift dividing the step by four.
 
 pub struct Crosspoint<Message> {
     /// The stored linear gain the gestures start from; `0.0` = unrouted.
@@ -75,6 +74,7 @@ pub struct State {
     last_y: Option<f32>,
     drag_t: f32,
     last_click: Option<Instant>,
+    last_drag_move: Option<Instant>,
 }
 
 /// The cell text: bare dB with one decimal, signed when above unity.
@@ -125,12 +125,25 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
         match event {
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if state.pressed {
+                    if crate::widgets::fader::lost_release(
+                        state.pressed,
+                        state.last_drag_move,
+                        Instant::now(),
+                        cursor.position_over(bounds).is_some(),
+                    ) {
+                        state.pressed = false;
+                        state.dragging = false;
+                        state.last_y = None;
+                        state.last_drag_move = None;
+                        return None;
+                    }
                     let y = cursor.land().position()?.y;
                     let last = state.last_y.replace(y).unwrap_or(y);
                     if y == last {
                         return None;
                     }
                     state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
                     state.drag_t =
                         dragged(state.drag_t, y - last, self.scale, self.modifiers.shift());
                     return Some(
@@ -148,8 +161,13 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 if !cursor.is_over(bounds) {
                     return None;
                 }
+                if self.modifiers.control() {
+                    return None;
+                }
                 // Wheel over a cell edits it, like dragging: one step per
-                // notch, Shift for the fine step (GUI spec 8.1/Matrix).
+                // notch in RME normalised position, Shift dividing the
+                // step by four (GUI spec 8.1/Matrix). Pixels are
+                // fortieths of a detent, as before.
                 let notches = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
@@ -157,14 +175,17 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 if notches.abs() < 0.01 {
                     return None;
                 }
-                let step = if self.modifiers.shift() { WHEEL_FINE } else { WHEEL_STEP };
-                let mut t = vol_to_t(self.shown) + notches * step;
-                if t <= 0.0 {
-                    t = 0.0;
+                let p = crate::widgets::fader::wheel_p(
+                    crate::widgets::fader::vol_to_p(self.shown),
+                    notches,
+                    self.modifiers.shift(),
+                );
+                let value = crate::widgets::fader::p_to_vol(p);
+                if state.pressed || state.dragging {
+                    state.drag_t = vol_to_t(value);
                 }
                 Some(
-                    canvas::Action::publish((self.on_change)(t_to_vol(t.clamp(0.0, 1.0))))
-                        .and_capture(),
+                    canvas::Action::publish((self.on_change)(value)).and_capture(),
                 )
             }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -175,6 +196,7 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                     .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK);
                 state.last_click = if double { None } else { Some(now) };
                 state.pressed = true;
+                state.last_drag_move = Some(now);
                 state.dragging = false;
                 state.last_y = Some(pos.y);
                 state.drag_t = vol_to_t(self.value);
@@ -199,7 +221,37 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 state.pressed = false;
                 state.dragging = false;
                 state.last_y = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::publish(self.on_release.clone()).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.pressed,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.pressed = false;
+                    state.dragging = false;
+                    state.last_y = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.pressed,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.pressed = false;
+                    state.dragging = false;
+                    state.last_y = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             _ => None,
         }
@@ -397,6 +449,44 @@ mod tests {
         );
         let (message, _, _) = wheel.expect("the wheel publishes").into_inner();
         assert!(message.is_some(), "a wheel notch publishes a new value");
+    }
+
+    #[test]
+    fn a_wheel_notch_steps_on_the_rme_curve_and_shift_quarters_it() {
+        // A cell at -20 dB (0.1 linear) moves about 0.6 dB per notch,
+        // like a strip fader; Shift moves a quarter of that.
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(20.0, 20.0));
+        let wheel_up = |cell: &Crosspoint<f32>| {
+            let mut state = State::default();
+            let action = cell.update(
+                &mut state,
+                &canvas::Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                }),
+                bounds,
+                mouse::Cursor::Available(Point::new(10.0, 10.0)),
+            );
+            action
+                .expect("the wheel publishes")
+                .into_inner()
+                .0
+                .expect("a value")
+        };
+        let mut cell = test_cell();
+        cell.shown = 0.1;
+        let next = wheel_up(&cell);
+        let want = 10f32.powf(-19.38 / 20.0);
+        assert!(
+            (next - want).abs() < 0.001,
+            "one notch from -20 dB must land near {want}, got {next}"
+        );
+        cell.modifiers = Modifiers::SHIFT;
+        let next = wheel_up(&cell);
+        let want = 10f32.powf(-19.85 / 20.0);
+        assert!(
+            (next - want).abs() < 0.001,
+            "Shift notch from -20 dB must land near {want}, got {next}"
+        );
     }
 
     #[test]

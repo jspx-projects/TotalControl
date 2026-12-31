@@ -67,24 +67,28 @@ impl Source {
     }
 }
 
-/// A decoded UCX meter packet kind.
+/// A decoded UCX meter packet kind.  The input and output pages come in
+/// pre-effects and post-effects pairs (TotalMix FX's Post FX meter tap):
+/// input A (`0x11111111`) and output (`0x66666666`) are the post-effects
+/// pages; input B (`0x55555555`) and output (`0x33333333`) are the
+/// pre-effects pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeterKind {
-    InputsA,
-    InputsB,
+    InputsPostEffects,
+    InputsPreEffects,
     Playback,
-    OutputsPreFader,
-    OutputsPostFader,
+    OutputsPreEffects,
+    OutputsPostEffects,
 }
 
 impl MeterKind {
     pub fn from_tag(tag: u32) -> Option<Self> {
         Some(match tag {
-            0x1111_1111 => MeterKind::InputsA,
-            0x5555_5555 => MeterKind::InputsB,
+            0x1111_1111 => MeterKind::InputsPostEffects,
+            0x5555_5555 => MeterKind::InputsPreEffects,
             0x2222_2222 => MeterKind::Playback,
-            0x3333_3333 => MeterKind::OutputsPreFader,
-            0x6666_6666 => MeterKind::OutputsPostFader,
+            0x3333_3333 => MeterKind::OutputsPreEffects,
+            0x6666_6666 => MeterKind::OutputsPostEffects,
             _ => return None,
         })
     }
@@ -141,8 +145,9 @@ impl MeterPacket {
 ///
 /// Byte 108 begins the 54 32-bit records in display order: 8 analog input,
 /// 10 S/PDIF and ADAT input, 18 playback and 18 hardware output records.
-/// A record uses the meter ABI of the FireWire generation: bits 8..31 are
-/// the level, bits 0..7 the overload field.  A zero record means the
+/// A record uses the meter ABI of the FireWire generation: the upper
+/// bits are the level, the low byte the overload field.  In a digital
+/// input record bit 31 is not level data (see `uc_digital_dbfs`).  A zero record means the
 /// channel was below the meter range, and a page whose records read zero
 /// everywhere is a filler page, not a meter page.
 ///
@@ -203,9 +208,12 @@ impl Default for UcMeterPacket {
 /// playback and hardware outputs).  The word is linear RMS, so a
 /// -20 dBFS sine reads `0x0ccd` on this scale.
 pub const UC_LINEAR_16_FULL_SCALE: f32 = 32768.0;
-/// Full scale of the UC 24-bit linear digital-input word in bits 8..31.
-pub const UC_LINEAR_24_FULL_SCALE: f32 = 8_388_608.0;
-/// Digital-input records below this 24-bit level are page filler, not a
+/// Full scale of the UC linear digital-input word in bits 8..30.
+/// Bit 31 is not part of the level: TotalMix FX masks the record with
+/// `0x7fffff00` before reading the level.  The level saturates at
+/// `0x7fffff`, one LSB below this full scale.
+pub const UC_DIGITAL_FULL_SCALE: f32 = 8_388_608.0;
+/// Digital-input records below this level are page filler, not a
 /// level.  The `0x00001fff` filler carries level `0x1f`; a real
 /// -90 dBFS signal is about 265.
 const UC_DIGITAL_INPUT_MIN_LEVEL: u32 = 0x100;
@@ -285,14 +293,15 @@ impl UcMeterPacket {
         self.analog_input_over_run(channel) >= UC_OVR_RUN_GATE
     }
 
-    /// Full-scale-sample count from a digital input record.  The 24-bit
-    /// level saturates at `0x7fffff`; the low nibble then carries the
-    /// count (0..15), not a half-dB over value or a fixed tag.  The upper
-    /// nibble is a separate status/overflow field whose packing is still
-    /// being mapped; it is not part of this count.
+    /// Full-scale-sample count from a digital input record.  The level
+    /// in bits 8..30 saturates at `0x7fffff`; the low nibble then carries
+    /// the count (0..15), not a half-dB over value or a fixed tag.  Bit 31
+    /// is not part of the level.  The upper nibble is a separate
+    /// status/overflow field whose packing is still being mapped; it is
+    /// not part of this count.
     pub fn digital_input_over_run(&self, channel: usize) -> u8 {
         let record = self.digital_input(channel);
-        if ((record >> 8) & 0xffffff) == 0x7fffff {
+        if ((record >> 8) & 0x7fffff) == 0x7fffff {
             record as u8 & 0x0f
         } else {
             0
@@ -301,7 +310,7 @@ impl UcMeterPacket {
 
     /// Whether a digital input record reaches the global OVR sample gate.
     /// The digital record has no separate `0xff` event byte; saturation of
-    /// the 24-bit level is the event, and the low nibble is the count.
+    /// the level is the event, and the low nibble is the count.
     pub fn digital_input_ovr(&self, channel: usize) -> bool {
         self.digital_input_over_run(channel) >= UC_OVR_RUN_GATE
     }
@@ -479,20 +488,20 @@ impl UcRmsPacket {
 
 /// dBFS of a UC digital input meter record (S/PDIF, ADAT).
 ///
-/// The level is a linear 24-bit peak value in bits 8..31; `0x800000` is
-/// full scale.  The low byte is a full-scale-sample count and is not part
-/// of the level.  A level below the meter's own floor is page filler
-/// (`0x1fff`) and returns `None` so the meter bank holds the previous
-/// value.
+/// The level is a linear peak value in bits 8..30; `0x800000` is
+/// full scale.  Bit 31 is not part of the level.  The low byte is a
+/// full-scale-sample count and is not part of the level.  A level below
+/// the meter's own floor is page filler (`0x1fff`) and returns `None`
+/// so the meter bank holds the previous value.
 pub fn uc_digital_dbfs(record: u32) -> Option<f32> {
-    let level = (record >> 8) & 0xffffff;
+    let level = (record >> 8) & 0x7fffff;
     if level == 0 {
         return Some(f32::NEG_INFINITY);
     }
     if level < UC_DIGITAL_INPUT_MIN_LEVEL {
         return None;
     }
-    Some(20.0 * (level as f32 / UC_LINEAR_24_FULL_SCALE).log10())
+    Some(20.0 * (level as f32 / UC_DIGITAL_FULL_SCALE).log10())
 }
 
 /// dBFS of a UC software playback meter record.
@@ -655,35 +664,41 @@ pub mod uc {
     }
 
     /// UC output attenuator code -> linear gain.  Raw 0 = +6 dB,
-    /// 6 = 0 dB, 63 = about −57 dB.
+    /// 6 = 0 dB, 63 = about −57 dB, 64 = the lowest step (−58 dB),
+    /// which the host fader shows as −inf.
     pub fn output_linear(raw: u8) -> f32 {
-        let db = 6.0 - raw.min(63) as f32;
+        let raw = raw.min(64);
+        if raw == 64 {
+            return 0.0;
+        }
+        let db = 6.0 - raw as f32;
         10f32.powf(db / 20.0)
     }
 
     /// Linear 0..2 (+6 dB) -> (`wValue`, matrix address) for one crosspoint.
     pub fn matrix_word(linear: f32, address: u16) -> (u16, u16) {
-        // The two level LSBs that would be encoded in the address's top bits
-        // overlap the four submix banks; keep them clear and stay within
-        // 0.0002 dB of the requested gain.
+        // TMFX packing (capture-verified): the level's low two bits ride
+        // in wIndex bits 14:15 for cells and masters alike; no bank
+        // selection exists in these writes.
         let level14 = (linear.clamp(0.0, 2.0) * UC_UNITY_LEVEL14 as f32)
             .round()
             .clamp(0.0, 65532.0) as u32;
-        let level14 = level14 & !3;
         let value = (level14 >> 2) as u16;
-        let index = address & 0x3fff;
+        let index = (address & 0x3fff) | (((level14 & 3) as u16) << 14);
         (value, index)
     }
 
     /// Linear gain -> UC output attenuator code (0 = +6 dB, 6 = 0 dB,
-    /// 63 = −57 dB).  The UC step is 1 dB.
+    /// 63 = −57 dB, 64 = the lowest step).  The UC step is 1 dB.
+    /// A linear value of 0 writes the lowest step; the host fader reads it
+    /// back as −inf.
     pub fn output_attenuation(linear: f32) -> u8 {
         let db = if linear <= 0.0 {
             -65.0
         } else {
             20.0 * linear.clamp(0.0, 2.0).log10()
         };
-        (6.0 - db).round().clamp(0.0, 63.0) as u8
+        (6.0 - db).round().clamp(0.0, 64.0) as u8
     }
 
     pub fn word_for_source(source: Source) -> u16 {
@@ -726,6 +741,8 @@ pub mod ucx {
         pub const FX_SEND_OR_BALANCE: u8 = 0x01;
         /// Input block: stereo/mono mode.  Output block: mute.
         pub const INPUT_STEREO: u8 = 0x02;
+        /// Input block: record enable.
+        pub const INPUT_RECORD: u8 = 0x03;
         pub const OUTPUT_MUTE: u8 = 0x02;
         pub const FX_RETURN: u8 = 0x03;
         /// Output block: stereo/mono mode.
@@ -771,13 +788,20 @@ pub mod ucx {
 
     pub mod global {
         pub const MUTE_ENABLE: u16 = 0x3d01;
+        pub const DIM_LEVEL: u16 = 0x3d02;
         pub const DIM: u16 = 0x3d03;
+        pub const RECALL_LEVEL: u16 = 0x3d04;
         pub const MONITOR_MASK: u16 = 0x3f98;
         pub const MONITOR_FLAGS: u16 = 0x3f9e;
         /// Vendor-driver IF1 heartbeat.  The unit only streams live state
         /// deltas (including the front-panel Phones volume) while this is
         /// being refreshed.
         pub const HEARTBEAT: u16 = 0x3f00;
+        /// How often the host refreshes the heartbeat while the state
+        /// endpoint is active. This is the unit's session cadence, not
+        /// a synchronization delay: capture completion never keys on it.
+        pub const HEARTBEAT_INTERVAL: std::time::Duration =
+            std::time::Duration::from_millis(100);
     }
 
     pub const MINUS_INF_TENTHS: i16 = -650;
@@ -811,6 +835,30 @@ pub mod ucx {
         })
     }
 
+    /// The output-block base byte of one internal pair in the state
+    /// dump: the DSP output channel base plus the pair's first DSP
+    /// output.  This is the block the stand-alone input-mix records
+    /// live in.
+    pub fn output_block(pair: usize) -> Option<u16> {
+        output_pair_dsp(pair).map(|dsp| OUTPUT_DSP_BASE as u16 + dsp as u16)
+    }
+
+    /// The level address of the stand-alone input-mix record for one
+    /// hardware input into one internal output pair.  The pan word is
+    /// the next address.  Inputs 0–7 sit at `0xa0 + 2n`, inputs 8–9 at
+    /// `0xc0 + 2(n−8)` and inputs 10–17 at `0xe0 + 2(n−10)` inside the
+    /// pair's output block.
+    pub fn input_mix_record_reg(pair: usize, input: usize) -> Option<u16> {
+        let block = output_block(pair)?;
+        let offset = match input {
+            0..=7 => 0xa0 + (input as u16) * 2,
+            8..=9 => 0xc0 + ((input - 8) as u16) * 2,
+            10..=17 => 0xe0 + ((input - 10) as u16) * 2,
+            _ => return None,
+        };
+        Some((block << 8) | offset)
+    }
+
     /// Map an IF1 input-gain state address (`0x0007`, `0x0107`,
     /// `0x0207`, `0x0307`) to the input index.
     pub fn input_gain_index(addr: u16) -> Option<usize> {
@@ -819,6 +867,24 @@ pub mod ucx {
         }
         let channel = (addr >> 8) as usize;
         (channel < 4).then_some(channel)
+    }
+
+    /// Map a DSP output pair index (the `0x3d00` word value: 0 = AN 1/2,
+    /// 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2,
+    /// 6..=8 = ADAT pairs) to TotalControl's Phones-first pair order.
+    pub fn internal_pair_from_dsp_pair(dsp_pair: usize) -> Option<usize> {
+        match dsp_pair {
+            3 => Some(0), // Phones 7/8
+            0 => Some(1), // AN1/2
+            1 => Some(2), // AN3/4
+            2 => Some(3), // AN5/6
+            4 => Some(4), // SPDIF
+            5 => Some(5), // AS 1/2
+            6 => Some(6), // ADAT 3/4
+            7 => Some(7), // ADAT 5/6
+            8 => Some(8), // ADAT 7/8
+            _ => None,
+        }
     }
 
     /// Map an IF1 output-volume state address (channel 0x12..0x23, offset
@@ -931,6 +997,12 @@ pub mod ucx {
         (tenths.clamp(MINUS_INF_TENTHS, 60) << 4) as u16
     }
 
+    /// The source fader level for one side of a split destination.  Bit 2
+    /// marks the mono cell; the upper bits carry the same tenths-dB level.
+    pub fn fader_split_level(tenths: i16) -> u16 {
+        fader_level(tenths) | 0x4
+    }
+
     pub fn fader_pan(pan: i16) -> u16 {
         (((pan.clamp(-100, 100) << 4) as u16) | 0x8) as u16
     }
@@ -1002,6 +1074,9 @@ mod tests {
     fn ucx_fader_fields_match_captures() {
         assert_eq!(ucx::fader_level(-106), 0xf960);
         assert_eq!(ucx::fader_level(-650), 0xd760);
+        assert_eq!(ucx::fader_split_level(-120), 0xf884);
+        assert_eq!(ucx::fader_split_level(-650), 0xd764);
+        assert_eq!(ucx::fader_split_level(-60), 0xfc44);
         assert_eq!(ucx::fader_pan(-100), 0xf9c8);
         assert_eq!(ucx::fader_pan(100), 0x0648);
         assert_eq!(ucx::fader_pan(0), 0x0008);
@@ -1020,16 +1095,19 @@ mod tests {
         let address = 36 * 3 + 18;
         for linear in [0.1, 0.25, 0.5, 0.707, 1.0, 1.5, 2.0] {
             let (value, index) = uc::matrix_word(linear, address);
-            assert_eq!(index, address, "gain {linear} moved the cell");
-            assert_eq!(index & 0xc000, 0, "gain {linear} set a submix-bank bit");
+            // TMFX packing: low two level bits ride in wIndex 14:15 and
+            // the cell address stays in bits 0..13.
+            assert_eq!(index & 0x3fff, address, "gain {linear} moved the cell");
             assert!(value <= 0x3fff, "gain {linear} exceeded the 14-bit level");
-            let measured = uc::linear_from_wvalue(value);
+            let level14 = ((value as u32) << 2) | ((index >> 14) & 3) as u32;
+            let measured = level14 as f32 / UC_UNITY_LEVEL14 as f32;
             assert!((measured - linear).abs() < 0.001, "gain {linear} -> {measured}");
         }
-        // Fractional gains must not leak their level LSBs into wIndex bits
-        // 14:15.  Captured Phones cell 6/18 is a plain index 234.
-        let (_, index) = uc::matrix_word(0.80082595, 6 * 36 + 18);
-        assert_eq!(index, 234);
+        // A level ≡ 2 (mod 4) carries bits 10 in wIndex (capture-verified
+        // master write shape: wValue 0x20e8, wIndex 0x83e0 at 992+0).
+        let (value, index) = uc::matrix_word(33698.0 / 32768.0, 992);
+        assert_eq!(value, 0x20e8);
+        assert_eq!(index, 0x83e0);
     }
 
     #[test]
@@ -1045,12 +1123,14 @@ mod tests {
 
     #[test]
     fn uc_output_attenuator_code_and_linear_round_trip() {
-        for raw in 0..=63u8 {
+        for raw in 0..=64u8 {
             let linear = uc::output_linear(raw);
             assert_eq!(uc::output_attenuation(linear), raw);
         }
         assert!((uc::output_linear(0) - 1.9953).abs() < 0.001);
         assert!((uc::output_linear(6) - 1.0).abs() < 1e-6);
+        assert_eq!(uc::output_linear(64), 0.0);
+        assert_eq!(uc::output_attenuation(0.0), 64);
     }
 
     #[test]
@@ -1086,7 +1166,7 @@ mod tests {
         b[236..240].copy_from_slice(&(16u32 * 30).to_le_bytes());
         b[240..244].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let p = MeterPacket::parse(&b).unwrap();
-        assert_eq!(p.kind, MeterKind::InputsA);
+        assert_eq!(p.kind, MeterKind::InputsPostEffects);
         assert_eq!(p.power[0], 512 * 10_000);
         assert_eq!(p.peak[0], 1600);
         assert_eq!(p.fx_power, [512 * 1_600, 512 * 900]);
@@ -1187,7 +1267,7 @@ mod tests {
         p.records[0] = 0x7fff_1234;
         assert_eq!(p.analog_input_over_run(0), 0);
         // Digital S/PDIF L: the low nibble is the full-scale-sample count
-        // when the 24-bit level saturates.  The upper nibble is not part
+        // when the level saturates.  The upper nibble is not part
         // of the count and must not inflate the gate.
         p.records[8] = 0x7fffffcf;
         assert_eq!(p.digital_input_over_run(0), 0x0f);
@@ -1282,17 +1362,20 @@ mod tests {
 
     #[test]
     fn uc_digital_input_records_decode_the_linear_scale() {
-        // Bits 8..31 are a linear 24-bit peak word: 0x800000 is full scale.
+        // Bits 8..30 are a linear peak word: 0x800000 is full scale.
+        // Bit 31 is not level data; TotalMix FX masks it out (`0x7fffff00`).
         // AP capture: the physical S/PDIF loop at -20 dBFS read 0x0ccd0000.
         assert!((uc_digital_dbfs(0x0ccd0000).unwrap() + 20.0).abs() < 0.05);
-        let level = (UC_LINEAR_24_FULL_SCALE * 10f32.powf(-6.0 / 20.0)) as u32;
+        let level = (UC_DIGITAL_FULL_SCALE * 10f32.powf(-6.0 / 20.0)) as u32;
         assert!((uc_digital_dbfs(level << 8).unwrap() + 6.0).abs() < 0.05);
         assert_eq!(uc_digital_dbfs(0), Some(f32::NEG_INFINITY));
         // The low byte is an over count, not a half-dB headroom value.  It
-        // does not move the level past the saturated 24-bit level.
-        assert!(uc_digital_dbfs(0x8000000f).unwrap().abs() < 1e-6);
-        assert!(uc_digital_dbfs(0x8000002f).unwrap().abs() < 1e-6);
+        // does not move the level past the saturated level.  Bit 31 does
+        // not move it either.
+        assert!(uc_digital_dbfs(0x7fffff0f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0x7fffff2f).unwrap().abs() < 1e-5);
         assert!(uc_digital_dbfs(0x7fffff6f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0xffffffff).unwrap().abs() < 1e-5);
         // No-data fillers are not levels and must not peg the meter.
         assert_eq!(uc_digital_dbfs(0x00001fff), None);
         assert_eq!(uc_digital_dbfs(0x00000fff), None);

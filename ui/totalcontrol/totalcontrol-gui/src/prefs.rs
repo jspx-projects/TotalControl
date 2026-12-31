@@ -1,8 +1,8 @@
 //! The legacy `gui.json` preference format.
 //!
-//! This module is a migration input only.  The current workspace owns the
-//! mixer scene and durable GUI state, and `host-settings.json` owns the
-//! operational values (OSC, engine, tray and the active unit).  The old
+//! This module is a migration input only.  The GUI config (`.tcgui`) owns
+//! durable GUI state, and TCS settings own the operational values (OSC,
+//! engine, Remote, tray and the selected unit).  The old
 //! `gui.json` is read once when no current workspace exists and is then
 //! left untouched as a backup.
 //!
@@ -94,11 +94,9 @@ pub struct Prefs {
     /// Control Room monitoring assignments, by `ASSIGN_DESTS` index.
     #[serde(default)]
     pub assign: [Option<usize>; 7],
-    /// Virtual 5.1/7.1 PipeWire outputs created while TotalControl runs.
+    /// Virtual 5.1 PipeWire output created while TotalControl runs.
     #[serde(default)]
     pub surround_51: bool,
-    #[serde(default)]
-    pub surround_71: bool,
     /// Control Room monitoring settings, configured in the settings dialog.
     #[serde(default)]
     pub control_room: ControlRoomSettings,
@@ -227,7 +225,6 @@ mod tests {
             keep_in_tray: Some(false),
             engine_force_quantum: Some(128),
             surround_51: true,
-            surround_71: true,
             osc_enabled: true,
             osc_mode: crate::osc::OscDialect::Global,
             osc_recv_port: 9010,

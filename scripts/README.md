@@ -3,12 +3,33 @@
 Development tools for capturing and decoding the Fireface AP/ISO USB
 transport, and for watching the driver's transport counters. They are used
 to verify the streaming protocol against the device and to diagnose
-low-latency behaviour. They need root (usbmon / debugfs) and a connected
-Fireface; run them with `sudo`.
+low-latency behaviour. The capture tools need root (usbmon / debugfs) and a
+connected Fireface; run them with `sudo`. The TotalMix Remote scripts run as
+the desktop user.
 
 Captures and logs are written outside the repository (under
 `~/Documents/fb-telemetry/` by default). Do not commit captured device
 state.
+
+## TotalMix Remote against the local Fireface
+
+`tm-remote-host.sh` serves the connected Fireface to TotalMix Remote;
+`tm-remote-client.sh` launches the Wine client against it. The daemon binds
+`127.0.0.2:7010`; the client binds `127.0.0.1:7010` and connects to
+`127.0.0.2`. A small preload shim rewrites the client's wildcard bind to
+`127.0.0.1`, so the two sides use the same port on different loopback
+addresses without a network namespace.
+
+```sh
+scripts/tm-remote-host.sh
+scripts/tm-remote-client.sh
+```
+
+`TOTALMIX_HOST_IP` (default `127.0.0.2`), `TOTALMIX_BIND_ADDR` (default
+`127.0.0.1`), `TOTALMIX_PORT` (default `7010`) and `TOTALMIX_MODEL` (`uc` or
+`ucx`) select the addresses, port and unit. The daemon binds the selected
+address, never the wildcard address. The full procedure and verification are
+in `docs/DEVELOPMENT-TOOLS.md` ("TotalMix Remote against the local Fireface").
 
 ## ap-iso-capture.sh — record AP/ISO USB traffic
 

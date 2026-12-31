@@ -13,7 +13,7 @@ surface defined by RME's Global OSC table for version 2.1 and later.
 | RME Global | RME Global OSC table (2.1+) | separate dialect |
 
 Global OSC is specified in [§13](#13-global-osc) and implemented by
-`totalcontrol-gui/src/osc_global.rs`.  RME 2.10 and 2.11 compatibility
+`totalcontrol/src/osc_global.rs`.  RME 2.10 and 2.11 compatibility
 is not a support target; they are only useful as compatibility evidence for
 the 1.96 table.
 
@@ -26,6 +26,17 @@ and the device backend supplies the writes. It is available on every
 device and personality TotalControl supports, with the same per-device
 capability clamps as the GUI (gain ranges, controllable inputs, cue
 destinations).
+
+The OSC listener lives in TCS.
+OSC is a TCS network service
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+TCS binds the socket and executes the messages against the shared mixer
+model, with or without a GUI.
+OSC configuration is TCS settings (the `osc` settings page). Any GUI edits
+it over the settings plane. Every GUI sees the same configuration.
+The OSC session's navigation state (submix, bank and page) is TCS-side
+session state. It is not any GUI's view. An OSC submix change does not
+change a GUI's selected submix.
 
 ## Contents
 
@@ -59,6 +70,14 @@ destinations).
 
 A message is a single OSC message or an OSC bundle. Bundles contain
 length-prefixed messages and may be nested.
+
+TCS binds the receive socket at spawn.
+A failed bind retries after about 10.5 seconds with the same configuration.
+A configuration change spawns immediately.
+A worker whose transport threads have exited is dead.
+The manager replaces a dead worker under the same 10.5 second backoff.
+Three consecutive receive errors or three consecutive send errors mark the worker dead.
+A disconnected inbound or outbound channel also marks the worker dead.
 
 The host application sends feedback only when state changes or when a page is selected.
 A command that changes no state may produce no reply. The controller reads
@@ -111,6 +130,11 @@ page-1 navigation. The page-2 paths carry no channel index.
 
 `setSubmix` selects the hardware output whose submix is edited. Page-1 faders
 and pans are sends into that submix. Output faders are the submix masters.
+
+The classic session holds one output channel word for the selected
+submix.  A pan send reads the addressed cell's pan leaf.  At a split
+destination pair the word carries the pair's even channel, so the
+send reads the even block's leaf.
 
 ## 4. Navigation
 
@@ -424,7 +448,7 @@ a `Val` message:
 | Companion | Contents |
 |---|---|
 | `volumeVal` | dB or `-oo` |
-| `panVal` | pan string |
+| `panVal` | pan string: `C` at centre, otherwise `L01`..`L100` / `R01`..`R100`, zero-padded to two digits |
 | `eqTypeNVal` | type name |
 | `lowcutGradeVal` | slope name |
 | `recordState` | recorder state string |
@@ -551,21 +575,21 @@ literal dB value. The authoritative RME OSC table is
 | `/2/lowcutFreq` | input/output | `NN21` | Hz |
 | `/2/lowcutGrade` | input/output | `NN22` | 0/1/2/3 = 6/12/18/24 dB/oct |
 | `/2/eqEnable` | input/output | `NN40` | 0/1 |
-| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Low Shelf |
+| `/2/eqType1` | input/output | `NN41` | 0 Bell, 1 Shelf |
 | `/2/eqGain1` | input/output | `NN42` | 0.1 dB, signed |
 | `/2/eqFreq1` | input/output | `NN43` | Hz |
 | `/2/eqQ1` | input/output | `NN44` | Q × 10 |
 | `/2/eqGain2` | input/output | `NN45` | 0.1 dB, signed |
 | `/2/eqFreq2` | input/output | `NN46` | Hz |
 | `/2/eqQ2` | input/output | `NN47` | Q × 10 |
-| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 High Shelf, 2 Low Pass |
+| `/2/eqType3` | input/output | `NN48` | 0 Bell, 1 Shelf, 2 Low Pass |
 | `/2/eqGain3` | input/output | `NN49` | 0.1 dB, signed |
 | `/2/eqFreq3` | input/output | `NN4A` | Hz |
 | `/2/eqQ3` | input/output | `NN4B` | Q × 10 |
 | `/2/compexpEnable` | input/output | `NN60` | 0/1 |
 | `/2/compexpGain` | input/output | `NN61` | 0.1 dB, signed |
-| `/2/compexpAttack` | input/output | `NN62` | ms + 1 |
-| `/2/compexpRelease` | input/output | `NN63` | ms + 1 |
+| `/2/compexpAttack` | input/output | `NN62` | ms, raw |
+| `/2/compexpRelease` | input/output | `NN63` | ms, raw |
 | `/2/compTrsh` | input/output | `NN64` | 0.1 dB, signed |
 | `/2/compRatio` | input/output | `NN65` | × 10 |
 | `/2/expTrsh` | input/output | `NN66` | 0.1 dB, signed |
@@ -594,9 +618,9 @@ literal dB value. The authoritative RME OSC table is
 | `/1/mainDim` | `0x3d03` | 0/1 |
 | `/1/mainMono` | `0x3f9e` bit 1, `0x3f98` monitor mask | speaker monitor path (Main Out and Speaker B); preserve Talkback bit 0 |
 | `/1/mainTalkback` | `0x3f9e` bit 0, read-modify-write | host/device monitor flags; preserve bit 1 (Mono Main Out) |
-| `/1/mainSpeakerB` | Main and Speaker B `NN02`, `0x3d00` | device monitor routing |
+| `/1/mainSpeakerB` | Main and Speaker B `NN02`, `0x3d00` (the active monitor pair index) | device monitor routing |
 | `/1/speakerBLinked` | none | host-side link state |
-| `/1/mainMuteFx` | control-room `NN03` | FX return level |
+| `/1/mainMuteFx` | Main Out and Speaker B `NN03` | FX return level |
 | `/1/mastervolume` | Main Out `NN00` | normalized fader value through the documented curve |
 
 ### 12.3 Page 3 global FX
@@ -735,7 +759,7 @@ current device and channel type support.
 | `autoset` | Boolean | input |
 | `volume` | dB | playback, output |
 | `faderlin` | `0.0..1.0` | playback, output |
-| `balpan` | `-100..100` | playback, output |
+| `balpan` | `-1..+1` | playback, output |
 | `fxsend` | dB | input, playback |
 | `fxreturn` | dB | output |
 | `crossfeed` | dB | output |
@@ -759,12 +783,21 @@ expose those paths.
 |---|---|
 | `fader` | dB |
 | `faderlin` | `0.0..1.0` |
-| `balpan` | `-100..100` |
+| `balpan` | `-1..+1` |
 | `solo` | Boolean |
 | `groupflags` | Integer bit mask |
 
-A matrix write addresses one source and one output submix.  The application
-writes the source's send level and pan for that submix.
+A matrix write addresses one source channel and one output channel.
+The application writes the addressed cell's send level and pan.
+
+Feedback sends one message per addressed cell.  An odd source channel
+appears only when its pair is split.  An odd output channel appears
+only when its pair is split.  A linked pair therefore appears once, at
+its even channel, with the pair send.  At a split destination each
+side carries its own cell level and its own `balpan` leaf.
+
+A `solo` write at an even output channel sets the pair's solo flags.
+A `solo` write at an odd output channel sets that cell's flag only.
 
 ### 13.5 Control Room
 
@@ -820,6 +853,11 @@ and supports the following dump requests:
 Feedback uses the same paths and native values as control.  Meter levels are
 sent as `/level/{in\|pb\|out}/{channel}` with dB values; connection and DSP
 state use `/status/connection`, `/status/device` and `/status/dsp`.
+
+`/sendsubmix/{n}` also selects the session submix.  A channel `volume`,
+`faderlin` or `balpan` write on an input or playback strip addresses the
+selected submix.  A `/mix` write moves the selection to its addressed
+submix.
 
 A state dump is a sequence of ordinary OSC messages or bundles.  The receiver
 does not need to acknowledge a dump and does not use the bank/page state of

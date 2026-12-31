@@ -23,7 +23,8 @@ use crate::channel::{
     OutputChannel, PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::device::{
-    output_balance_from_volumes, output_balance_to_volumes, DeviceSettings, RmeDevice,
+    linked_output_volumes, mirror_input_strip, output_balance_from_volumes,
+    output_balance_to_volumes, DeviceSettings, InputSyncState, MeterReading, RmeDevice, SyncInput,
     TalkbackConfig,
 };
 use crate::error::Error;
@@ -46,6 +47,16 @@ pub enum Model {
 }
 
 impl Model {
+    /// The profile an unopened unit of this model resolves to at
+    /// enumeration time, before the transport reports its personality.
+    /// The one place this mapping is decided.
+    pub fn profile_id(self) -> crate::profile::ProfileId {
+        match self {
+            Model::Uc => crate::profile::ProfileId::UcPc,
+            Model::Ucx => crate::profile::ProfileId::UcxIf0,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Model::Uc => "Fireface UC",
@@ -53,11 +64,15 @@ impl Model {
         }
     }
 
-    fn from_abi(model: u32) -> Option<Self> {
-        match model {
-            MODEL_UC => Some(Model::Uc),
-            MODEL_UCX => Some(Model::Ucx),
-            _ => None,
+    /// Map a USB product id to the host profile.  The driver does not name
+    /// a model; the product id is a hardware fact and the name lives here.
+    fn from_usb(_vendor: u32, product: u32) -> Option<Self> {
+        if is_uc(product) {
+            Some(Model::Uc)
+        } else if is_ucx(product) {
+            Some(Model::Ucx)
+        } else {
+            None
         }
     }
 }
@@ -95,7 +110,7 @@ impl DeviceInfo {
         self.abi >= ABI_VERSION
     }
     fn from_abi(card: i32, info: HwdepInfo) -> Option<Self> {
-        let model = Model::from_abi(info.model)?;
+        let model = Model::from_usb(info.vendor, info.product)?;
         let iso = match info.transport {
             XPORT_INTERRUPT => false,
             XPORT_ISO => true,
@@ -119,7 +134,7 @@ impl DeviceInfo {
             status_ep: info.status_ep,
             rate: info.rate,
             firmware: info.firmware,
-            name: info.name_str(),
+            name: model.name().to_string(),
             serial: info.serial_str(),
             abi: info.abi,
         })
@@ -135,6 +150,36 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceInfo {
+    /// Warn when the reported geometry does not meet the profile
+    /// requirements.  Connect continues: the requirement values are
+    /// characterised per personality, and a hard refusal on a driver
+    /// semantics difference would brick a working unit.  The warning
+    /// keeps the mismatch visible instead of silent.
+    pub fn check_requirements(&self) {
+        let profile = crate::fireface::models::profile_for_personality(self.personality);
+        let req = &profile.requires;
+        let short = |label: &str, got: usize, min: usize| {
+            if got < min {
+                log::warn!(
+                    "{label} count {got} below profile minimum {min} for {}",
+                    self.name
+                );
+            }
+        };
+        short("inputs", self.inputs, req.min_inputs);
+        short("outputs", self.outputs, req.min_outputs);
+        short("playback", self.playback, req.min_playback);
+        if let Some(meter_len) = req.meter_len {
+            if self.meter_bytes as u32 != meter_len {
+                log::warn!(
+                    "meter length {} differs from profile expectation {meter_len} for {}",
+                    self.meter_bytes,
+                    self.name
+                );
+            }
+        }
+    }
+
     pub fn identity(&self) -> DeviceIdentity {
         DeviceIdentity {
             model: self.model,
@@ -256,16 +301,16 @@ impl ControlTransport for HwdepTransport {
 /// keeps the latest value of each.
 #[derive(Clone, Debug, Default)]
 struct MeterBank {
-    inputs_a: [u64; 18],
-    inputs_b: [u64; 18],
+    inputs_post: [u64; 18],
+    inputs_pre: [u64; 18],
     playback: [u64; 18],
-    pre_fader: [u64; 18],
-    post_fader: [u64; 18],
-    inputs_a_peak: [u32; 18],
-    inputs_b_peak: [u32; 18],
+    pre_effects: [u64; 18],
+    post_effects: [u64; 18],
+    inputs_post_peak: [u32; 18],
+    inputs_pre_peak: [u32; 18],
     playback_peak: [u32; 18],
-    pre_fader_peak: [u32; 18],
-    post_fader_peak: [u32; 18],
+    pre_effects_peak: [u32; 18],
+    post_effects_peak: [u32; 18],
     fx_in: u64,
     fx_out: u64,
     fx_peak_in: u32,
@@ -275,29 +320,29 @@ struct MeterBank {
 impl MeterBank {
     fn apply(&mut self, p: &MeterPacket) {
         match p.kind {
-            MeterKind::InputsA => {
-                self.inputs_a.copy_from_slice(&p.power[..18]);
-                self.inputs_a_peak.copy_from_slice(&p.peak);
+            MeterKind::InputsPostEffects => {
+                self.inputs_post.copy_from_slice(&p.power[..18]);
+                self.inputs_post_peak.copy_from_slice(&p.peak);
             }
-            MeterKind::InputsB => {
-                self.inputs_b.copy_from_slice(&p.power[..18]);
-                self.inputs_b_peak.copy_from_slice(&p.peak);
+            MeterKind::InputsPreEffects => {
+                self.inputs_pre.copy_from_slice(&p.power[..18]);
+                self.inputs_pre_peak.copy_from_slice(&p.peak);
             }
             MeterKind::Playback => {
                 self.playback.copy_from_slice(&p.power[..18]);
                 self.playback_peak.copy_from_slice(&p.peak);
             }
-            MeterKind::OutputsPreFader => {
-                self.pre_fader.copy_from_slice(&p.power[..18]);
-                self.pre_fader_peak.copy_from_slice(&p.peak);
+            MeterKind::OutputsPreEffects => {
+                self.pre_effects.copy_from_slice(&p.power[..18]);
+                self.pre_effects_peak.copy_from_slice(&p.peak);
                 self.fx_in = p.fx_power[0];
                 self.fx_out = p.fx_power[1];
                 self.fx_peak_in = p.fx_peak[0];
                 self.fx_peak_out = p.fx_peak[1];
             }
-            MeterKind::OutputsPostFader => {
-                self.post_fader.copy_from_slice(&p.power[..18]);
-                self.post_fader_peak.copy_from_slice(&p.peak);
+            MeterKind::OutputsPostEffects => {
+                self.post_effects.copy_from_slice(&p.power[..18]);
+                self.post_effects_peak.copy_from_slice(&p.peak);
                 self.fx_in = p.fx_power[0];
                 self.fx_out = p.fx_power[1];
                 self.fx_peak_in = p.fx_peak[0];
@@ -320,23 +365,25 @@ impl MeterBank {
         db_to_linear(protocol::peak_dbfs(p))
     }
 
+    /// The standard input tap: the pre-effects page (tag `0x55555555`).
     fn input(&self, i: usize) -> f32 {
-        let p = self
-            .inputs_a
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .max(self.inputs_b.get(i).copied().unwrap_or(0));
+        let p = self.inputs_pre.get(i).copied().unwrap_or(0);
         db_to_linear(protocol::power_dbfs(p))
     }
 
     fn input_peak(&self, i: usize) -> f32 {
-        let p = self
-            .inputs_a_peak
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .max(self.inputs_b_peak.get(i).copied().unwrap_or(0));
+        let p = self.inputs_pre_peak.get(i).copied().unwrap_or(0);
+        db_to_linear(protocol::peak_dbfs(p))
+    }
+
+    /// The Post FX input tap: the post-effects page (tag `0x11111111`).
+    fn input_post(&self, i: usize) -> f32 {
+        let p = self.inputs_post.get(i).copied().unwrap_or(0);
+        db_to_linear(protocol::power_dbfs(p))
+    }
+
+    fn input_post_peak(&self, i: usize) -> f32 {
+        let p = self.inputs_post_peak.get(i).copied().unwrap_or(0);
         db_to_linear(protocol::peak_dbfs(p))
     }
 
@@ -354,18 +401,18 @@ impl MeterBank {
 
     fn output(&self, i: usize, post: bool) -> f32 {
         let p = if post {
-            self.post_fader.get(i).copied().unwrap_or(0)
+            self.post_effects.get(i).copied().unwrap_or(0)
         } else {
-            self.pre_fader.get(i).copied().unwrap_or(0)
+            self.pre_effects.get(i).copied().unwrap_or(0)
         };
         db_to_linear(protocol::power_dbfs(p))
     }
 
     fn output_peak(&self, i: usize, post: bool) -> f32 {
         let p = if post {
-            self.post_fader_peak.get(i).copied().unwrap_or(0)
+            self.post_effects_peak.get(i).copied().unwrap_or(0)
         } else {
-            self.pre_fader_peak.get(i).copied().unwrap_or(0)
+            self.pre_effects_peak.get(i).copied().unwrap_or(0)
         };
         db_to_linear(protocol::peak_dbfs(p))
     }
@@ -602,7 +649,9 @@ impl UcMeterBank {
 }
 
 fn db_to_linear(db: f32) -> f32 {
-    if db == f32::NEG_INFINITY {
+    if db >= 6.0 {
+        2.0
+    } else if db <= -65.0 {
         0.0
     } else {
         10f32.powf(db / 20.0)
@@ -627,7 +676,12 @@ fn reorder_output_meters(raw: &[f32], order: &[usize]) -> Vec<f32> {
 
 /// Copy the UI EQ model into the hardware register model.  Shared by
 /// inputs and outputs; UCX hardware exposes the same DSP block on both.
-fn apply_eq_to_settings(eq: &InputEq, s: &mut ChannelSettings) {
+fn apply_eq_to_settings(
+    eq: &InputEq,
+    s: &mut ChannelSettings,
+    key: crate::device::GenerationKey,
+) {
+    let q_limits = crate::presets::eq_q_range(key);
     s.eq.on = eq.enabled;
     s.low_cut.on = eq.low_cut_enabled;
     s.low_cut.freq = eq.low_cut_freq_hz.clamp(20, 500);
@@ -640,7 +694,8 @@ fn apply_eq_to_settings(eq: &InputEq, s: &mut ChannelSettings) {
     };
     for (i, band) in eq.bands.iter().enumerate() {
         s.eq.bands[i].freq = band.freq_hz.clamp(20, 20_000);
-        s.eq.bands[i].q10 = (band.q * 10.0).round().clamp(7.0, 50.0) as u8;
+        s.eq.bands[i].q10 =
+            (band.q * 10.0).round().clamp(q_limits.0 * 10.0, q_limits.1 * 10.0) as u8;
         s.eq.bands[i].gain_tenths = (band.gain_db * 10.0).round().clamp(-200.0, 200.0) as i16;
         // Band 2 is fixed to Bell.  Band 1 has Bell and Low Shelf; band 3
         // has Bell, High Shelf and Hi Cut.  Anything else is normalised to
@@ -683,31 +738,120 @@ fn scene_order_by_name(current: &[String], saved: &[String]) -> Vec<usize> {
 
 /// The device state that can be read back.
 ///
-/// The matrix, masters, loopback, mute, options word, references and the
-/// preamp switches are write-only.  This snapshot is therefore partial:
-/// the UC reads `0x10` and `0x17` completely; both models carry only the
-/// gain/volume channels the front panel or state stream reported.
+/// The UC reads `0x10` and `0x17` completely.  The UCX uses its requested
+/// full dump for the input preamp group and output references, plus the
+/// live gain/volume maps for changes the front panel reports.  The options
+/// word has its own read path.  Matrix masters, loopback and record dry
+/// remain host-cached or scene-written.
 #[derive(Clone, Debug, Default)]
 pub struct ReadableState {
-    /// True for the UCX: only input gain and output volume are read back.
-    /// The clock, format, reference and preamp-switch registers are
-    /// unit-owned and write-only, so they are not compared.
-    pub ucx: bool,
+    /// True when this snapshot comes from a requested word dump: the
+    /// dump supplies the preamp group and output references; the
+    /// option word still comes from its own read path.
+    pub from_word_dump: bool,
+    /// True when the requested full dump is present.  Without it the
+    /// dump preamp/reference fields are not claimed.
+    pub dump_ready: bool,
     pub clock_source: String,
     pub optical_out_spdif: bool,
     pub spdif_professional: bool,
+    /// UC word-clock termination (options bit 0).
+    pub word_clock_termination: bool,
+    /// UC word-clock single speed (options bit 6).
+    pub word_clock_single_speed: bool,
+    /// UC reference codes from `0x17` bits 6–11.
+    pub line_out_ref: u16,
+    pub line_in_ref: u16,
+    pub phones_ref: u16,
     pub phantom: [bool; 2],
     pub pad: [bool; 2],
     pub instrument: [bool; 2],
+    /// UCX input Level for inputs 3/4.
+    pub input_level: [Option<InputLevel>; 4],
+    /// UCX AutoSet for inputs 1–4.
+    pub input_autoset: [bool; 4],
+    /// UCX Line In 5–8 reference (`0x0407`).
+    pub input_ref_58: Option<u16>,
+    /// UCX output reference codes, indexed by hardware output channel.
+    pub output_ref: Vec<(usize, u16)>,
     pub input_gain: Vec<(usize, u32)>,
     pub output_volume: Vec<(usize, f32)>,
 }
 
 impl ReadableState {
+    /// Settings-snapshot startup-dialog differences: the
+    /// document-carried device settings only — the `0x17` switches and
+    /// references. The `0x10`
+    /// options fields (clock, optical, S/PDIF, word clock) are
+    /// device-owned, never carried in TCS-state, and are reconciled by
+    /// the open-time read-back instead of a choice. Gain and output
+    /// levels are live-only events, excluded likewise. `0x17` bits
+    /// 12–15 are unknown device settings: never compared.
+    pub fn device_setting_differences(&self, scene: &Scene) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.from_word_dump {
+            return out;
+        }
+        for i in 0..2 {
+            if let Some(input) = scene.inputs.get(i) {
+                if self.phantom[i] != input.phantom {
+                    out.push(format!(
+                        "AN{} 48 V: device {}, TotalControl {}",
+                        i + 1,
+                        self.phantom[i],
+                        input.phantom
+                    ));
+                }
+            }
+        }
+        for (slot, i) in (2..4).enumerate() {
+            if let Some(input) = scene.inputs.get(i) {
+                if self.pad[slot] != input.pad {
+                    out.push(format!(
+                        "AN{} PAD: device {}, TotalControl {}",
+                        i + 1,
+                        self.pad[slot],
+                        input.pad
+                    ));
+                }
+                if self.instrument[slot] != input.instrument {
+                    out.push(format!(
+                        "AN{} Inst: device {}, TotalControl {}",
+                        i + 1,
+                        self.instrument[slot],
+                        input.instrument
+                    ));
+                }
+            }
+        }
+        if self.line_out_ref != scene.settings.line_out_ref {
+            out.push(format!(
+                "Line Out reference: device {}, TotalControl {}",
+                line_out_ref_name(self.line_out_ref),
+                line_out_ref_name(scene.settings.line_out_ref)
+            ));
+        }
+        if self.line_in_ref != scene.settings.line_in_ref {
+            out.push(format!(
+                "Line In reference: device {}, TotalControl {}",
+                line_in_ref_name(self.line_in_ref),
+                line_in_ref_name(scene.settings.line_in_ref)
+            ));
+        }
+        if self.phones_ref != scene.settings.phones_ref {
+            out.push(format!(
+                "Phones reference: device {}, TotalControl {}",
+                phones_ref_name(self.phones_ref),
+                phones_ref_name(scene.settings.phones_ref)
+            ));
+        }
+        out
+    }
+
     /// Parameters whose readable device value differs from `scene`.
     pub fn differences(&self, scene: &Scene) -> Vec<String> {
         let mut out = Vec::new();
-        if !self.ucx {
+        if !self.from_word_dump {
             if !self.clock_source.is_empty() && self.clock_source != scene.settings.clock_source {
                 out.push(format!(
                     "Clock source: device {}, TotalControl {}",
@@ -744,40 +888,9 @@ impl ReadableState {
                     }
                 ));
             }
-            for i in 0..2 {
-                if let Some(input) = scene.inputs.get(i) {
-                    if self.phantom[i] != input.phantom {
-                        out.push(format!(
-                            "AN{} 48 V: device {}, TotalControl {}",
-                            i + 1,
-                            self.phantom[i],
-                            input.phantom
-                        ));
-                    }
-                }
-            }
-            for (slot, i) in (2..4).enumerate() {
-                if let Some(input) = scene.inputs.get(i) {
-                    if self.pad[slot] != input.pad {
-                        out.push(format!(
-                            "AN{} PAD: device {}, TotalControl {}",
-                            i + 1,
-                            self.pad[slot],
-                            input.pad
-                        ));
-                    }
-                    if self.instrument[slot] != input.instrument {
-                        out.push(format!(
-                            "AN{} Inst: device {}, TotalControl {}",
-                            i + 1,
-                            self.instrument[slot],
-                            input.instrument
-                        ));
-                    }
-                }
-            }
+            out.extend(self.device_setting_differences(scene));
         }
-        if !self.ucx {
+        if !self.from_word_dump || self.dump_ready {
             for &(idx, gain) in &self.input_gain {
                 if let Some(input) = scene.inputs.get(idx) {
                     if input.gain != Some(gain) {
@@ -800,11 +913,89 @@ impl ReadableState {
                 }
             }
         }
+        if self.from_word_dump && self.dump_ready {
+            for i in 0..2 {
+                if let Some(input) = scene.inputs.get(i) {
+                    if self.phantom[i] != input.phantom {
+                        out.push(format!(
+                            "AN{} 48 V: device {}, TotalControl {}",
+                            i + 1,
+                            self.phantom[i],
+                            input.phantom
+                        ));
+                    }
+                }
+            }
+            for (slot, i) in (2..4).enumerate() {
+                if let Some(input) = scene.inputs.get(i) {
+                    if self.instrument[slot] != input.instrument {
+                        out.push(format!(
+                            "AN{} Inst: device {}, TotalControl {}",
+                            i + 1,
+                            self.instrument[slot],
+                            input.instrument
+                        ));
+                    }
+                    if let Some(level) = self.input_level[i] {
+                        if input.level != Some(level) {
+                            out.push(format!(
+                                "AN{} Level: device {}, TotalControl {}",
+                                i + 1,
+                                level.label(),
+                                input.level.map(InputLevel::label).unwrap_or("-")
+                            ));
+                        }
+                    }
+                }
+            }
+            for (i, input) in scene.inputs.iter().enumerate().take(4) {
+                if self.input_autoset[i] != input.autoset {
+                    out.push(format!(
+                        "AN{} AutoSet: device {}, TotalControl {}",
+                        i + 1,
+                        self.input_autoset[i],
+                        input.autoset
+                    ));
+                }
+            }
+            if let Some(code) = self.input_ref_58 {
+                if code != scene.settings.line_in_ref_58 {
+                    out.push(format!(
+                        "Line In 5-8 reference: device {code}, TotalControl {}",
+                        scene.settings.line_in_ref_58
+                    ));
+                }
+            }
+            for &(idx, code) in &self.output_ref {
+                if idx % 2 != 0 {
+                    continue;
+                }
+                let expected = match idx / 2 {
+                    0 => Some(scene.settings.phones_ref),
+                    1..=3 => Some(scene.settings.line_out_ref),
+                    _ => None,
+                };
+                if let Some(expected) = expected {
+                    if code != expected {
+                        out.push(format!(
+                            "{} reference: device {code}, TotalControl {expected}",
+                            scene
+                                .outputs
+                                .get(idx)
+                                .map(|o| o.name.as_str())
+                                .unwrap_or("output")
+                        ));
+                    }
+                }
+            }
+        }
         for &(idx, volume) in &self.output_volume {
             if let Some(output) = scene.outputs.get(idx) {
                 let dev_db = linear_db(volume);
                 let ours_db = linear_db(output.volume);
-                if (dev_db - ours_db).abs() > 0.05 {
+                // Cell level tolerance: factor 10 scaled by 0.01 against
+                // RME's 0.006 threshold, so 0.06 dB is silent.
+                if (dev_db - ours_db).abs() > 0.06 {
                     out.push(format!(
                         "{} volume: device {dev_db:.1} dB, TotalControl {ours_db:.1} dB",
                         output.name
@@ -813,6 +1004,33 @@ impl ReadableState {
             }
         }
         out
+    }
+}
+
+fn line_out_ref_name(code: u16) -> String {
+    match code {
+        1 => "-10 dBV".into(),
+        2 => "Hi Gain".into(),
+        3 => "+4 dBu".into(),
+        other => format!("code {other}"),
+    }
+}
+
+fn line_in_ref_name(code: u16) -> String {
+    match code {
+        0 => "Lo Gain".into(),
+        1 => "+4 dBu".into(),
+        3 => "-10 dBV".into(),
+        other => format!("code {other}"),
+    }
+}
+
+fn phones_ref_name(code: u16) -> String {
+    match code {
+        1 => "Hi Gain".into(),
+        2 => "-10 dBV".into(),
+        3 => "+4 dBu".into(),
+        other => format!("code {other}"),
     }
 }
 
@@ -842,27 +1060,35 @@ fn pan_split_equal_power(volume: f32, pan: i8) -> (f32, f32) {
 }
 
 /// The 2x2 coefficients for one stereo pair: `[L→L, R→L, L→R, R→R]`.
-/// Width narrows the pair toward a mono sum; MS Proc applies the mid/side
-/// encoder on top of that matrix. Shared by the UC and UCX writers.
-fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool) -> [f32; 4] {
-    let theta = (1.0 - width.clamp(-1.0, 1.0)) * std::f32::consts::FRAC_PI_4;
-    let (sin, cos) = theta.sin_cos();
+/// Width is a linear crossfade: width 1.0 keeps the sides, 0.0 sends the
+/// half-sum to both sides and -1.0 swaps them. MS Proc applies the mid/side
+/// encoder before the same crossfade. Shared by the UC and UCX writers.
+pub(crate) fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool) -> [f32; 4] {
+    let width = width.clamp(-1.0, 1.0);
     if ms_proc {
         [
-            gl * (cos + sin) * 0.5,
-            gr * (sin + cos) * 0.5,
-            gl * (cos - sin) * 0.5,
-            gr * (sin - cos) * 0.5,
+            gl * 0.5,
+            gr * width * 0.5,
+            gl * 0.5,
+            -gr * width * 0.5,
         ]
     } else {
-        [gl * cos, gr * sin, gl * sin, gr * cos]
+        let a = (1.0 + width) * 0.5;
+        let b = (1.0 - width) * 0.5;
+        [gl * a, gr * b, gl * b, gr * a]
     }
 }
+
+/// Rate index table used by the `0x11` state word and its per-input
+/// fields: the one shared status-word table.
+const STATE_RATE_MAP: [u32; 12] = crate::device::STATUS_RATE_TABLE;
 
 /// A Fireface UC or UCX opened over the kernel hwdep transport.
 pub struct Fireface {
     transport: Arc<Mutex<Box<dyn ControlTransport>>>,
     info: DeviceInfo,
+    /// Register `0x1c` hardware-revision word, read once at open.
+    hw_revision: Option<u32>,
     model: Model,
     profile: &'static crate::profile::DeviceProfile,
     inputs: Vec<InputChannel>,
@@ -871,6 +1097,12 @@ pub struct Fireface {
     settings: DeviceSettings,
     muted: HashSet<ChannelId>,
     soloed: HashSet<ChannelId>,
+    /// Solo state scoped to one output pair (submix): `(channel, pair)`.
+    soloed_at: HashSet<(ChannelId, usize)>,
+    /// Matrix cells silenced by an enabled mute group, keyed by source
+    /// channel and physical matrix block.  The stored send level is kept;
+    /// this is the effective-send override.
+    cell_mutes: HashSet<(ChannelId, usize)>,
     /// Saved volumes/pans for a muted input or playback, by submix pair.
     mute_saved: HashMap<ChannelId, (Vec<f32>, Vec<i8>)>,
     /// Saved output fader while the output is muted.
@@ -889,6 +1121,10 @@ pub struct Fireface {
     /// Cued output pair, its target pair, and the target FX-return levels
     /// saved while Cue is active.
     cue_state: Option<(usize, usize, Vec<(usize, f32)>)>,
+    /// Set by the shared mixer backend while it owns the Main/MainB output
+    /// fader cross-write law, so the device setters do not couple a second
+    /// time.
+    output_fader_coupling_suppressed: bool,
     /// Speaker pairs and their saved levels while control-room Dim is
     /// engaged.  RME's Dim attenuates the monitor speakers (Main and
     /// Speaker B), not the Phones outputs.
@@ -912,6 +1148,11 @@ pub struct Fireface {
     talkback_saved: Option<Vec<(u16, u16)>>,
     talkback_active: bool,
     talkback_config: TalkbackConfig,
+    /// Shared ProgramKeys state for remote-control execution
+    /// (SimpleARC `0x3f03` / forwarded ARC USB `0x3f06`).  This backend
+    /// only decodes its wire words; execution lives in
+    /// [`crate::program_keys`].
+    program_keys: crate::program_keys::ProgramKeys,
     /// UCX per-channel processing (inputs and outputs).  Output settings are
     /// kept for the protocol-complete scene model; the current RmeDevice
     /// trait only exposes input EQ.
@@ -939,6 +1180,9 @@ pub struct Fireface {
     state_words: HashMap<u16, u16>,
     /// Pre-connect snapshot once the startup dump completes.
     pre_connect_words: HashMap<u16, u16>,
+    /// The decoded startup dump: the intermediate between the raw
+    /// received stream and the populated data model.
+    startup_dump_decoded: Option<super::dump::DecodedDump>,
     /// At connect, leave an output state word untouched when the
     /// pre-connect dump already holds the scene value.  TotalMix writes
     /// only changed levels and routing during its restore; the mode words
@@ -946,7 +1190,22 @@ pub struct Fireface {
     skip_unchanged_output_state: bool,
     startup_dump_pending: bool,
     startup_dump_started: Instant,
-    startup_dump_timeout: Duration,
+    /// Distinct-word count at the previous poll, and how many
+    /// consecutive polls have added no new address. The live stream
+    /// (heartbeat echo, status repeats) keeps sending words after
+    /// the dump, so completion keys on the count stopping, not on
+    /// the stream going quiet.
+    startup_dump_last_len: usize,
+    startup_dump_stable_polls: u32,
+    /// The profile-class words of the pending dump. Completion is
+    /// decided by these and by drained-batch stability, never by
+    /// elapsed time.
+    startup_dump_spec: Option<crate::profile::WordDumpSpec>,
+    /// The pending packed-class capture, verbatim and in arrival
+    /// order. Matrix level and pan words share an address, so the
+    /// unpacked word map alone cannot replay them; the raw stream
+    /// is retained for the packed decoder at finish.
+    startup_dump_raw: Vec<u32>,
     /// Load a scene into the model without issuing device writes.
     dry_run: bool,
     /// UCX IF1 heartbeat sequence and next refresh time.  Without this the
@@ -961,6 +1220,14 @@ pub struct Fireface {
     /// Mono matrix cells that the per-pair model cannot express. Key is
     /// `(source 0..35, output block 0..17)`; 18..35 are software playbacks.
     matrix_overrides: HashMap<(usize, usize), f32>,
+    /// Stored (pre-staging) volumes of one input pair send while
+    /// `write_input_send` stages the solo/mute-effective volumes for
+    /// the matrix write: `(base, pair, base volume, other volume)`.
+    /// The UCX fader-record words carry the stored levels — the unit
+    /// mirrors them into the stand-alone input-mix record the startup
+    /// comparison reads — while the matrix coefficients carry the
+    /// effective levels.
+    staged_record_volumes: Option<(usize, usize, f32, f32)>,
     /// Pairs a source is actively routed to: `(source 0..35, pair)`.
     /// A matrix cell reports a level only for an active send; a source
     /// fader value in a submix the source is not routed into must not
@@ -974,6 +1241,12 @@ pub struct Fireface {
     /// IF1 writer for a real unit.  Live writes are queued here so the UI
     /// thread never sleeps through the device's burst pacing.
     async_writer: Option<Arc<AsyncWriter>>,
+    /// Last read UCX `0x11` status word and when it was read. The
+    /// engine-status path derives the device rate and the input sync from
+    /// this one word often; a fresh blocking USB read each time would sleep
+    /// behind a queued write burst. Serve a recent word and refresh only
+    /// when no write is pending.
+    status_word_cache: Mutex<Option<(Instant, Option<u32>)>>,
 }
 
 /// Flushes the open UCX scene batch when `apply_scene` returns early.
@@ -1188,7 +1461,9 @@ impl Fireface {
                 }
             }
         };
-        self.settings.sample_rate = rate;
+        /* Store the confirmed rate, not the requested one: the
+         * readback is the fact, the request is only intent. */
+        self.settings.sample_rate = confirmed;
         Ok(confirmed)
     }
 
@@ -1196,9 +1471,41 @@ impl Fireface {
     /// state word (EP0 IN request `0x11`). On internal clock this is the
     /// device's own clock setting; slaved to an external source it is the
     /// rate detected at that input. Distinct from the host graph rate.
+    /// The cached UCX `0x11` status word. The device rate and the input
+    /// sync both decode from this one word. The engine-status path reads it
+    /// often; a fresh blocking USB read each time sleeps behind a queued
+    /// write burst (a scene load or an undo/redo replay) while the backend
+    /// lock is held, stalling every other backend operation. Serve a recent
+    /// word; refresh only when no write is pending, at most once per TTL.
+    /// The word is a slowly-changing device fact, so a cached value is
+    /// correct here.
+    fn status_word(&self) -> Option<u32> {
+        const STATUS_CACHE_TTL: Duration = Duration::from_millis(1000);
+        let cached = *self.status_word_cache.lock().unwrap();
+        if let Some((at, word)) = cached {
+            if at.elapsed() < STATUS_CACHE_TTL {
+                return word;
+            }
+            let write_pending = self
+                .async_writer
+                .as_ref()
+                .map_or(false, |writer| writer.has_pending());
+            if write_pending {
+                return word;
+            }
+        }
+        let word = self
+            .vendor_in(protocol::req::STATUS, 0, 0, 4)
+            .ok()
+            .filter(|d| d.len() >= 4)
+            .map(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+        *self.status_word_cache.lock().unwrap() = Some((Instant::now(), word));
+        word
+    }
+
     pub fn device_rate(&self) -> Option<u32> {
-        let d = self.vendor_in(protocol::req::STATUS, 0, 0, 4).ok()?;
-        Self::decode_state_word_rate(&d)
+        let word = self.status_word()?;
+        Self::decode_state_word_rate(&word.to_le_bytes())
     }
 
     /// Decode the active-source rate from the four-byte `0x11` state word
@@ -1211,22 +1518,47 @@ impl Fireface {
     /// the internal-style decode) is unverified; the field decode is used
     /// as-is.
     fn decode_state_word_rate(d: &[u8]) -> Option<u32> {
-        const MAP: [u32; 12] = [
-            32000, 44100, 48000, 48000, 64000, 88200, 96000, 96000, 128000, 176400,
-            192000, 192000,
-        ];
         if d.len() < 4 {
             return None;
         }
         let word = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
-        let internal = || MAP.get(d[3] as usize).copied();
+        let internal = || STATE_RATE_MAP.get(d[3] as usize).copied();
         let index = match (word >> 9) & 7 {
             1 => (word >> 12) & 0xF, // SPDIF coax clock
             2 => (word >> 16) & 0xF, // optical clock
             3 => (word >> 20) & 0xF, // word clock
             _ => return internal(),  // internal (7) or unknown source
         };
-        MAP.get(index as usize).copied().or_else(internal)
+        STATE_RATE_MAP
+            .get(index as usize)
+            .copied()
+            .or_else(internal)
+    }
+
+    /// The lock, sync and detected rate of each digital input, read from the
+    /// `0x11` state word.  The UC uses a different status layout; its
+    /// inputs are not reported here.
+    pub fn input_sync_status(&self) -> Vec<InputSyncState> {
+        if self.model != Model::Ucx {
+            return Vec::new();
+        }
+        match self.status_word() {
+            Some(word) => Self::decode_ucx_input_sync(word),
+            None => Vec::new(),
+        }
+    }
+
+    /// Decode the per-input fields of the UCX `0x11` status word:
+    /// lock bit 0 is S/PDIF coax, bit 1 optical, bit 2 word clock.
+    fn decode_ucx_input_sync(word: u32) -> Vec<InputSyncState> {
+        crate::device::decode_status_inputs(
+            word,
+            &[
+                (SyncInput::SpdifCoax, 0),
+                (SyncInput::Optical, 1),
+                (SyncInput::WordClock, 2),
+            ],
+        )
     }
 
     fn from_transport_async(
@@ -1241,6 +1573,7 @@ impl Fireface {
         info: DeviceInfo,
         async_writer: bool,
     ) -> Result<Self, Error> {
+        info.check_requirements();
         let model = info.model;
         log::info!(
             "opened {} as {} (model {:?}, ISO {})",
@@ -1255,6 +1588,10 @@ impl Fireface {
         let mut outputs = profile.build_outputs();
 
         for (i, input) in inputs.iter_mut().enumerate() {
+            // The UC/UCX instrument inputs have a gain preamp and the
+            // model-specific pad/level switches.  They have no separate
+            // sensitivity switch; that control belongs to another backend.
+            input.sensitivity = None;
             match model {
                 Model::Uc => {
                     if i < 4 {
@@ -1325,6 +1662,7 @@ impl Fireface {
         let mut dev = Self {
             transport: Arc::new(Mutex::new(transport)),
             info,
+            hw_revision: None,
             model,
             profile,
             inputs,
@@ -1333,6 +1671,8 @@ impl Fireface {
             settings,
             muted: HashSet::new(),
             soloed: HashSet::new(),
+            soloed_at: HashSet::new(),
+            cell_mutes: HashSet::new(),
             mute_saved: HashMap::new(),
             output_mute_saved: HashMap::new(),
             mute_fx_saved: None,
@@ -1342,6 +1682,7 @@ impl Fireface {
             pfl_target: None,
             pfl_mode: false,
             pfl_exclusive: false,
+            output_fader_coupling_suppressed: false,
             cue_state: None,
             dim_saved: Vec::new(),
             dim_amount_db: -20.0,
@@ -1352,6 +1693,7 @@ impl Fireface {
             talkback_saved: None,
             talkback_active: false,
             talkback_config: TalkbackConfig::default(),
+            program_keys: crate::program_keys::ProgramKeys::default(),
             input_settings,
             output_settings,
             playback_phase,
@@ -1363,19 +1705,28 @@ impl Fireface {
             device_output_volume: HashMap::new(),
             state_words: HashMap::new(),
             pre_connect_words: HashMap::new(),
+            startup_dump_decoded: None,
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
             startup_dump_started: Instant::now(),
-            startup_dump_timeout: Duration::from_millis(2500),
+            startup_dump_last_len: 0,
+            startup_dump_stable_polls: 0,
+            startup_dump_spec: None,
+            startup_dump_raw: Vec::new(),
             dry_run: false,
             ucx_heartbeat: 0,
             ucx_heartbeat_due: Instant::now(),
             ignore_output_until: None,
             matrix_overrides: HashMap::new(),
+            staged_record_volumes: None,
             routed_pairs: HashSet::new(),
             write_batch: Arc::new(Mutex::new(None)),
             async_writer: None,
+            status_word_cache: Mutex::new(None),
         };
+        if let Ok(data) = dev.vendor_in(protocol::req::REVISION, 0, 0, 4) {
+            dev.hw_revision = crate::device::decode_revision_word(&data);
+        }
         if async_writer {
             dev.async_writer = AsyncWriter::new(Arc::new(Mutex::new(Box::new(TransportSink(
                 Arc::clone(&dev.transport),
@@ -1508,6 +1859,30 @@ impl Fireface {
         result
     }
 
+    /// Write one fader record: the level and the pan are two ordered words
+    /// on the same address and must not coalesce.
+    fn write_fader_record(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        if self.dry_run {
+            return Ok(());
+        }
+        if self.model == Model::Ucx && self.queue_fader(addr, level, pan) {
+            return Ok(());
+        }
+        // The level and pan share one address, so they must reach the
+        // control-I/O worker as one ordered record.  Sending them as two
+        // plain words would coalesce them and drop the level.
+        if let Some(writer) = &self.async_writer {
+            return writer.send_fader(addr, level, pan);
+        }
+        let result = self.write_words_paced(&[(addr, level), (addr, pan)]);
+        if let Err(e) = &result {
+            log::warn!(
+                "IF1 fader record 0x{addr:04x}=0x{level:04x}/0x{pan:04x} failed: {e:?}"
+            );
+        }
+        result
+    }
+
     fn write_words(&self, words: &[(u16, u16)]) -> Result<(), Error> {
         if self.dry_run {
             return Ok(());
@@ -1557,6 +1932,18 @@ impl Fireface {
         match slot.as_mut() {
             Some(batch) => {
                 batch.extend(words.iter().map(|&(a, v)| BatchOp::Word(a, v)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Append one fader record to the open scene batch.
+    fn queue_fader(&self, addr: u16, level: u16, pan: u16) -> bool {
+        let mut slot = self.write_batch.lock().unwrap();
+        match slot.as_mut() {
+            Some(batch) => {
+                batch.push(BatchOp::Fader(addr, level, pan));
                 true
             }
             None => false,
@@ -1683,15 +2070,23 @@ impl Fireface {
                 let ch = self.inputs.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
                 if !self.input_pair_linked(i / 2) {
-                    // An unlinked input is mono: its own source is split
-                    // across the output sides by the pan law.
+                    // An unlinked input is mono.  The UC has no output pan
+                    // table, so its cell carries the equal-power pan.
                     let pan = ch.pans.get(pair).copied().unwrap_or(0);
-                    let (left, right) = if self.output_linked(pair) {
-                        pan_split_equal_power(volume, pan)
-                    } else {
-                        pan_split(volume, pan)
-                    };
+                    let (left, right) = pan_split_equal_power(volume, pan);
                     Some(if block % 2 == 0 { left } else { right })
+                } else if !self.output_linked(pair) {
+                    // A split destination carries one source channel per
+                    // mono block.
+                    let base = i & !1;
+                    let other = base ^ 1;
+                    let left = self.inputs.get(base)?.volumes.get(pair).copied()?;
+                    let right = self.inputs.get(other)?.volumes.get(pair).copied()?;
+                    let balance =
+                        self.inputs[base].pans.get(pair).copied().unwrap_or(0) as f32 / 100.0;
+                    let gl = left * (1.0 - balance.max(0.0));
+                    let gr = right * (1.0 + balance.min(0.0));
+                    Some(if block % 2 == 0 { gl } else { gr })
                 } else {
                     let base = i & !1;
                     let other = base ^ 1;
@@ -1724,7 +2119,17 @@ impl Fireface {
                 let base = i & !1;
                 let other = base ^ 1;
                 let linked = self.playback_linked(base / 2);
-                if linked {
+                if linked && !self.output_linked(pair) {
+                    // A split destination carries one source channel per
+                    // mono block.
+                    let left = self.playbacks.get(base)?.volumes.get(pair).copied()?;
+                    let right = self.playbacks.get(other)?.volumes.get(pair).copied()?;
+                    let balance =
+                        self.playbacks[base].pans.get(pair).copied().unwrap_or(0) as f32 / 100.0;
+                    let gl = left * (1.0 - balance.max(0.0));
+                    let gr = right * (1.0 + balance.min(0.0));
+                    Some(if block % 2 == 0 { gl } else { gr })
+                } else if linked {
                     let left = self.playbacks.get(base)?.volumes.get(pair).copied()?;
                     let right = self.playbacks.get(other)?.volumes.get(pair).copied()?;
                     let left = pan_split(
@@ -1755,18 +2160,14 @@ impl Fireface {
                         rr
                     })
                 } else {
+                    // An unlinked playback channel is mono; the UC has no
+                    // output pan table, so its cell carries the equal-power
+                    // pan.
                     let ch = self.playbacks.get(i)?;
                     let volume = *ch.volumes.get(pair)?;
-                    let (left, right) = pan_split(volume, ch.pans.get(pair).copied().unwrap_or(0));
-                    Some(if block % 2 == i % 2 {
-                        if i % 2 == 0 {
-                            left
-                        } else {
-                            right
-                        }
-                    } else {
-                        0.0
-                    })
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_split_equal_power(volume, pan);
+                    Some(if block % 2 == 0 { left } else { right })
                 }
             }
             ChannelId::Output(_) => None,
@@ -1786,22 +2187,50 @@ impl Fireface {
             ChannelId::Input(i) => {
                 let ch = self.inputs.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
-                if i < 4 {
-                    let (left, right) = pan_split(volume, ch.pans.get(pair).copied().unwrap_or(0));
-                    Some(if side == 0 { left } else { right })
-                } else if side == i % 2 {
-                    Some(volume)
+                if self.input_pair_linked(i / 2) {
+                    if self.output_linked(pair) {
+                        let base = i & !1;
+                        let other = base ^ 1;
+                        let left = self.inputs.get(base)?.volumes.get(pair).copied()?;
+                        let right = self.inputs.get(other)?.volumes.get(pair).copied()?;
+                        let balance =
+                            self.inputs[base].pans.get(pair).copied().unwrap_or(0) as f32
+                                / 100.0;
+                        let gl = left * (1.0 - balance.max(0.0));
+                        let gr = right * (1.0 + balance.min(0.0));
+                        Some(if side == i % 2 {
+                            if i % 2 == 0 { gl } else { gr }
+                        } else {
+                            0.0
+                        })
+                    } else {
+                        // A split destination carries the pair level on both
+                        // mono blocks.
+                        Some(volume)
+                    }
                 } else {
-                    Some(0.0)
+                    // A mono input uses the equal-power pan into either
+                    // destination shape.
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_split_equal_power(volume, pan);
+                    Some(if side == 0 { left } else { right })
                 }
             }
             ChannelId::Playback(i) => {
                 let ch = self.playbacks.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
-                if side == i % 2 {
-                    Some(volume)
+                if self.playback_linked(i / 2) {
+                    if self.output_linked(pair) {
+                        Some(if side == i % 2 { volume } else { 0.0 })
+                    } else {
+                        Some(volume)
+                    }
                 } else {
-                    Some(0.0)
+                    // A mono playback channel uses the equal-power pan into
+                    // either destination shape.
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_split_equal_power(volume, pan);
+                    Some(if side == 0 { left } else { right })
                 }
             }
             ChannelId::Output(_) => None,
@@ -1868,6 +2297,10 @@ impl Fireface {
     }
 
     fn uc_write_matrix(&self, block: usize, source: usize, linear: f32) -> Result<(), Error> {
+        let linear = match Self::matrix_source_channel(source) {
+            Some(channel) if self.cell_mutes.contains(&(channel, block)) => 0.0,
+            _ => linear,
+        };
         let address = (block as u16) * uc::MIX_STRIDE + source as u16;
         let (mut value, index) = uc::matrix_word(linear, address);
         if linear > 0.0 && self.uc_output_phase(block) {
@@ -1909,8 +2342,23 @@ impl Fireface {
     }
 
     fn uc_set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
+        let result = self.uc_set_talkback_with_inner(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn uc_set_talkback_with_inner(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
-            return Ok(());
+            if !on {
+                return Ok(());
+            }
+            // Already engaged: restore the saved monitor levels and
+            // re-engage below with the new config, instead of dropping
+            // a dim/source change made while Talkback is on.
+            if let Some(saved) = self.uc_monitor_saved.take() {
+                self.uc_monitor_restore(&saved)?;
+            }
+            self.talkback_active = false;
         }
         if !on {
             if let Some(saved) = self.uc_monitor_saved.take() {
@@ -1996,6 +2444,8 @@ impl Fireface {
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
         if target == idx {
+            // Cueing the target pair itself forces CueChannel to -1, as
+            // on UCX: the previous cue was released above, nothing engages.
             for output in &mut self.outputs {
                 output.cue = false;
             }
@@ -2022,6 +2472,19 @@ impl Fireface {
         }
         self.uc_monitor_saved = Some(saved);
         self.cue_state = Some((idx, target, Vec::new()));
+        // The UC copy is pair-wide: mark both channels of the cued pair,
+        // as the UCX path does for a linked pair.  Without the flags the
+        // strip button never lights and re-pressing re-engages instead
+        // of releasing.
+        for output in &mut self.outputs {
+            output.cue = false;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2) {
+            out.cue = true;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2 + 1) {
+            out.cue = true;
+        }
         Ok(())
     }
 
@@ -2087,11 +2550,24 @@ impl Fireface {
         Ok(())
     }
 
-    /// Write the device-specific Speaker B active word.  The UC keeps this
-    /// state host-side.
-    fn control_room_write_speaker_b_state(&mut self, on: bool) -> Result<(), Error> {
+    /// The `0x3d00` word: the DSP output-pair index of the active monitor
+    /// pair — the Speaker B pair while Speaker B is on, the Main pair
+    /// while it is off. Speaker B on/off itself has no register; the word
+    /// only names which pair is active.
+    fn ucx_active_pair_word(&self) -> u16 {
+        self.control_room_active_monitor_pair()
+            .and_then(ucx::output_pair_dsp)
+            .map(|dsp| (dsp / 2) as u16)
+            .unwrap_or(0)
+    }
+
+    /// Write the device-specific active-pair word.  The UC keeps this
+    /// state host-side.  `on` is the Speaker B state the calling sequence
+    /// has already stored, so the word follows the stored monitor state.
+    fn control_room_write_speaker_b_state(&mut self, _on: bool) -> Result<(), Error> {
         if !self.is_uc() {
-            self.write_word(0x3d00, on as u16)?;
+            let value = self.ucx_active_pair_word();
+            self.write_word(0x3d00, value)?;
         }
         Ok(())
     }
@@ -2197,6 +2673,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if let Some(saved) = self.uc_monitor_saved.take() {
             self.uc_monitor_restore(&saved)?;
         }
@@ -2235,6 +2713,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if self.is_uc() {
             return self.uc_set_external_input(on, source, gain_db);
         }
@@ -2245,11 +2725,12 @@ impl Fireface {
         if !on {
             return Ok(());
         }
-        let Some(main) = self.settings.main_out else {
+        let pairs = self.control_room_monitor_pairs();
+        if pairs.is_empty() {
             return Err(Error::InvalidChannel(
                 "External Input needs an assigned Main Out".into(),
             ));
-        };
+        }
         let source = source
             .ok_or_else(|| Error::InvalidChannel("External Input needs a source pair".into()))?;
         let left = source * 2;
@@ -2262,57 +2743,16 @@ impl Fireface {
         if self.settings.mute_fx {
             self.set_mute_fx(false)?;
         }
-        // External Input replaces the Main Out mix only.  Speaker B and
-        // Phones keep their own submixes.
-        let pairs = vec![main];
-        let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
-        let mut writes = Vec::new();
-        let mut fx_saved = Vec::new();
-        for pair in &pairs {
-            let dsp = ucx::output_pair_dsp(*pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
-            let sources = self.inputs.len() + self.playbacks.len();
-            for source in 0..sources {
-                let Some(channel) = Self::matrix_source_channel(source) else {
-                    continue;
-                };
-                let source = match channel {
-                    ChannelId::Input(i) => Source::Input(i),
-                    ChannelId::Playback(p) => Source::Playback(p),
-                    ChannelId::Output(_) => continue,
-                };
-                for block in [dsp, dsp + 1] {
-                    writes.push((ucx::matrix_reg(block as u8, source), 0));
-                }
-            }
-            writes.push((
-                ucx::matrix_reg(dsp as u8, Source::Input(left)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            writes.push((
-                ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            for side in 0..2 {
-                let idx = pair * 2 + side;
-                if let Some(out) = self.outputs.get(idx) {
-                    fx_saved.push((idx, out.fx_return_db));
-                }
-            }
-        }
-        for (idx, _) in &fx_saved {
-            let dsp = ucx::output_pair_dsp(idx / 2)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
-            writes.push((
-                ucx::channel_reg(ucx::output_channel(dsp + idx % 2), ucx::offset::FX_RETURN),
-                0xfd76,
-            ));
-        }
-        self.settings.external_input = true;
-        writes.push((0x3f9e, self.monitor_flags()));
-        self.write_words(&writes)?;
-        self.external_input_saved = Some((pairs, fx_saved));
-        Ok(())
+        // External Input replaces both monitor mixes, Main Out and Speaker B,
+        // so the replacement stays in effect when the engineer switches
+        // between them.  Phones and the other outputs keep their submixes.
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCXUFX_EXTERNAL_ON.steps,
+            source,
+            gain_db,
+            &pairs,
+            &[],
+        )
     }
 
     /// Rewrite every cell routed to one output after its phase changes.
@@ -2397,10 +2837,19 @@ impl Fireface {
     /// fixed prefix; this function owns the 30 × `0x15`, 18 × `0x1a` and
     /// 666 × `0x12` mixer push.
     fn apply_uc_full_matrix(&mut self) -> Result<(), Error> {
-        // TotalMix writes the complete 30-entry loopback bank before the
-        // mixer push.  A single-index update is ignored by the unit.
-        self.uc_write_loopback_bank()?;
+        self.execute_full_mixer_steps(&totalcontrol_protocol::UC_FULL_MIXER.steps)
+    }
 
+    /// Execute the UC full-mixer sequence's steps.
+    fn execute_full_mixer_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::WriteLoopbackBank => self.uc_write_loopback_bank()?,
+                Step::WriteFullMatrixUc => {
         // The UC's outputs are numeric ascending (AN1/2 .. ADAT 7/8), so
         // the scene push walks the pairs in reverse hardware order with no
         // Phones exception.
@@ -2439,6 +2888,14 @@ impl Fireface {
                     let gain =
                         self.cell_gain(channel, block).unwrap_or(0.0) * self.trim_gain(channel);
                     self.uc_write_matrix(block, source, gain)?;
+                }
+            }
+        }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the full-mixer sequence"
+                    )))
                 }
             }
         }
@@ -2546,11 +3003,7 @@ impl Fireface {
         if !self.input_pair_linked(idx / 2) {
             let volume = self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0)
                 * self.trim_gain(ChannelId::Input(idx));
-            let (l, r) = if self.output_linked(pair) {
-                pan_split_equal_power(volume, pan)
-            } else {
-                pan_split(volume, pan)
-            };
+            let (l, r) = pan_split_equal_power(volume, pan);
             // `pair` is the matrix display column (AN1/2 first), which is
             // already the raw UC matrix block order.  Do not run it through
             // matrix_block(): that maps the internal Phones-first order and
@@ -2613,17 +3066,13 @@ impl Fireface {
         self.uc_write_master(block, volume)
     }
 
-    /// TotalMix repeats an output master into four submix banks when the
-    /// output balance changes (captured 0x12 indices 1001/17385/33769/50153
-    /// for SPDIF, and their +1).  Bank bits live in `wIndex` 14–15; the
-    /// output-master low level bits are zero for these levels.
+    /// Write one output master.  A balance change writes one master
+    /// per side (TMFX capture 2026-12-09: single `0x12` write per side
+    /// at balance -0.5 and +0.5, bank bits 00 in both).  The name keeps
+    /// the historical four-bank shape only; the write is single.
     fn uc_write_output_master_banks(&self, idx: usize, volume: f32) -> Result<(), Error> {
         let block = uc::matrix_block(idx, self.output_order());
-        let (value, index) = uc::matrix_word(volume, uc::MIX_MASTER + block as u16);
-        for bank in [0x0000u16, 0x4000, 0x8000, 0xc000] {
-            self.vendor_out(protocol::req::MIXER, value, index | bank)?;
-        }
-        Ok(())
+        self.uc_write_master(block, volume)
     }
 
     fn uc_write_switch(&mut self, mask: u16, on: bool) -> Result<(), Error> {
@@ -2679,33 +3128,56 @@ impl Fireface {
     /// volumes have no on-demand readback; this is the one parameter block
     /// that can be recovered before applying the host state.
     fn read_uc_levels(&mut self) {
-        if let Ok(d) = self.vendor_in(protocol::req::LEVELS, 0, 0, 4) {
-            if d.len() >= 4 {
-                self.apply_uc_levels(u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
-            }
+        let _ = self.read_uc_levels_strict();
+    }
+
+    fn read_uc_levels_strict(&mut self) -> Result<(), Error> {
+        let d = self.vendor_in(protocol::req::LEVELS, 0, 0, 4)?;
+        if d.len() < 4 {
+            return Err(Error::Io(std::io::Error::other(
+                "short 0x17 read while reading the UC switches and references",
+            )));
         }
+        self.apply_uc_levels(u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+        Ok(())
+    }
+
+    /// Re-read the UC device-settings group (`0x17` + `0x10`) and return
+    /// it as a readable snapshot. A short or failed read is an error:
+    /// callers must not compare or seed from partial settings.
+    pub fn refresh_uc_device_settings(&mut self) -> Result<ReadableState, Error> {
+        self.read_uc_levels_strict()?;
+        self.read_uc_settings_strict()?;
+        Ok(self.readable_state().unwrap_or_default())
     }
 
     /// Read the UC settings register at open.  Only the bits that map to
     /// `DeviceSettings` are applied; the host scene is written afterwards.
     fn read_uc_settings(&mut self) {
-        if let Ok(d) = self.vendor_in(protocol::req::SETTINGS, 0, 0, 4) {
-            if d.len() >= 2 {
-                let v = u16::from_le_bytes([d[0], d[1]]);
-                self.settings.clock_source = match (v >> 1) & 7 {
-                    0 => "Internal",
-                    1 => "SPDIF Coaxial",
-                    2 => "Optical",
-                    3 => "Word Clock",
-                    _ => "LTC",
-                }
-                .to_string();
-                self.settings.spdif_professional = v & 0x0080 != 0;
-                self.settings.optical_out_spdif = v & 0x0400 != 0;
-                self.settings.word_clock_single_speed = v & 0x0040 != 0;
-                self.settings.word_clock_termination = v & 0x0001 != 0;
-            }
+        let _ = self.read_uc_settings_strict();
+    }
+
+    fn read_uc_settings_strict(&mut self) -> Result<(), Error> {
+        let d = self.vendor_in(protocol::req::SETTINGS, 0, 0, 4)?;
+        if d.len() < 2 {
+            return Err(Error::Io(std::io::Error::other(
+                "short 0x10 read while reading the UC settings",
+            )));
         }
+        let v = u16::from_le_bytes([d[0], d[1]]);
+        self.settings.clock_source = match (v >> 1) & 7 {
+            0 => "Internal",
+            1 => "SPDIF Coaxial",
+            2 => "Optical",
+            3 => "Word Clock",
+            _ => "LTC",
+        }
+        .to_string();
+        self.settings.spdif_professional = v & 0x0080 != 0;
+        self.settings.optical_out_spdif = v & 0x0400 != 0;
+        self.settings.word_clock_single_speed = v & 0x0040 != 0;
+        self.settings.word_clock_termination = v & 0x0001 != 0;
+        Ok(())
     }
 
     /// The UCX options word read form (`0x10` in) returns the options under
@@ -2727,9 +3199,11 @@ impl Fireface {
                 self.settings.word_clock_termination = v & 0x0008 != 0;
                 self.settings.word_clock_single_speed = v & 0x0040 != 0;
                 self.settings.spdif_professional = v & 0x0080 != 0;
-                // EQ+D for Record is active low; optical bit set means ADAT.
+                // Bit 8 is record dry: set means the capture is the raw input
+                // without EQ and dynamics, so EQ + D for record is off.
                 self.settings.eq_for_record = v & 0x0100 == 0;
-                self.settings.optical_out_spdif = v & 0x0400 == 0;
+                // Bit 10 set means optical SPDIF; clear means ADAT.
+                self.settings.optical_out_spdif = v & 0x0400 != 0;
             }
         }
     }
@@ -2769,6 +3243,15 @@ impl Fireface {
     // ── UCX write paths ───────────────────────────────────────────────
 
     fn ucx_write_matrix(&self, dsp_output: u8, source: Source, linear: f64) -> Result<(), Error> {
+        let channel = match source {
+            Source::Input(index) => ChannelId::Input(index),
+            Source::Playback(index) => ChannelId::Playback(index),
+        };
+        let linear = if self.cell_mutes.contains(&(channel, dsp_output as usize)) {
+            0.0
+        } else {
+            linear
+        };
         let reg = ucx::matrix_reg(dsp_output, source);
         let value = ucx::matrix_gain(linear);
         self.write_word(reg, value)?;
@@ -2782,17 +3265,44 @@ impl Fireface {
 
     /// Gains of an input pair into one routing, after trim and balance.
     fn ucx_input_pair_gains(&self, base: usize, pair: usize) -> (f32, f32) {
+        let vol_base = self.inputs[base].volumes.get(pair).copied().unwrap_or(0.0);
+        let vol_other = self.inputs[base ^ 1].volumes.get(pair).copied().unwrap_or(0.0);
+        self.ucx_input_pair_gains_from(base, pair, vol_base, vol_other)
+    }
+
+    /// Pair gains from explicit member volumes: the stored pair pan
+    /// balance and the per-side trims apply either way.
+    fn ucx_input_pair_gains_from(
+        &self,
+        base: usize,
+        pair: usize,
+        vol_base: f32,
+        vol_other: f32,
+    ) -> (f32, f32) {
         let other = base ^ 1;
         let pan = self.inputs[base].pans.get(pair).copied().unwrap_or(0);
-        let left = self.inputs[base].volumes.get(pair).copied().unwrap_or(0.0)
-            * self.dest_trim(ChannelId::Input(base), pair * 2);
-        let right = self.inputs[other].volumes.get(pair).copied().unwrap_or(0.0)
-            * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
+        let left = vol_base * self.dest_trim(ChannelId::Input(base), pair * 2);
+        let right = vol_other * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
         let balance = pan.clamp(-100, 100) as f32 / 100.0;
         (
             left * (1.0 - balance.max(0.0)),
             right * (1.0 + balance.min(0.0)),
         )
+    }
+
+    /// The stored volume a fader-record word must carry for one input
+    /// into one pair: the pre-staging volume while `write_input_send`
+    /// stages effective volumes, else the model volume.
+    fn record_volume(&self, idx: usize, pair: usize) -> f32 {
+        if let Some((base, staged_pair, vol_base, vol_other)) = self.staged_record_volumes {
+            if staged_pair == pair && idx == base {
+                return vol_base;
+            }
+            if staged_pair == pair && idx == base ^ 1 {
+                return vol_other;
+            }
+        }
+        self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0)
     }
 
     /// Rewrite one routing's 2x2 matrix for an input pair, applying the
@@ -2819,12 +3329,12 @@ impl Fireface {
             .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
         let pan = self.inputs[idx].pans.get(pair).copied().unwrap_or(0);
         let base = idx & !1;
-        if idx < 4 {
+        if !self.input_pair_linked(idx / 2) {
             let volume = self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0);
             if self.inputs[base].width != 1.0 || self.inputs[base].ms_proc {
                 self.ucx_write_input_pair(base, pair)?;
             } else {
-                let (l, r) = pan_split(volume, pan);
+                let (l, r) = pan_split_equal_power(volume, pan);
                 let (l, r) = (
                     l * self.dest_trim(ChannelId::Input(idx), pair * 2),
                     r * self.dest_trim(ChannelId::Input(idx), pair * 2 + 1),
@@ -2833,8 +3343,9 @@ impl Fireface {
                 self.ucx_write_matrix(dsp as u8, source, l as f64)?;
                 self.ucx_write_matrix(dsp as u8 + 1, source, r as f64)?;
             }
+            let record_volume = self.record_volume(idx, pair);
             let level =
-                ucx::linear_to_tenths(volume * self.dest_trim(ChannelId::Input(idx), pair * 2))
+                ucx::linear_to_tenths(record_volume * self.dest_trim(ChannelId::Input(idx), pair * 2))
                     as i16;
             let pan_word = ucx::fader_pan(pan as i16);
             // The fader table is per output side.  Writing only the left
@@ -2843,8 +3354,7 @@ impl Fireface {
             // volume change forces a refresh.
             for dsp_side in [dsp, dsp + 1] {
                 let table = ucx::fader_table_reg(dsp_side as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
             return Ok(());
         }
@@ -2857,13 +3367,30 @@ impl Fireface {
             self.ucx_write_matrix(dsp as u8, Source::Input(base), gl as f64)?;
             self.ucx_write_matrix(dsp as u8 + 1, Source::Input(other), gr as f64)?;
         }
+        // The fader records carry the stored levels (the unit mirrors
+        // them into the stand-alone record); only the matrix above
+        // carries the staged effective levels. Record shape follows the
+        // decoded law: each member record carries its own stored level
+        // and the pair balance as its pan word. The matrix above keeps
+        // the balance-factored gains that carry the audio.
+        let rl = self.record_volume(base, pair)
+            * self.dest_trim(ChannelId::Input(base), pair * 2);
+        let rr = self.record_volume(other, pair)
+            * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
+        let pan_word = ucx::fader_pan(pan as i16);
         for dsp_side in [dsp, dsp + 1] {
             let t0 = ucx::fader_table_reg(dsp_side as u8, base);
             let t1 = ucx::fader_table_reg(dsp_side as u8, other);
-            self.write_word(t0, ucx::fader_level(ucx::linear_to_tenths(gl) as i16))?;
-            self.write_word(t0, ucx::fader_pan(0))?;
-            self.write_word(t1, ucx::fader_level(ucx::linear_to_tenths(gr) as i16))?;
-            self.write_word(t1, ucx::fader_pan(0))?;
+            self.write_fader_record(
+                t0,
+                ucx::fader_level(ucx::linear_to_tenths(rl) as i16),
+                pan_word,
+            )?;
+            self.write_fader_record(
+                t1,
+                ucx::fader_level(ucx::linear_to_tenths(rr) as i16),
+                pan_word,
+            )?;
         }
         Ok(())
     }
@@ -2885,6 +3412,17 @@ impl Fireface {
             .copied()
             .unwrap_or(0.0)
             * self.dest_trim(ChannelId::Playback(other), pair * 2 + 1);
+        // Balance applies at write time from the stored pans, like the
+        // input pair gains: the louder side stays, the other attenuates.
+        let balance = self.playbacks[base]
+            .pans
+            .get(pair)
+            .copied()
+            .unwrap_or(0)
+            .clamp(-100, 100) as f32
+            / 100.0;
+        let gl = gl * (1.0 - balance.max(0.0));
+        let gr = gr * (1.0 + balance.min(0.0));
         if gl <= 0.0 && gr <= 0.0 {
             return Ok(());
         }
@@ -2909,9 +3447,21 @@ impl Fireface {
         if self.playbacks[idx & !1].width != 1.0 || self.playbacks[idx & !1].ms_proc {
             return self.ucx_write_playback_pair(idx & !1, pair);
         }
-        let side = dev % 2;
-        let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
-        self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64)
+        // Mono: pan splits this channel's own level across both sides,
+        // like the UC path and the UCX mono input. A linked pair member
+        // writes only its own side; the partner call writes the other.
+        if self.playback_linked(idx / 2) {
+            let side = dev % 2;
+            let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
+            return self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64);
+        }
+        let pan = self.playbacks[idx].pans.get(pair).copied().unwrap_or(0);
+        let (l, r) = pan_split_equal_power(volume, pan);
+        let l = l * self.dest_trim(ChannelId::Playback(idx), pair * 2);
+        let r = r * self.dest_trim(ChannelId::Playback(idx), pair * 2 + 1);
+        let source = Source::Playback(dev);
+        self.ucx_write_matrix(dsp as u8, source, l as f64)?;
+        self.ucx_write_matrix((dsp + 1) as u8, source, r as f64)
     }
 
     fn ucx_write_output_volume(&self, idx: usize, volume: f32) -> Result<(), Error> {
@@ -3052,6 +3602,448 @@ impl Fireface {
         )
     }
 
+    /// Execute one UC protocol binding against this backend.
+    /// Arms mirror the UC setters: switch/reference writes are masked
+    /// read-modify-writes of the `0x17` word, preamp gains rewrite all
+    /// four words (driver flush law), phase uses the `0x18` form.
+    fn apply_uc_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        channel: ChannelId,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Codec, FieldId, Scalar, WireWrite};
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "UC binding requires an input channel, got {channel:?}"
+            )));
+        };
+        match (binding.field, binding.wire, binding.codec, scalar) {
+            (FieldId::Phase, WireWrite::UcVendor { request: 0x18 }, Codec::PhaseWord, Scalar::Bool(on)) => {
+                self.uc_write_phase(input, on)?;
+                self.inputs[input].phase = on;
+                Ok(())
+            }
+            (FieldId::Phantom, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no phantom switch on the UC"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1u16 << target, on)?;
+                    self.inputs[target].phantom = on;
+                }
+                Ok(())
+            }
+            (FieldId::Pad, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no pad"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1 << (5 - target), on)?;
+                    self.inputs[target].pad = on;
+                }
+                Ok(())
+            }
+            (FieldId::Instrument, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no instrument switch"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1 << (7 - target), on)?;
+                    self.inputs[target].instrument = on;
+                }
+                Ok(())
+            }
+            (FieldId::ReferenceLevel, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::RefCodeWord { shift }, Scalar::Index(raw)) => {
+                self.write_uc_reference(shift as u16, raw.min(u16::MAX as u32) as u16)
+            }
+            (FieldId::PreampGain, WireWrite::UcVendor { request: 0x1a }, Codec::IndexWord, Scalar::Index(gain)) => {
+                if input >= 4 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no preamp"
+                    )));
+                }
+                let clamped = gain.min(if input < 2 { 65 } else { 36 });
+                self.inputs[input].gain = Some(clamped);
+                for i in 0..4 {
+                    let max = if i < 2 { 65 } else { 36 };
+                    let g = self.inputs[i].gain.unwrap_or(0).min(max);
+                    self.vendor_out(protocol::req::PGA, g as u16, i as u16)?;
+                }
+                Ok(())
+            }
+            _ => Err(Error::InvalidChannel(format!(
+                "unsupported UC binding {:?} {:?} {:?} {:?}",
+                binding.field, binding.wire, binding.codec, scalar
+            ))),
+        }
+    }
+
+    /// Execute one protocol binding against this backend: the generic
+    /// writing machine for atomic UCX-class input bool words.
+    ///
+    /// Only `UcxChannelWord` + `BoolWord` bindings execute here; every
+    /// other wire form or codec is rejected. The per-field guards and
+    /// the write/model order mirror the corresponding setters exactly
+    /// (`set_phase`, `set_autoset`, `set_input_record`): Phase and
+    /// AutoSet write first, Record updates the model first.
+    pub fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        channel: ChannelId,
+        _dest: Option<u8>,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        if self.is_uc() {
+            return self.apply_uc_binding(binding, channel, scalar);
+        }
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "UCX binding requires an input channel, got {channel:?}"
+            )));
+        };
+        use totalcontrol_protocol::{Codec, FieldId, Scalar, WireWrite};
+        let totalcontrol_protocol::WireWrite::UcxChannelWord { offset } = binding.wire else {
+            return Err(Error::InvalidChannel(format!(
+                "binding wire form is not a UCX channel word: {:?}",
+                binding.wire
+            )));
+        };
+        let on = match (binding.codec, scalar) {
+            (Codec::BoolWord, Scalar::Bool(on)) => Some(on),
+            (Codec::LevelCodeWord, Scalar::Index(_))
+            | (Codec::IndexWord, Scalar::Index(_))
+            | (Codec::DbTenthsWord, Scalar::Number(_))
+            | (Codec::EqFieldWord, _)
+            | (Codec::DynamicsFieldWord, _) => None,
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "codec {:?} does not accept scalar {:?}",
+                    binding.codec, scalar
+                )))
+            }
+        };
+        if input >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {input}")));
+        }
+        // Field guards and model order mirror the setters.
+        match binding.field {
+            FieldId::Phase => {
+                let on = on.expect("bool scalar checked above");
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+                self.inputs[input].phase = on;
+            }
+            FieldId::AutoSet => {
+                let on = on.expect("bool scalar checked above");
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no AutoSet on the UCX"
+                    )));
+                }
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+                self.inputs[input].autoset = on;
+            }
+            FieldId::Record => {
+                let on = on.expect("bool scalar checked above");
+                self.inputs[input].record = on;
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+            }
+            FieldId::Phantom => {
+                let on = on.expect("bool scalar checked above");
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no phantom switch on the UCX"
+                    )));
+                }
+                // Mirror the trait pair wrapper: a linked pair writes
+                // both members, addressed channel first.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].phantom = on;
+                }
+            }
+            FieldId::Instrument => {
+                let on = on.expect("bool scalar checked above");
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no instrument switch"
+                    )));
+                }
+                // Mirror the trait pair wrapper: linked pair writes both.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].instrument = on;
+                }
+            }
+            FieldId::ReferenceLevel => {
+                let Scalar::Index(raw) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "LevelCodeWord binding requires an index scalar".into(),
+                    ));
+                };
+                let raw = raw.min(u16::MAX as u32) as u16;
+                if (2..4).contains(&input) {
+                    let level =
+                        InputLevel::from_code(raw).unwrap_or(InputLevel::Plus4dBu);
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(input), offset),
+                        level.code(),
+                    )?;
+                }
+                self.inputs[input].ref_level = raw;
+                self.inputs[input].level = InputLevel::from_code(raw);
+            }
+            FieldId::PreampGain => {
+                let Scalar::Index(gain) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "IndexWord binding requires an index scalar".into(),
+                    ));
+                };
+                if input >= 4 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no preamp"
+                    )));
+                }
+                let max = if input < 2 { 65 } else { 24 };
+                let gain = gain.min(max);
+                let tenths = if input < 2 { gain * 10 } else { gain * 5 };
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    tenths.min(0xffff) as u16,
+                )?;
+                self.inputs[input].gain = Some(gain);
+            }
+            FieldId::FxSend => {
+                let Scalar::Number(db) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "DbTenthsWord binding requires a number scalar".into(),
+                    ));
+                };
+                let stored = if db <= -300.0 {
+                    -300.0
+                } else {
+                    db.clamp(-65.0, 0.0)
+                };
+                let word_db = stored.clamp(-65.0, 0.0);
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    (word_db * 10.0).round() as i16 as u16,
+                )?;
+                self.inputs[input].fx_send_db = stored;
+            }
+            FieldId::EqEnabled | FieldId::LowCutEnabled => {
+                let Scalar::Bool(on) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ enable binding requires a bool scalar".into(),
+                    ));
+                };
+                if let Some(eq) = self.inputs[input].eq.as_mut() {
+                    if binding.field == FieldId::EqEnabled {
+                        eq.enabled = on;
+                    } else {
+                        eq.low_cut_enabled = on;
+                    }
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::LowCutFreq
+            | FieldId::EqBand1Freq
+            | FieldId::EqBand2Freq
+            | FieldId::EqBand3Freq
+            | FieldId::EqBand1Q
+            | FieldId::EqBand2Q
+            | FieldId::EqBand3Q
+            | FieldId::EqBand1Gain
+            | FieldId::EqBand2Gain
+            | FieldId::EqBand3Gain => {
+                let Scalar::Number(value) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ field binding requires a number scalar".into(),
+                    ));
+                };
+                let q_limits =
+                    crate::presets::eq_q_range(self.reverb_product_and_version());
+                let eq = self.inputs[input].eq.as_mut();
+                match binding.field {
+                    FieldId::LowCutFreq => {
+                        if let Some(eq) = eq {
+                            eq.low_cut_freq_hz =
+                                value.round().clamp(20.0, 500.0) as u16;
+                        }
+                    }
+                    FieldId::EqBand1Freq | FieldId::EqBand2Freq | FieldId::EqBand3Freq => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Freq => 0,
+                            FieldId::EqBand2Freq => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].freq_hz =
+                                value.round().clamp(20.0, 20_000.0) as u16;
+                        }
+                    }
+                    FieldId::EqBand1Q | FieldId::EqBand2Q | FieldId::EqBand3Q => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Q => 0,
+                            FieldId::EqBand2Q => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].q = value.clamp(q_limits.0, q_limits.1);
+                        }
+                    }
+                    _ => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Gain => 0,
+                            FieldId::EqBand2Gain => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].gain_db = value.clamp(-20.0, 20.0);
+                        }
+                    }
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::LowCutSlope => {
+                let Scalar::Index(slope) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ slope binding requires an index scalar".into(),
+                    ));
+                };
+                if let Some(eq) = self.inputs[input].eq.as_mut() {
+                    eq.low_cut_slope_db_oct = (slope.min(255) as u8).clamp(6, 24);
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::EqBand1Type | FieldId::EqBand3Type => {
+                let Scalar::Index(code) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ type binding requires an index scalar".into(),
+                    ));
+                };
+                let band = if binding.field == FieldId::EqBand1Type { 0 } else { 2 };
+                let band_type = match (band, code.min(3)) {
+                    (0, 1) => EqBandType::LowShelf,
+                    (2, 1) => EqBandType::HighShelf,
+                    (2, 2) => EqBandType::LowPass,
+                    _ => EqBandType::Bell,
+                };
+                let Some(eq) = self.inputs[input].eq.as_mut() else {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no EQ"
+                    )));
+                };
+                eq.bands[band].band_type = band_type;
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::AutoLevelEnabled
+            | FieldId::DynamicsEnabled
+            | FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio => {
+                let Scalar::Number(value) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "dynamics binding requires a number scalar".into(),
+                    ));
+                };
+                let on = value >= 0.5;
+                let Some(dynamics) = self.inputs[input].dynamics.as_mut() else {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no dynamics"
+                    )));
+                };
+                match binding.field {
+                    FieldId::AutoLevelEnabled => dynamics.auto_level = on,
+                    FieldId::DynamicsEnabled => dynamics.on = on,
+                    FieldId::AutoMaxGain => dynamics.auto_max_gain_db = value.clamp(0.0, 18.0),
+                    FieldId::AutoHeadroom => dynamics.auto_headroom_db = value.clamp(3.0, 12.0),
+                    FieldId::AutoRise => dynamics.auto_rise_s = value.clamp(0.1, 9.9),
+                    FieldId::CompGain => dynamics.gain_db = value.clamp(-30.0, 30.0),
+                    FieldId::CompAttack => {
+                        dynamics.attack_ms = value.round().clamp(0.0, 200.0) as u16
+                    }
+                    FieldId::CompRelease => {
+                        dynamics.release_ms = value.round().clamp(100.0, 999.0) as u16
+                    }
+                    FieldId::CompThreshold => {
+                        dynamics.comp_threshold_db = value.clamp(-60.0, 0.0)
+                    }
+                    FieldId::CompRatio => dynamics.comp_ratio = value.clamp(1.0, 10.0),
+                    FieldId::ExpThreshold => {
+                        dynamics.exp_threshold_db = value.clamp(-99.0, -20.0)
+                    }
+                    _ => dynamics.exp_ratio = value.clamp(1.0, 10.0),
+                }
+                let mutated = *dynamics;
+                self.ucx_write_dynamics(ChannelId::Input(input), &mutated)?;
+                self.inputs[input].dynamics = Some(mutated.clamped());
+            }
+            other => {
+                return Err(Error::InvalidChannel(format!(
+                    "no machine model update for field {other:?}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
     /// Fold a channel's dynamics / Auto Level values into the cached
     /// `ChannelSettings` without writing them.  `ucx_write_channel_settings`
     /// writes the same 12 registers, so a scene apply can update the cache
@@ -3127,14 +4119,8 @@ impl Fireface {
         let dyn_offsets = [
             (ucx::offset::DYN_ON, settings.dynamics.on as u16),
             (ucx::offset::DYN_GAIN, settings.dynamics.gain_tenths as u16),
-            (
-                ucx::offset::DYN_ATTACK,
-                settings.dynamics.attack_ms.saturating_add(1),
-            ),
-            (
-                ucx::offset::DYN_RELEASE,
-                settings.dynamics.release_ms.saturating_add(1),
-            ),
+            (ucx::offset::DYN_ATTACK, settings.dynamics.attack_ms),
+            (ucx::offset::DYN_RELEASE, settings.dynamics.release_ms),
             (
                 ucx::offset::COMP_THRESHOLD,
                 settings.dynamics.comp_threshold_tenths as u16,
@@ -3172,7 +4158,11 @@ impl Fireface {
     fn ucx_write_reverb(&self, reverb: &Reverb) -> Result<(), Error> {
         let words = [
             (0x3c00u16, reverb.on as u16),
-            (0x3c01, reverb.kind as u16),
+            (
+                0x3c01,
+                crate::presets::algorithm_leaf_to_wire_gen(reverb.kind, self.reverb_fifteen_name())
+                    as u16,
+            ),
             (0x3c02, reverb.pre_delay_ms),
             (0x3c03, reverb.low_cut_hz),
             (
@@ -3189,7 +4179,7 @@ impl Fireface {
             (0x3c0a, reverb.high_damp_hz),
             (0x3c0b, reverb.smoothness as u16),
             (0x3c0c, (reverb.volume_db * 10.0).round() as i16 as u16),
-            (0x3c0d, reverb.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c0d, reverb.width.round().clamp(0.0, 100.0) as u16),
         ];
         self.write_words(&words)
     }
@@ -3202,7 +4192,7 @@ impl Fireface {
             (0x3c23, echo.feedback as u16),
             (0x3c24, echo.high_cut as u16),
             (0x3c25, (echo.volume_db * 10.0).round() as i16 as u16),
-            (0x3c26, echo.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c26, echo.width.round().clamp(0.0, 100.0) as u16),
         ];
         self.write_words(&words)
     }
@@ -3269,6 +4259,7 @@ impl Fireface {
     }
 
     fn ucx_write_clock(&self, clock: u16) -> Result<(), Error> {
+        log::info!("UCX clock field write: {clock} (mask 0x0006)");
         self.vendor_out(protocol::req::SETTINGS, clock << 1, 0x0006)
     }
 
@@ -3278,22 +4269,54 @@ impl Fireface {
 
     fn sync_input_eq(&mut self, idx: usize) {
         if !self.is_uc() {
+            let key = self.reverb_product_and_version();
             if let Some(eq) = self.inputs.get(idx).and_then(|i| i.eq) {
-                apply_eq_to_settings(&eq, &mut self.input_settings[idx]);
+                apply_eq_to_settings(&eq, &mut self.input_settings[idx], key);
             }
         }
     }
 
     fn sync_output_eq(&mut self, idx: usize) {
         if !self.is_uc() {
+            let key = self.reverb_product_and_version();
             if let Some(eq) = self.outputs.get(idx).and_then(|o| o.eq) {
-                apply_eq_to_settings(&eq, &mut self.output_settings[idx]);
+                apply_eq_to_settings(&eq, &mut self.output_settings[idx], key);
             }
         }
     }
 
     pub fn firmware(&self) -> u32 {
         self.info.firmware
+    }
+
+    /// Hardware-revision word (register `0x1c`), when the unit answered.
+    pub fn hardware_revision(&self) -> Option<u32> {
+        self.hw_revision
+    }
+
+    /// The (TMFX product id, DSP-software version word) pair for
+    /// the reverb generation law. On the UCX the version word is
+    /// the high byte of dump word `0x3f00` (the unit reports DSP
+    /// SW 26 as `0x3f00 = 0x1a00`); before any dump arrives it
+    /// holds the TMFX host constructor default 1000.
+    pub fn reverb_product_and_version(&self) -> crate::device::GenerationKey {
+        let product = match self.model {
+            Model::Ucx => 6,
+            Model::Uc => 3,
+        };
+        let version = self
+            .state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u16)
+            .unwrap_or(1000);
+        crate::device::GenerationKey { product, version }
+    }
+
+    /// Whether this unit speaks the current (15-name) reverb
+    /// generation. See [`crate::presets::reverb_fifteen_name_generation`].
+    pub fn reverb_fifteen_name(&self) -> bool {
+        let key = self.reverb_product_and_version();
+        crate::presets::reverb_fifteen_name_generation(key.product, key.version)
     }
 
     pub fn serial(&self) -> &str {
@@ -3307,20 +4330,45 @@ impl Fireface {
     /// Snapshot the UC values that have an on-demand readback or a queued
     /// front-panel event.  Returns `None` for the UCX, whose readback path
     /// is not implemented yet.
-    /// Ask the unit for its full state dump and drain it.  The UCX does not
-    /// send this dump spontaneously on Linux: the host must write
-    /// `0x3f99 = 0x0812` after the state endpoint is running.  The dump is
-    /// then buffered by the kernel and arrives as ordinary `0x8d` words.
-    /// Request the pre-connect dump and return immediately.  Normal event
-    /// polling drains it; `startup_dump_complete` reports when the snapshot
-    /// is ready.
-    pub fn begin_startup_state_dump(&mut self, timeout: Duration) -> Result<(), Error> {
+    /// The profile class's named dump words, when this unit's class
+    /// reports its stored state as a word dump.
+    fn word_dump_spec(&self) -> Option<crate::profile::WordDumpSpec> {
+        match self.profile.startup_capture() {
+            crate::profile::StartupCapture::WordDump(spec) => Some(spec),
+            _ => None,
+        }
+    }
+
+    /// Whether `words` satisfy this class's named completion words.
+    fn dump_words_complete(&self, words: &HashMap<u16, u16>) -> bool {
+        self.word_dump_spec()
+            .is_some_and(|spec| dump_is_complete(words, &spec))
+    }
+
+    /// Request the unit's stored state as a word dump and return
+    /// immediately. The unit does not send this dump spontaneously:
+    /// the host writes the profile class's named request word after
+    /// the state endpoint is running. The dump is then buffered by
+    /// the kernel and arrives as ordinary state words. Normal event
+    /// polling drains it; `startup_dump_complete` reports when the
+    /// snapshot is ready. Completion is the class sentinel plus
+    /// drained-batch stability, never elapsed time.
+    pub fn begin_startup_state_dump(&mut self) -> Result<(), Error> {
+        let Some(spec) = self.word_dump_spec() else {
+            return Err(Error::Io(std::io::Error::other(
+                "this unit's class has no word-dump startup transfer",
+            )));
+        };
         self.state_words.clear();
         self.pre_connect_words.clear();
+        self.startup_dump_decoded = None;
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
-        self.startup_dump_timeout = timeout;
-        self.write_word(0x3f99, 0x0812)?;
+        self.startup_dump_last_len = 0;
+        self.startup_dump_stable_polls = 0;
+        self.startup_dump_spec = Some(spec);
+        self.startup_dump_raw.clear();
+        self.write_word(spec.request.0, spec.request.1)?;
         self.flush_write_batch()
     }
 
@@ -3336,32 +4384,208 @@ impl Fireface {
         &self.pre_connect_words
     }
 
+    /// The decoded startup dump, once a capture has finished. This
+    /// is the intermediate store between the raw received stream
+    /// and the populated data model.
+    pub fn decoded_startup_dump(&self) -> Option<&super::dump::DecodedDump> {
+        self.startup_dump_decoded.as_ref()
+    }
+
+    /// Apply the requested dump's link words to the model.
+    ///
+    /// The dump is the ground truth for the pair links at connect.  The model
+    /// must know the real state before a saved link is applied, or a saved
+    /// join looks like a no-op on a split unit (and the split survives the
+    /// restore).  The dump is complete at this point; a timeout leaves the
+    /// defaults untouched.
+    /// Apply one live link word from the UCX state stream.
+    fn apply_ucx_link_word(&mut self, addr: u16, value: u16) {
+        if self.model != Model::Ucx {
+            return;
+        }
+        let offset = (addr & 0xff) as u8;
+        let index = (addr >> 8) as usize;
+        if offset == ucx::offset::INPUT_STEREO && index < self.inputs.len() {
+            let pair = index / 2;
+            if self.settings.input_pair_link.len() <= pair {
+                self.settings.input_pair_link.resize(pair + 1, true);
+            }
+            self.settings.input_pair_link[pair] = value != 0;
+        } else if offset == ucx::offset::OUTPUT_STEREO {
+            let block = index as u16;
+            if let Some(pair) = super::dump::OUTPUT_BLOCKS
+                .iter()
+                .position(|candidate| *candidate == block)
+            {
+                if self.settings.output_link.len() <= pair {
+                    self.settings.output_link.resize(pair + 1, true);
+                }
+                self.settings.output_link[pair] = value != 0;
+            }
+        }
+    }
+
+    fn apply_ucx_dump_links(&mut self) {
+        let Some(spec) = self.word_dump_spec() else {
+            return;
+        };
+        if !dump_is_complete(&self.pre_connect_words, &spec) {
+            return;
+        }
+        for pair in 0..9 {
+            let input = self
+                .pre_connect_words
+                .get(&(((pair as u16 * 2) << 8) | 0x02))
+                .copied()
+                .unwrap_or(1)
+                != 0;
+            if self.settings.input_pair_link.len() <= pair {
+                self.settings.input_pair_link.resize(pair + 1, true);
+            }
+            self.settings.input_pair_link[pair] = input;
+
+            let block = super::dump::OUTPUT_BLOCKS[pair];
+            let output = self
+                .pre_connect_words
+                .get(&((block << 8) | 0x04))
+                .copied()
+                .unwrap_or(1)
+                != 0;
+            if self.settings.output_link.len() <= pair {
+                self.settings.output_link.resize(pair + 1, true);
+            }
+            self.settings.output_link[pair] = output;
+        }
+    }
+
     fn finish_startup_dump(&mut self) {
         if !self.startup_dump_pending {
             return;
         }
         self.startup_dump_pending = false;
         self.pre_connect_words = self.state_words.clone();
+        // Decode through the generalized intermediate before normal
+        // operation. The raw words stay in `pre_connect_words`; the
+        // decoded dump classifies them and extracts the version.
+        self.startup_dump_decoded = self.startup_dump_spec.map(|spec| {
+            // The profile class's decoder decides the capture
+            // shape: the word-map class decodes the map; a packed
+            // class decodes its retained raw stream in arrival
+            // order. A packed class fed only through the word map
+            // keeps the map decode (its matrix halves have already
+            // collapsed upstream, as the decoder documents).
+            use crate::profile::DumpDecoder;
+            match spec.decoder {
+                DumpDecoder::UcxUfx => super::dump::DecodedDump::decode_words(
+                    spec.decoder,
+                    self.pre_connect_words.clone(),
+                    &spec,
+                    self.profile.id.tmfx_product(),
+                    self.inputs.len(),
+                    self.outputs.len(),
+                ),
+                _ if !self.startup_dump_raw.is_empty() => {
+                    super::dump::DecodedDump::decode_packed(
+                        spec.decoder,
+                        &self.startup_dump_raw,
+                        &spec,
+                        self.profile.id.tmfx_product(),
+                        self.inputs.len(),
+                        self.outputs.len(),
+                    )
+                }
+                _ => super::dump::DecodedDump::decode_words(
+                    spec.decoder,
+                    self.pre_connect_words.clone(),
+                    &spec,
+                    self.profile.id.tmfx_product(),
+                    self.inputs.len(),
+                    self.outputs.len(),
+                ),
+            }
+        });
+        self.apply_ucx_dump_links();
         log::info!(
-            "captured UCX startup dump: {} words in {:?}",
+            "captured startup dump: {} words in {:?}",
             self.pre_connect_words.len(),
             self.startup_dump_started.elapsed()
         );
     }
 
+    /// Apply a REG1 mirror word from the requested dump or live state stream.
+    /// The unit reports clock source, rate index, word-clock single speed,
+    /// termination, optical format and SPDIF professional here.
+    fn apply_ucx_global_word(&mut self, addr: u16, value: u16) {
+        match addr {
+            0x3d20 => {
+                // Not a reliable clock-source mirror: changing the clock
+                // through the options word leaves this word unchanged. The
+                // clock source comes from the options-word read form.
+                log::debug!("UCX 0x3d20 = {value} (not the clock source)");
+            }
+            0x3d21 => {
+                const RATES: [u32; 9] = [
+                    32_000, 44_100, 48_000, 64_000, 88_200, 96_000, 128_000, 176_400, 192_000,
+                ];
+                if let Some(rate) = RATES.get(value as usize) {
+                    self.settings.sample_rate = *rate;
+                    log::info!("UCX rate mirror 0x3d21 = {value} -> {rate} Hz");
+                } else {
+                    log::info!("UCX rate mirror 0x3d21 = {value} -> out of range");
+                }
+            }
+            0x3d22 => {
+                self.settings.word_clock_single_speed = value != 0;
+                log::info!("UCX word-clock single-speed 0x3d22 = {value}");
+            }
+            0x3d40 => {
+                self.settings.word_clock_termination = value != 0;
+                log::info!("UCX word-clock termination 0x3d40 = {value}");
+            }
+            0x3d41 => {
+                // The mirror follows options-word bit 10: 0 = ADAT,
+                // 1 = SPDIF.
+                self.settings.optical_out_spdif = value != 0;
+                log::info!(
+                    "UCX optical-format mirror 0x3d41 = {value} -> spdif={}",
+                    value != 0
+                );
+            }
+            0x3d42 => {
+                self.settings.spdif_professional = value != 0;
+                log::info!("UCX SPDIF-professional 0x3d42 = {value}");
+            }
+            _ => {}
+        }
+    }
+
+    /// Decode an input-gain state word.  Inputs 1/2 use whole dB; inputs 3/4
+    /// use 0.5 dB steps.
+    pub(crate) fn ucx_gain_from_state(addr: u16, value: u16) -> Option<(usize, u32)> {
+        let idx = ucx::input_gain_index(addr)?;
+        let raw = value as u32;
+        let (gain, max) = if idx < 2 {
+            ((raw + 5) / 10, 65)
+        } else {
+            ((raw + 2) / 5, 24)
+        };
+        Some((idx, gain.min(max)))
+    }
+
+    /// Decode an output-volume state word into its internal output index and
+    /// linear level.
+    fn ucx_volume_from_state(addr: u16, value: u16) -> Option<(usize, f32)> {
+        let idx = ucx::output_index_from_state(addr)?;
+        Some((idx, ucx::tenths_to_linear(value)))
+    }
+
     fn record_ucx_readable_word(&mut self, addr: u16, value: u16) {
-        if let Some(idx) = ucx::input_gain_index(addr) {
-            let raw = value as u32;
-            let (gain, max) = if idx < 2 {
-                ((raw + 5) / 10, 65)
-            } else {
-                ((raw + 2) / 5, 24)
-            };
-            self.device_input_gain.insert(idx, gain.min(max));
+        self.apply_ucx_global_word(addr, value);
+        if let Some((idx, gain)) = Self::ucx_gain_from_state(addr, value) {
+            self.device_input_gain.insert(idx, gain);
             return;
         }
-        if let Some(idx) = ucx::output_index_from_state(addr) {
-            let volume = ucx::tenths_to_linear(value);
+        if let Some((idx, volume)) = Self::ucx_volume_from_state(addr, value) {
             self.device_output_volume.insert(idx, volume);
         }
     }
@@ -3388,30 +4612,25 @@ impl Fireface {
         result
     }
 
-    pub fn capture_state_dump(&mut self, timeout: Duration) -> Result<(), Error> {
-        self.startup_dump_pending = false;
-        self.state_words.clear();
-        self.write_word(0x3f99, 0x0812)?;
-        self.flush_write_batch()?;
-
-        let started = Instant::now();
-        let mut last_len = 0;
-        let mut last_change = Instant::now();
-        while started.elapsed() < timeout {
+    pub fn capture_state_dump(&mut self) -> Result<(), Error> {
+        self.begin_startup_state_dump()?;
+        let bound = self.capture_outer_bound();
+        let started = std::time::Instant::now();
+        while self.startup_dump_pending() {
             self.poll_events()?;
-            if self.state_words.len() != last_len {
-                last_len = self.state_words.len();
-                last_change = Instant::now();
+            if self.startup_dump_pending() {
+                if bound.is_some_and(|limit| started.elapsed() >= limit) {
+                    // The class liveness bound ended the wait without
+                    // proof. This direct capture reports it as an
+                    // error; the shared startup law keeps the partial
+                    // words and marks them incomplete instead.
+                    return Err(Error::Io(std::io::Error::other(
+                        "state dump capture exceeded its outer bound",
+                    )));
+                }
+                self.wait_for_connect_capture()?;
             }
-            if self.state_words.contains_key(&0x3d00)
-                && self.state_words.len() > 1500
-                && last_change.elapsed() > Duration::from_millis(120)
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
         }
-        self.poll_events()?;
         Ok(())
     }
 
@@ -3429,28 +4648,98 @@ impl Fireface {
             .iter()
             .map(|(&i, &g)| (i, g))
             .collect();
-        input_gain.sort_unstable_by_key(|(i, _)| *i);
         let mut output_volume: Vec<(usize, f32)> = self
             .device_output_volume
             .iter()
             .map(|(&i, &v)| (i, v))
             .collect();
-        output_volume.sort_unstable_by_key(|(i, _)| *i);
         if !self.is_uc() {
-            // The UCX reports only the gain and output-volume maps.  The
-            // options word, references and preamp switches are write-only.
+            let dump_ready = self.dump_words_complete(&self.state_words);
+            if !dump_ready {
+                return Some(ReadableState {
+                    from_word_dump: true,
+                    input_gain,
+                    output_volume,
+                    ..ReadableState::default()
+                });
+            }
+            // The requested full dump is the preamp-readback source.  It
+            // carries 48 V/Level, Inst, AutoSet and the output references
+            // that the sparse running stream does not report.
+            input_gain.clear();
+            output_volume.clear();
+            let mut phantom = [false; 2];
+            let mut instrument = [false; 2];
+            let mut input_level = [None; 4];
+            let mut input_autoset = [false; 4];
+            for idx in 0..4 {
+                let base = (idx as u16) << 8;
+                if let Some(&word) = self.state_words.get(&(base | 0x07)) {
+                    let raw = word as u32;
+                    let gain = if idx < 2 {
+                        ((raw + 5) / 10).min(65)
+                    } else {
+                        ((raw + 2) / 5).min(24)
+                    };
+                    input_gain.push((idx, gain));
+                }
+                if let Some(&word) = self.state_words.get(&(base | 0x08)) {
+                    if idx < 2 {
+                        phantom[idx] = word & 1 != 0;
+                    } else {
+                        input_level[idx] = InputLevel::from_code(word);
+                    }
+                }
+                if let Some(&word) = self.state_words.get(&(base | 0x09)) {
+                    if (2..4).contains(&idx) {
+                        instrument[idx - 2] = word != 0;
+                    }
+                }
+                if let Some(&word) = self.state_words.get(&(base | 0x0a)) {
+                    input_autoset[idx] = word != 0;
+                }
+            }
+            for idx in 0..self.outputs.len() {
+                if let Some(reg) = Self::ucx_output_reg(idx, ucx::offset::MUTE_OR_FADER) {
+                    if let Some(&word) = self.state_words.get(&reg) {
+                        output_volume.push((idx, ucx::tenths_to_linear(word)));
+                    }
+                }
+            }
+            let mut output_ref = Vec::new();
+            for idx in 0..self.outputs.len() {
+                if let Some(reg) = Self::ucx_output_reg(idx, ucx::offset::OUTPUT_REF_LEVEL) {
+                    if let Some(&word) = self.state_words.get(&reg) {
+                        output_ref.push((idx, word));
+                    }
+                }
+            }
             return Some(ReadableState {
-                ucx: true,
+                from_word_dump: true,
+                phantom,
+                instrument,
+                input_level,
+                input_autoset,
+                input_ref_58: self.state_words.get(&0x0407).copied(),
+                output_ref,
                 input_gain,
                 output_volume,
+                dump_ready: true,
                 ..ReadableState::default()
             });
         }
+        input_gain.sort_unstable_by_key(|(i, _)| *i);
+        output_volume.sort_unstable_by_key(|(i, _)| *i);
         Some(ReadableState {
-            ucx: false,
+            from_word_dump: false,
             clock_source: self.settings.clock_source.clone(),
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
+            word_clock_termination: self.settings.word_clock_termination,
+            word_clock_single_speed: self.settings.word_clock_single_speed,
+            line_out_ref: self.settings.line_out_ref,
+            line_in_ref: self.settings.line_in_ref,
+            phones_ref: self.settings.phones_ref,
             phantom: [
                 self.inputs.first().map(|i| i.phantom).unwrap_or(false),
                 self.inputs.get(1).map(|i| i.phantom).unwrap_or(false),
@@ -3465,6 +4754,7 @@ impl Fireface {
             ],
             input_gain,
             output_volume,
+            ..ReadableState::default()
         })
     }
 
@@ -3487,7 +4777,7 @@ impl Fireface {
     /// Measured bits (H69–H101), and no others were ever observed:
     /// bits 1–2 clock source, `0x008` word-clock input termination, `0x040`
     /// word-clock out single speed, `0x080` SPDIF professional, `0x100`
-    /// EQ for Record *disabled* (active low), `0x400` optical out ADAT
+    /// EQ + D for record *disabled* (active low), `0x400` optical out ADAT
     /// (0 = SPDIF).
     fn ucx_options_word(&self) -> u16 {
         // Index 1487 is a full-word update: leave the clock source in place
@@ -3511,7 +4801,7 @@ impl Fireface {
         if !self.settings.eq_for_record {
             word |= 0x0100;
         }
-        if !self.settings.optical_out_spdif {
+        if self.settings.optical_out_spdif {
             word |= 0x0400;
         }
         word
@@ -3599,6 +4889,16 @@ impl Fireface {
     /// Word-clock input termination: bit 0 of the UC options word,
     /// `0x008` in the UCX one.
     pub fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        // The earlier UC board (firmware below 138) sets termination
+        // with a rear mechanical switch; options bit 0 is inert
+        // there, so no direct caller may write it either. The
+        // capability gate in `capabilities()` hides the row on the
+        // same revision test.
+        if self.is_uc() && self.firmware() < 138 {
+            return Err(Error::InvalidChannel(
+                "word clock termination is a rear mechanical switch on this UC revision".into(),
+            ));
+        }
         self.settings.word_clock_termination = on;
         if self.is_uc() {
             self.uc_write_options()
@@ -3647,13 +4947,25 @@ impl Fireface {
         if self.is_uc() {
             return self.uc_set_talkback_with(on, config);
         }
+        let result = self.set_talkback_with_ucx(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn set_talkback_with_ucx(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
-            return Ok(());
+            if !on {
+                return Ok(());
+            }
+            // Already engaged: run the OFF burst with the stored config
+            // and re-engage below with the new config, instead of
+            // dropping a dim/source change made while Talkback is on.
+            let stored = self.talkback_config;
+            self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_OFF.steps, &stored)?;
+            self.talkback_active = false;
         }
         if !on {
-            if let Some(saved) = self.talkback_saved.take() {
-                self.write_words(&saved)?;
-            }
+            self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_OFF.steps, config)?;
             self.talkback_active = false;
             return Ok(());
         }
@@ -3670,18 +4982,19 @@ impl Fireface {
         if source >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("talkback input {source}")));
         }
-        let main_pair = self.settings.main_out;
-        let receivers: Vec<usize> = (0..BLOCKS)
-            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
-            .collect();
-        let main_outputs: Vec<usize> = main_pair
-            .map(|pair| vec![pair * 2, pair * 2 + 1])
-            .unwrap_or_default();
+        self.execute_talkback_steps(&totalcontrol_protocol::UCXUFX_TALKBACK_ON.steps, config)
+    }
 
-        // (address, previous value, activation value), de-duplicated by
-        // address in case a source route and a normal send share a cell.
+    /// Execute a talkback sequence's steps (UCX class). Guards and the
+    /// no-burst cases live in `set_talkback_with`; this runs only the
+    /// burst assembly and restore steps of `UCXUFX_TALKBACK_ON`/`OFF`.
+    fn execute_talkback_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{DimSource, Step};
         let mut edits: Vec<(u16, u16, u16)> = Vec::new();
-
         fn push_edit(edits: &mut Vec<(u16, u16, u16)>, addr: u16, old: u16, new: u16) {
             // Fader records deliberately use the same address twice (level
             // then pan), so do not coalesce by address.
@@ -3775,60 +5088,91 @@ impl Fireface {
             }
         }
 
-        for &output in &receivers {
-            add_sends(self, &mut edits, output, config.dim_db);
-        }
-        for &output in &main_outputs {
-            add_sends(self, &mut edits, output, config.listenback_dim_db);
-        }
-
-        // Source routes are written after the attenuated normal sends so a
-        // source that is also a normal send cannot overwrite the talkback
-        // route with the dimmed value.  The reference app omits the source
-        // block when Listenback uses the same input: the captured form is
-        // the short 36-byte burst.
-        if config.listenback != Some(source) {
-            for &output in &receivers {
-                source_block(self, &mut edits, output, source);
-            }
-        }
-        if let Some(listen) = config.listenback {
-            if listen != source {
-                for &output in &main_outputs {
-                    source_block(self, &mut edits, output, listen);
+        let source = config.source.unwrap_or(0);
+        let main_pair = self.settings.main_out;
+        let receivers: Vec<usize> = (0..BLOCKS)
+            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
+            .collect();
+        let main_outputs: Vec<usize> = main_pair
+            .map(|pair| vec![pair * 2, pair * 2 + 1])
+            .unwrap_or_default();
+        for step in steps {
+            match step {
+                Step::CaptureUndo => edits.clear(),
+                Step::DimActiveSends { receivers: is_receivers, dim } => {
+                    let dim_db = match dim {
+                        DimSource::Talkback => config.dim_db,
+                        DimSource::Listenback => config.listenback_dim_db,
+                    };
+                    let targets = if *is_receivers { &receivers } else { &main_outputs };
+                    for &output in targets {
+                        add_sends(self, &mut edits, output, dim_db);
+                    }
+                }
+                Step::RouteSource { receivers: is_receivers } => {
+                    if *is_receivers {
+                        if config.listenback != Some(source) {
+                            for &output in &receivers {
+                                source_block(self, &mut edits, output, source);
+                            }
+                        }
+                    } else if let Some(listen) = config.listenback {
+                        if listen != source {
+                            for &output in &main_outputs {
+                                source_block(self, &mut edits, output, listen);
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturns => {
+                    let mut fx_outputs = receivers.clone();
+                    fx_outputs.extend(main_outputs.iter().copied());
+                    fx_outputs.sort_unstable();
+                    fx_outputs.dedup();
+                    for output in fx_outputs {
+                        let Some(out) = self.outputs.get(output) else {
+                            continue;
+                        };
+                        let old =
+                            (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
+                        let pair = output / 2;
+                        let dsp = ucx::output_pair_dsp(pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {output}"))
+                        })?;
+                        let addr = ucx::channel_reg(
+                            ucx::output_channel(dsp + output % 2),
+                            ucx::offset::FX_RETURN,
+                        );
+                        push_edit(&mut edits, addr, old, 0xfd76);
+                    }
+                }
+                Step::SetMonitorFlag(bit) => {
+                    let old_flag = (self.settings.mono as u16) << 1
+                        | ((self.settings.external_input as u16) << 5);
+                    push_edit(&mut edits, 0x3f9e, old_flag, old_flag | bit);
+                }
+                Step::SubmitBurst => {
+                    let old: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, o, _)| (*a, *o)).collect();
+                    let new: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, _, n)| (*a, *n)).collect();
+                    self.talkback_saved = Some(old);
+                    self.talkback_active = true;
+                    self.write_words(&new)?;
+                }
+                Step::RestoreUndo => {
+                    if let Some(saved) = self.talkback_saved.take() {
+                        self.write_words(&saved)?;
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a talkback sequence"
+                    )))
                 }
             }
         }
-
-        let mut fx_outputs = receivers.clone();
-        fx_outputs.extend(main_outputs);
-        fx_outputs.sort_unstable();
-        fx_outputs.dedup();
-        for output in fx_outputs {
-            let Some(out) = self.outputs.get(output) else {
-                continue;
-            };
-            let old = (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
-            let pair = output / 2;
-            let dsp = ucx::output_pair_dsp(pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {output}")))?;
-            let addr = ucx::channel_reg(
-                ucx::output_channel(dsp + output % 2),
-                ucx::offset::FX_RETURN,
-            );
-            push_edit(&mut edits, addr, old, 0xfd76);
-        }
-
-        let old_flag =
-            (self.settings.mono as u16) << 1 | ((self.settings.external_input as u16) << 5);
-        let flag_addr = 0x3f9e;
-        push_edit(&mut edits, flag_addr, old_flag, old_flag | 1);
-
-        let old: Vec<(u16, u16)> = edits.iter().map(|(a, o, _)| (*a, *o)).collect();
-        let new: Vec<(u16, u16)> = edits.iter().map(|(a, _, n)| (*a, *n)).collect();
-        self.talkback_saved = Some(old);
-        self.talkback_active = true;
-        self.write_words(&new)
+        Ok(())
     }
 
     /// Compatibility entry point for callers that have no Control Room
@@ -3839,48 +5183,85 @@ impl Fireface {
 
     /// Toggle M/S processing on a linked input pair.  The UC writes the
     /// matrix only; the UCX also writes `NN05` on both channels.
+    /// Toggle record enable on one hardware input (`0xNN03`).
+    pub fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {idx}")));
+        }
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.record = on;
+        }
+        if self.is_uc() {
+            return Ok(());
+        }
+        self.write_word(
+            ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+            on as u16,
+        )
+    }
+
+    /// Toggle M/S processing on one input.  M/S is stored per channel with
+    /// no pair-state gate: a split pair member accepts its own write.  A
+    /// linked pair mirrors the value to the partner and recomputes the pair
+    /// send matrix; a split member rewrites its own sends through the
+    /// per-channel send law.
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if idx >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}")));
         }
         let base = idx & !1;
         let other = base ^ 1;
-        if other >= self.inputs.len() || !self.input_pair_linked(base / 2) {
-            return Err(Error::InvalidChannel(
-                "MS Proc needs a linked stereo pair".into(),
-            ));
+        let linked = other < self.inputs.len() && self.input_pair_linked(base / 2);
+        self.inputs[idx].ms_proc = on;
+        if linked {
+            self.inputs[other].ms_proc = on;
         }
-        for i in [base, other] {
-            if let Some(input) = self.inputs.get_mut(i) {
-                input.ms_proc = on;
-            }
-            if !self.is_uc() {
+        if !self.is_uc() {
+            self.write_word(
+                ucx::channel_reg(ucx::input_channel(idx), ucx::offset::MS_PROC),
+                on as u16,
+            )?;
+            if linked {
                 self.write_word(
-                    ucx::channel_reg(ucx::input_channel(i), ucx::offset::MS_PROC),
+                    ucx::channel_reg(ucx::input_channel(other), ucx::offset::MS_PROC),
                     on as u16,
                 )?;
             }
         }
-        for pair in 0..PAIRS {
-            self.write_input_pair(base, pair)?;
+        if linked {
+            for pair in 0..PAIRS {
+                self.write_input_pair(base, pair)?;
+            }
+        } else if other < self.inputs.len() {
+            for pair in 0..PAIRS {
+                self.write_input_send(idx, pair)?;
+            }
         }
         Ok(())
     }
 
-    /// Toggle M/S processing on a linked software-playback pair.  There is
-    /// no device register: every routing with a live send is rewritten.
+    /// Toggle M/S processing on one software-playback channel.  Stored per
+    /// channel with no pair-state gate; a linked pair mirrors to the partner.
+    /// There is no device register: the affected routings are rewritten.
     pub fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.playbacks.len() {
+            return Err(Error::InvalidChannel(format!("playback {idx}")));
+        }
         let base = idx & !1;
         let other = base ^ 1;
-        if other >= self.playbacks.len() || !self.playback_linked(base / 2) {
-            return Err(Error::InvalidChannel(
-                "MS Proc needs a linked stereo pair".into(),
-            ));
+        let linked = other < self.playbacks.len() && self.playback_linked(base / 2);
+        self.playbacks[idx].ms_proc = on;
+        if linked {
+            self.playbacks[other].ms_proc = on;
         }
-        self.playbacks[base].ms_proc = on;
-        self.playbacks[other].ms_proc = on;
-        for pair in 0..PAIRS {
-            self.write_playback_pair(base, pair)?;
+        if linked {
+            for pair in 0..PAIRS {
+                self.write_playback_pair(base, pair)?;
+            }
+        } else if other < self.playbacks.len() {
+            for pair in 0..PAIRS {
+                self.write_playback_send(idx, pair)?;
+            }
         }
         Ok(())
     }
@@ -3890,8 +5271,30 @@ impl Fireface {
     /// values stay at the TotalControl scene.
     pub fn restore_readable(&mut self, state: &ReadableState) -> Result<(), Error> {
         if !self.is_uc() {
-            // UCX: input gain is not reported at connect, so it stays with
-            // the scene.  Only the output-volume map is restored.
+            if state.dump_ready {
+                for i in 0..2 {
+                    self.set_phantom(i, state.phantom[i])?;
+                    self.set_autoset(i, state.input_autoset[i])?;
+                }
+                for (slot, i) in (2..4).enumerate() {
+                    self.set_instrument(i, state.instrument[slot])?;
+                    if let Some(level) = state.input_level[i] {
+                        self.set_input_level(i, level)?;
+                    }
+                }
+                for &(idx, gain) in &state.input_gain {
+                    self.set_gain(idx, gain)?;
+                }
+                if let Some(code) = state.input_ref_58 {
+                    self.set_line_in_ref_58(code)?;
+                }
+                if let Some((_, code)) = state.output_ref.iter().find(|(idx, _)| *idx == 0) {
+                    self.set_phones_ref(*code)?;
+                }
+                if let Some((_, code)) = state.output_ref.iter().find(|(idx, _)| *idx == 2) {
+                    self.set_line_out_ref(*code)?;
+                }
+            }
             for &(idx, volume) in &state.output_volume {
                 self.set_volume(ChannelId::Output(idx), 0, volume)?;
             }
@@ -3973,6 +5376,37 @@ impl Fireface {
                     .map(|i| self.uc_meters.input_peak(i))
                     .collect(),
             ),
+        }
+    }
+
+    /// Whether this unit's meter stream carries separate pre-effects and
+    /// post-effects pages (the UCX five-page rotation).
+    pub fn has_post_fx_tap(&self) -> bool {
+        matches!(self.model, Model::Ucx)
+    }
+
+    /// Post-effects input power words (UCX input-A page).  `None` when the
+    /// backend carries no separate post-effects tap.
+    pub fn input_post_meters(&self) -> Option<Vec<f32>> {
+        match self.model {
+            Model::Ucx => Some(
+                (0..self.inputs.len())
+                    .map(|i| self.meters.input_post(i))
+                    .collect(),
+            ),
+            Model::Uc => None,
+        }
+    }
+
+    /// Post-effects input peak words, same order as [`Self::input_post_meters`].
+    pub fn input_post_peaks(&self) -> Option<Vec<f32>> {
+        match self.model {
+            Model::Ucx => Some(
+                (0..self.inputs.len())
+                    .map(|i| self.meters.input_post_peak(i))
+                    .collect(),
+            ),
+            Model::Uc => None,
         }
     }
 
@@ -4267,17 +5701,15 @@ impl Fireface {
         if chan < 4 {
             let max = if chan < 2 { 65 } else { 36 };
             let gain = raw.min(max) as u32;
-            // Byte 2 bit 7 marks a stereo pair command.  Without it the
-            // unit moved one mono channel, so only that parity changes.
-            let stereo = data[2] & 0x80 != 0;
-            for target in [chan, if stereo { chan ^ 1 } else { chan }] {
-                if let Some(input) = self.inputs.get_mut(target) {
-                    // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
-                    // which is exactly the model's raw gain representation.
-                    input.gain = Some(gain);
-                }
-                self.device_input_gain.insert(target, gain);
+            // The UC inputs are individual mono channels.  An input event
+            // changes the reported channel; byte 2 bit 7 is not an input
+            // link bit.
+            if let Some(input) = self.inputs.get_mut(chan) {
+                // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
+                // which is exactly the model's raw gain representation.
+                input.gain = Some(gain);
             }
+            self.device_input_gain.insert(chan, gain);
             return;
         }
         if !(4..=21).contains(&chan) {
@@ -4306,35 +5738,135 @@ impl Fireface {
             }
             self.device_output_volume.insert(idx ^ 1, volume);
         }
+        self.uc_update_output_pair_balance(idx);
+    }
+
+    /// Recompute the pair balance from the two output volumes after a
+    /// front-panel event.  A linked mixer strip shows the louder channel as
+    /// its level and the linear amplitude difference as its balance.
+    fn uc_update_output_pair_balance(&mut self, idx: usize) {
+        let left = idx & !1;
+        let right = left | 1;
+        if right < self.outputs.len() {
+            let balance =
+                output_balance_from_volumes(self.outputs[left].volume, self.outputs[right].volume);
+            self.outputs[left].balance = balance;
+            self.outputs[right].balance = balance;
+        }
+    }
+
+    /// Whether this unit takes the 802 generation >= 0x14 branch:
+    /// product 10 (Fireface 802 profile) with the `0x3f00` high byte
+    /// (generation, stored by the dump/live cycle) at or above 0x14.
+    /// That branch carries only the encoder byte in `0x3f03` (not
+    /// negated) and the keys as a 16-bit mask in `0x3f06`.
+    fn simplearc_802_active(&self) -> bool {
+        if self.profile.id != crate::profile::ProfileId::Fireface802 {
+            return false;
+        }
+        let generation = self
+            .state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u16)
+            .unwrap_or(0);
+        generation >= 0x14
+    }
+
+    /// Decode one SimpleARC word (`0x3f03`, original ARC on the REMOTE
+    /// jack) and hand its edges to the shared ProgramKeys executor.
+    /// Layout decoded from TotalMix FX Windows 2.1 (`FUN_1400484d0`):
+    /// bits 8..15 signed encoder delta (UCX law host-negates), bits
+    /// 1..7 key mask, bit 0 clears the device-bank encoder function.
+    /// On the 802 variant only the encoder byte is applied, as-is.
+    fn apply_simplearc_word(&mut self, value: u16) {
+        if self.is_uc() {
+            return;
+        }
+        let mut keys = std::mem::take(&mut self.program_keys);
+        if self.simplearc_802_active() {
+            keys.apply_forwarded_encoder(self, (value >> 8) as u8 as i8);
+        } else {
+            keys.apply_device_word(self, value);
+        }
+        self.program_keys = keys;
+    }
+
+    /// Decode one forwarded ARC USB key mask (`0x3f06`, 802 generation
+    /// >= 0x14) into the shared executor's PC bank.  Other products do
+    /// not carry this word.
+    fn apply_simplearc_pc_mask(&mut self, value: u16) {
+        if self.is_uc() || !self.simplearc_802_active() {
+            return;
+        }
+        let mut keys = std::mem::take(&mut self.program_keys);
+        keys.apply_pc_mask(self, value);
+        self.program_keys = keys;
+    }
+
+
+    /// One packed stream word of a pending startup capture. The
+    /// raw word is retained verbatim in arrival order; a
+    /// parity-valid word also joins the unpacked word map the
+    /// completion check reads. Words outside a pending capture
+    /// are not retained: live packed events belong to the future
+    /// backend's live path, which does not exist yet.
+    fn apply_packed_startup_word(&mut self, word: u32) {
+        if !self.startup_dump_pending {
+            return;
+        }
+        self.startup_dump_raw.push(word);
+        if let Some((addr, value)) = super::dump::unpack_packed_word(word) {
+            self.state_words.insert(addr, value);
+        }
     }
 
     fn apply_ucx_state_word(&mut self, addr: u16, value: u16) {
         self.state_words.insert(addr, value);
+        self.apply_ucx_global_word(addr, value);
         if self.startup_dump_pending {
             // Pre-connect snapshot only.  Do not let late dump words
-            // overwrite the scene loaded into the model.  Speaker B is a
-            // runtime monitor state that survives a scene load, so its
-            // state must be taken from the unit even while the rest of the
-            // dump is only recorded.
+            // overwrite the scene loaded into the model.  Runtime monitor
+            // leaves that survive a scene load are seeded from the unit
+            // even while the rest of the dump is only recorded.  Mono is
+            // seeded for the same reason: the load's Mono op submits only
+            // on a model change, so an unseeded model would leave a
+            // unit-side Mono in place when the chosen document turns it
+            // off.
             if addr == 0x3d00 {
-                self.settings.speaker_b = value != 0;
+                // The word carries the DSP pair index of the active
+                // monitor pair (see `internal_pair_from_dsp_pair`): the
+                // Main pair while Speaker B is off, the Speaker B pair
+                // while it is on. Speaker B on/off itself has no register
+                // and is not named by the word, so only the Main
+                // assignment is seeded from it; the Speaker B state and
+                // assignment stay host state.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
+                }
+            }
+            if addr == ucx::global::DIM {
+                // Dump walk arms: -1/0 seed dim off, 1/2 seed dim on.
+                self.settings.dim = value == 1 || value == 2;
+            }
+            if addr == ucx::global::DIM_LEVEL {
+                self.settings.dim_amount_db = value as i16 as f32 / 10.0;
+            }
+            if addr == ucx::global::MONITOR_FLAGS {
+                self.settings.mono = value & 0x0002 != 0;
+            }
+            if addr == ucx::global::MUTE_ENABLE {
+                self.settings.output_mute_enable = value != 0;
             }
             self.record_ucx_readable_word(addr, value);
-            if addr == 0x3d46 && self.state_words.len() > 1500 {
-                self.finish_startup_dump();
-            }
+            // No word terminates the upload: the class completion
+            // sentinel ends the monitor/clock family and the status
+            // family follows it.
+            // `poll_events` finishes the snapshot once the word set is
+            // complete and no poll adds a new distinct address.
             return;
         }
-        if let Some(idx) = ucx::input_gain_index(addr) {
-            // The unit reports physical gain moves here in 0.1 dB units.
-            // Inputs 1/2 use whole dB; inputs 3/4 use 0.5 dB steps.
-            let raw = value as u32;
-            let (gain, max) = if idx < 2 {
-                ((raw + 5) / 10, 65)
-            } else {
-                ((raw + 2) / 5, 24)
-            };
-            let gain = gain.min(max);
+        self.apply_ucx_link_word(addr, value);
+        if let Some((idx, gain)) = Self::ucx_gain_from_state(addr, value) {
             if let Some(input) = self.inputs.get_mut(idx) {
                 input.gain = Some(gain);
             }
@@ -4349,8 +5881,7 @@ impl Fireface {
             self.device_input_gain.insert(idx, gain);
             return;
         }
-        if let Some(idx) = ucx::output_index_from_state(addr) {
-            let volume = ucx::tenths_to_linear(value);
+        if let Some((idx, volume)) = Self::ucx_volume_from_state(addr, value) {
             log::debug!("UCX state {addr:#06x} = {value:#06x}: output {idx} volume {volume:.4}");
             if let Some(output) = self.outputs.get_mut(idx) {
                 output.volume = volume;
@@ -4376,11 +5907,30 @@ impl Fireface {
             }
         }
         match addr {
-            0x3d00 => self.settings.speaker_b = value != 0,
+            0x3d00 => {
+                // Live twin of the startup seed: the word names the
+                // active monitor pair; it does not carry Speaker B
+                // on/off or its assignment.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
+                }
+            }
             ucx::global::DIM => self.settings.dim = value != 0,
+            ucx::global::RECALL_LEVEL => {
+                // The device holds the host recall level in this word.
+                // An original-ARC long-press store shifts the firmware
+                // store and emits the shifted recall level here
+                // (0.1 dB, signed); adopt it so the model follows.
+                self.settings.recall_db =
+                    (value as i16 as f32 / 10.0).clamp(-65.0, 6.0);
+            }
             ucx::global::MONITOR_FLAGS => {
                 self.settings.mono = value & 0x02 != 0;
             }
+            // Original ARC (SimpleARC) forwarded control state.
+            0x3f03 => self.apply_simplearc_word(value),
+            // Forwarded ARC USB key mask (802 generation >= 0x14 only).
+            0x3f06 => self.apply_simplearc_pc_mask(value),
             _ => log::debug!("UCX state {addr:#06x} = {value:#06x}: no handler"),
         }
     }
@@ -4485,9 +6035,10 @@ impl Fireface {
     /// the current solo set.  The model volume is never changed by solo.
     fn input_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Input(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.inputs
@@ -4500,9 +6051,10 @@ impl Fireface {
 
     fn playback_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Playback(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.playbacks
@@ -4520,23 +6072,16 @@ impl Fireface {
         if idx >= self.inputs.len() || output >= PAIRS {
             return Err(Error::InvalidChannel(format!("input {idx}/{output}")));
         }
-        let (base, other) = if idx < 4 {
-            (idx, idx)
-        } else {
-            let base = idx & !1;
-            (base, base ^ 1)
-        };
+        let base = idx & !1;
+        let other = base ^ 1;
         if other >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}/{output}")));
         }
         let saved_base = self.inputs[base].volumes[output];
         let saved_other = self.inputs[other].volumes[output];
         let eff_base = self.input_send_effective(base, output);
-        let eff_other = if other == base {
-            eff_base
-        } else {
-            self.input_send_effective(other, output)
-        };
+        let eff_other = self.input_send_effective(other, output);
+        self.staged_record_volumes = Some((base, output, saved_base, saved_other));
         self.inputs[base].volumes[output] = eff_base;
         self.inputs[other].volumes[output] = eff_other;
         let level = self.input_send_effective(idx, output);
@@ -4545,6 +6090,7 @@ impl Fireface {
         } else {
             self.ucx_write_input(idx, output, level)
         };
+        self.staged_record_volumes = None;
         self.inputs[base].volumes[output] = saved_base;
         self.inputs[other].volumes[output] = saved_other;
         result
@@ -4642,7 +6188,10 @@ impl Fireface {
     /// write is device-specific. It is bidirectional and never copies an
     /// absolute level, so a Speaker B pair set below Main stays below Main.
     fn couple_speaker_b(&mut self, idx: usize, old: f32, new: f32) -> Result<(), Error> {
-        if !self.speaker_b_linked || self.speaker_b_coupling_suppressed {
+        if !self.speaker_b_linked
+            || self.speaker_b_coupling_suppressed
+            || self.output_fader_coupling_suppressed
+        {
             return Ok(());
         }
         let (Some(main), Some(b)) = (self.settings.main_out, self.settings.main_b_out) else {
@@ -4672,9 +6221,7 @@ impl Fireface {
             db_to_linear(linear_db(peer_old) + delta).clamp(0.0, 2.0)
         };
         if self.outputs[peer].mute {
-            self.outputs[peer].volume = peer_new;
-            self.output_mute_saved.insert(peer, peer_new);
-            return Ok(());
+            return self.store_muted_output_fader(peer, peer_new);
         }
         if self.is_uc() {
             self.uc_write_output_volume(peer, peer_new)?;
@@ -4686,12 +6233,17 @@ impl Fireface {
         Ok(())
     }
 
-    /// The Speaker B link also gangs the FX-return fader: moving Main's or
-    /// Speaker B's FX return moves the other by the same dB delta, keeping
-    /// the relative offset. UCX-only (the UC has no FX return); the write is
-    /// direct, so it does not re-enter `set_fx_return`.
-    fn couple_speaker_b_fx(&mut self, output: usize, old_db: f32, new_db: f32) -> Result<(), Error> {
-        if !self.speaker_b_linked || self.speaker_b_coupling_suppressed || self.is_uc() {
+    /// An FX-return write on Main or Speaker B copies the absolute value
+    /// to both sides of the partner pair, whether or not the Speaker B
+    /// link is engaged. UCX-only (the UC has no FX return); the write is
+    /// direct, so it does not re-enter `set_fx_return`. The suppression
+    /// flags cover the non-panel paths (scene restore, within-pair link
+    /// copies) that present an unequal pair as read back.
+    fn couple_speaker_b_fx(&mut self, output: usize, new_db: f32) -> Result<(), Error> {
+        if self.speaker_b_coupling_suppressed
+            || self.output_fader_coupling_suppressed
+            || self.is_uc()
+        {
             return Ok(());
         }
         let (Some(main), Some(b)) = (self.settings.main_out, self.settings.main_b_out) else {
@@ -4707,12 +6259,11 @@ impl Fireface {
         } else {
             return Ok(());
         };
-        let delta = new_db - old_db;
+        let peer_db = new_db.clamp(-65.0, 0.0);
         for side in [peer_pair * 2, peer_pair * 2 + 1] {
             if side >= self.outputs.len() {
                 continue;
             }
-            let peer_db = (self.outputs[side].fx_return_db + delta).clamp(-65.0, 0.0);
             self.ucx_write_fx_return(side, peer_db)?;
             self.outputs[side].fx_return_db = peer_db;
         }
@@ -4760,7 +6311,7 @@ impl Fireface {
 
     /// Write the UCX device group that has no host readback: the line and
     /// phones reference levels and the options word (clock source, optical
-    /// format, SPDIF professional, word clock and EQ+D).
+    /// format, SPDIF professional, word clock and EQ + D).
     fn apply_ucx_device_settings(&mut self) -> Result<(), Error> {
         self.set_line_out_ref(self.settings.line_out_ref)?;
         self.set_phones_ref(self.settings.phones_ref)?;
@@ -4791,6 +6342,24 @@ impl Fireface {
             | ((self.settings.external_input as u16) << 5)
     }
 
+    /// Write the monitor mask word (`0x3f98`) alone.
+    fn write_monitor_mask(&mut self, mask: u16) -> Result<(), Error> {
+        self.write_word(0x3f98, mask)
+    }
+
+    /// Write the current monitor flags word (`0x3f9e`) alone.
+    fn write_monitor_flags(&mut self) -> Result<(), Error> {
+        self.write_word(0x3f9e, self.monitor_flags())
+    }
+
+    /// Write flags then mask as one burst, the order the mono switch
+    /// uses. Burst-assembly sites (talkback, external-input engage)
+    /// keep building their own word lists because the flags word must
+    /// land inside their atomic burst.
+    fn write_monitor_words(&mut self, flags: u16, mask: u16) -> Result<(), Error> {
+        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])
+    }
+
     /// Write the model's normal sends back into one output pair.
     fn restore_pair_from_model(&mut self, pair: usize) -> Result<(), Error> {
         for idx in 0..self.inputs.len() {
@@ -4819,23 +6388,569 @@ impl Fireface {
         }
     }
 
+    /// The zero-based DSP output channel of one cue source channel.
+    ///
+    /// The cue source is a mono output channel.  Its DSP channel is the
+    /// pair's DSP base plus the side within the pair.
+    fn cue_source_dsp(&self, channel: usize) -> Option<usize> {
+        ucx::output_pair_dsp(channel / 2).map(|base| base + channel % 2)
+    }
+
     fn cue_monitor_mask(&self, source: usize, target: usize) -> u16 {
-        let dsp = ucx::output_pair_dsp(source).unwrap_or(0) as u16;
+        let dsp = self.cue_source_dsp(source).unwrap_or(0) as u16;
         let phones = self.settings.main_out != Some(target);
         0xfc40 | if phones { 0x80 } else { 0 } | dsp
     }
 
     /// Copy the cued output's submix into the Cue/PFL target.  The target
     /// is replaced, not mixed with the source.
+    ///
+    /// The source is one output channel.  A linked pair carries one stereo
+    /// submix, so its left and right cells go to the target's left and right
+    /// sides.  A split pair carries one mono submix on the selected side, so
+    /// that side's cells feed both target sides.
+    /// Execute an output link sequence's steps (UCX class). The UC
+    /// branch of `set_output_linked` keeps its inline body.
+    fn execute_output_link_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        linked: bool,
+        pair_volume: f32,
+        balance: i8,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Family, Step};
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        for step in steps {
+            match step {
+                Step::WriteStereoWords { family: Family::Output } => {
+                    self.ucx_write_output_stereo(left, linked)?;
+                    self.ucx_write_output_stereo(right, linked)?;
+                }
+                Step::StoreLinkLeaf { family: Family::Output } => {
+                    let v = &mut self.settings.output_link;
+                    if v.len() <= pair {
+                        v.resize(pair + 1, true);
+                    }
+                    v[pair] = linked;
+                }
+                Step::FoldPairSources { family: Family::Output } => {
+                    self.fold_pair_sources(pair)?;
+                }
+                Step::CopyOutputPairControls => {
+                    let saved_output = self.outputs.get(left).cloned();
+                    let saved_mute = saved_output.as_ref().map(|o| o.mute);
+                    // Loopback, Talkback receive and No Trim are pair
+                    // controls in the linked view.  TotalMix copies the
+                    // left side over the right when the pair is linked.
+                    let loopback = self.outputs[left].loopback;
+                    let talkback = self.outputs[left].talkback;
+                    let no_trim = self.outputs[left].no_trim;
+                    if self.outputs[right].loopback != loopback {
+                        self.set_loopback(pair, loopback)?;
+                    }
+                    if self.outputs[right].talkback != talkback {
+                        self.set_talkback_receive(right, talkback)?;
+                    }
+                    if self.outputs[right].no_trim != no_trim {
+                        self.set_no_trim(right, no_trim)?;
+                    }
+                    if let Some(mute) = saved_mute {
+                        self.set_mute(ChannelId::Output(right), mute)?;
+                    }
+                    if let Some(saved) = saved_output {
+                        if let Some(eq) = saved.eq {
+                            self.set_output_eq(right, &eq)?;
+                        }
+                        if let Some(dynamics) = saved.dynamics {
+                            self.set_dynamics(ChannelId::Output(right), &dynamics)?;
+                        }
+                        // Copying the left side's FX return onto the right
+                        // is a within-pair stereo link, not a
+                        // Main/Speaker B move.
+                        self.speaker_b_coupling_suppressed = true;
+                        let _ = self.set_fx_return(right, saved.fx_return_db);
+                        self.speaker_b_coupling_suppressed = false;
+                    }
+                }
+                Step::SetOutputPairLevels => {
+                    if !linked {
+                        self.reset_pair_block_balances(pair);
+                    }
+                    self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
+                    self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
+                    self.set_pan(ChannelId::Output(left), 0, balance)?;
+                    self.set_pan(ChannelId::Output(right), 0, balance)?;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an output link sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute an input link sequence's steps (UCX class). The UC
+    /// branch of `set_input_pair_linked` keeps its inline body.
+    fn execute_input_link_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        linked: bool,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Family, Step};
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        for step in steps {
+            match step {
+                Step::WriteStereoWords { family: Family::Input } => {
+                    self.ucx_write_input_stereo(left, linked)?;
+                    self.ucx_write_input_stereo(right, linked)?;
+                }
+                Step::StoreLinkLeaf { family: Family::Input } => {
+                    let v = &mut self.settings.input_pair_link;
+                    if v.len() <= pair {
+                        v.resize(pair + 1, true);
+                    }
+                    v[pair] = linked;
+                }
+                Step::CopyInputStripToPartner => {
+                    if linked {
+                        let saved = self.inputs.get(left).cloned();
+                        if let Some(saved) = saved {
+                            // Write the odd channel's device registers on
+                            // the link transition.  The strip copy below
+                            // then makes the model match the host on both
+                            // link and split.
+                            let _ = self.set_mute(ChannelId::Input(right), saved.mute);
+                            let _ = self.set_solo(ChannelId::Input(right), saved.solo);
+                            if saved.channel_type == ChannelType::Mic {
+                                let _ = self.set_input_phantom(left, saved.phantom);
+                            }
+                            if saved.has_pad {
+                                let _ = self.set_input_pad(left, saved.pad);
+                            }
+                            if saved.has_instrument {
+                                let _ = self.set_input_instrument(left, saved.instrument);
+                            }
+                            if let Some(gain) = saved.gain {
+                                let _ = self.set_input_gain(left, gain);
+                            }
+                            if let Some(level) = saved.level {
+                                let _ = self.set_input_level(right, level);
+                                let _ = self.set_input_level(left, level);
+                            }
+                            if left < 2 {
+                                let _ = self.set_autoset(right, saved.autoset);
+                                let _ = self.set_autoset(left, saved.autoset);
+                            }
+                            if let Some(eq) = saved.eq {
+                                let _ = self.apply_input_eq(right, &eq);
+                            }
+                            if let Some(dynamics) = saved.dynamics {
+                                let _ = self.set_dynamics(ChannelId::Input(right), &dynamics);
+                            }
+                            let _ =
+                                self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
+                        }
+                    }
+                }
+                Step::MirrorInputStrip => {
+                    if linked {
+                        // A re-link keeps the even channel's pair-shared
+                        // strip and discards the odd channel's edits.  A
+                        // split reveals each channel's own strip.
+                        mirror_input_strip(self.inputs_mut(), pair);
+                    }
+                }
+                Step::RefreshSourcePans { family: Family::Input } => {
+                    self.refresh_source_pans(
+                        ChannelId::Input(left),
+                        ChannelId::Input(right),
+                        linked,
+                    );
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an input link sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute a dim sequence's steps. Guards live in `set_dim_with`;
+    /// the volume loops and the DIM word write move verbatim.
+    fn execute_dim_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        amount_db: f32,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::CaptureDimVolumes => {
+                    let pairs = self.control_room_dim_pairs();
+                    let mut saved = Vec::with_capacity(pairs.len());
+                    for pair in pairs {
+                        let left = pair * 2;
+                        let right = left + 1;
+                        if right >= self.outputs.len() {
+                            return Err(Error::InvalidChannel(format!(
+                                "Speaker pair {pair}"
+                            )));
+                        }
+                        saved.push((
+                            pair,
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        ));
+                    }
+                    self.dim_saved = saved;
+                    self.settings.dim_saved = self.dim_saved.clone();
+                    self.dim_amount_db = amount_db.clamp(-65.0, 0.0);
+                }
+                Step::ScaleSavedVolumes => {
+                    let amount = amount_db.clamp(-65.0, 0.0);
+                    self.dim_amount_db = amount;
+                    let dim = move |v: f32| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            db_to_linear(linear_db(v) + amount)
+                        }
+                    };
+                    let saved = self.dim_saved.clone();
+                    for (pair, left_level, right_level) in saved {
+                        self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
+                        self.set_volume(
+                            ChannelId::Output(pair * 2 + 1),
+                            0,
+                            dim(right_level),
+                        )?;
+                    }
+                    self.settings.dim_saved = self.dim_saved.clone();
+                }
+                Step::RestoreSavedVolumes => {
+                    let saved = std::mem::take(&mut self.dim_saved);
+                    for (saved_pair, left_level, right_level) in saved {
+                        self.set_volume(ChannelId::Output(saved_pair * 2), 0, left_level)?;
+                        self.set_volume(
+                            ChannelId::Output(saved_pair * 2 + 1),
+                            0,
+                            right_level,
+                        )?;
+                    }
+                }
+                Step::WriteDimWord(value) => {
+                    if !self.is_uc() {
+                        self.write_word(ucx::global::DIM, *value)?;
+                    }
+                }
+                Step::MarkDimOn => {
+                    self.settings.dim = true;
+                }
+                Step::ClearDimState => {
+                    self.settings.dim = false;
+                    self.settings.dim_saved.clear();
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a dim sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute the recall sequence's steps. The Main step records the
+    /// delta and branch for the Speaker B step.
+    fn execute_recall_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        db: f32,
+        level: f32,
+        linked_b: Option<usize>,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        let mut delta_db = 0.0f32;
+        let mut from_zero = false;
+        let mut dim_branch = false;
+        for step in steps {
+            match step {
+                Step::RecallMainPair => {
+                    if self.settings.dim {
+                        if let Some(entry) =
+                            self.dim_saved.iter_mut().find(|(p, _, _)| *p == pair)
+                        {
+                            let main_pre = entry.1.max(entry.2);
+                            delta_db = db - linear_db(main_pre);
+                            from_zero = main_pre <= 0.0;
+                            entry.1 = level;
+                            entry.2 = level;
+                            let dimmed =
+                                db_to_linear(linear_db(level) + self.dim_amount_db);
+                            self.set_volume(ChannelId::Output(left), 0, dimmed)?;
+                            self.set_volume(ChannelId::Output(right), 0, dimmed)?;
+                            dim_branch = true;
+                        }
+                    }
+                    if !dim_branch {
+                        let main_cur =
+                            self.outputs[left].volume.max(self.outputs[right].volume);
+                        delta_db = db - linear_db(main_cur);
+                        from_zero = main_cur <= 0.0;
+                        self.set_volume(ChannelId::Output(left), 0, level)?;
+                        self.set_volume(ChannelId::Output(right), 0, level)?;
+                    }
+                }
+                Step::RecallLinkedB => {
+                    if let Some(b) = linked_b {
+                        if dim_branch {
+                            if let Some(bentry) =
+                                self.dim_saved.iter_mut().find(|(p, _, _)| *p == b)
+                            {
+                                let shift = |src: f32| -> f32 {
+                                    if from_zero || src <= 0.0 {
+                                        level
+                                    } else {
+                                        db_to_linear(linear_db(src) + delta_db)
+                                            .clamp(0.0, 2.0)
+                                    }
+                                };
+                                bentry.1 = shift(bentry.1);
+                                bentry.2 = shift(bentry.2);
+                                let bl =
+                                    db_to_linear(linear_db(bentry.1) + self.dim_amount_db);
+                                let br =
+                                    db_to_linear(linear_db(bentry.2) + self.dim_amount_db);
+                                self.set_volume(ChannelId::Output(b * 2), 0, bl)?;
+                                self.set_volume(ChannelId::Output(b * 2 + 1), 0, br)?;
+                            }
+                        } else {
+                            for side in [b * 2, b * 2 + 1] {
+                                let src = self.outputs[side].volume;
+                                let target = if from_zero || src <= 0.0 {
+                                    level
+                                } else {
+                                    db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
+                                };
+                                self.set_volume(ChannelId::Output(side), 0, target)?;
+                            }
+                        }
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the recall sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute a monitor assignment sequence's steps (UCX class).
+    /// Conditional releases check the previous assignment in the
+    /// wrapper, exactly as the inline bodies did.
+    fn execute_assignment_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: Option<usize>,
+        previous: Option<usize>,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::ReleaseMutefxIfActive => {
+                    if previous.is_some() && self.settings.mute_fx {
+                        self.set_mute_fx(false)?;
+                    }
+                }
+                Step::ReleaseExternalIfActive => {
+                    if previous.is_some() && self.settings.external_input {
+                        self.release_external_input()?;
+                    }
+                }
+                Step::ReleaseSpeakerBIfActive => {
+                    if previous.is_some() && self.settings.speaker_b {
+                        self.set_speaker_b(false)?;
+                    }
+                }
+                Step::ReleaseDimIfActive => {
+                    if previous.is_some() && self.settings.dim {
+                        self.set_dim(false)?;
+                    }
+                }
+                Step::UnmuteOldMonitorPair => {
+                    if previous.is_some() {
+                        if let Some(old) = previous {
+                            self.control_room_set_monitor_muted(old, false)?;
+                        }
+                    }
+                }
+                Step::StoreMainOutAssignment => {
+                    self.settings.main_out = pair;
+                }
+                Step::StoreMainBAssignment => {
+                    self.settings.main_b_out = pair;
+                }
+                Step::ClearSpeakerBIfNone => {
+                    if pair.is_none() {
+                        self.settings.speaker_b = false;
+                    }
+                }
+                Step::WriteSpeakerBState => {
+                    self.control_room_write_speaker_b_state(self.settings.speaker_b)?;
+                }
+                Step::WriteMonitorFlags => {
+                    self.write_monitor_flags()?;
+                }
+                Step::ReconcileControlRoom => {
+                    self.reconcile_control_room();
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an assignment sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute a Mute FX sequence's steps (UCX class).
+    fn execute_mutefx_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pairs: &[usize],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::CaptureAndMuteFxReturns => {
+                    // Only the Main pair's FX returns are saved. Every
+                    // monitor pair is muted, and the release writes the
+                    // saved Main-left value to both sides of each other
+                    // monitor pair.
+                    let mut saved = Vec::with_capacity(2);
+                    if let Some(&main) = pairs.first() {
+                        for side in 0..2 {
+                            let idx = main * 2 + side;
+                            if let Some(output) = self.outputs.get(idx) {
+                                saved.push((idx, output.fx_return_db));
+                            }
+                        }
+                    }
+                    self.mute_fx_saved = Some(saved);
+                    for pair in pairs {
+                        for side in 0..2 {
+                            self.ucx_write_fx_return(pair * 2 + side, -65.0)?;
+                        }
+                    }
+                    self.settings.mute_fx = true;
+                }
+                Step::RestoreFxReturns => {
+                    let saved = self.mute_fx_saved.take().unwrap_or_else(|| {
+                        pairs
+                            .first()
+                            .into_iter()
+                            .flat_map(|pair| [pair * 2, pair * 2 + 1])
+                            .filter_map(|idx| {
+                                self.outputs.get(idx).map(|out| (idx, out.fx_return_db))
+                            })
+                            .collect()
+                    });
+                    let main_left = saved.first().map(|entry| entry.1);
+                    for (idx, db) in &saved {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                    if let Some(db) = main_left {
+                        for pair in pairs.iter().skip(1) {
+                            for side in 0..2 {
+                                self.ucx_write_fx_return(pair * 2 + side, db)?;
+                            }
+                        }
+                    }
+                }
+                Step::ClearMutefx => {
+                    self.settings.mute_fx = false;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a mute-FX sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute the Speaker B switch sequence. Assignment guards and
+    /// the already-in-state reconcile stay in `set_speaker_b`.
+    fn execute_speaker_b_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        on: bool,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        // Mono belongs to both monitor pairs; it is released from the
+        // old pair before switching and reapplied afterwards.
+        let mut mono_active = false;
+        for step in steps {
+            match step {
+                Step::ReleaseMonoIfActive => {
+                    mono_active = self.settings.mono;
+                    if mono_active {
+                        self.set_mono(false)?;
+                    }
+                }
+                Step::StoreSpeakerBFlag => {
+                    self.settings.speaker_b = on;
+                }
+                Step::ReconcileControlRoom => {
+                    self.reconcile_control_room();
+                }
+                Step::WriteSpeakerBState => {
+                    self.control_room_write_speaker_b_state(on)?;
+                }
+                Step::ReapplyMonoIfActive => {
+                    if mono_active {
+                        self.set_mono(true)?;
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the speaker-B sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
+        let source_pair = source / 2;
+        let source_side = source % 2;
+        let linked = self.output_linked(source_pair);
         let (source_left, source_right) = self
-            .display_blocks_for_pair(source)
+            .display_blocks_for_pair(source_pair)
             .ok_or_else(|| Error::InvalidChannel(format!("cue source {source}")))?;
         let (target_left, target_right) = self
             .display_blocks_for_pair(target)
             .ok_or_else(|| Error::InvalidChannel(format!("cue target {target}")))?;
         let target_dsp = ucx::output_pair_dsp(target)
             .ok_or_else(|| Error::InvalidChannel(format!("cue target {target}")))?;
+        let source_block = if source_side == 0 {
+            source_left
+        } else {
+            source_right
+        };
 
         for source_idx in 0..self.inputs.len() + self.playbacks.len() {
             let Some(channel) = Self::matrix_source_channel(source_idx) else {
@@ -4846,23 +6961,32 @@ impl Fireface {
                 ChannelId::Playback(p) => Source::Playback(p),
                 ChannelId::Output(_) => continue,
             };
-            let left = self.cell_gain(channel, source_left).unwrap_or(0.0)
-                * self.dest_trim(channel, target * 2);
-            let right = self.cell_gain(channel, source_right).unwrap_or(0.0)
-                * self.dest_trim(channel, target * 2 + 1);
+            let (left_cell, right_cell) = if linked {
+                (
+                    self.cell_gain(channel, source_left).unwrap_or(0.0),
+                    self.cell_gain(channel, source_right).unwrap_or(0.0),
+                )
+            } else {
+                let gain = self.cell_gain(channel, source_block).unwrap_or(0.0);
+                (gain, gain)
+            };
+            let left = left_cell * self.dest_trim(channel, target * 2);
+            let right = right_cell * self.dest_trim(channel, target * 2 + 1);
             self.ucx_write_matrix(target_left as u8, source, left as f64)?;
             self.ucx_write_matrix(target_right as u8, source, right as f64)?;
         }
 
         for (idx, input) in self.inputs.iter().enumerate() {
-            let volume = input.volumes.get(source).copied().unwrap_or(0.0);
-            let pan = input.pans.get(source).copied().unwrap_or(0);
+            // The input fader record is stored per output pair, so a split
+            // side uses its pair's record.  The matrix copy above carries the
+            // side-specific gain.
+            let volume = input.volumes.get(source_pair).copied().unwrap_or(0.0);
+            let pan = input.pans.get(source_pair).copied().unwrap_or(0);
             let level = ucx::linear_to_tenths(volume) as i16;
             let pan_word = ucx::fader_pan(pan as i16);
             for side in 0..2 {
                 let table = ucx::fader_table_reg((target_dsp + side) as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
         }
         Ok(())
@@ -4875,14 +6999,77 @@ impl Fireface {
         let Some((_, target, fx)) = self.cue_state.take() else {
             return Ok(());
         };
-        self.restore_pair_from_model(target)?;
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
+        self.execute_cue_steps(&totalcontrol_protocol::UCXUFX_CUE_OFF.steps, 0, target, &fx)
+    }
+
+    /// Execute a cue sequence's steps (UCX class). Guards live in
+    /// `set_cue`/`release_cue`; this runs the engage/release steps.
+    /// `fx` carries the release path's captured FX return levels.
+    fn execute_cue_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        channel: usize,
+        target: usize,
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let pair = channel / 2;
+        for step in steps {
+            match step {
+                Step::CaptureFxMuteTarget => {
+                    let mut captured = Vec::new();
+                    for side in 0..2 {
+                        let out = target * 2 + side;
+                        if let Some(output) = self.outputs.get(out) {
+                            captured.push((out, output.fx_return_db));
+                        }
+                    }
+                    for (out, _) in &captured {
+                        self.ucx_write_fx_return(*out, -65.0)?;
+                    }
+                    self.cue_state = Some((channel, target, captured));
+                }
+                Step::ApplyCueCopy => self.apply_cue(channel, target)?,
+                Step::MarkCuedOutputs => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                    if self.output_linked(pair) {
+                        // A linked pair is one output.  The strip is on its base
+                        // channel and both DSP sides are cued.
+                        for side in 0..2 {
+                            if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
+                                output.cue = true;
+                            }
+                        }
+                    } else if let Some(output) = self.outputs.get_mut(channel) {
+                        output.cue = true;
+                    }
+                }
+                Step::WriteCueMask => {
+                    self.write_monitor_mask(self.cue_monitor_mask(channel, target))?
+                }
+                Step::RestorePairFromModel => self.restore_pair_from_model(target)?,
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                }
+                Step::ClearCueFlags => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                }
+                Step::WriteIdleMask => {
+                    self.write_monitor_mask(self.idle_monitor_mask())?
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a cue sequence"
+                    )))
+                }
+            }
         }
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        self.write_word(0x3f98, self.idle_monitor_mask())?;
         Ok(())
     }
 
@@ -4898,20 +7085,144 @@ impl Fireface {
             self.settings.external_input = false;
             return Ok(());
         };
-        for pair in pairs {
-            self.restore_pair_from_model(pair)?;
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCXUFX_EXTERNAL_OFF.steps,
+            0,
+            0.0,
+            &pairs,
+            &fx,
+        )
+    }
+
+    /// Execute an External Input sequence's steps (UCX class). Guards
+    /// and the write batch live in `set_external_input_inner`; this
+    /// runs the engage assembly or the release steps.
+    fn execute_external_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        source_pair: usize,
+        gain_db: f32,
+        pairs: &[usize],
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let mut writes: Vec<(u16, u16)> = Vec::new();
+        let mut fx_saved: Vec<(usize, f32)> = Vec::new();
+        let mut fx_mute_idxs: Vec<usize> = Vec::new();
+        for step in steps {
+            match step {
+                Step::ReplaceMonitorMixes => {
+                    let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
+                    let left = source_pair * 2;
+                    let right = left + 1;
+                    for pair in pairs {
+                        let dsp = ucx::output_pair_dsp(*pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output pair {pair}"))
+                        })?;
+                        let sources = self.inputs.len() + self.playbacks.len();
+                        for source in 0..sources {
+                            let Some(channel) = Self::matrix_source_channel(source) else {
+                                continue;
+                            };
+                            let source = match channel {
+                                ChannelId::Input(i) => Source::Input(i),
+                                ChannelId::Playback(p) => Source::Playback(p),
+                                ChannelId::Output(_) => continue,
+                            };
+                            for block in [dsp, dsp + 1] {
+                                writes.push((ucx::matrix_reg(block as u8, source), 0));
+                            }
+                        }
+                        writes.push((
+                            ucx::matrix_reg(dsp as u8, Source::Input(left)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        writes.push((
+                            ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        // Only the Main pair's FX returns are saved for
+                        // the release; every monitor pair is muted.
+                        for side in 0..2 {
+                            let idx = pair * 2 + side;
+                            if let Some(out) = self.outputs.get(idx) {
+                                fx_mute_idxs.push(idx);
+                                if pairs.first() == Some(pair) {
+                                    fx_saved.push((idx, out.fx_return_db));
+                                }
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturnWrites => {
+                    let mute_src: Vec<usize> = if fx_mute_idxs.is_empty() {
+                        fx_saved.iter().map(|entry| entry.0).collect()
+                    } else {
+                        fx_mute_idxs.clone()
+                    };
+                    for idx in &mute_src {
+                        let idx = *idx;
+                        let dsp = ucx::output_pair_dsp(idx / 2).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {idx}"))
+                        })?;
+                        writes.push((
+                            ucx::channel_reg(
+                                ucx::output_channel(dsp + idx % 2),
+                                ucx::offset::FX_RETURN,
+                            ),
+                            0xfd76,
+                        ));
+                    }
+                }
+                Step::SubmitExternalBurst => {
+                    self.settings.external_input = true;
+                    writes.push((0x3f9e, self.monitor_flags()));
+                    self.write_words(&writes)?;
+                    self.external_input_saved = Some((pairs.to_vec(), fx_saved.clone()));
+                }
+                Step::RestoreMonitorPairs => {
+                    for pair in pairs {
+                        self.restore_pair_from_model(*pair)?;
+                    }
+                }
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                    // The saved FX returns hold the Main pair only; the
+                    // saved Main-left value goes to both sides of each
+                    // other monitor pair.
+                    if let Some((_, main_left)) = fx.first() {
+                        for pair in pairs.iter().skip(1) {
+                            for side in 0..2 {
+                                self.ucx_write_fx_return(pair * 2 + side, *main_left)?;
+                            }
+                        }
+                    }
+                }
+                Step::ReleaseExternalFlags => {
+                    self.settings.external_input = false;
+                    self.write_monitor_flags()?;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an external-input sequence"
+                    )))
+                }
+            }
         }
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
-        }
-        self.settings.external_input = false;
-        self.write_word(0x3f9e, self.monitor_flags())?;
         Ok(())
     }
 
     /// Rewrite the cue target so it contains only the active PFL inputs at
     /// unity; all other sources are silent.
     fn rewrite_pfl_target(&mut self) -> Result<(), Error> {
+        // UCX-only register traffic; see save_pfl_target.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
         let Some((target, _)) = self.pfl_saved else {
             return Ok(());
         };
@@ -4933,10 +7244,12 @@ impl Fireface {
             }
         }
         for channel in &self.pfl_active {
-            let ChannelId::Input(idx) = *channel else {
-                continue;
+            let (idx, family) = match *channel {
+                ChannelId::Input(idx) => (idx, 0u8),
+                ChannelId::Playback(idx) => (idx, 1u8),
+                ChannelId::Output(_) => continue,
             };
-            if idx < 4 {
+            if family == 0 && idx < 4 {
                 for block in [dsp, dsp + 1] {
                     writes.push((
                         ucx::matrix_reg(block as u8, Source::Input(idx)),
@@ -4945,13 +7258,28 @@ impl Fireface {
                 }
             } else {
                 let base = idx & !1;
-                if base + 1 < self.inputs.len() {
+                let count = if family == 0 {
+                    self.inputs.len()
+                } else {
+                    self.playbacks.len()
+                };
+                if base + 1 < count {
+                    let source = if family == 0 {
+                        Source::Input(base)
+                    } else {
+                        Source::Playback(base)
+                    };
+                    let odd = if family == 0 {
+                        Source::Input(base + 1)
+                    } else {
+                        Source::Playback(base + 1)
+                    };
                     writes.push((
-                        ucx::matrix_reg(dsp as u8, Source::Input(base)),
+                        ucx::matrix_reg(dsp as u8, source),
                         ucx::matrix_gain(1.0),
                     ));
                     writes.push((
-                        ucx::matrix_reg((dsp + 1) as u8, Source::Input(base + 1)),
+                        ucx::matrix_reg((dsp + 1) as u8, odd),
                         ucx::matrix_gain(1.0),
                     ));
                 }
@@ -4961,26 +7289,76 @@ impl Fireface {
     }
 
     fn release_pfl(&mut self) -> Result<(), Error> {
-        let Some((target, fx)) = self.pfl_saved.take() else {
-            self.pfl_active.clear();
-            return Ok(());
-        };
-        self.restore_pair_from_model(target)?;
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
+        if let Some(saved) = self.pfl_saved.take() {
+            self.restore_pfl_target(saved)?;
         }
         for channel in std::mem::take(&mut self.pfl_active) {
-            if let ChannelId::Input(idx) = channel {
-                if let Some(input) = self.inputs.get_mut(idx) {
-                    input.solo = false;
-                }
-            }
+            self.set_pfl_state(channel, false);
         }
         Ok(())
     }
 }
 
 impl Fireface {
+    /// Write one PFL leaf without touching the cue target.
+    fn set_pfl_state(&mut self, channel: ChannelId, on: bool) {
+        match channel {
+            ChannelId::Input(idx) => {
+                if let Some(input) = self.inputs.get_mut(idx) {
+                    input.pfl = on;
+                }
+            }
+            ChannelId::Playback(idx) => {
+                if let Some(playback) = self.playbacks.get_mut(idx) {
+                    playback.pfl = on;
+                }
+            }
+            ChannelId::Output(_) => {}
+        }
+        if on {
+            self.pfl_active.insert(channel);
+        } else {
+            self.pfl_active.remove(&channel);
+        }
+    }
+
+    /// Save the target pair and its FX returns while PFL is listening.
+    fn save_pfl_target(&mut self) -> Result<(), Error> {
+        // The PFL target rewrite below is UCX register traffic.  The UC
+        // PFL routing law is not mapped yet; refuse instead of writing
+        // UCX words into a UC.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
+        let target = self
+            .pfl_target
+            .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
+        let mut fx_saved = Vec::new();
+        for side in 0..2 {
+            let out = target * 2 + side;
+            if let Some(output) = self.outputs.get(out) {
+                fx_saved.push((out, output.fx_return_db));
+            }
+        }
+        for (out, _) in &fx_saved {
+            self.ucx_write_fx_return(*out, -65.0)?;
+        }
+        self.pfl_saved = Some((target, fx_saved));
+        Ok(())
+    }
+
+    /// Restore the target pair and its FX returns without clearing PFL state.
+    fn restore_pfl_target(&mut self, saved: (usize, Vec<(usize, f32)>)) -> Result<(), Error> {
+        let (target, fx) = saved;
+        self.restore_pair_from_model(target)?;
+        for (idx, db) in fx {
+            self.ucx_write_fx_return(idx, db)?;
+        }
+        Ok(())
+    }
+
     /// Track whether a crosspoint write leaves an active send.  A cell at
     /// or below zero gain is not a send; every other write is.
     fn record_routing(&mut self, source: usize, pair: usize, gain: f32) {
@@ -4989,6 +7367,22 @@ impl Fireface {
         } else {
             self.routed_pairs.remove(&(source, pair));
         }
+    }
+
+    /// Output pairs on the active monitor path: the Main Out pair and, when
+    /// assigned, the Speaker B pair.  Mute FX and External Input apply to
+    /// both so the action stays in effect when Main and Speaker B switch.
+    fn control_room_monitor_pairs(&self) -> Vec<usize> {
+        let mut pairs = Vec::new();
+        if let Some(main) = self.settings.main_out {
+            pairs.push(main);
+        }
+        if let Some(b) = self.settings.main_b_out {
+            if !pairs.contains(&b) {
+                pairs.push(b);
+            }
+        }
+        pairs
     }
 }
 
@@ -5011,11 +7405,235 @@ impl Fireface {
             self.ucx_write_playback_pair(base, pair)
         }
     }
+
+    /// Internal output pair and side of one physical matrix block.
+    fn output_pair_side_for_block(&self, block: usize) -> Option<(usize, usize)> {
+        for pair in 0..self.outputs.len() / 2 {
+            let [left, right] = if self.is_uc() {
+                [pair * 2, pair * 2 + 1]
+            } else {
+                let dsp = ucx::output_pair_dsp(pair)?;
+                [dsp, dsp + 1]
+            };
+            if block == left {
+                return Some((pair, 0));
+            }
+            if block == right {
+                return Some((pair, 1));
+            }
+        }
+        None
+    }
+
+    /// Rewrite one cell's effective coefficient after its mute override
+    /// changed.  The matrix writers apply the override themselves, so this
+    /// only supplies the stored gain (including width/M-S processing).
+    fn rewrite_cell_after_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+    ) -> Result<(), Error> {
+        let Some((pair, side)) = self.output_pair_side_for_block(block) else {
+            return Ok(());
+        };
+        match channel {
+            ChannelId::Input(idx) => {
+                let base = idx & !1;
+                let width_active = self
+                    .inputs
+                    .get(base)
+                    .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc)
+                    || self
+                        .inputs
+                        .get(idx)
+                        .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc);
+                if width_active {
+                    if self.is_uc() {
+                        self.uc_write_input_pair(base, pair)
+                    } else {
+                        self.ucx_write_input_pair(base, pair)
+                    }
+                } else if self.is_uc() {
+                    let gain = self.cell_gain(channel, block).unwrap_or(0.0)
+                        * self.trim_gain(channel);
+                    self.uc_write_matrix(block, idx, gain)
+                } else {
+                    let source = Source::Input(idx);
+                    let gain = if let Some(stored) = self.matrix_overrides.get(&(idx, block)) {
+                        *stored * self.trim_gain(channel)
+                    } else {
+                        self.cell_gain(channel, block).unwrap_or(0.0)
+                            * self.dest_trim(channel, pair * 2 + side)
+                    };
+                    self.ucx_write_matrix(block as u8, source, gain as f64)
+                }
+            }
+            ChannelId::Playback(idx) => {
+                let base = idx & !1;
+                let width_active = self
+                    .playbacks
+                    .get(base)
+                    .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc)
+                    || self
+                        .playbacks
+                        .get(idx)
+                        .is_some_and(|channel| channel.width != 1.0 || channel.ms_proc);
+                if width_active {
+                    if self.is_uc() {
+                        self.uc_write_playback_pair(base, pair)
+                    } else {
+                        self.ucx_write_playback_pair(base, pair)
+                    }
+                } else if self.is_uc() {
+                    let gain = self.cell_gain(channel, block).unwrap_or(0.0)
+                        * self.trim_gain(channel);
+                    let source = 18 + idx;
+                    self.uc_write_matrix(block, source, gain)
+                } else {
+                    let dev = self.playbacks[idx].id;
+                    let source_index = Self::matrix_source_index(channel).unwrap_or(idx);
+                    let gain = if let Some(stored) =
+                        self.matrix_overrides.get(&(source_index, block))
+                    {
+                        *stored * self.trim_gain(channel)
+                    } else {
+                        self.cell_gain(channel, block).unwrap_or(0.0)
+                            * self.dest_trim(channel, pair * 2 + side)
+                    };
+                    self.ucx_write_matrix(block as u8, Source::Playback(dev), gain as f64)
+                }
+            }
+            ChannelId::Output(_) => Ok(()),
+        }
+    }
+
+    /// Store a muted output's fader level. On the UC the output fader word
+    /// is the mute mechanism (mute writes zero), so the level is held for
+    /// unmute and no device word moves. On every other model the output
+    /// mute is a separate bit (`NN02`) and the fader word (`NN00`) is
+    /// independent: it carries the stored level even while muted, so a
+    /// scene restore or a fader move leaves the unit's fader at the stored
+    /// value and the startup comparison agrees. The held value always
+    /// tracks the model, so unmute restores the latest level.
+    fn store_muted_output_fader(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        self.outputs[idx].volume = v;
+        self.output_mute_saved.insert(idx, v);
+        if !self.is_uc() {
+            self.ucx_write_output_volume(idx, v)?;
+        }
+        Ok(())
+    }
+
+}
+
+/// Whether a captured state dump is complete enough to compare
+/// and seed from, under one protocol class's named dump words. One
+/// criterion for every startup consumer; the words come from the
+/// profile class store (`WordDumpSpec`), never from literals here.
+///
+/// Heuristic, not a protocol law: on the verified class a complete
+/// dump carries over the stated minimum word count and includes the
+/// class completion sentinel. The exact terminal rule is an open
+/// item (E12); until it is decoded, a dump failing this test is
+/// treated as absent rather than partially trusted.
+pub fn dump_is_complete(
+    words: &std::collections::HashMap<u16, u16>,
+    spec: &crate::profile::WordDumpSpec,
+) -> bool {
+    words.len() >= spec.minimum_words && words.contains_key(&spec.completion_sentinel)
 }
 
 impl RmeDevice for Fireface {
+    fn flush_control_writes(&self) -> Result<(), Error> {
+        match &self.async_writer {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+
     fn model_name(&self) -> &str {
         self.model.name()
+    }
+
+    fn serial_number(&self) -> Option<&str> {
+        Some(self.serial())
+    }
+
+    fn firmware_version(&self) -> Option<u32> {
+        Some(self.firmware())
+    }
+
+    fn hardware_revision(&self) -> Option<u32> {
+        self.hardware_revision()
+    }
+
+    fn reverb_generation_key(&self) -> crate::device::GenerationKey {
+        self.reverb_product_and_version()
+    }
+
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(self.profile.id)
+    }
+
+    fn arc_generation(&self) -> u8 {
+        self.state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u8)
+            .unwrap_or(0xff)
+    }
+
+    fn set_program_keys(&mut self, config: &crate::program_keys::ProgramKeysConfig) {
+        self.program_keys.apply_config(config);
+    }
+
+    fn card_id(&self) -> Option<String> {
+        Some(self.card_id())
+    }
+
+    fn personality_label(&self) -> Option<&'static str> {
+        Some(self.personality().short_label())
+    }
+
+    fn device_rate(&self) -> Option<u32> {
+        Fireface::device_rate(self)
+    }
+
+    fn transport_diagnostics(
+        &self,
+    ) -> Option<crate::fireface::abi::HwdepDiagnostics> {
+        Fireface::transport_counters(self)
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_word_clock_termination(self, on)
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_word_clock_single_speed(self, on)
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_spdif_professional(self, on)
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_in_ref(self, code)
+    }
+
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_in_ref_58(self, code)
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_out_ref(self, code)
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_phones_ref(self, code)
+    }
+
+    fn input_sync_status(&self) -> Vec<crate::device::InputSyncState> {
+        Fireface::input_sync_status(self)
     }
 
     fn canonical_model(&self) -> &str {
@@ -5069,8 +7687,56 @@ impl RmeDevice for Fireface {
         PAIRS
     }
 
+    fn main_display_pairs(&self) -> usize {
+        // Rate-banded presence row (UCX 9/7/6 by band), from the profile.
+        self.profile
+            .main_display_pairs_at(self.settings.sample_rate)
+    }
+
     fn output_display_order(&self) -> Vec<usize> {
         self.profile.output_order().to_vec()
+    }
+
+    fn factory_main_out_channel(&self) -> f32 {
+        match self.model {
+            Model::Ucx => 6.0,
+            Model::Uc => 6.0,
+        }
+    }
+
+    fn decoded_connect_dump(&self) -> Option<super::dump::DecodedDump> {
+        self.startup_dump_decoded.clone()
+    }
+
+    fn dump_output_volumes(&self) -> Vec<(usize, f32)> {
+        // A complete dump (sentinel word present) that omits an
+        // output's fader word carries that output at the dump
+        // default: silence.  Reporting only the present words
+        // would leave absent outputs at whatever the persisted
+        // state seeded them with (0 dB), so fill the gaps.
+        if !self.dump_words_complete(&self.pre_connect_words) {
+            return Vec::new();
+        }
+        let present: std::collections::HashMap<usize, f32> = self
+            .readable_state()
+            .map(|state| state.output_volume.into_iter().collect())
+            .unwrap_or_default();
+        (0..self.outputs.len())
+            .map(|idx| (idx, present.get(&idx).copied().unwrap_or(0.0)))
+            .collect()
+    }
+
+    fn dump_input_gains(&self) -> Vec<(usize, u32)> {
+        if !self.dump_words_complete(&self.pre_connect_words) {
+            return Vec::new();
+        }
+        self.readable_state()
+            .map(|state| state.input_gain)
+            .unwrap_or_default()
+    }
+
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        self.profile.block5
     }
 
     fn matrix_uses_display_order(&self) -> bool {
@@ -5134,22 +7800,25 @@ impl RmeDevice for Fireface {
         }
         // The UC output fader is a pair level; balance is the difference in
         // the two channel volumes.  Move both by the same dB offset so a
-        // fader drag cannot flatten an existing balance.
-        let target = volume.clamp(0.0, 2.0);
-        let current = self.outputs[left].volume.max(self.outputs[right].volume);
-        let (new_left, new_right) = if target <= 0.0 {
-            (0.0, 0.0)
-        } else if current <= 0.0 {
-            (target, target)
-        } else {
-            let delta = linear_db(target) - linear_db(current);
-            (
-                db_to_linear(linear_db(self.outputs[left].volume) + delta).clamp(0.0, 2.0),
-                db_to_linear(linear_db(self.outputs[right].volume) + delta).clamp(0.0, 2.0),
-            )
-        };
+        // fader drag cannot flatten an existing balance, and rebuild the
+        // pair from the stored balance after a silent stretch.
+        let (new_left, new_right) = linked_output_volumes(
+            volume,
+            self.outputs[left].volume,
+            self.outputs[right].volume,
+            self.outputs[left].balance,
+        );
         self.set_volume(ChannelId::Output(left), 0, new_left)?;
         self.set_volume(ChannelId::Output(right), 0, new_right)
+    }
+
+    fn write_full_mixer(&mut self) -> Result<(), Error> {
+        if !self.is_uc() {
+            return Ok(());
+        }
+        let batch = self.begin_write_batch();
+        let result = self.apply_uc_full_matrix();
+        finish_live_batch(batch, result)
     }
 
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
@@ -5163,8 +7832,7 @@ impl RmeDevice for Fireface {
                 }
                 let old = self.outputs[idx].volume;
                 if self.outputs[idx].mute {
-                    self.outputs[idx].volume = v;
-                    self.output_mute_saved.insert(idx, v);
+                    self.store_muted_output_fader(idx, v)?;
                     self.couple_speaker_b(idx, old, v)?;
                     return Ok(());
                 }
@@ -5175,6 +7843,27 @@ impl RmeDevice for Fireface {
                     self.ucx_write_output_volume(idx, v)?;
                 }
                 self.outputs[idx].volume = v;
+                // A UC linked pair stores balance as the ratio of its two
+                // channel volumes.  Keep the derived balance so a later
+                // move out of silence can rebuild both sides.
+                if self.is_uc() && self.output_linked(idx / 2) {
+                    let left = idx & !1;
+                    let right = left | 1;
+                    // Only a pair with both sides audible carries a
+                    // balance.  A zero crossing must not overwrite the
+                    // stored value with an extreme ratio.
+                    if right < self.outputs.len()
+                        && self.outputs[left].volume > 0.0
+                        && self.outputs[right].volume > 0.0
+                    {
+                        let balance = output_balance_from_volumes(
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        );
+                        self.outputs[left].balance = balance;
+                        self.outputs[right].balance = balance;
+                    }
+                }
                 self.couple_speaker_b(idx, old, v)?;
             }
             ChannelId::Input(idx) => self.apply_input_volume(idx, output, v)?,
@@ -5238,13 +7927,22 @@ impl RmeDevice for Fireface {
 
     /// Drop every routing the model holds, for Reset Mix.
     fn clear_all_routings(&mut self) {
+        // The host matrix clear writes level -300, pan 0 and flags 0 for
+        // every input and playback source.  The model stores the level in
+        // `volumes`, the pan in `pans`/`balance` and the flag in the solo
+        // scope, so all three are cleared here as one transition.
         for input in self.inputs.iter_mut() {
             input.volumes.iter_mut().for_each(|v| *v = 0.0);
+            input.pans.iter_mut().for_each(|p| *p = 0);
+            input.balance.iter_mut().for_each(|b| *b = 0);
         }
         for playback in self.playbacks.iter_mut() {
             playback.volumes.iter_mut().for_each(|v| *v = 0.0);
+            playback.pans.iter_mut().for_each(|p| *p = 0);
+            playback.balance.iter_mut().for_each(|b| *b = 0);
         }
         self.matrix_overrides.clear();
+        self.cell_mutes.clear();
     }
 
     fn matrix_cell(&self, channel: ChannelId, block: usize) -> Option<f32> {
@@ -5375,6 +8073,60 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if self.is_uc() {
+            // The UC fader path is different; this leaf is captured on the
+            // UCX only.
+            return Ok(());
+        }
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let ChannelId::Input(index) = channel else {
+            // The playback split-fader leaf is not captured yet.
+            return Ok(());
+        };
+        if index >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {index}")));
+        }
+        let tenths = ucx::linear_to_tenths(gain.clamp(0.0, 2.0)) as i16;
+        let word = ucx::fader_split_level(tenths);
+        let table = ucx::fader_table_reg(block as u8, index);
+        self.write_word(table, word)
+    }
+
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let gain = gain.clamp(0.0, 2.0);
+        let source = Self::matrix_source_index(channel)
+            .ok_or_else(|| Error::InvalidChannel("output is not a matrix source".into()))?;
+        if !self.is_uc() {
+            let source_kind = match channel {
+                ChannelId::Input(i) => Source::Input(i),
+                ChannelId::Playback(i) => Source::Playback(self.playbacks[i].id),
+                ChannelId::Output(_) => {
+                    return Err(Error::InvalidChannel(
+                        "output is not a matrix source".into(),
+                    ))
+                }
+            };
+            return self.ucx_write_matrix(block as u8, source_kind, gain as f64);
+        }
+        self.uc_write_matrix(block, source, gain)
+    }
+
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         let batch = self.begin_write_batch();
         let pan = pan.clamp(-100, 100);
@@ -5386,7 +8138,7 @@ impl RmeDevice for Fireface {
                 self.inputs[idx].pans[output] = pan;
                 self.clear_mono_input_cells(idx);
                 self.clear_pair_overrides(ChannelId::Input(idx), output);
-                if idx >= 4 {
+                if self.input_pair_linked(idx / 2) {
                     self.inputs[idx ^ 1].pans[output] = pan;
                 }
                 if self.muted.contains(&ChannelId::Input(idx)) {
@@ -5400,6 +8152,19 @@ impl RmeDevice for Fireface {
                 let volume = self.inputs[idx].volumes[output];
                 if self.is_uc() {
                     self.uc_write_input(idx, output, volume)?;
+                } else if !self.output_linked(output) {
+                    // A split cell pan writes no device word: the
+                    // destination side is the pan, and the split cells
+                    // carry their own gains (written by the cell law).
+                    // Rewriting the pair fader and matrix from the
+                    // pair volumes here would overwrite those cells
+                    // (a stored pan of ∓100 zeroes one member) and the
+                    // unit mirrors the result into the stand-alone
+                    // input-mix record the startup comparison reads.
+                    // The pans leaves above are updated; the device
+                    // write is skipped.  This holds for split sources
+                    // too: their per-side cells already carry the
+                    // gains the pan would split.
                 } else {
                     self.ucx_write_input(idx, output, volume)?;
                 }
@@ -5409,11 +8174,11 @@ impl RmeDevice for Fireface {
                     return Err(Error::InvalidChannel(format!("playback {idx}/{output}")));
                 }
                 self.playbacks[idx].pans[output] = pan;
-                self.clear_pair_overrides(ChannelId::Playback(idx), output);
                 let linked = self.playback_linked(idx / 2);
                 if linked {
                     self.playbacks[idx ^ 1].pans[output] = pan;
                 }
+                self.clear_pair_overrides(ChannelId::Playback(idx), output);
                 if self.muted.contains(&ChannelId::Playback(idx)) {
                     for channel in [idx, if linked { idx ^ 1 } else { idx }] {
                         if let Some((_, pans)) =
@@ -5434,6 +8199,17 @@ impl RmeDevice for Fireface {
                         let volume = self.playbacks[other].volumes[output];
                         self.uc_write_playback(other, output, volume)?;
                     }
+                } else if !self.output_linked(output) {
+                    // Split destination: a split cell pan writes no
+                    // device word; the split cells carry their own
+                    // gains.  See the input branch.
+                } else if linked {
+                    // UCX pair gains apply the stored pan at write time
+                    // (ucx_write_playback_pair): rewrite the pair matrix.
+                    self.ucx_write_playback_pair(idx & !1, output)?;
+                } else {
+                    let volume = self.playbacks[idx].volumes[output];
+                    self.ucx_write_playback(idx, output, volume)?;
                 }
             }
             ChannelId::Output(idx) => {
@@ -5454,6 +8230,10 @@ impl RmeDevice for Fireface {
                     let (gl, gr) = output_balance_to_volumes(current, pan);
                     self.outputs[left].volume = gl;
                     self.outputs[right].volume = gr;
+                    // The stored balance survives a silent pair so the
+                    // fader can restore both sides on the way up.
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
                     if self.outputs[left].mute || self.outputs[right].mute {
                         self.output_mute_saved.insert(left, gl);
                         self.output_mute_saved.insert(right, gr);
@@ -5465,10 +8245,14 @@ impl RmeDevice for Fireface {
                     self.uc_write_output_master_banks(right, gr)?;
                 } else {
                     // UCX: balance is its own register, independent of the
-                    // two output volumes (measured `0xNN01`).
-                    self.outputs[left].balance = pan;
-                    self.outputs[right].balance = pan;
-                    for ch in [left, right] {
+                    // two output volumes (measured `0xNN01`).  A linked pair
+                    // writes both members; a split pair writes only the
+                    // addressed mono channel, so each side keeps its own
+                    // balance leaf.
+                    let linked = self.output_linked(pair);
+                    let targets: &[usize] = if linked { &[left, right] } else { &[idx] };
+                    for &ch in targets {
+                        self.outputs[ch].balance = pan;
                         let dsp = ucx::output_pair_dsp(ch / 2)
                             .ok_or_else(|| Error::InvalidChannel(format!("output {ch}")))?;
                         let channel = ucx::output_channel(dsp + ch % 2);
@@ -5516,6 +8300,14 @@ impl RmeDevice for Fireface {
     }
 
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        if !self.is_uc() {
+            let steps = if linked {
+                totalcontrol_protocol::UCXUFX_INPUT_LINK_ON.steps
+            } else {
+                totalcontrol_protocol::UCXUFX_INPUT_LINK_OFF.steps
+            };
+            return self.execute_input_link_steps(steps, pair, linked);
+        }
         let (left, right) = (pair * 2, pair * 2 + 1);
         if !self.is_uc() {
             self.ucx_write_input_stereo(left, linked)?;
@@ -5531,48 +8323,53 @@ impl RmeDevice for Fireface {
         }
         if let Some(saved) = saved {
             if linked {
-                self.set_mute(ChannelId::Input(right), saved.mute)?;
-                self.set_solo(ChannelId::Input(right), saved.solo)?;
+                // Write the odd channel's device registers on the link
+                // transition.  The strip copy below then makes the model
+                // match the host on both link and split.
+                let _ = self.set_mute(ChannelId::Input(right), saved.mute);
+                let _ = self.set_solo(ChannelId::Input(right), saved.solo);
                 if saved.channel_type == ChannelType::Mic {
-                    self.set_input_phantom(left, saved.phantom)?;
+                    let _ = self.set_input_phantom(left, saved.phantom);
                 }
                 if saved.has_pad {
-                    self.set_input_pad(left, saved.pad)?;
+                    let _ = self.set_input_pad(left, saved.pad);
                 }
                 if saved.has_instrument {
-                    self.set_input_instrument(left, saved.instrument)?;
+                    let _ = self.set_input_instrument(left, saved.instrument);
                 }
                 if let Some(gain) = saved.gain {
-                    self.set_input_gain(left, gain)?;
+                    let _ = self.set_input_gain(left, gain);
                 }
                 if let Some(level) = saved.level {
                     if !self.is_uc() {
-                        self.set_input_level(right, level)?;
-                        self.set_input_level(left, level)?;
+                        let _ = self.set_input_level(right, level);
+                        let _ = self.set_input_level(left, level);
                     }
                 }
                 if !self.is_uc() && left < 2 {
-                    self.set_autoset(right, saved.autoset)?;
-                    self.set_autoset(left, saved.autoset)?;
+                    let _ = self.set_autoset(right, saved.autoset);
+                    let _ = self.set_autoset(left, saved.autoset);
                 }
                 if let Some(eq) = saved.eq {
-                    self.apply_input_eq(right, &eq)?;
+                    let _ = self.apply_input_eq(right, &eq);
                 }
                 if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Input(right), &dynamics)?;
+                    let _ = self.set_dynamics(ChannelId::Input(right), &dynamics);
                 }
                 let _ = self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
             }
         }
-        // The linked balance is derived from the two channel volumes, as
-        // on an output pair.  The mono pans stay as they are when linking;
-        // splitting puts them hard left/right.
-        if !linked {
-            for output in 0..self.output_pair_count() {
-                self.set_pan(ChannelId::Input(left), output, -100)?;
-                self.set_pan(ChannelId::Input(right), output, 100)?;
-            }
+        if linked {
+            // A re-link keeps the even channel's pair-shared strip and
+            // discards the odd channel's edits.  A split reveals each
+            // channel's own strip.
+            mirror_input_strip(self.inputs_mut(), pair);
         }
+        // The linked balance is derived from the two channel volumes, as
+        // on an output pair.  A linked source centres the balance; a split
+        // source is hard left/right on a linked destination and centred on
+        // a split destination.
+        self.refresh_source_pans(ChannelId::Input(left), ChannelId::Input(right), linked);
         Ok(())
     }
 
@@ -5584,13 +8381,38 @@ impl RmeDevice for Fireface {
         let (left, right) = (pair * 2, pair * 2 + 1);
         let left_volume = self.outputs[left].volume;
         let right_volume = self.outputs[right].volume;
-        let pair_volume = left_volume.max(right_volume);
-        let balance = if was_linked && !self.is_uc() {
-            // A linked UCX pair keeps its balance in the register; its two
-            // volumes are already flattened to the pair level.
-            self.outputs[left].balance
+        if !self.is_uc() {
+            // UCX link transitions run as protocol-table sequences.
+            let steps = if linked {
+                totalcontrol_protocol::UCXUFX_LINK_ON.steps
+            } else {
+                totalcontrol_protocol::UCXUFX_LINK_OFF.steps
+            };
+            return self.execute_output_link_steps(
+                steps,
+                pair,
+                linked,
+                left_volume,
+                self.outputs[left].balance,
+            );
+        }
+        // TotalMix keeps the even member of a split pair authoritative.  A
+        // join makes the linked pair the even fader volume and balance; a
+        // split reveals those same two values on both mono members.
+        // Balance is its own leaf: it is neither derived from the two
+        // volumes nor flattened into them.
+        let pair_volume = if self.is_uc() {
+            // The UC has no balance register; its balance is the difference
+            // between the two volumes, so the louder side is the pair level.
+            left_volume.max(right_volume)
         } else {
+            left_volume
+        };
+        let balance = if self.is_uc() {
+            // The UC fader balance is the volume ratio.
             output_balance_from_volumes(left_volume, right_volume)
+        } else {
+            self.outputs[left].balance
         };
         if !self.is_uc() {
             self.ucx_write_output_stereo(left, linked)?;
@@ -5641,25 +8463,26 @@ impl RmeDevice for Fireface {
                 self.speaker_b_coupling_suppressed = false;
             }
             if self.is_uc() {
-                // No balance register: splitting comes back from the two
-                // volumes; rewriting the balance here restores L/R.
+                // No balance register: the derived balance rebuilds both
+                // volumes from the pair level.
                 self.set_pan(ChannelId::Output(left), 0, balance)?;
             } else {
-                // UCX: the linked fader is the pair level and the balance
-                // is its own register. Flatten the volumes, then write the
-                // balance derived from the split channels.
+                // UCX: both members carry the even fader volume and the
+                // even balance.  The odd member's split values are discarded.
                 self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
                 self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
                 self.set_pan(ChannelId::Output(left), 0, balance)?;
+                self.set_pan(ChannelId::Output(right), 0, balance)?;
             }
         } else if !self.is_uc() {
             self.reset_pair_block_balances(pair);
-            // UCX split: turn the linked level/balance into the two channel
-            // volumes, then clear the now-unused balance register.
-            let (l, r) = output_balance_to_volumes(pair_volume, balance);
-            self.set_volume(ChannelId::Output(left), 0, l)?;
-            self.set_volume(ChannelId::Output(right), 0, r)?;
-            self.set_pan(ChannelId::Output(left), 0, 0)?;
+            // UCX split: both mono members keep the linked volume and
+            // balance.  The even member is authoritative; the join already
+            // discarded the odd member's earlier split values.
+            self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
+            self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
+            self.set_pan(ChannelId::Output(left), 0, balance)?;
+            self.set_pan(ChannelId::Output(right), 0, balance)?;
         }
         Ok(())
     }
@@ -5697,7 +8520,7 @@ impl RmeDevice for Fireface {
                 }
                 self.outputs[idx].mute = mute;
                 if !self.is_uc() && self.settings.main_out == Some(idx / 2) {
-                    self.write_word(0x3f9e, self.monitor_flags())?;
+                    self.write_monitor_flags()?;
                 }
             }
             ChannelId::Input(idx) => {
@@ -5716,17 +8539,18 @@ impl RmeDevice for Fireface {
                         self.inputs[idx].pans.clone(),
                     );
                     self.mute_saved.insert(channel, saved);
-                    // Zero the sends before marking the channel muted.  The
-                    // apply helper records a muted channel's zero in
-                    // `mute_saved` instead of writing it; inserting `muted`
-                    // first therefore saved zeroes and unmuting restored the
-                    // fader to zero.
-                    for p in 0..PAIRS {
-                        let volume = self.inputs[idx].volumes[p];
-                        self.apply_input_volume(idx, p, 0.0)?;
-                        self.inputs[idx].volumes[p] = volume;
-                    }
+                    // Mark muted first so the send staging writes the
+                    // zero-effective sends (silence) while the fader
+                    // records keep the stored levels: the unit mirrors
+                    // the fader records into the stand-alone records the
+                    // startup comparison reads, and a muted channel's
+                    // stored sends must survive a mute/unmute cycle.
                     self.muted.insert(channel);
+                    for p in 0..PAIRS {
+                        self.clear_mono_input_cells(idx);
+                        self.clear_pair_overrides(ChannelId::Input(idx), p);
+                        self.write_input_send(idx, p)?;
+                    }
                 } else {
                     if let Some((volumes, pans)) = self.mute_saved.remove(&channel) {
                         self.muted.remove(&channel);
@@ -5793,10 +8617,70 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile().factory_channel_name(channel)
+    }
+
+    fn reset_names(&mut self) -> Result<(), Error> {
+        let channels = self.profile().channels;
+        for (index, spec) in channels.inputs.iter().enumerate() {
+            if let Some(channel) = self.inputs.get_mut(index) {
+                channel.name = spec.name.to_string();
+            }
+        }
+        for (pair, spec) in channels.playback_pairs.iter().enumerate() {
+            if let Some(channel) = self.playbacks.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.playbacks.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        for (pair, spec) in channels.outputs.iter().enumerate() {
+            if let Some(channel) = self.outputs.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.outputs.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        Ok(())
+    }
+
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
         // Solo is a monitoring state, not a fader move.  While any channel
         // is soloed, every other input/playback send is written as zero; the
         // fader model keeps its level and unsolo restores the sends.
+        if solo && self.pfl_exclusive {
+            let linked = match channel {
+                ChannelId::Input(index) => self.input_pair_linked(index / 2),
+                ChannelId::Playback(index) => self.playback_linked(index / 2),
+                ChannelId::Output(_) => false,
+            };
+            let cleared: Vec<ChannelId> = self
+                .soloed
+                .iter()
+                .copied()
+                .filter(|other| {
+                    if *other == channel {
+                        return false;
+                    }
+                    let same_pair = match (channel, *other) {
+                        (ChannelId::Input(a), ChannelId::Input(b)) => {
+                            linked && a / 2 == b / 2
+                        }
+                        (ChannelId::Playback(a), ChannelId::Playback(b)) => {
+                            linked && a / 2 == b / 2
+                        }
+                        _ => false,
+                    };
+                    !same_pair
+                })
+                .collect();
+            for other in cleared {
+                self.set_solo(other, false)?;
+            }
+        }
         let was_soloed = self.soloed.contains(&channel);
         match channel {
             ChannelId::Output(idx) => {
@@ -5876,7 +8760,107 @@ impl RmeDevice for Fireface {
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
-        Ok(self.soloed.contains(&channel))
+        Ok(self.soloed.contains(&channel)
+            || self.soloed_at.iter().any(|(scoped, _)| *scoped == channel))
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if pair >= PAIRS {
+            return Err(Error::InvalidChannel(format!("submix pair {pair}")));
+        }
+        if matches!(channel, ChannelId::Output(_)) {
+            return self.set_solo(channel, solo);
+        }
+        let targets: Vec<ChannelId> = match channel {
+            ChannelId::Input(idx) if self.input_pair_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Input(left)];
+                if left + 1 < self.inputs.len() {
+                    targets.push(ChannelId::Input(left + 1));
+                }
+                targets
+            }
+            ChannelId::Playback(idx) if self.playback_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Playback(left)];
+                if left + 1 < self.playbacks.len() {
+                    targets.push(ChannelId::Playback(left + 1));
+                }
+                targets
+            }
+            other => vec![other],
+        };
+        let _batch = self.begin_write_batch();
+        for target in targets {
+            let was = self.soloed_at.contains(&(target, pair));
+            if was == solo {
+                continue;
+            }
+            if solo {
+                self.soloed_at.insert((target, pair));
+            } else {
+                self.soloed_at.remove(&(target, pair));
+            }
+            let any = self.soloed.contains(&target)
+                || self.soloed_at.iter().any(|(scoped, _)| *scoped == target);
+            match target {
+                ChannelId::Input(idx) => {
+                    if let Some(channel) = self.inputs.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Playback(idx) => {
+                    if let Some(channel) = self.playbacks.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Output(_) => {}
+            }
+        }
+        for idx in 0..self.inputs.len() {
+            self.write_input_send(idx, pair)?;
+        }
+        for idx in 0..self.playbacks.len() {
+            self.write_playback_send(idx, pair)?;
+        }
+        Ok(())
+    }
+
+    fn set_cell_mute(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        mute: bool,
+    ) -> Result<(), Error> {
+        if matches!(channel, ChannelId::Output(_)) {
+            return Err(Error::InvalidChannel("output is not a matrix source".into()));
+        }
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let was = self.cell_mutes.contains(&(channel, block));
+        if was == mute {
+            return Ok(());
+        }
+        if mute {
+            self.cell_mutes.insert((channel, block));
+        } else {
+            self.cell_mutes.remove(&(channel, block));
+        }
+        let _batch = self.begin_write_batch();
+        self.rewrite_cell_after_mute(channel, block)
+    }
+
+    fn cell_muted(&self, channel: ChannelId, block: usize) -> Result<bool, Error> {
+        Ok(self.cell_mutes.contains(&(channel, block)))
+    }
+
+    fn set_output_fader_coupling_suppressed(&mut self, suppressed: bool) {
+        self.output_fader_coupling_suppressed = suppressed;
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -5972,15 +8956,31 @@ impl RmeDevice for Fireface {
     }
 
     fn write_pitch_clock(&mut self, pitch_percent: f32) -> Result<(), Error> {
-        // UC and UCX share the four-word clock quad.  The UC pitch capture
-        // shows four `0x1b` writes per step, one per base family, with
-        // DDS = 0x5f5e10000000 / (base * (1 + pitch / 100)).  This writes the
-        // clock only; the stored host setting is left to `set_pitch`.
+        // The pitch path follows the transport.  The ISO path mirrors the
+        // Apple kext's hwSetSampleRate: one DDS word for the active base
+        // family.  The interrupt path keeps the four-word clock quad from
+        // the Windows/UC capture: one word per base family.
+        // DDS = 0x5f5e10000000 / (base * (1 + pitch / 100)).
         let pitch = pitch_percent.clamp(-5.0, 5.0);
+        let dds_for = |base: u32| {
+            (0x5f5e10000000u64 as f64 / (base as f64 * (1.0 + pitch as f64 / 100.0))).round() as u64
+        };
+        if self.info.iso {
+            let (base, family) = match self.settings.sample_rate {
+                32_000 | 64_000 | 128_000 => (32_000u32, 0u16),
+                44_100 | 88_200 | 176_400 => (44_100, 1),
+                _ => (48_000, 2),
+            };
+            let dds = dds_for(base);
+            return self.vendor_out(
+                protocol::req::DDS,
+                (dds >> 16) as u16,
+                ((dds & 0xff00) as u16) | family,
+            );
+        }
         let bases = [32_000u32, 44_100, 48_000, 50_000];
         for (family, base) in bases.iter().enumerate() {
-            let dds = (0x5f5e10000000u64 as f64 / (*base as f64 * (1.0 + pitch as f64 / 100.0)))
-                .round() as u64;
+            let dds = dds_for(*base);
             self.vendor_out(
                 protocol::req::DDS,
                 (dds >> 16) as u16,
@@ -5997,10 +8997,17 @@ impl RmeDevice for Fireface {
             // nothing is written here.
             return Ok(());
         }
-        // Measured H82–H98: `0x10` wIndex 48 carries the base family only,
-        // and 2x/4x reuse it (the multiplier comes from the streaming
-        // alternate setting). The word is sticky, so it must be written
-        // explicitly — a mixer snapshot does not set the rate.
+        if self.info.iso {
+            // The ISO rate sequence is the driver's: it writes the DDS and
+            // the family word at every engine start. A host family-only
+            // write selects a different family without the DDS, so the
+            // driver owns this transition on the ISO transport.
+            return Ok(());
+        }
+        // Measured H82–H98 (interrupt): `0x10` wIndex 48 carries the base
+        // family only, and 2x/4x reuse it (the multiplier comes from the
+        // streaming alternate setting). The word is sticky, so it must be
+        // written explicitly — a mixer snapshot does not set the rate.
         let word = match rate {
             32_000 => 0x0000,
             44_100 | 88_200 | 176_400 => 0x0010,
@@ -6009,6 +9016,10 @@ impl RmeDevice for Fireface {
         };
         self.vendor_out(protocol::req::SETTINGS, word, 48)?;
         Ok(())
+    }
+
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        Fireface::set_sample_rate_idle(self, rate)
     }
 
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
@@ -6071,9 +9082,33 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_input_record(self, idx, on)
+    }
+
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_input_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_playback_ms_proc(self, idx, on)
+    }
+
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.settings.an12 = on;
         Ok(())
+    }
+
+    fn set_output_mute_enable(&mut self, on: bool) -> Result<(), Error> {
+        if self.is_uc() {
+            return Ok(());
+        }
+        self.settings.output_mute_enable = on;
+        self.write_word(ucx::global::MUTE_ENABLE, on as u16)
+    }
+
+    fn write_active_pair_word(&mut self) -> Result<(), Error> {
+        self.control_room_write_speaker_b_state(self.settings.speaker_b)
     }
 
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
@@ -6084,76 +9119,23 @@ impl RmeDevice for Fireface {
         let amount_db = amount_db.clamp(-65.0, 0.0);
         self.settings.dim_amount_db = amount_db;
         if on == self.settings.dim {
-            if on {
-                let amount = amount_db.clamp(-65.0, 0.0);
-                if (amount - self.dim_amount_db).abs() > f32::EPSILON {
-                    self.dim_amount_db = amount;
-                    let saved = self.dim_saved.clone();
-                    let dim = move |v: f32| {
-                        if v <= 0.0 {
-                            0.0
-                        } else {
-                            db_to_linear(linear_db(v) + amount)
-                        }
-                    };
-                    for (pair, left_level, right_level) in saved {
-                        self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
-                        self.set_volume(ChannelId::Output(pair * 2 + 1), 0, dim(right_level))?;
-                    }
-                    self.settings.dim_saved = self.dim_saved.clone();
-                }
+            if on && (amount_db - self.dim_amount_db).abs() > f32::EPSILON {
+                return self.execute_dim_steps(
+                    &totalcontrol_protocol::DIM_ADJUST.steps,
+                    amount_db,
+                );
             }
             return Ok(());
         }
         if !on {
-            let saved = std::mem::take(&mut self.dim_saved);
-            for (saved_pair, left_level, right_level) in saved {
-                self.set_volume(ChannelId::Output(saved_pair * 2), 0, left_level)?;
-                self.set_volume(ChannelId::Output(saved_pair * 2 + 1), 0, right_level)?;
-            }
-            if !self.is_uc() {
-                self.write_word(ucx::global::DIM, 0)?;
-            }
-            self.settings.dim = false;
-            self.settings.dim_saved.clear();
-            return Ok(());
+            return self.execute_dim_steps(&totalcontrol_protocol::DIM_OFF.steps, amount_db);
         }
-        let pairs = self.control_room_dim_pairs();
-        if pairs.is_empty() {
+        if self.control_room_dim_pairs().is_empty() {
             return Err(Error::InvalidChannel(
                 "Dim needs an assigned Main Out".into(),
             ));
         }
-        let mut saved = Vec::with_capacity(pairs.len());
-        for pair in pairs {
-            let left = pair * 2;
-            let right = left + 1;
-            if right >= self.outputs.len() {
-                return Err(Error::InvalidChannel(format!("Speaker pair {pair}")));
-            }
-            saved.push((pair, self.outputs[left].volume, self.outputs[right].volume));
-        }
-        self.dim_saved = saved;
-        self.settings.dim_saved = self.dim_saved.clone();
-        self.dim_amount_db = amount_db.clamp(-65.0, 0.0);
-        let amount = self.dim_amount_db;
-        let dim = move |v: f32| {
-            if v <= 0.0 {
-                0.0
-            } else {
-                db_to_linear(linear_db(v) + amount)
-            }
-        };
-        let saved = self.dim_saved.clone();
-        for (pair, left_level, right_level) in saved {
-            self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
-            self.set_volume(ChannelId::Output(pair * 2 + 1), 0, dim(right_level))?;
-        }
-        if !self.is_uc() {
-            self.write_word(ucx::global::DIM, 1)?;
-        }
-        self.settings.dim = true;
-        Ok(())
+        self.execute_dim_steps(&totalcontrol_protocol::DIM_ON.steps, amount_db)
     }
 
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
@@ -6168,6 +9150,7 @@ impl RmeDevice for Fireface {
             return Err(Error::InvalidChannel(format!("Main Out pair {pair}")));
         }
         let db = db.clamp(-65.0, 6.0);
+        self.settings.recall_db = db;
         let level = db_to_linear(db);
         let linked_b = if self.speaker_b_linked {
             self.settings.main_b_out.filter(|b| *b != pair)
@@ -6178,55 +9161,13 @@ impl RmeDevice for Fireface {
         // by the same dB delta so its relative offset is preserved. The pair
         // levels are written explicitly, so the fader coupling is suppressed.
         self.speaker_b_coupling_suppressed = true;
-        let result = (|| -> Result<(), Error> {
-            if self.settings.dim {
-                if let Some(entry) = self.dim_saved.iter_mut().find(|(p, _, _)| *p == pair) {
-                    let main_pre = entry.1.max(entry.2);
-                    let delta_db = db - linear_db(main_pre);
-                    let from_zero = main_pre <= 0.0;
-                    entry.1 = level;
-                    entry.2 = level;
-                    let dimmed = db_to_linear(linear_db(level) + self.dim_amount_db);
-                    self.set_volume(ChannelId::Output(left), 0, dimmed)?;
-                    self.set_volume(ChannelId::Output(right), 0, dimmed)?;
-                    if let Some(b) = linked_b {
-                        if let Some(bentry) = self.dim_saved.iter_mut().find(|(p, _, _)| *p == b) {
-                            let shift = |src: f32| -> f32 {
-                                if from_zero || src <= 0.0 {
-                                    level
-                                } else {
-                                    db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
-                                }
-                            };
-                            bentry.1 = shift(bentry.1);
-                            bentry.2 = shift(bentry.2);
-                            let bl = db_to_linear(linear_db(bentry.1) + self.dim_amount_db);
-                            let br = db_to_linear(linear_db(bentry.2) + self.dim_amount_db);
-                            self.set_volume(ChannelId::Output(b * 2), 0, bl)?;
-                            self.set_volume(ChannelId::Output(b * 2 + 1), 0, br)?;
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-            let main_cur = self.outputs[left].volume.max(self.outputs[right].volume);
-            let delta_db = db - linear_db(main_cur);
-            let from_zero = main_cur <= 0.0;
-            self.set_volume(ChannelId::Output(left), 0, level)?;
-            self.set_volume(ChannelId::Output(right), 0, level)?;
-            if let Some(b) = linked_b {
-                for side in [b * 2, b * 2 + 1] {
-                    let src = self.outputs[side].volume;
-                    let target = if from_zero || src <= 0.0 {
-                        level
-                    } else {
-                        db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
-                    };
-                    self.set_volume(ChannelId::Output(side), 0, target)?;
-                }
-            }
-            Ok(())
-        })();
+        let result = self.execute_recall_steps(
+            &totalcontrol_protocol::RECALL.steps,
+            pair,
+            db,
+            level,
+            linked_b,
+        );
         self.speaker_b_coupling_suppressed = false;
         result
     }
@@ -6240,6 +9181,9 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // The Control Room Main is always a stereo path.  TotalMix
+            // relinks the assigned pair when it is selected while mono.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_out;
         if previous == pair {
@@ -6275,31 +9219,11 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        // Mute FX and External Input saved the old target levels; restore
-        // them before the assignment moves. Dim saved the levels of the old
-        // Main and Speaker B pairs. Release these only for a real old
-        // assignment; establishing the first assignment skips the release.
-        if previous.is_some() {
-            if self.settings.mute_fx {
-                self.set_mute_fx(false)?;
-            }
-            if self.settings.external_input {
-                self.release_external_input()?;
-            }
-            if self.settings.speaker_b {
-                self.set_speaker_b(false)?;
-            }
-            if self.settings.dim {
-                self.set_dim(false)?;
-            }
-        }
-        self.settings.main_out = pair;
-        // Assigning Main is host-side monitor bookkeeping on the UCX.  The
-        // physical output keeps its normal submix; writing the output mode
-        // word here would set bit 1 and mute the newly selected pair.
-        self.write_word(0x3f9e, self.monitor_flags())?;
-        self.reconcile_control_room();
-        Ok(())
+        self.execute_assignment_steps(
+            &totalcontrol_protocol::UCXUFX_MAIN_ASSIGN.steps,
+            pair,
+            previous,
+        )
     }
 
     /// Assign Speaker B: the pair is host-side monitor bookkeeping.  The
@@ -6310,6 +9234,8 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // Speaker B is a stereo monitor path as well.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_b_out;
         if previous == pair {
@@ -6333,90 +9259,51 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        if previous.is_some() {
-            if self.settings.mute_fx {
-                self.set_mute_fx(false)?;
-            }
-            if self.settings.external_input {
-                self.release_external_input()?;
-            }
-            if self.settings.speaker_b {
-                self.set_speaker_b(false)?;
-            }
-            if self.settings.dim {
-                self.set_dim(false)?;
-            }
-            if let Some(old) = previous {
-                self.control_room_set_monitor_muted(old, false)?;
-            }
-        }
-        self.settings.main_b_out = pair;
-        if pair.is_none() {
-            self.settings.speaker_b = false;
-        }
-        self.write_word(0x3d00, if self.settings.speaker_b { 1 } else { 0 })?;
-        self.reconcile_control_room();
-        Ok(())
+        self.execute_assignment_steps(
+            &totalcontrol_protocol::UCXUFX_MAINB_ASSIGN.steps,
+            pair,
+            previous,
+        )
     }
 
     /// Control Room Mute FX: the assigned Main Out and Speaker B FX returns
-    /// drop to `-65 dB` while it is engaged, and the exact previous levels
-    /// are restored afterwards.  Phones is not part of the monitor-speaker
-    /// pair.
+    /// drop to `-65 dB` while it is engaged.  Only the Main pair's
+    /// previous levels are saved; on release the saved Main-left level
+    /// is written to both sides of the Speaker B pair as well.  Phones
+    /// is not part of the monitor-speaker pair.
     fn set_mute_fx(&mut self, on: bool) -> Result<(), Error> {
         if self.is_uc() {
             return Err(Error::InvalidChannel(
                 "Mute FX is not decoded on the UC".into(),
             ));
         }
-        let Some(main) = self.settings.main_out else {
+        // Mute FX acts on the active monitor path: the Main Out pair and,
+        // when assigned, the Speaker B pair.  The mute stays in effect when
+        // the engineer switches between Main and Speaker B.  Phones and the
+        // other outputs keep their own FX-return levels.
+        let pairs = self.control_room_monitor_pairs();
+        if pairs.is_empty() {
             self.settings.mute_fx = false;
             self.mute_fx_saved = None;
             return Ok(());
-        };
-        // Mute FX acts on Main Out.  Speaker B and Phones keep their own
-        // FX-return levels.
-        let pairs = vec![main];
+        }
         if on == self.settings.mute_fx {
             return Ok(());
         }
         if on {
-            let mut saved = Vec::with_capacity(pairs.len() * 2);
-            for pair in pairs {
-                for side in 0..2 {
-                    let idx = pair * 2 + side;
-                    let Some(output) = self.outputs.get(idx) else {
-                        continue;
-                    };
-                    saved.push((idx, output.fx_return_db));
-                }
-            }
-            self.mute_fx_saved = Some(saved);
-            let saved = self.mute_fx_saved.clone().unwrap_or_default();
-            for (idx, _) in saved {
-                self.ucx_write_fx_return(idx, -65.0)?;
-            }
-            self.settings.mute_fx = true;
-            return Ok(());
+            return self.execute_mutefx_steps(
+                &totalcontrol_protocol::MUTEFX_ON.steps,
+                &pairs,
+            );
         }
 
-        let saved = self.mute_fx_saved.take().unwrap_or_else(|| {
-            pairs
-                .iter()
-                .flat_map(|pair| [pair * 2, pair * 2 + 1])
-                .filter_map(|idx| self.outputs.get(idx).map(|out| (idx, out.fx_return_db)))
-                .collect()
-        });
-        for (idx, db) in saved {
-            self.ucx_write_fx_return(idx, db)?;
-        }
-        self.settings.mute_fx = false;
-        Ok(())
+        self.execute_mutefx_steps(&totalcontrol_protocol::MUTEFX_OFF.steps, &pairs)
     }
 
     /// Control Room External Input: route the selected hardware input pair
-    /// into the Main Out submix at the configured gain, mute the Main FX
-    /// returns, and set monitor flag bit 5.  Speaker B keeps its mix.
+    /// into both monitor submixes (Main Out and Speaker B) at the configured
+    /// gain, mute their FX returns, and set monitor flag bit 5.  Phones and
+    /// the other outputs keep their mixes.
     fn set_external_input(
         &mut self,
         on: bool,
@@ -6443,84 +9330,143 @@ impl RmeDevice for Fireface {
                 return Err(Error::InvalidChannel(format!("cue target {pair}")));
             }
         }
-        if self.pfl_saved.is_some() {
-            self.release_pfl()?;
+        self.settings.cue_target_pair = pair;
+        let pfl_target_changed = self.pfl_target != pair;
+        if pfl_target_changed {
+            // The PFL state is kept.  Restore the old target, then cue the
+            // stored PFL set to the new target when PFL Mode is on.
+            if let Some(saved) = self.pfl_saved.take() {
+                self.restore_pfl_target(saved)?;
+            }
         }
         if self.cue_state.is_some() {
             self.release_cue()?;
         }
         self.pfl_target = pair;
+        if pfl_target_changed && self.pfl_mode && !self.pfl_active.is_empty() {
+            if pair.is_some() {
+                self.save_pfl_target()?;
+                self.rewrite_pfl_target()?;
+            }
+        }
         Ok(())
     }
 
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
+        let was = self.pfl_mode;
         self.pfl_mode = pfl;
         self.pfl_exclusive = exclusive;
-        if !pfl && self.pfl_saved.is_some() {
-            self.release_pfl()?;
+        self.settings.pfl_mode = pfl;
+        self.settings.pfl_exclusive = exclusive;
+        // PFL Mode selects the presented control.  The PFL state is kept:
+        // leaving PFL mode restores the target but keeps every PFL field;
+        // entering the mode cues the stored PFL set again.
+        if was && !pfl {
+            if let Some(saved) = self.pfl_saved.take() {
+                self.restore_pfl_target(saved)?;
+            }
+        } else if !was && pfl && !self.pfl_active.is_empty() {
+            self.save_pfl_target()?;
+            self.rewrite_pfl_target()?;
         }
         Ok(())
     }
 
-    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
-        if !self.pfl_mode {
-            return self.set_solo(channel, on);
-        }
-        let ChannelId::Input(idx) = channel else {
-            return Ok(());
+    fn clear_pfl_except(&mut self, keep: ChannelId) {
+        let (keep_index, keep_family) = match keep {
+            ChannelId::Input(index) => (index, 0u8),
+            ChannelId::Playback(index) => (index, 1u8),
+            ChannelId::Output(_) => return,
         };
-        let _batch = self.begin_write_batch();
-        if idx >= self.inputs.len() {
-            return Err(Error::InvalidChannel(format!("input {idx}")));
+        let linked = if keep_family == 0 {
+            self.input_pair_linked(keep_index / 2)
+        } else {
+            self.playback_linked(keep_index / 2)
+        };
+        let mut active: HashSet<ChannelId> = self.pfl_active.clone();
+        for (index, input) in self.inputs.iter().enumerate() {
+            if input.pfl {
+                active.insert(ChannelId::Input(index));
+            }
         }
+        for (index, playback) in self.playbacks.iter().enumerate() {
+            if playback.pfl {
+                active.insert(ChannelId::Playback(index));
+            }
+        }
+        let cleared: Vec<ChannelId> = active
+            .into_iter()
+            .filter(|active| {
+                let (index, family) = match *active {
+                    ChannelId::Input(index) => (index, 0u8),
+                    ChannelId::Playback(index) => (index, 1u8),
+                    ChannelId::Output(_) => return false,
+                };
+                !(linked && family == keep_family && index / 2 == keep_index / 2)
+            })
+            .collect();
+        for channel in cleared {
+            self.set_pfl_state(channel, false);
+        }
+    }
+
+    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        let (idx, family) = match channel {
+            ChannelId::Input(idx) => (idx, 0u8),
+            ChannelId::Playback(idx) => (idx, 1u8),
+            ChannelId::Output(_) => return Ok(()),
+        };
+        let count = if family == 0 {
+            self.inputs.len()
+        } else {
+            self.playbacks.len()
+        };
+        if idx >= count {
+            return Err(Error::InvalidChannel(format!("{channel:?}")));
+        }
+        let _batch = self.begin_write_batch();
         if on {
             if self.cue_state.is_some() {
                 self.release_cue()?;
             }
-            if self.pfl_exclusive
-                && !self
+            if self.pfl_exclusive {
+                let linked = if family == 0 {
+                    self.input_pair_linked(idx / 2)
+                } else {
+                    self.playback_linked(idx / 2)
+                };
+                let cleared: Vec<ChannelId> = self
                     .pfl_active
                     .iter()
-                    .any(|active| matches!(active, ChannelId::Input(i) if i / 2 == idx / 2))
-            {
-                for active in std::mem::take(&mut self.pfl_active) {
-                    if let ChannelId::Input(i) = active {
-                        if let Some(input) = self.inputs.get_mut(i) {
-                            input.solo = false;
-                        }
-                    }
+                    .copied()
+                    .filter(|active| {
+                        let (other, other_family) = match *active {
+                            ChannelId::Input(i) => (i, 0u8),
+                            ChannelId::Playback(i) => (i, 1u8),
+                            ChannelId::Output(_) => return false,
+                        };
+                        !(linked && other_family == family && other / 2 == idx / 2)
+                    })
+                    .collect();
+                for active in cleared {
+                    self.set_pfl_state(active, false);
                 }
             }
-            if let Some(input) = self.inputs.get_mut(idx) {
-                input.solo = true;
-            }
-            self.pfl_active.insert(channel);
-            if self.pfl_saved.is_none() {
-                let target = self
-                    .pfl_target
-                    .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
-                let mut fx_saved = Vec::new();
-                for side in 0..2 {
-                    let out = target * 2 + side;
-                    if let Some(output) = self.outputs.get(out) {
-                        fx_saved.push((out, output.fx_return_db));
-                    }
+            self.set_pfl_state(channel, true);
+            if self.pfl_mode {
+                if self.pfl_saved.is_none() {
+                    self.save_pfl_target()?;
                 }
-                for (out, _) in &fx_saved {
-                    self.ucx_write_fx_return(*out, -65.0)?;
-                }
-                self.pfl_saved = Some((target, fx_saved));
-            }
-            self.rewrite_pfl_target()?;
-        } else {
-            self.pfl_active.remove(&channel);
-            if let Some(input) = self.inputs.get_mut(idx) {
-                input.solo = false;
-            }
-            if self.pfl_active.is_empty() {
-                self.release_pfl()?;
-            } else {
                 self.rewrite_pfl_target()?;
+            }
+        } else {
+            self.set_pfl_state(channel, false);
+            if self.pfl_mode {
+                if self.pfl_active.is_empty() {
+                    self.release_pfl()?;
+                } else {
+                    self.rewrite_pfl_target()?;
+                }
             }
         }
         Ok(())
@@ -6549,21 +9495,7 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        // Mono belongs to the active monitor output.  Release it from the
-        // old pair before switching, then apply it to the new active pair.
-        let mono_active = self.settings.mono;
-        if mono_active {
-            self.set_mono(false)?;
-        }
-        self.settings.speaker_b = on;
-        // Reference order: write the monitor-mute bits first, then the
-        // Speaker B active word.
-        self.reconcile_control_room();
-        self.control_room_write_speaker_b_state(on)?;
-        if mono_active {
-            self.set_mono(true)?;
-        }
-        Ok(())
+        self.execute_speaker_b_steps(&totalcontrol_protocol::SPEAKER_B_SWITCH.steps, on)
     }
 
     fn set_mono(&mut self, on: bool) -> Result<(), Error> {
@@ -6581,7 +9513,7 @@ impl RmeDevice for Fireface {
         self.settings.mono = on;
         let flags = self.monitor_flags() & !2 | ((on as u16) << 1);
         let mask = if on { 0x83ff } else { self.idle_monitor_mask() };
-        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])?;
+        self.write_monitor_words(flags, mask)?;
         Ok(())
     }
 
@@ -6591,18 +9523,25 @@ impl RmeDevice for Fireface {
         // preserves that offset on every later Main or Speaker B move, so no
         // level is written here.
         self.speaker_b_linked = on;
+        self.settings.speaker_b_linked = on;
         Ok(())
     }
 
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
         if self.is_uc() {
             return Err(Error::InvalidChannel(
-                "EQ for Record does not exist on the UC".into(),
+                "EQ + D for record does not exist on the UC".into(),
             ));
         }
         // Control register bit 8 is the inverse of the dialog's option.
         self.ucx_control_bits(if on { 0 } else { 0x0100 }, 0x0100)?;
-        self.settings.eq_for_record = on;
+        // The options-word read form carries the bit; verify the write.
+        self.read_ucx_settings();
+        if self.settings.eq_for_record != on {
+            return Err(Error::Io(std::io::Error::other(
+                "EQ + D for record did not read back",
+            )));
+        }
         Ok(())
     }
 
@@ -6610,26 +9549,36 @@ impl RmeDevice for Fireface {
         self.settings.optical_out_spdif = spdif;
         if self.is_uc() {
             self.uc_write_options()?;
+            self.read_uc_settings();
         } else {
-            // Optical format is bit 10 of the settings word, not an index
-            // (H101): `0x0400` is ADAT, 0 is SPDIF.
+            // Optical format is bit 10 of the settings word, not an index:
+            // set means SPDIF, clear means ADAT.
             self.ucx_write_options()?;
+            self.read_ucx_settings();
+        }
+        if self.settings.optical_out_spdif != spdif {
+            return Err(Error::Io(std::io::Error::other(
+                "optical output format did not read back",
+            )));
         }
         Ok(())
     }
 
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= BLOCKS / 2 {
-            return Err(Error::InvalidChannel(format!("output {idx}")));
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        if channel >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output {channel}")));
         }
+        let pair = channel / 2;
         if self.is_uc() {
-            return self.uc_set_cue(idx, on);
+            // The UC keeps its pair-level Cue path; the base channel is the
+            // cue source.
+            return self.uc_set_cue(pair, on);
         }
         if !on {
             if self
                 .cue_state
                 .as_ref()
-                .is_some_and(|(source, _, _)| *source == idx)
+                .is_some_and(|(source, _, _)| *source == channel)
             {
                 self.release_cue()?;
             }
@@ -6641,36 +9590,27 @@ impl RmeDevice for Fireface {
         let target = self
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
-        if target == idx {
-            // TotalMix cannot cue the output that receives Cue/PFL.
+        if target == pair {
+            // Cueing the target pair itself forces CueChannel to -1 in
+            // TMFX: the previous cue was released above, nothing engages
+            // (model_setter 0x0018 branch substitutes -1.0).
             for output in &mut self.outputs {
                 output.cue = false;
             }
             return Ok(());
         }
-        let mut fx = Vec::new();
-        for side in 0..2 {
-            let out = target * 2 + side;
-            if let Some(output) = self.outputs.get(out) {
-                fx.push((out, output.fx_return_db));
+        self.execute_cue_steps(&totalcontrol_protocol::UCXUFX_CUE_ON.steps, channel, target, &[])
+    }
+
+    fn cue(&self) -> Option<usize> {
+        self.cue_state.as_ref().map(|(source, _, _)| {
+            if self.is_uc() {
+                // The UC stores the source pair.
+                *source * 2
+            } else {
+                *source
             }
-        }
-        for (out, _) in &fx {
-            self.ucx_write_fx_return(*out, -65.0)?;
-        }
-        self.cue_state = Some((idx, target, fx));
-        self.apply_cue(idx, target)?;
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        if let Some(left) = self.outputs.get_mut(idx * 2) {
-            left.cue = true;
-        }
-        if let Some(right) = self.outputs.get_mut(idx * 2 + 1) {
-            right.cue = true;
-        }
-        self.write_word(0x3f98, self.cue_monitor_mask(idx, target))?;
-        Ok(())
+        })
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
@@ -6711,6 +9651,16 @@ impl RmeDevice for Fireface {
             }
         }
         Ok(())
+    }
+
+    fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        channel: ChannelId,
+        dest: Option<u8>,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        Fireface::apply_binding(self, binding, channel, dest, scalar)
     }
 
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -6775,6 +9725,26 @@ impl RmeDevice for Fireface {
             }
         }
         Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback_receive(self, output, on)
+    }
+
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.talkback_active)
+    }
+
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback(self, on)
+    }
+
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        Fireface::set_talkback_with(self, on, config)
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -6860,7 +9830,12 @@ impl RmeDevice for Fireface {
                 "Per-channel FX send is not decoded on the UC".into(),
             ));
         }
-        let db = db.clamp(-65.0, 0.0);
+        let stored = if db <= -300.0 {
+            -300.0
+        } else {
+            db.clamp(-65.0, 0.0)
+        };
+        let db = stored.clamp(-65.0, 0.0);
         match channel {
             ChannelId::Input(idx) => {
                 if idx >= self.inputs.len() {
@@ -6872,7 +9847,7 @@ impl RmeDevice for Fireface {
                     ucx::channel_reg(ch, ucx::offset::FX_SEND_OR_BALANCE),
                     (db * 10.0).round() as i16 as u16,
                 )?;
-                self.inputs[idx].fx_send_db = db;
+                self.inputs[idx].fx_send_db = stored;
                 Ok(())
             }
             ChannelId::Playback(idx) => {
@@ -6883,16 +9858,41 @@ impl RmeDevice for Fireface {
                 // address per channel, mirrored 0x40 higher.  -65 dB is the
                 // off position and must write 0, not the tiny non-zero
                 // amplitude of a -65 dB exponential.
-                let linear = if db <= -65.0 {
+                let mut linear = if db <= -65.0 {
                     0.0
                 } else {
                     10f32.powf(db / 20.0).clamp(0.0, 1.0)
                 };
-                let value = ucx::matrix_gain(linear as f64);
+                // The desktop flush expands the send per channel before
+                // writing the two FX destinations: phase negates, a mono
+                // channel scales by the literal 0.71 to both sides, a
+                // linked pair gives the even channel both sides and the
+                // odd channel only the right, and linked M/S halves with
+                // the odd right negated.
+                if self.playbacks[idx].phase {
+                    linear = -linear;
+                }
+                let (left, right) = if self.playback_linked(idx / 2) {
+                    if self.playbacks[idx].ms_proc {
+                        let right = if idx % 2 == 0 {
+                            linear * 0.5
+                        } else {
+                            -linear * 0.5
+                        };
+                        (linear * 0.5, right)
+                    } else if idx % 2 == 0 {
+                        (linear, linear)
+                    } else {
+                        (0.0, linear)
+                    }
+                } else {
+                    let both = linear * 0.71;
+                    (both, both)
+                };
                 let base = 0x47a0u16 + idx as u16;
-                self.write_word(base, value)?;
-                self.write_word(base + 0x40, value)?;
-                self.playbacks[idx].fx_send_db = db;
+                self.write_word(base, ucx::matrix_gain(left as f64))?;
+                self.write_word(base + 0x40, ucx::matrix_gain(right as f64))?;
+                self.playbacks[idx].fx_send_db = stored;
                 Ok(())
             }
             ChannelId::Output(_) => Ok(()),
@@ -6921,35 +9921,45 @@ impl RmeDevice for Fireface {
         let width = width.clamp(-1.0, 1.0);
         match channel {
             ChannelId::Input(idx) => {
+                if idx >= self.inputs.len() {
+                    return Err(Error::InvalidChannel(format!("input {idx}")));
+                }
                 let base = idx & !1;
                 let other = base ^ 1;
-                if other >= self.inputs.len() || !self.input_pair_linked(base / 2) {
-                    return Err(Error::InvalidChannel(
-                        "width needs a linked stereo pair".into(),
-                    ));
+                let linked = other < self.inputs.len() && self.input_pair_linked(base / 2);
+                self.inputs[idx].width = width;
+                if linked {
+                    self.inputs[other].width = width;
                 }
-                self.inputs[base].width = width;
-                self.inputs[other].width = width;
                 for pair in 0..PAIRS {
-                    self.clear_pair_overrides(ChannelId::Input(base), pair);
-                    self.clear_pair_overrides(ChannelId::Input(other), pair);
-                    self.write_input_pair(base, pair)?;
+                    self.clear_pair_overrides(ChannelId::Input(idx), pair);
+                    if linked {
+                        self.clear_pair_overrides(ChannelId::Input(other), pair);
+                        self.write_input_pair(base, pair)?;
+                    } else if other < self.inputs.len() {
+                        self.write_input_send(idx, pair)?;
+                    }
                 }
             }
             ChannelId::Playback(idx) => {
+                if idx >= self.playbacks.len() {
+                    return Err(Error::InvalidChannel(format!("playback {idx}")));
+                }
                 let base = idx & !1;
                 let other = base ^ 1;
-                if other >= self.playbacks.len() || !self.playback_linked(base / 2) {
-                    return Err(Error::InvalidChannel(
-                        "width needs a linked stereo pair".into(),
-                    ));
+                let linked = other < self.playbacks.len() && self.playback_linked(base / 2);
+                self.playbacks[idx].width = width;
+                if linked {
+                    self.playbacks[other].width = width;
                 }
-                self.playbacks[base].width = width;
-                self.playbacks[other].width = width;
                 for pair in 0..PAIRS {
-                    self.clear_pair_overrides(ChannelId::Playback(base), pair);
-                    self.clear_pair_overrides(ChannelId::Playback(other), pair);
-                    self.write_playback_pair(base, pair)?;
+                    self.clear_pair_overrides(ChannelId::Playback(idx), pair);
+                    if linked {
+                        self.clear_pair_overrides(ChannelId::Playback(other), pair);
+                        self.write_playback_pair(base, pair)?;
+                    } else if other < self.playbacks.len() {
+                        self.write_playback_send(idx, pair)?;
+                    }
                 }
             }
             ChannelId::Output(_) => {
@@ -6986,6 +9996,19 @@ impl RmeDevice for Fireface {
             Sensitivity::Plus4dBu => InputLevel::Plus4dBu,
         };
         self.set_input_level(idx, level)
+    }
+
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        // The UCX Level register (`NN08`) carries the template
+        // list on inputs 3/4; the UC has no software reference
+        // level switch.
+        if self.is_uc() || !(2..4).contains(&idx) {
+            return Vec::new();
+        }
+        InputLevel::ALL
+            .iter()
+            .map(|level| (level.label(), level.code()))
+            .collect()
     }
 
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
@@ -7085,7 +10108,6 @@ impl RmeDevice for Fireface {
         // values are ignored by the device, so keep the model and the
         // write inside the readable range.
         let db = db.clamp(-65.0, 0.0);
-        let old = self.outputs[output].fx_return_db;
         let pair = output / 2;
         if self.output_linked(pair) {
             let left = pair * 2;
@@ -7098,7 +10120,7 @@ impl RmeDevice for Fireface {
             self.ucx_write_fx_return(output, db)?;
             self.outputs[output].fx_return_db = db;
         }
-        self.couple_speaker_b_fx(output, old, db)?;
+        self.couple_speaker_b_fx(output, db)?;
         Ok(())
     }
 
@@ -7123,19 +10145,7 @@ impl RmeDevice for Fireface {
         if self.is_uc() || idx >= self.inputs.len() || band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ input {idx} band {band}")));
         }
-        let supported = match band {
-            0 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::LowShelf
-            ),
-            1 => matches!(band_type, EqBandType::Off | EqBandType::Bell),
-            2 => matches!(
-                band_type,
-                EqBandType::Off | EqBandType::Bell | EqBandType::HighShelf | EqBandType::LowPass
-            ),
-            _ => false,
-        };
-        if !supported {
+        if !EqBandType::for_band(band).contains(&band_type) {
             return Err(Error::InvalidChannel(format!(
                 "EQ input {idx} band {} has no {band_type} type",
                 band + 1
@@ -7145,9 +10155,6 @@ impl RmeDevice for Fireface {
             return Err(Error::InvalidChannel(format!("input {idx} has no EQ")));
         };
         eq.bands[band].band_type = band_type;
-        if band_type == EqBandType::Off {
-            eq.bands[band].gain_db = 0.0;
-        }
         self.sync_input_eq(idx);
         let s = self.input_settings[idx];
         self.ucx_write_channel_settings(idx, false, &s)
@@ -7169,8 +10176,9 @@ impl RmeDevice for Fireface {
         if self.is_uc() || idx >= self.inputs.len() || band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ input {idx} band {band}")));
         }
+        let q_limits = crate::presets::eq_q_range(self.reverb_product_and_version());
         if let Some(eq) = self.inputs[idx].eq.as_mut() {
-            eq.bands[band].q = q.clamp(0.7, 5.0);
+            eq.bands[band].q = q.clamp(q_limits.0, q_limits.1);
         }
         self.sync_input_eq(idx);
         let s = self.input_settings[idx];
@@ -7236,6 +10244,17 @@ impl RmeDevice for Fireface {
     }
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        log::info!("Fireface set_clock_source: {source}");
+        // The profile owns the offered names; the maps below only
+        // encode them. A name outside the profile's list is rejected
+        // even where an encoding exists (the UC's LTC on a UCX).
+        if !self.settings.clock_sources.is_empty()
+            && !self.settings.clock_sources.iter().any(|s| s == source)
+        {
+            return Err(Error::InvalidChannel(format!(
+                "clock source {source} does not exist on this unit"
+            )));
+        }
         let index = match source {
             "Internal" => 0,
             "SPDIF Coaxial" | "SPDIF" => 1,
@@ -7261,6 +10280,13 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn readable_device_settings(&mut self) -> Result<Option<ReadableState>, Error> {
+        if !self.is_uc() {
+            return Ok(None);
+        }
+        self.refresh_uc_device_settings().map(Some)
+    }
+
     fn capture_scene(&self) -> Scene {
         let mut settings = self.settings.clone();
         settings.dim = self.settings.dim;
@@ -7284,6 +10310,7 @@ impl RmeDevice for Fireface {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings,
+            main_sends: Vec::new(),
         }
     }
 
@@ -7298,7 +10325,7 @@ impl RmeDevice for Fireface {
         }
         let normalized = if self.model == Model::Ucx {
             let mut scene = scene.clone();
-            scene.normalize_ucx_pairs();
+            scene.normalize_linked_pairs();
             Some(scene)
         } else {
             None
@@ -7351,6 +10378,8 @@ impl RmeDevice for Fireface {
         let device_eq_for_record = self.settings.eq_for_record;
         let device_reverb = self.settings.reverb;
         let device_echo = self.settings.echo;
+        // The sample rate is device-owned: a scene does not move the clock.
+        let live_sample_rate = self.settings.sample_rate;
 
         // Keep the live topology authoritative.  Older scene files can
         // carry a different row order (notably the UCX software-playback
@@ -7429,6 +10458,7 @@ impl RmeDevice for Fireface {
         let live_main_b_out = self.settings.main_b_out;
         let live_speaker_b = self.settings.speaker_b;
         self.settings = scene.settings.clone();
+        self.settings.sample_rate = live_sample_rate;
         self.settings.main_out = live_main_out;
         self.settings.main_b_out = live_main_b_out;
         // A linked pair is one control: the left side is authoritative for
@@ -7533,6 +10563,7 @@ impl RmeDevice for Fireface {
         }
         self.soloed.clear();
         self.muted.clear();
+        self.cell_mutes.clear();
         self.mute_saved.clear();
         self.output_mute_saved.clear();
 
@@ -7620,6 +10651,17 @@ impl RmeDevice for Fireface {
                 }
             }
         }
+        if !self.is_uc() {
+            // Record enable is a device register on the UCX.  Write it after
+            // the strip and DSP batches so no later word in the scene pass
+            // can overwrite it.
+            for idx in 0..self.inputs.len() {
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+                    self.inputs[idx].record as u16,
+                )?;
+            }
+        }
         for idx in 0..self.playbacks.len() {
             if !self.is_uc() {
                 for p in 0..PAIRS {
@@ -7673,12 +10715,12 @@ impl RmeDevice for Fireface {
             })();
             self.speaker_b_coupling_suppressed = false;
             restore_outputs?;
-            // TotalMix enables the output mute bits in its connect write.
-            // Without this the NN02 mute bits are stored but ignored.
-            self.write_word(ucx::global::MUTE_ENABLE, 1)?;
+            // The output-mute enable leaf rides the scene recall: while
+            // it is off the unit ignores the NN02 mute bits.
+            self.write_word(ucx::global::MUTE_ENABLE, self.settings.output_mute_enable as u16)?;
             // Refresh the monitor flags too; this clears a stale Main Out
             // mute bit left by an earlier session.
-            self.write_word(0x3f9e, self.monitor_flags())?;
+            self.write_monitor_flags()?;
             // Balance and stereo mode are separate registers from volume.
             for pair in 0..PAIRS {
                 let linked = self.output_linked(pair);
@@ -7754,7 +10796,13 @@ impl RmeDevice for Fireface {
                         fx_word,
                     )
                 {
-                    self.set_fx_return(idx, fx)?;
+                    // The scene restore writes the saved FX returns
+                    // as-is, including an unequal Main/Speaker B pair;
+                    // the partner copy must not homogenise it.
+                    self.speaker_b_coupling_suppressed = true;
+                    let result = self.set_fx_return(idx, fx);
+                    self.speaker_b_coupling_suppressed = false;
+                    result?;
                 }
             }
             if let Some(reverb) = self.settings.reverb {
@@ -7773,11 +10821,17 @@ impl RmeDevice for Fireface {
             self.settings.dim = scene_dim;
             self.settings.external_input = false;
             self.external_input_saved = None;
-            for channel in std::mem::take(&mut self.pfl_active) {
-                if let ChannelId::Input(idx) = channel {
-                    if let Some(input) = self.inputs.get_mut(idx) {
-                        input.solo = false;
-                    }
+            // The scene restores the PFL fields.  Listening starts from the
+            // restored set; the cue target is not re-engaged by a scene load.
+            self.pfl_active.clear();
+            for (idx, input) in self.inputs.iter().enumerate() {
+                if input.pfl {
+                    self.pfl_active.insert(ChannelId::Input(idx));
+                }
+            }
+            for (idx, playback) in self.playbacks.iter().enumerate() {
+                if playback.pfl {
+                    self.pfl_active.insert(ChannelId::Playback(idx));
                 }
             }
             self.pfl_saved = None;
@@ -7869,20 +10923,70 @@ impl RmeDevice for Fireface {
         result
     }
 
-    fn poll_events(&mut self) -> Result<(), Error> {
-        if self.startup_dump_pending
-            && self.startup_dump_started.elapsed() > self.startup_dump_timeout
-        {
-            log::warn!("UCX startup state dump timed out");
-            self.finish_startup_dump();
+    fn begin_connect_capture(&mut self) -> Result<bool, Error> {
+        // The gate is the profile class's declared transfer plus the
+        // transport's word capability — never a model name.
+        if self.word_dump_spec().is_none() || self.info.caps & CAP_WORDS == 0 {
+            return Ok(false);
         }
-        if self.model == Model::Ucx && Instant::now() >= self.ucx_heartbeat_due {
+        self.begin_startup_state_dump()?;
+        Ok(true)
+    }
+
+    fn connect_capture_pending(&self) -> bool {
+        self.startup_dump_pending()
+    }
+
+    fn connect_capture_words(&self) -> std::collections::HashMap<u16, u16> {
+        self.pre_connect_words().clone()
+    }
+
+    fn capture_outer_bound(&self) -> Option<std::time::Duration> {
+        self.word_dump_spec().map(|spec| spec.capture_outer_bound())
+    }
+
+    fn wait_for_connect_capture(&mut self) -> Result<(), Error> {
+        if !self.startup_dump_pending {
+            return Ok(());
+        }
+        // Block on transport readiness for at most one heartbeat
+        // cadence, so the heartbeat duty in `poll_events` keeps its
+        // protocol cadence and a drained queue wakes us at once. The
+        // cadence paces the loop; completion is decided by the dump
+        // words, never by this wait expiring.
+        let transport = self.transport();
+        transport
+            .wait(ucx::global::HEARTBEAT_INTERVAL)
+            .map(|_| ())
+    }
+
+    fn poll_events(&mut self) -> Result<(), Error> {
+        if self.startup_dump_pending && self.dump_words_complete(&self.state_words) {
+            // The live stream continues past the dump (heartbeat echo,
+            // status repeats), so a quiet window never opens. Repeated
+            // addresses add no distinct word: two consecutive drained
+            // batches without a new address mean the dump itself is in.
+            // This is event-count stability, not a timed quiet window.
+            if self.state_words.len() == self.startup_dump_last_len {
+                self.startup_dump_stable_polls += 1;
+            } else {
+                self.startup_dump_stable_polls = 0;
+                self.startup_dump_last_len = self.state_words.len();
+            }
+            if self.startup_dump_stable_polls >= 2 {
+                self.finish_startup_dump();
+            }
+        }
+        // The heartbeat is the word-dump classes' session duty: the
+        // unit streams state (and the dump) only while it is refreshed.
+        // Gated by the profile class's transfer, not by a model name.
+        if self.word_dump_spec().is_some() && Instant::now() >= self.ucx_heartbeat_due {
             let sequence = self.ucx_heartbeat;
             if let Err(e) = self.write_word(ucx::global::HEARTBEAT, sequence) {
-                log::warn!("UCX heartbeat failed: {e:?}");
+                log::warn!("state heartbeat failed: {e:?}");
             }
             self.ucx_heartbeat = (sequence + 1) & 0x0f;
-            self.ucx_heartbeat_due = Instant::now() + Duration::from_millis(100);
+            self.ucx_heartbeat_due = Instant::now() + ucx::global::HEARTBEAT_INTERVAL;
         }
         self.drain_events();
         Ok(())
@@ -7902,6 +11006,102 @@ impl RmeDevice for Fireface {
             ),
         }
     }
+
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        Fireface::playback_meters(self)
+    }
+
+    fn output_meters(&self, post: bool) -> Option<Vec<f32>> {
+        Fireface::output_meters(self, post)
+    }
+
+    fn input_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        // The UCX `meters()` is the power (RMS) word; the UC `meters()` is
+        // the peak word, so the UC RMS comes from `input_rms_meters()`.
+        let rms = self.input_rms_meters().or_else(|| self.meters())?;
+        let peak = self.input_peaks()?;
+        let over = self.input_ovr();
+        Some(
+            rms.iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (*rms, peak, over)
+                })
+                .collect(),
+        )
+    }
+
+    fn input_meter_readings_post(&self) -> Option<Vec<MeterReading>> {
+        let rms = self.input_post_meters()?;
+        let peak = self.input_post_peaks()?;
+        let over = self.input_ovr();
+        Some(
+            rms.iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (*rms, peak, over)
+                })
+                .collect(),
+        )
+    }
+
+    fn playback_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        let rms = Fireface::playback_meters(self)?;
+        let peak = self.playback_peaks()?;
+        // The device's own over gate (its consecutive-over count against
+        // the default gate) when the backend carries an over feed; with
+        // no feed this reports false and the caller's shared
+        // peak-threshold law decides.
+        let over = self
+            .playback_over_runs()
+            .map(|runs| runs.iter().map(|run| *run >= protocol::UC_OVR_RUN_GATE).collect::<Vec<_>>())
+            .or_else(|| self.playback_ovr());
+        Some(
+            rms.into_iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (rms, peak, over)
+                })
+                .collect(),
+        )
+    }
+
+    fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
+        let rms = Fireface::output_meters(self, post)?;
+        let peak = self.output_peaks(post)?;
+        let over = self
+            .output_over_runs()
+            .map(|runs| runs.iter().map(|run| *run >= protocol::UC_OVR_RUN_GATE).collect::<Vec<_>>())
+            .or_else(|| self.output_ovr());
+        Some(
+            rms.into_iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (rms, peak, over)
+                })
+                .collect(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -7909,6 +11109,17 @@ mod tests {
     use super::*;
     use crate::channel::EqBand;
     use std::sync::Arc;
+
+    #[test]
+    fn db_to_linear_carries_the_minus_65_to_plus_6_law() {
+        assert_eq!(db_to_linear(-65.0), 0.0);
+        assert_eq!(db_to_linear(-300.0), 0.0);
+        assert_eq!(db_to_linear(f32::NEG_INFINITY), 0.0);
+        assert_eq!(db_to_linear(6.0), 2.0);
+        assert_eq!(db_to_linear(12.0), 2.0);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert!((db_to_linear(-20.0) - 0.1).abs() < 1e-6);
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Write {
@@ -7998,6 +11209,17 @@ mod tests {
             if request == protocol::req::SETTINGS && direction == Direction::In {
                 if let Some(word) = *self.settings.lock().unwrap() {
                     return Ok(word.to_le_bytes().to_vec());
+                }
+            }
+            if request == protocol::req::SETTINGS && direction == Direction::Out {
+                // Mirror the options word the way the unit does: index 1487
+                // replaces the full word; any other index is the write mask.
+                let mut word = self.settings.lock().unwrap();
+                if index == 1487 {
+                    *word = Some(value as u32);
+                } else if index != 48 {
+                    let current = word.unwrap_or(0);
+                    *word = Some((current & !index as u32) | (value as u32 & index as u32));
                 }
             }
             Ok(Vec::new())
@@ -8093,6 +11315,64 @@ mod tests {
         assert!(
             t1.elapsed() < Duration::from_millis(100),
             "the UCX write queued promptly"
+        );
+    }
+
+    /// The engine-status rate and input-sync read decode one cached `0x11`
+    /// status word. With a write burst queued (a scene load or an undo/redo
+    /// replay) the read must serve the cached word promptly, not sleep behind
+    /// the device's burst pacing while the backend lock is held.
+    #[test]
+    fn status_read_does_not_wait_behind_a_write_burst() {
+        let (mut dev, _writes) = open_delayed(Model::Ucx, 200, true);
+        // Warm the cache while the device is idle.
+        let _ = dev.device_rate();
+        // Queue a slowly-paced write, then read the status word.
+        dev.set_volume(ChannelId::Output(0), 0, 0.9).unwrap();
+        let t0 = std::time::Instant::now();
+        let _ = dev.device_rate();
+        let _ = dev.input_sync_status();
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "the status read waited behind the write burst: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// The solo-clear path that a Reset Mix runs: many setters, each opening
+    /// and closing one write batch. The producer must return at protocol
+    /// speed while the device worker drains the coalesced state.
+    #[test]
+    fn a_solo_clear_returns_before_the_device_drain() {
+        let (mut dev, writes) = open_delayed(Model::Ucx, 25, true);
+        let pairs = dev.output_pair_count();
+
+        let started = std::time::Instant::now();
+        for index in 0..4 {
+            dev.set_solo(ChannelId::Input(index), false).unwrap();
+            for pair in 0..2.min(pairs) {
+                dev.set_solo_at(ChannelId::Input(index), pair, false)
+                    .unwrap();
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "the solo clear waited for the device: {:?}",
+            started.elapsed()
+        );
+
+        // The served model stays readable while the worker is busy.
+        let read = std::time::Instant::now();
+        assert!(!dev.inputs().is_empty());
+        assert!(
+            read.elapsed() < Duration::from_millis(50),
+            "the model read waited for the device"
+        );
+
+        dev.flush_writer().expect("drain the device writer");
+        assert!(
+            !written_words(&writes).is_empty(),
+            "the coalesced writes reached the device"
         );
     }
 
@@ -8283,6 +11563,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_startup_dump_establishes_the_link_precondition() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        // A complete dump with the phones output split and the first input
+        // pair split.  The model defaults are linked, so this must change.
+        for word in 0..1501u16 {
+            dev.pre_connect_words.insert(word, 1);
+        }
+        dev.pre_connect_words.insert(dev_profile_sentinel(&dev), 1);
+        dev.pre_connect_words.insert(0x1804, 0); // phones output split
+        dev.pre_connect_words.insert(0x0002, 0); // input 1/2 split
+        dev.apply_ucx_dump_links();
+        assert!(!dev.settings.output_link[0]);
+        assert!(!dev.settings.input_pair_link[0]);
+    }
+
+    #[test]
+    fn a_live_link_word_updates_the_model() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.apply_ucx_state_word(0x1804, 0); // phones output split
+        assert!(!dev.settings.output_link[0]);
+        dev.apply_ucx_state_word(0x0002, 0); // input 1/2 split
+        assert!(!dev.settings.input_pair_link[0]);
     }
 
     #[test]
@@ -8530,6 +11835,162 @@ mod tests {
     }
 
     #[test]
+    fn simplearc_prog_press_toggles_speaker_b_on_rising_edge_only() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.settings.main_b_out = Some(1);
+        // Bit 1 = Prog (index 0), Speaker B toggle.
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(dev.settings.speaker_b);
+        // Held: repeated samples dispatch nothing.
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(dev.settings.speaker_b);
+        // Release: a toggle does not act on the falling edge.
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(dev.settings.speaker_b);
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(!dev.settings.speaker_b);
+    }
+
+    #[test]
+    fn simplearc_mono_and_mute_main_toggle_on_rising_edge() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        // Bit 3 = B (index 2), Mono toggle.
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(dev.settings.mono);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(dev.settings.mono);
+        // Bit 4 = C (index 3), Mute Main toggle, both pair channels.
+        dev.apply_ucx_state_word(0x3f03, 0x0010);
+        assert!(dev.outputs()[0].mute);
+        assert!(dev.outputs()[1].mute);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0010);
+        assert!(!dev.outputs()[0].mute);
+        assert!(!dev.outputs()[1].mute);
+    }
+
+    #[test]
+    fn simplearc_talkback_is_momentary_push() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        // Bit 2 = A (index 1), Talkback mode Push: press on, release off.
+        dev.apply_ucx_state_word(0x3f03, 0x0004);
+        assert!(dev.talkback_active);
+        dev.apply_ucx_state_word(0x3f03, 0x0004);
+        assert!(dev.talkback_active);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(!dev.talkback_active);
+    }
+
+    #[test]
+    fn simplearc_cue_phones_selects_the_phones_pair_then_main() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(1);
+        // Stored Phones 1 assignment is a Remote channel value; channel
+        // 6 is display pair 3, which the UCX order maps to pair 0.
+        dev.settings.phones_out = Some(6);
+        // Bit 5 = D (index 4), Cue Phones 1.
+        dev.apply_ucx_state_word(0x3f03, 0x0020);
+        assert_eq!(dev.settings.cue_target_pair, Some(0));
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0020);
+        assert_eq!(dev.settings.cue_target_pair, Some(1));
+    }
+
+    #[test]
+    fn simplearc_encoder_steps_main_volume_half_db_per_detent() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.outputs_mut()[0].volume = 1.0;
+        dev.outputs_mut()[1].volume = 1.0;
+        // Clockwise detent: byte 0xff, host delta +1.
+        dev.apply_ucx_state_word(0x3f03, 0xff00);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[0].volume - up).abs() < 1e-5);
+        // Counter-clockwise detent returns to unity.
+        dev.apply_ucx_state_word(0x3f03, 0x0100);
+        assert!((dev.outputs()[0].volume - 1.0).abs() < 1e-5);
+        // Baseline samples carry no delta and change nothing.
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!((dev.outputs()[0].volume - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplearc_encoder_follows_the_speaker_b_pair_while_active() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.settings.main_b_out = Some(1);
+        dev.settings.speaker_b = true;
+        dev.outputs_mut()[2].volume = 1.0;
+        dev.outputs_mut()[3].volume = 1.0;
+        dev.apply_ucx_state_word(0x3f03, 0xff00);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[2].volume - up).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplearc_802_generation_variant_is_gated_out() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.profile = &crate::profiles::fireface_802::PROFILE;
+        // Generation 0x14+ on product 10 takes the 0x3f06 branch; the
+        // UCX key law must not run on its encoder-only 0x3f03 words.
+        dev.state_words.insert(0x3f00, 0x1400);
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(!dev.settings.mono);
+        // Below that generation the UCX law applies.
+        dev.state_words.insert(0x3f00, 0x1300);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(dev.settings.mono);
+    }
+
+    #[test]
+    fn live_recall_level_word_adopts_the_device_recall_value() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.recall_db = -1.5;
+        // 0xffa1 as signed tenths is -9.5 dB: the word the firmware
+        // emitted for an ARC long-press store (store -15 -> -23,
+        // host recall -1.5 shifted by the same -8 dB).
+        dev.apply_ucx_state_word(0x3d04, 0xffa1);
+        assert!((dev.settings.recall_db - -9.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn forwarded_pc_mask_and_encoder_byte_run_on_the_802_variant() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.profile = &crate::profiles::fireface_802::PROFILE;
+        dev.state_words.insert(0x3f00, 0x1400);
+        dev.settings.main_out = Some(1);
+        dev.outputs_mut()[2].volume = 1.0;
+        dev.outputs_mut()[3].volume = 1.0;
+        // 0x3f06 bit 8 = ARC key 9: Mono toggle (PC-bank default).
+        dev.apply_ucx_state_word(0x3f06, 0x0100);
+        assert!(dev.settings.mono);
+        dev.apply_ucx_state_word(0x3f06, 0x0000);
+        assert!(dev.settings.mono);
+        // 0x3f06 bit 9 = ARC key 10: select Volume Phones 1 encoder.
+        // Stored Phones 1 assignment channel 6; the resolved display
+        // pair depends on the profile order, so assert on the move:
+        // Main (pair 1) stays, the Phones 1 pair steps.
+        dev.settings.phones_out = Some(6);
+        for i in 0..dev.outputs().len() {
+            dev.outputs_mut()[i].volume = 1.0;
+        }
+        dev.apply_ucx_state_word(0x3f06, 0x0200);
+        // 0x3f03 encoder byte as-is: +1 detent steps Phones 1, not Main.
+        dev.apply_ucx_state_word(0x3f03, 0x0100);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[2].volume - 1.0).abs() < 1e-5);
+        assert!(
+            dev.outputs()
+                .iter()
+                .any(|o| (o.volume - up).abs() < 1e-5),
+            "a Phones pair stepped up"
+        );
+    }
+
+    #[test]
     fn ucx_state_volume_addresses_map_to_phones_first_outputs() {
         assert_eq!(ucx::output_index_from_state(0x1800), Some(0));
         assert_eq!(ucx::output_index_from_state(0x1900), Some(1));
@@ -8665,9 +12126,9 @@ mod tests {
             .collect();
         assert!(words.contains(&(0x0060, 1)));
         assert!(words.contains(&(0x0061, 30)));
-        // Measured UCX encoding: value = ms + 1.
-        assert!(words.contains(&(0x0062, 21)));
-        assert!(words.contains(&(0x0063, 501)));
+        // Raw milliseconds on the wire: no +1 transform.
+        assert!(words.contains(&(0x0062, 20)));
+        assert!(words.contains(&(0x0063, 500)));
         assert!(words.contains(&(0x0064, (-255i16) as u16)));
         assert!(words.contains(&(0x0065, 25)));
         assert!(words.contains(&(0x0066, (-605i16) as u16)));
@@ -8705,6 +12166,106 @@ mod tests {
     }
 
     #[test]
+    fn width_and_ms_coefficients_follow_the_tmfx_law() {
+        let width = width_ms_coefficients(1.0, 1.0, 0.5, false);
+        for (got, want) in width.iter().zip([0.75, 0.25, 0.25, 0.75]) {
+            assert!((got - want).abs() < 1e-6, "{width:?}");
+        }
+        let mono = width_ms_coefficients(1.0, 1.0, 0.0, false);
+        for (got, want) in mono.iter().zip([0.5, 0.5, 0.5, 0.5]) {
+            assert!((got - want).abs() < 1e-6, "{mono:?}");
+        }
+        let swapped = width_ms_coefficients(1.0, 1.0, -1.0, false);
+        for (got, want) in swapped.iter().zip([0.0, 1.0, 1.0, 0.0]) {
+            assert!((got - want).abs() < 1e-6, "{swapped:?}");
+        }
+        let ms = width_ms_coefficients(1.0, 1.0, 0.5, true);
+        for (got, want) in ms.iter().zip([0.5, 0.25, 0.5, -0.25]) {
+            assert!((got - want).abs() < 1e-6, "{ms:?}");
+        }
+    }
+
+    #[test]
+    fn ucx_mono_input_uses_the_equal_power_pan_into_linked_and_split_outputs() {
+        for output_linked in [true, false] {
+            let (mut dev, writes) = open(Model::Ucx);
+            dev.set_input_pair_linked(0, false).unwrap();
+            dev.set_output_linked(1, output_linked).unwrap();
+            dev.set_pan(ChannelId::Input(0), 1, 0).unwrap();
+            writes.lock().unwrap().clear();
+            dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+            let mixed = ucx::matrix_gain(0.5 * std::f32::consts::FRAC_1_SQRT_2 as f64);
+            let w = written_words(&writes);
+            assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), mixed)));
+            assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), mixed)));
+
+            writes.lock().unwrap().clear();
+            dev.set_pan(ChannelId::Input(0), 1, -100).unwrap();
+            if !output_linked {
+                // A split cell pan writes no device word: the side is
+                // the pan.  The stored pan reaches the matrix on the
+                // next volume flush.
+                let w = written_words(&writes);
+                assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(0, Source::Input(0))));
+                assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
+                assert_eq!(dev.pan(ChannelId::Input(0), 1).unwrap(), -100);
+                writes.lock().unwrap().clear();
+                dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+            }
+            let w = written_words(&writes);
+            assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
+            assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), 0)));
+        }
+    }
+
+    #[test]
+    fn ucx_linked_input_balance_attenuates_only_its_own_side() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, true).unwrap();
+        dev.set_output_linked(1, true).unwrap();
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        dev.set_volume(ChannelId::Input(1), 1, 0.5).unwrap();
+        dev.set_pan(ChannelId::Input(0), 1, -50).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        let w = written_words(&writes);
+        assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
+        assert!(w.contains(&(
+            ucx::matrix_reg(1, Source::Input(1)),
+            ucx::matrix_gain(0.25)
+        )));
+        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(0, Source::Input(1))));
+        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
+        assert_eq!(dev.matrix_cell(ChannelId::Input(1), 1), Some(0.25));
+    }
+
+    #[test]
+    fn ucx_solo_excluded_member_keeps_its_stored_fader_record() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, true).unwrap();
+        dev.set_volume(ChannelId::Input(0), 0, 0.5).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, 0.5).unwrap();
+        // Another pair soloed into this submix silences input 1's send
+        // at the matrix, but its stored fader record — mirrored by the
+        // unit into the stand-alone input-mix record — must not move.
+        dev.set_solo_at(ChannelId::Input(2), 0, true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Input(1), 0, 0.5).unwrap();
+        let w = written_words(&writes);
+        let right_dsp = ucx::output_pair_dsp(0).unwrap() + 1;
+        let table = ucx::fader_table_reg(right_dsp as u8, 1);
+        assert!(
+            w.contains(&(table, ucx::fader_level(ucx::linear_to_tenths(0.5) as i16))),
+            "fader record carries the stored level"
+        );
+        assert!(
+            w.contains(&(ucx::matrix_reg(right_dsp as u8, Source::Input(1)), 0)),
+            "matrix coefficient carries the solo-effective level"
+        );
+    }
+
+    #[test]
     fn ucx_channel_width_rewrites_the_pair_matrix() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_input_pair_linked(0, true).unwrap();
@@ -8712,8 +12273,8 @@ mod tests {
         dev.set_volume(ChannelId::Input(1), 1, 1.0).unwrap();
         writes.lock().unwrap().clear();
         dev.set_channel_width(ChannelId::Input(0), 0.0).unwrap();
-        // At width 0 the pair is an equal-power sum: cos = sin = 0.7071.
-        let mixed = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        // At width 0 the pair is the half-sum: both sides are 0.5.
+        let mixed = ucx::matrix_gain(0.5);
         {
             let w = written_words(&writes);
             // AN1/2 is pair 1: DSP outputs 0/1, sources 0/1.
@@ -8768,8 +12329,24 @@ mod tests {
         dev.set_channel_width(ChannelId::Input(4), 0.0).unwrap();
         dev.flush_writer().unwrap();
         let w = written_words(&writes);
-        let mixed = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        let mixed = ucx::matrix_gain(0.5);
         assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(4)), mixed)));
+    }
+
+    #[test]
+    fn iso_set_sample_rate_leaves_the_rate_sequence_to_the_driver() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.info.iso = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_sample_rate(44_100).unwrap();
+
+        assert_eq!(dev.settings().sample_rate, 44_100);
+        assert!(!writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|w| matches!(w, Write::Vendor(protocol::req::SETTINGS, 0x0010, 48))));
     }
 
     #[test]
@@ -8821,6 +12398,8 @@ mod tests {
     fn ucx_no_trim_excludes_the_destination_from_trim() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_trim(ChannelId::Input(0), -6.0).unwrap();
+        dev.set_pan(ChannelId::Input(0), 1, -100).unwrap();
+        writes.lock().unwrap().clear();
         dev.set_volume(ChannelId::Input(0), 1, 1.0).unwrap();
         let trimmed = ucx::matrix_gain(10f64.powf(-6.0 / 20.0));
         {
@@ -9047,24 +12626,67 @@ mod tests {
     }
 
     #[test]
-    fn ucx_state_word_reports_speaker_b_active() {
+    fn ucx_active_pair_word_names_the_active_monitor_pair() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_main_out(Some(2)).unwrap();      // AN 3/4, DSP pair 1
+        dev.set_main_out_b(Some(6)).unwrap();    // B pair index 6
+        writes.lock().unwrap().clear();
+
+        dev.set_speaker_b(true).unwrap();
+        assert!(writes
+            .lock()
+            .unwrap()
+            .contains(&Write::Words(vec![(0x3d00, 6)])));
+
+        writes.lock().unwrap().clear();
+        dev.set_speaker_b(false).unwrap();
+        assert!(writes
+            .lock()
+            .unwrap()
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
+    }
+
+    #[test]
+    fn ucx_main_out_change_writes_the_active_pair_word() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_speaker_b(false).unwrap();
+        writes.lock().unwrap().clear();
+
+        // AN 3/4 is DSP pair 1; with Speaker B off it is the active pair.
+        dev.set_main_out(Some(2)).unwrap();
+        assert!(writes
+            .lock()
+            .unwrap()
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
+    }
+
+    #[test]
+    fn ucx_state_word_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.apply_ucx_state_word(0x3d00, 6);
-        assert!(dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_out, Some(6));
+        assert!(!dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_b_out, None);
         dev.apply_ucx_state_word(0x3d00, 0);
+        assert_eq!(dev.settings().main_out, Some(1));
         assert!(!dev.settings().speaker_b);
     }
 
     #[test]
-    fn ucx_startup_dump_reports_speaker_b_active() {
+    fn ucx_startup_dump_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.startup_dump_pending = true;
-        dev.apply_ucx_state_word(0x3d00, 1);
-        assert!(
-            dev.settings().speaker_b,
-            "the pre-connect dump must expose a Speaker B state set elsewhere"
+        dev.apply_ucx_state_word(0x3d00, 3);
+        assert_eq!(
+            dev.settings().main_out,
+            Some(0),
+            "the pre-connect dump must expose the Main pair set elsewhere"
         );
-        dev.apply_ucx_state_word(0x3d00, 0);
+        assert!(!dev.settings().speaker_b);
+        dev.apply_ucx_state_word(0x3d00, 1);
+        assert_eq!(dev.settings().main_out, Some(2));
         assert!(!dev.settings().speaker_b);
     }
 
@@ -9126,6 +12748,29 @@ mod tests {
         dev.set_output_volume(1, 0, 0.1).unwrap();
         assert!((dev.outputs()[4].volume - 0.4).abs() < 1e-5);
         assert!((dev.outputs()[5].volume - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ucx_backend_coupling_suppression_leaves_the_peer_to_the_backend() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_output_volume(1, 0, 0.4).unwrap();
+        dev.set_output_volume(2, 0, 0.8).unwrap();
+        dev.set_speaker_b_linked(true).unwrap();
+
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_output_volume(1, 0, 0.25).unwrap();
+        assert!(
+            (dev.outputs()[4].volume - 0.8).abs() < 1e-5,
+            "suppressed device coupling leaves the peer untouched"
+        );
+        dev.set_output_fader_coupling_suppressed(false);
+        dev.set_output_volume(1, 0, 0.2).unwrap();
+        assert!(
+            (dev.outputs()[4].volume - 0.64).abs() < 1e-5,
+            "restoring device coupling keeps standalone behaviour"
+        );
     }
 
     #[test]
@@ -9208,25 +12853,64 @@ mod tests {
     }
 
     #[test]
-    fn ucx_speaker_b_link_gangs_fx_return() {
+    fn ucx_speaker_b_fx_return_copies_absolutely_to_the_partner_pair() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
+        // An unequal Main/MainB FX-return offset arrives through a
+        // non-panel path (device read-back or scene restore), modelled
+        // here by a suppressed write. A panel write copies absolutely.
+        dev.set_output_fader_coupling_suppressed(true);
         dev.set_fx_return(2, -10.0).unwrap();
         dev.set_fx_return(4, -20.0).unwrap();
-        dev.set_speaker_b_linked(true).unwrap();
-        // The link keeps B's FX offset; it does not copy Main's level.
+        dev.set_output_fader_coupling_suppressed(false);
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
         assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
 
-        // Main FX -10 -> -5 (+5 dB); B follows -20 -> -15.
+        // Link off: a Main FX write still copies the absolute value to
+        // the Speaker B pair; it does not preserve the offset.
         dev.set_fx_return(2, -5.0).unwrap();
-        assert!((dev.outputs()[4].fx_return_db - (-15.0)).abs() < 1e-4);
-        assert!((dev.outputs()[5].fx_return_db - (-15.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-5.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-5.0)).abs() < 1e-4);
 
-        // Bidirectional: B FX -15 -> -18 (-3 dB); Main follows -5 -> -8.
+        // Link on, from a fresh offset: the copy is absolute, not a
+        // dB delta (Main -10 -> -7 would delta-gang B to -17).
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        dev.set_speaker_b_linked(true).unwrap();
+        dev.set_fx_return(2, -7.0).unwrap();
+        assert!((dev.outputs()[4].fx_return_db - (-7.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-7.0)).abs() < 1e-4);
+
+        // Bidirectional: a Speaker B write copies absolutely to Main.
         dev.set_fx_return(4, -18.0).unwrap();
-        assert!((dev.outputs()[2].fx_return_db - (-8.0)).abs() < 1e-4);
-        assert!((dev.outputs()[3].fx_return_db - (-8.0)).abs() < 1e-4);
+        assert!((dev.outputs()[2].fx_return_db - (-18.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-18.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ucx_scene_restore_keeps_an_unequal_speaker_b_fx_return_pair() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
+        dev.set_speaker_b_linked(true).unwrap();
+        // The offset is created through a suppressed (restore-like)
+        // path, as a device read-back would present it.
+        dev.set_output_fader_coupling_suppressed(true);
+        dev.set_fx_return(2, -10.0).unwrap();
+        dev.set_fx_return(4, -20.0).unwrap();
+        dev.set_output_fader_coupling_suppressed(false);
+        let scene = dev.capture_scene();
+
+        // Restore writes the saved FX returns as-is; the absolute
+        // partner copy must not homogenise the restored pair.
+        dev.apply_scene(&scene).unwrap();
+        assert!((dev.outputs()[2].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[3].fx_return_db - (-10.0)).abs() < 1e-4);
+        assert!((dev.outputs()[4].fx_return_db - (-20.0)).abs() < 1e-4);
+        assert!((dev.outputs()[5].fx_return_db - (-20.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -9244,6 +12928,67 @@ mod tests {
         dev.apply_scene(&scene).unwrap();
         assert!((dev.outputs()[2].volume - 0.4).abs() < 1e-5);
         assert!((dev.outputs()[4].volume - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ucx_muted_output_fader_write_reaches_the_device() {
+        // A muted UCX output keeps its fader word (NN00) independent of the
+        // mute bit (NN02). A fader write while muted must still move the
+        // device fader, or a scene restore leaves it stale and the startup
+        // comparison flags a mismatch.
+        let (mut dev, writes) = open(Model::Ucx);
+        let idx = 8;
+        dev.set_output_linked(idx / 2, false).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_output_volume(idx / 2, idx % 2, 0.5).unwrap();
+        let reg = Fireface::ucx_output_reg(idx, 0x00).expect("output fader register");
+        let tenths = ucx::linear_to_tenths(0.5);
+        assert!(
+            written_words(&writes).contains(&(reg, tenths)),
+            "the muted output's fader word is written"
+        );
+        assert!((dev.outputs()[idx].volume - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ucx_muted_output_fader_move_survives_unmute() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let idx = 8;
+        dev.set_output_linked(idx / 2, false).unwrap();
+        dev.set_output_volume(idx / 2, idx % 2, 0.3).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        dev.set_volume(ChannelId::Output(idx), 0, 0.8).unwrap();
+        dev.set_mute(ChannelId::Output(idx), false).unwrap();
+        // Unmute restores the latest level, not the pre-mute one, and the
+        // device fader already carries it.
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
+        let reg = Fireface::ucx_output_reg(idx, 0x00).expect("output fader register");
+        let tenths = ucx::linear_to_tenths(0.8);
+        assert!(
+            written_words(&writes).contains(&(reg, tenths)),
+            "the moved level reached the device fader while muted"
+        );
+    }
+
+    #[test]
+    fn uc_muted_output_fader_is_deferred_to_unmute() {
+        // The UC output fader word is the mute mechanism (mute writes zero),
+        // so a fader move while muted writes nothing; the level is held and
+        // restored on unmute.
+        let (mut dev, writes) = open(Model::Uc);
+        let idx = 0;
+        dev.set_output_volume(idx / 2, idx % 2, 0.3).unwrap();
+        dev.set_mute(ChannelId::Output(idx), true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Output(idx), 0, 0.8).unwrap();
+        assert!(
+            writes.lock().unwrap().is_empty(),
+            "a muted UC output fader write is deferred"
+        );
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
+        dev.set_mute(ChannelId::Output(idx), false).unwrap();
+        assert!((dev.outputs()[idx].volume - 0.8).abs() < 1e-5);
     }
 
     #[test]
@@ -9277,8 +13022,14 @@ mod tests {
         dev.ucx_write_output_mode(4, false).unwrap();
         dev.ucx_write_output_mode(5, false).unwrap();
         let w = written_words(&writes);
-        assert!(w.contains(&(0x1402, 2)), "inactive B left stays monitor-muted");
-        assert!(w.contains(&(0x1502, 2)), "inactive B right stays monitor-muted");
+        assert!(
+            w.contains(&(0x1402, 2)),
+            "inactive B left stays monitor-muted"
+        );
+        assert!(
+            w.contains(&(0x1502, 2)),
+            "inactive B right stays monitor-muted"
+        );
         // The active Main pair is not monitor-muted while Speaker B is off.
         writes.lock().unwrap().clear();
         dev.ucx_write_output_mode(2, false).unwrap();
@@ -9293,8 +13044,14 @@ mod tests {
         dev.ucx_write_output_mode(2, false).unwrap();
         dev.ucx_write_output_mode(3, false).unwrap();
         let w = written_words(&writes);
-        assert!(w.contains(&(0x1202, 2)), "inactive Main left stays monitor-muted");
-        assert!(w.contains(&(0x1302, 2)), "inactive Main right stays monitor-muted");
+        assert!(
+            w.contains(&(0x1202, 2)),
+            "inactive Main left stays monitor-muted"
+        );
+        assert!(
+            w.contains(&(0x1302, 2)),
+            "inactive Main right stays monitor-muted"
+        );
         writes.lock().unwrap().clear();
         dev.ucx_write_output_mode(4, false).unwrap();
         assert!(
@@ -9485,6 +13242,7 @@ mod tests {
     fn ucx_scene_apply_restores_mono_and_mute_fx() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
+        dev.set_main_out_b(Some(2)).unwrap();
         dev.settings.mono = true;
         dev.settings.mute_fx = true;
         let scene = dev.capture_scene();
@@ -9496,28 +13254,39 @@ mod tests {
         assert!(words.contains(&(0x3f9e, 2)));
         assert!(words.contains(&(0x3f98, 0x83ff)));
         assert!(words.contains(&(0x1203, 0xfd76)));
+        assert!(words.contains(&(0x1403, 0xfd76)));
         assert!(dev.settings().mono);
         assert!(dev.settings().mute_fx);
     }
 
     #[test]
-    fn ucx_mute_fx_restores_main_fx_returns_only() {
+    fn ucx_mute_fx_mutes_both_monitor_pairs() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
-        // Internal order is Phones, AN1/2, AN3/4...; main is AN1/2 and
-        // Speaker B is AN3/4, so Phones must not be touched.
+        // Internal order is Phones, AN1/2, AN3/4...; Main is AN1/2 and
+        // Speaker B is AN3/4. Phones must not be touched. Mute FX covers
+        // both monitor pairs so it survives a Main/Speaker B switch.
+        dev.outputs[0].fx_return_db = -60.0;
+        dev.outputs[1].fx_return_db = -60.0;
         dev.outputs[2].fx_return_db = -12.3;
         dev.outputs[3].fx_return_db = -12.3;
         dev.outputs[4].fx_return_db = -45.5;
         dev.outputs[5].fx_return_db = -45.5;
         dev.set_mute_fx(true).unwrap();
+        let words = written_words(&writes);
+        for reg in [0x1203, 0x1303, 0x1403, 0x1503] {
+            assert!(words.contains(&(reg, 0xfd76)), "missing FX mute {reg:04x}");
+        }
         writes.lock().unwrap().clear();
         dev.set_mute_fx(false).unwrap();
         let words = written_words(&writes);
+        // Only the Main pair's FX returns are saved; the release writes the
+        // saved Main-left value to both MainB sides as well.
         assert!(words.contains(&(0x1203, (-123i16) as u16)));
         assert!(words.contains(&(0x1303, (-123i16) as u16)));
-        assert!(!words.iter().any(|(r, _)| *r == 0x1403 || *r == 0x1503));
+        assert!(words.contains(&(0x1403, (-123i16) as u16)));
+        assert!(words.contains(&(0x1503, (-123i16) as u16)));
         assert!(!words.iter().any(|(r, _)| *r == 0x1803 || *r == 0x1903));
     }
 
@@ -9526,33 +13295,42 @@ mod tests {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
+        dev.outputs[2].fx_return_db = -12.3;
+        dev.outputs[3].fx_return_db = -24.0;
+        dev.outputs[4].fx_return_db = -45.5;
+        dev.outputs[5].fx_return_db = -45.5;
         writes.lock().unwrap().clear();
         dev.set_external_input(true, Some(0), -6.0).unwrap();
         let words = written_words(&writes);
-        // Only Main (AN1/2) carries the selected Mic 1/2 pair at -6 dB; the
-        // Source A side goes to the left block, Source B to the right.
+        // Both monitor pairs (Main AN1/2 and Speaker B AN3/4) carry the
+        // selected source pair at -6 dB; the Source A side goes to the left
+        // block, Source B to the right.
         let gain = ucx::matrix_gain(10f64.powf(-6.0 / 20.0));
-        assert!(words.contains(&(ucx::matrix_reg(0, Source::Input(0)), gain)));
-        assert!(words.contains(&(ucx::matrix_reg(1, Source::Input(1)), gain)));
-        assert!(!words
-            .iter()
-            .any(|(reg, _)| *reg == ucx::matrix_reg(2, Source::Input(0))));
-        assert!(!words
-            .iter()
-            .any(|(reg, _)| *reg == ucx::matrix_reg(3, Source::Input(1))));
-        // Both Main FX returns are muted; Speaker B FX returns are untouched.
-        for reg in [0x1203, 0x1303] {
+        for dsp in [0u8, 2] {
+            assert!(words.contains(&(ucx::matrix_reg(dsp, Source::Input(0)), gain)));
+        }
+        for dsp in [1u8, 3] {
+            assert!(words.contains(&(ucx::matrix_reg(dsp, Source::Input(1)), gain)));
+        }
+        // Both monitor pairs mute their FX returns; Phones is untouched.
+        for reg in [0x1203, 0x1303, 0x1403, 0x1503] {
             assert!(words.contains(&(reg, 0xfd76)), "missing FX mute {reg:04x}");
         }
         assert!(!words
             .iter()
-            .any(|(reg, _)| *reg == 0x1403 || *reg == 0x1503));
+            .any(|(reg, _)| *reg == 0x1803 || *reg == 0x1903));
         assert!(words.contains(&(0x3f9e, 0x20)));
         assert!(dev.settings().external_input);
 
         writes.lock().unwrap().clear();
         dev.set_external_input(false, None, 0.0).unwrap();
         let words = written_words(&writes);
+        // Only the Main pair's FX returns are saved; the release writes the
+        // saved Main-left value to both MainB sides as well.
+        assert!(words.contains(&(0x1203, (-123i16) as u16)));
+        assert!(words.contains(&(0x1303, (-240i16) as u16)));
+        assert!(words.contains(&(0x1403, (-123i16) as u16)));
+        assert!(words.contains(&(0x1503, (-123i16) as u16)));
         assert!(words.contains(&(0x3f9e, 0)));
         assert!(!dev.settings().external_input);
     }
@@ -9573,9 +13351,11 @@ mod tests {
         dev.inputs[0].pans[1] = 0;
         writes.lock().unwrap().clear();
 
-        dev.set_cue(1, true).unwrap();
+        // Channel 2 is the AN 1/2 base; the pair is linked.
+        dev.set_cue(2, true).unwrap();
         let words = written_words(&writes);
-        assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), ucx::matrix_gain(0.5))));
+        let centre = ucx::matrix_gain(0.5 * std::f32::consts::FRAC_1_SQRT_2 as f64);
+        assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), centre)));
         assert!(words.contains(&(0x18e0, ucx::fader_level(ucx::linear_to_tenths(0.5) as i16))));
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
@@ -9585,10 +13365,28 @@ mod tests {
         assert!(!dev.outputs()[0].cue);
 
         writes.lock().unwrap().clear();
-        dev.set_cue(1, false).unwrap();
+        dev.set_cue(2, false).unwrap();
         let words = written_words(&writes);
         assert!(words.contains(&(0x3f98, 0xffff)));
-        assert!(words.contains(&(0x4180, 0x9000)));
+        let centre = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        assert!(words.contains(&(0x4180, centre)));
+        assert!(!dev.outputs()[2].cue);
+        assert!(!dev.outputs()[3].cue);
+    }
+
+    #[test]
+    fn uc_cue_marks_the_cued_pair_so_the_strip_lights_and_releases() {
+        // Regression: uc_set_cue copied the submix but never set the
+        // output cue flags, so the GUI button stayed dark and the next
+        // press re-engaged instead of releasing.
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_cue_target(Some(0)).unwrap();
+        dev.set_cue(2, true).unwrap();
+        assert!(dev.outputs()[2].cue);
+        assert!(dev.outputs()[3].cue);
+        assert!(!dev.outputs()[0].cue);
+        dev.set_cue(2, false).unwrap();
         assert!(!dev.outputs()[2].cue);
         assert!(!dev.outputs()[3].cue);
     }
@@ -9599,8 +13397,29 @@ mod tests {
         dev.set_main_out(Some(0)).unwrap();
         dev.set_cue_target(Some(0)).unwrap();
         writes.lock().unwrap().clear();
-        dev.set_cue(1, true).unwrap();
+        dev.set_cue(2, true).unwrap();
         assert!(written_words(&writes).contains(&(0x3f98, 0xfc40)));
+    }
+
+    #[test]
+    fn ucx_cue_split_side_uses_the_selected_dsp_and_flag() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_cue_target(Some(1)).unwrap();
+        // PH 7/8 is internal pair 0; cue its odd side, DSP channel 7.
+        dev.set_output_linked(0, false).unwrap();
+        writes.lock().unwrap().clear();
+
+        dev.set_cue(1, true).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x3f98, 0xfc47)));
+        assert_eq!(dev.cue(), Some(1));
+        assert!(dev.outputs()[1].cue);
+        assert!(!dev.outputs()[0].cue);
+
+        dev.set_cue(1, false).unwrap();
+        assert_eq!(dev.cue(), None);
+        assert!(!dev.outputs()[1].cue);
     }
 
     #[test]
@@ -9612,13 +13431,13 @@ mod tests {
         dev.set_pfl(ChannelId::Input(0), true).unwrap();
         let words = written_words(&writes);
         assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), ucx::matrix_gain(1.0))));
-        assert!(dev.inputs[0].solo);
+        assert!(dev.inputs[0].pfl);
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
 
         writes.lock().unwrap().clear();
         dev.set_pfl(ChannelId::Input(0), false).unwrap();
-        assert!(!dev.inputs[0].solo);
+        assert!(!dev.inputs[0].pfl);
         // The target FX returns come back and the listening set is empty.
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
@@ -9634,10 +13453,61 @@ mod tests {
         dev.set_pfl(ChannelId::Input(2), true).unwrap();
         assert!(dev.pfl_active.contains(&ChannelId::Input(2)));
         assert!(!dev.pfl_active.contains(&ChannelId::Input(0)));
-        assert!(!dev.inputs[0].solo);
-        assert!(dev.inputs[2].solo);
+        assert!(!dev.inputs[0].pfl);
+        assert!(dev.inputs[2].pfl);
         dev.set_pfl(ChannelId::Input(2), false).unwrap();
         assert!(dev.pfl_active.is_empty());
+    }
+
+    #[test]
+    fn ucx_playback_pfl_routes_the_pair_and_keeps_solo_separate() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_cue_target(Some(0)).unwrap();
+        dev.set_pfl_mode(true, false).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_pfl(ChannelId::Playback(0), true).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(
+            ucx::matrix_reg(6, Source::Playback(0)),
+            ucx::matrix_gain(1.0)
+        )));
+        assert!(words.contains(&(
+            ucx::matrix_reg(7, Source::Playback(1)),
+            ucx::matrix_gain(1.0)
+        )));
+        assert!(dev.playbacks[0].pfl);
+        assert!(!dev.playbacks[0].solo);
+
+        // Leaving PFL Mode restores the target but keeps the stored PFL.
+        dev.set_pfl_mode(false, false).unwrap();
+        assert!(dev.playbacks[0].pfl);
+
+        // Entering PFL Mode cues the stored set again.
+        writes.lock().unwrap().clear();
+        dev.set_pfl_mode(true, false).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(
+            ucx::matrix_reg(6, Source::Playback(0)),
+            ucx::matrix_gain(1.0)
+        )));
+    }
+
+    #[test]
+    fn ucx_exclusive_solo_keeps_one_control_and_leaves_pfl_state() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_pfl_mode(false, true).unwrap();
+        dev.set_solo(ChannelId::Input(0), true).unwrap();
+        dev.set_solo(ChannelId::Input(2), true).unwrap();
+        assert!(!dev.inputs[0].solo);
+        assert!(dev.inputs[2].solo);
+
+        dev.set_pfl(ChannelId::Input(0), true).unwrap();
+        assert!(dev.inputs[0].pfl);
+        // PFL does not clear Solo and Solo does not clear PFL.
+        assert!(dev.inputs[2].solo);
+        dev.set_solo(ChannelId::Input(4), true).unwrap();
+        assert!(!dev.inputs[2].solo);
+        assert!(dev.inputs[0].pfl);
     }
 
     #[test]
@@ -9681,6 +13551,32 @@ mod tests {
     }
 
     #[test]
+    fn device_setting_differences_cover_switches_and_refs_not_gains() {
+        let (dev, _writes) = open(Model::Uc);
+        let scene = dev.capture_scene();
+        let mut state = ReadableState {
+            from_word_dump: false,
+            clock_source: "Optical".into(),
+            word_clock_termination: !scene.settings.word_clock_termination,
+            line_out_ref: (scene.settings.line_out_ref + 1) % 4,
+            line_in_ref: (scene.settings.line_in_ref + 1) % 4,
+            phones_ref: (scene.settings.phones_ref + 1) % 4,
+            phantom: [!scene.inputs[0].phantom, false],
+            ..Default::default()
+        };
+        state.input_gain.push((0, 30));
+        let diffs = state.device_setting_differences(&scene);
+        let joined = diffs.join("\n");
+        assert!(joined.contains("48 V"), "{joined}");
+        assert!(joined.contains("Line Out reference"), "{joined}");
+        assert!(joined.contains("Line In reference"), "{joined}");
+        assert!(joined.contains("Phones reference"), "{joined}");
+        assert!(!joined.contains("Clock source"), "{joined}");
+        assert!(!joined.contains("Word clock"), "{joined}");
+        assert!(!joined.contains("gain"), "{joined}");
+    }
+
+    #[test]
     fn ucx_startup_dump_capture_does_not_overwrite_the_model() {
         let (mut dev, _writes) = open(Model::Ucx);
         let before = dev.inputs()[0].gain;
@@ -9692,10 +13588,92 @@ mod tests {
         dev.apply_ucx_state_word(0x0007, 300);
         assert_eq!(dev.inputs()[0].gain, before);
         assert_eq!(dev.device_input_gain.get(&0), Some(&30));
-        dev.apply_ucx_state_word(0x3d46, 0);
+        let sentinel = dev_profile_sentinel(&dev);
+        dev.apply_ucx_state_word(sentinel, 0);
+        // The sentinel ends the monitor/clock family, not the upload: the
+        // snapshot finishes once no poll adds a new distinct address.
+        // The first poll only records the count.
+        assert!(dev.startup_dump_pending);
+        dev.poll_events().expect("poll records the complete count");
+        assert!(dev.startup_dump_pending);
+        // A repeated address is live-stream traffic, not dump growth.
+        dev.apply_ucx_state_word(sentinel, 7);
+        dev.poll_events().expect("first stable poll");
+        assert!(dev.startup_dump_pending);
+        dev.poll_events().expect("second stable poll finishes");
         assert!(!dev.startup_dump_pending);
-        assert!(dev.pre_connect_words.contains_key(&0x3d46));
+        assert!(dev.pre_connect_words.contains_key(&sentinel));
         assert_eq!(dev.inputs()[0].gain, before);
+    }
+
+    #[test]
+    fn packed_startup_capture_decodes_through_the_profile_decoder() {
+        fn packed(address: u16, value: u16) -> u32 {
+            let mut word = (u32::from(address) << 16) | u32::from(value);
+            if word.count_ones() % 2 == 0 {
+                word |= 1 << 31;
+            }
+            word
+        }
+        let (mut dev, _writes) = open(Model::Ucx);
+        // The pending capture's class is the packed UsbH19 class.
+        // The completion poll still reads the unit profile's spec,
+        // so the word map carries that class's sentinel and count.
+        let crate::profile::StartupCapture::WordDump(spec) =
+            crate::profile::ProfileId::UcxIi.startup_capture()
+        else {
+            panic!("the packed class states a word-dump transfer");
+        };
+        assert_eq!(spec.decoder, crate::profile::DumpDecoder::UsbH19);
+        dev.startup_dump_spec = Some(spec);
+        dev.startup_dump_pending = true;
+        dev.startup_dump_started = Instant::now();
+        for addr in 0x8000..0x8000 + 1500 {
+            dev.state_words.insert(addr, 0);
+        }
+        // Level and pan halves of one matrix cell share an address.
+        dev.apply_packed_startup_word(packed(0x2100, 0x0030));
+        dev.apply_packed_startup_word(packed(0x2100, 0x8000 | 50));
+        dev.apply_packed_startup_word(packed(spec.completion_sentinel, 0x1200));
+        dev.apply_ucx_state_word(0x3d46, 0);
+        dev.poll_events().expect("poll records the complete count");
+        dev.poll_events().expect("first stable poll finishes or records");
+        dev.poll_events().expect("second stable poll finishes");
+        assert!(!dev.startup_dump_pending);
+        let dump = dev
+            .decoded_startup_dump()
+            .expect("the finished capture is decoded");
+        assert_eq!(dump.decoder, crate::profile::DumpDecoder::UsbH19);
+        assert!(dump.complete);
+        assert_eq!(dump.version, Some(0x12));
+        assert_eq!(dump.raw_stream.len(), 3);
+        assert_eq!(dump.matrix_level_pan(4, 0), (Some(4.8), Some(0.5)));
+    }
+
+    /// The completion sentinel this unit class declares in the profile
+    /// store. Tests seed the wire with the named word, never a literal.
+    fn dev_profile_sentinel(dev: &Fireface) -> u16 {
+        match dev.profile.startup_capture() {
+            crate::profile::StartupCapture::WordDump(spec) => spec.completion_sentinel,
+            other => panic!("expected a word-dump class, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dump_is_complete_only_with_the_sentinel_and_enough_words() {
+        let spec = crate::profile::ProfileId::UcxIf0
+            .startup_capture();
+        let crate::profile::StartupCapture::WordDump(spec) = spec else {
+            panic!("the verified dump class states a word-dump transfer");
+        };
+        let mut words: std::collections::HashMap<u16, u16> =
+            (0..1600).map(|addr| (addr, 0)).collect();
+        assert!(!dump_is_complete(&words, &spec));
+        words.insert(spec.completion_sentinel, 0);
+        assert!(dump_is_complete(&words, &spec));
+        let short: std::collections::HashMap<u16, u16> =
+            [(spec.completion_sentinel, 0)].into_iter().collect();
+        assert!(!dump_is_complete(&short, &spec));
     }
 
     #[test]
@@ -9965,6 +13943,87 @@ mod tests {
     }
 
     #[test]
+    fn ucx_solo_is_scoped_to_one_submix() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_volume(1, 0, 0, 0.5).unwrap();
+        dev.set_playback_volume(1, 0, 1, 0.6).unwrap();
+        let pair0 = ucx::output_pair_dsp(0).unwrap() as u8;
+        let pair1 = ucx::output_pair_dsp(1).unwrap() as u8;
+        let reg0 = ucx::matrix_reg(pair0, Source::Playback(dev.playbacks()[2].id));
+        let reg1 = ucx::matrix_reg(pair1, Source::Playback(dev.playbacks()[2].id));
+        writes.lock().unwrap().clear();
+
+        dev.set_solo_at(ChannelId::Playback(0), 0, true).unwrap();
+        assert!(dev.solo_at(ChannelId::Playback(0), 0).unwrap());
+        assert!(!dev.solo_at(ChannelId::Playback(0), 1).unwrap());
+        let written = writes.lock().unwrap().clone();
+        assert!(
+            written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value == 0))
+            }),
+            "solo silences the other source in its submix"
+        );
+        assert!(
+            !written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg1 && *value == 0))
+            }),
+            "solo leaves the other submix alone"
+        );
+
+        writes.lock().unwrap().clear();
+        dev.set_solo_at(ChannelId::Playback(0), 0, false).unwrap();
+        assert!(
+            writes.lock().unwrap().iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value != 0))
+            }),
+            "unsolo restores the submix send"
+        );
+    }
+
+    #[test]
+    fn ucx_cell_mute_silences_only_the_addressed_submix_block() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_volume(1, 0, 0, 0.5).unwrap();
+        dev.set_playback_volume(1, 0, 1, 0.6).unwrap();
+        let channel = ChannelId::Playback(2);
+        let block0 = dev.matrix_blocks_for_pair(0)[0];
+        let block1 = dev.matrix_blocks_for_pair(1)[0];
+        assert_ne!(dev.cell_gain(channel, block0).unwrap_or(0.0), 0.0);
+        assert_ne!(dev.cell_gain(channel, block1).unwrap_or(0.0), 0.0);
+        let reg0 = ucx::matrix_reg(block0 as u8, Source::Playback(dev.playbacks()[2].id));
+        let reg1 = ucx::matrix_reg(block1 as u8, Source::Playback(dev.playbacks()[2].id));
+        writes.lock().unwrap().clear();
+
+        dev.set_cell_mute(channel, block0, true).unwrap();
+        assert!(dev.cell_muted(channel, block0).unwrap());
+        let sent = writes.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value == 0))
+            }),
+            "the muted submix block writes a zero send"
+        );
+        assert!(
+            !sent.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg1 && *value == 0))
+            }),
+            "another submix keeps its send"
+        );
+        assert_ne!(
+            dev.cell_gain(channel, block0).unwrap_or(0.0),
+            0.0,
+            "the stored cell level is kept"
+        );
+
+        writes.lock().unwrap().clear();
+        dev.set_cell_mute(channel, block0, false).unwrap();
+        assert!(!dev.cell_muted(channel, block0).unwrap());
+        assert!(writes.lock().unwrap().iter().any(|w| {
+            matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value != 0))
+        }));
+    }
+
+    #[test]
     fn ucx_input_mute_writes_nn00() {
         let (mut dev, writes) = open(Model::Ucx);
         writes.lock().unwrap().clear();
@@ -10043,6 +14102,11 @@ mod tests {
         };
         dev.set_dynamics(ChannelId::Input(0), &dynamics).unwrap();
 
+        // The bands the test EQ never set carried the host alias
+        // Off; applying it normalized them to Bell (the register
+        // encoding of the alias), and the link copy carries that.
+        eq.bands[1].band_type = EqBandType::Bell;
+        eq.bands[2].band_type = EqBandType::Bell;
         dev.set_input_pair_linked(0, true).unwrap();
         assert_eq!(dev.inputs()[1].fx_send_db, -30.0);
         assert_eq!(dev.inputs()[1].eq, Some(eq));
@@ -10121,29 +14185,58 @@ mod tests {
     }
 
     #[test]
-    fn ucx_output_link_round_trip_preserves_balance_and_split_volumes() {
+    fn ucx_output_link_keeps_the_even_fader_and_balance() {
         let (mut dev, _writes) = open(Model::Ucx);
         let left = ChannelId::Output(2);
         let right = ChannelId::Output(3);
 
+        // A linked pair at 0.8 and balance -40.
         dev.set_output_volume(1, 0, 0.8).unwrap();
         dev.set_pan(left, 0, -40).unwrap();
+
+        // Splitting keeps the linked volume on both mono members and keeps
+        // the balance as its own leaf on both.  The balance is not flattened
+        // into unequal channel volumes.
         dev.set_output_linked(1, false).unwrap();
         assert!((dev.volume(left, 0).unwrap() - 0.8).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.48).abs() < 1e-6);
-        assert_eq!(dev.outputs()[2].balance, 0);
+        assert!((dev.volume(right, 0).unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(dev.outputs()[2].balance, -40);
+        assert_eq!(dev.outputs()[3].balance, -40);
 
+        // The even mono member is authoritative.  The odd is louder and
+        // points the other way; the join must keep the even values.
         dev.set_output_volume(1, 0, 0.3).unwrap();
         dev.set_output_volume(1, 1, 0.6).unwrap();
+        dev.set_pan(left, 0, 50).unwrap();
+        dev.set_pan(right, 0, -50).unwrap();
         dev.set_output_linked(1, true).unwrap();
-        assert!((dev.volume(left, 0).unwrap() - 0.6).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.6).abs() < 1e-6);
+        assert!((dev.volume(left, 0).unwrap() - 0.3).abs() < 1e-6);
+        assert!((dev.volume(right, 0).unwrap() - 0.3).abs() < 1e-6);
         assert_eq!(dev.pan(left, 0).unwrap(), 50);
+        assert_eq!(dev.outputs()[2].balance, 50);
+        assert_eq!(dev.outputs()[3].balance, 50);
 
+        // The next split reveals the joined values on both members.
         dev.set_output_linked(1, false).unwrap();
         assert!((dev.volume(left, 0).unwrap() - 0.3).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.6).abs() < 1e-6);
-        assert_eq!(dev.outputs()[2].balance, 0);
+        assert!((dev.volume(right, 0).unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(dev.outputs()[2].balance, 50);
+        assert_eq!(dev.outputs()[3].balance, 50);
+    }
+
+    #[test]
+    fn ucx_split_balance_write_keeps_the_other_mono_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        let left = ChannelId::Output(0);
+        let right = ChannelId::Output(1);
+
+        dev.set_output_linked(0, false).unwrap();
+        dev.set_pan(left, 0, 25).unwrap();
+        assert_eq!(dev.outputs()[0].balance, 25);
+        assert_eq!(dev.outputs()[1].balance, 0);
+        dev.set_pan(right, 0, -25).unwrap();
+        assert_eq!(dev.outputs()[0].balance, 25);
+        assert_eq!(dev.outputs()[1].balance, -25);
     }
 
     #[test]
@@ -10246,7 +14339,7 @@ mod tests {
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Words(vec![
             (0x3c00, 1),
-            (0x3c01, reverb.kind as u16),
+            (0x3c01, crate::presets::algorithm_leaf_to_wire(reverb.kind) as u16),
             (0x3c02, 120),
             (0x3c03, reverb.low_cut_hz),
             (0x3c04, (reverb.room_scale * 100.0).round() as u16),
@@ -10273,6 +14366,29 @@ mod tests {
         assert_eq!(dev.outputs()[2].fx_return_db, -12.0);
         assert_eq!(dev.settings().reverb, Some(reverb));
         assert_eq!(dev.settings().echo, Some(echo));
+    }
+
+    #[test]
+    fn ucx_legacy_dsp_writes_reverb_type_unpermuted() {
+        let (mut dev, writes) = open(Model::Ucx);
+        // DSP SW 23 (dump word 0x3f00 = 0x1700): legacy generation.
+        dev.state_words.insert(0x3f00, 0x1700);
+        assert!(!dev.reverb_fifteen_name());
+        let mut reverb = Reverb::default();
+        reverb.kind = 4; // Envelope leaf; wire 12 in the current generation.
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        {
+            let w = writes.lock().unwrap();
+            assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 4)))));
+        }
+        // DSP SW 25 flips the same leaf to wire 12.
+        dev.state_words.insert(0x3f00, 0x1900);
+        assert!(dev.reverb_fifteen_name());
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        let w = writes.lock().unwrap();
+        assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 12)))));
     }
 
     #[test]
@@ -10365,10 +14481,10 @@ mod tests {
 
         dev.set_channel_width(ChannelId::Input(0), 0.0).unwrap();
 
-        let mixed = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36);
-        let mixed_r = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 1);
-        let mixed_lr = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 3 * 36);
-        let mixed_rr = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 3 * 36 + 1);
+        let mixed = uc::matrix_word(0.5, 2 * 36);
+        let mixed_r = uc::matrix_word(0.5, 2 * 36 + 1);
+        let mixed_lr = uc::matrix_word(0.5, 3 * 36);
+        let mixed_rr = uc::matrix_word(0.5, 3 * 36 + 1);
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed.0, mixed.1)));
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed_r.0, mixed_r.1)));
@@ -10385,8 +14501,8 @@ mod tests {
 
         dev.set_channel_width(ChannelId::Playback(0), 0.0).unwrap();
 
-        let mixed = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 18);
-        let mixed_r = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 19);
+        let mixed = uc::matrix_word(0.5, 2 * 36 + 18);
+        let mixed_r = uc::matrix_word(0.5, 2 * 36 + 19);
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed.0, mixed.1)));
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed_r.0, mixed_r.1)));
@@ -10416,6 +14532,35 @@ mod tests {
             uc::matrix_word(0.5, 3 * 36).1
         )));
         assert!(!w.iter().any(|x| matches!(x, Write::Words(_))));
+    }
+
+    #[test]
+    fn iso_pitch_writes_one_target_family_dds_word() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.info.iso = true;
+        dev.settings.sample_rate = 48_000;
+        writes.lock().unwrap().clear();
+
+        dev.write_pitch_clock(0.0).unwrap();
+        {
+            let w = writes.lock().unwrap();
+            let dds: Vec<_> = w
+                .iter()
+                .filter(|x| matches!(x, Write::Vendor(protocol::req::DDS, ..)))
+                .collect();
+            assert_eq!(dds.len(), 1);
+            assert!(dds.contains(&&Write::Vendor(protocol::req::DDS, 0x8235, 0x5502)));
+        }
+
+        writes.lock().unwrap().clear();
+        dev.write_pitch_clock(5.0).unwrap();
+        let w = writes.lock().unwrap();
+        let dds: Vec<_> = w
+            .iter()
+            .filter(|x| matches!(x, Write::Vendor(protocol::req::DDS, ..)))
+            .collect();
+        assert_eq!(dds.len(), 1);
+        assert!(dds.contains(&&Write::Vendor(protocol::req::DDS, 0x7c02, 0x0802)));
     }
 
     #[test]
@@ -10483,8 +14628,8 @@ mod tests {
         // AN1 at -30 dBFS: linear 16-bit peak, level = 32768 * 10^(-30/20).
         let an = (protocol::UC_LINEAR_16_FULL_SCALE * 10f32.powf(-30.0 / 20.0)) as u32;
         bytes[108..112].copy_from_slice(&(an << 16).to_le_bytes());
-        // S/PDIF left at -20 dBFS: linear 24-bit peak in bits 8..31.
-        let dig = (protocol::UC_LINEAR_24_FULL_SCALE * 10f32.powf(-20.0 / 20.0)) as u32;
+        // S/PDIF left at -20 dBFS: linear peak in bits 8..30.
+        let dig = (protocol::UC_DIGITAL_FULL_SCALE * 10f32.powf(-20.0 / 20.0)) as u32;
         bytes[140..144].copy_from_slice(&(dig << 8).to_le_bytes());
         // Playback 1 peak at -6.02 dBFS: half scale in the upper halfword.
         bytes[180..184].copy_from_slice(&0x3fff0000u32.to_le_bytes());
@@ -10678,7 +14823,7 @@ mod tests {
         bytes[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
         // AN1 analog: high halfword 0x7fff, low halfword 0xff04.
         bytes[108..112].copy_from_slice(&0x7fffff04u32.to_le_bytes());
-        // S/PDIF L: saturated 24-bit level and an 8-bit full-scale count.
+        // S/PDIF L: saturated level and a full-scale count in the low byte.
         bytes[140..144].copy_from_slice(&0x7fffffcfu32.to_le_bytes());
         let packet = UcMeterPacket::parse(&bytes).expect("data page");
         dev.uc_meters.apply(&packet);
@@ -10838,7 +14983,7 @@ mod tests {
         let (mut dev, _writes) = open(Model::Uc);
         let mut data = [0u8; UcMeterPacket::LEN];
         data[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
-        // S/PDIF L at -20 dBFS: linear 24-bit peak in bits 8..31.
+        // S/PDIF L at -20 dBFS: linear peak in bits 8..30.
         data[140..144].copy_from_slice(&0x0ccd0000u32.to_le_bytes());
         dev.uc_meters
             .apply(&UcMeterPacket::parse(&data).expect("data page"));
@@ -11219,6 +15364,8 @@ mod tests {
     #[test]
     fn ucx_input_fader_and_matrix_cell_reach_plus_six_db() {
         let (mut dev, writes) = open(Model::Ucx);
+        dev.set_pan(ChannelId::Input(0), 0, -100).unwrap();
+        writes.lock().unwrap().clear();
         dev.set_volume(ChannelId::Input(0), 0, 2.0).unwrap();
         assert_eq!(dev.volume(ChannelId::Input(0), 0).unwrap(), 2.0);
         let dsp = ucx::output_pair_dsp(0).unwrap();
@@ -11593,6 +15740,24 @@ mod tests {
     }
 
     #[test]
+    fn uc_linked_pair_keeps_both_sides_through_silence() {
+        let (mut dev, _writes) = open(Model::Uc);
+        // Phones 7/8 with a deliberate balance: left 0.5, right 0.25.
+        let (left, right) = (6, 7);
+        dev.set_volume(ChannelId::Output(left), 0, 0.5).unwrap();
+        dev.set_volume(ChannelId::Output(right), 0, 0.25).unwrap();
+        // Fader to silence, then back to 0 dB.
+        dev.set_output_volume(3, 0, 0.0).unwrap();
+        assert_eq!(dev.outputs()[left].volume, 0.0);
+        assert_eq!(dev.outputs()[right].volume, 0.0);
+        dev.set_output_volume(3, 0, 1.0).unwrap();
+        let l = dev.outputs()[left].volume;
+        let r = dev.outputs()[right].volume;
+        assert!(l > 0.0 && r > 0.0, "{l} {r}");
+        assert!((l / r - 2.0).abs() < 1e-2, "{l} {r}");
+    }
+
+    #[test]
     fn uc_front_panel_output_volume_becomes_the_phones_fader() {
         let (mut dev, _writes) = open(Model::Uc);
         // Phones is encoder pair 3, channels 10/11, i.e. internal channels
@@ -11612,6 +15777,24 @@ mod tests {
     }
 
     #[test]
+    fn uc_front_panel_one_side_updates_the_pair_balance() {
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.outputs_mut()[6].volume = 0.5;
+        dev.outputs_mut()[7].volume = 0.25;
+        // Left only: code 26 = -20 dB.
+        dev.uc_status_event(&[0, 0, 0x1a, 10]);
+        let expected =
+            output_balance_from_volumes(dev.outputs()[6].volume, dev.outputs()[7].volume);
+        assert_eq!(dev.outputs()[6].balance, expected);
+        assert_eq!(dev.outputs()[7].balance, expected);
+
+        // Linked: both sides receive the same level, so the balance is zero.
+        dev.uc_status_event(&[0, 0, 0x9a, 10]);
+        assert_eq!(dev.outputs()[6].balance, 0);
+        assert_eq!(dev.outputs()[7].balance, 0);
+    }
+
+    #[test]
     fn uc_front_panel_event_with_byte3_bit7_is_decoded() {
         let (mut dev, _writes) = open(Model::Uc);
         let idx = uc::output_from_encoder(11, dev.output_order()).unwrap();
@@ -11624,6 +15807,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unlinked_input_pair_keeps_independent_pans() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(2, false).unwrap();
+        dev.set_pan(ChannelId::Input(4), 0, -100).unwrap();
+        dev.set_pan(ChannelId::Input(5), 0, 100).unwrap();
+        assert_eq!(dev.pan(ChannelId::Input(4), 0).unwrap(), -100);
+        assert_eq!(dev.pan(ChannelId::Input(5), 0).unwrap(), 100);
+    }
+
+    #[test]
     fn uc_front_panel_input_event_with_byte3_bit7_is_decoded() {
         let (mut dev, _writes) = open(Model::Uc);
         // Captured i1 gain event: channel 0, 21 dB, byte 3 bit 7 set,
@@ -11632,15 +15825,6 @@ mod tests {
         dev.uc_status_event(&[0x9f, 0xb2, 0x15, 0x80]);
         assert_eq!(dev.inputs()[0].gain, Some(21));
         assert_eq!(dev.inputs()[1].gain, before);
-    }
-
-    #[test]
-    fn uc_front_panel_input_stereo_command_moves_both_sides() {
-        let (mut dev, _writes) = open(Model::Uc);
-        // Same level byte with bit 7 set: a stereo pair command.
-        dev.uc_status_event(&[0x9f, 0xb2, 0x95, 0x80]);
-        assert_eq!(dev.inputs()[0].gain, Some(21));
-        assert_eq!(dev.inputs()[1].gain, Some(21));
     }
 
     #[test]
@@ -11704,12 +15888,388 @@ mod tests {
     }
 
     #[test]
+    fn machine_bindings_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // Phase, AutoSet and Record are atomic UCX input bool words.
+        // The generic machine must emit the setter's exact frames and
+        // land the same model state.
+        for on in [true, false] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_phase(3, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Phase).expect("phase binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(3), None, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[3].phase, machine.inputs()[3].phase);
+
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_autoset(1, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::AutoSet).expect("autoset binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(1), None, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[1].autoset, machine.inputs()[1].autoset);
+
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_input_record(2, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Record).expect("record binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(2), None, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[2].record, machine.inputs()[2].record);
+        }
+    }
+
+    #[test]
+    fn machine_phantom_and_reference_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // Phantom on inputs 0/1 (pair-aware), error path on input 2.
+        for (idx, on) in [(0usize, true), (1, false), (2, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_phantom(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Phantom).expect("phantom binding");
+            let machine_result = machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(
+                setter_result.is_err(),
+                machine_result.is_err(),
+                "phantom idx {idx} error parity"
+            );
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].phantom, machine.inputs()[idx].phantom);
+        }
+        // ReferenceLevel: writes NN08 only on inputs 2/3; model-only
+        // elsewhere; unmapped codes fall back to the +4 dBu word.
+        for (idx, raw) in [(2usize, 1u32), (3, 99), (0, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_ref_level(idx, raw as u16).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding =
+                ucx_input_binding(FieldId::ReferenceLevel).expect("reference binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(idx), None, Scalar::Index(raw))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].ref_level, machine.inputs()[idx].ref_level);
+            assert_eq!(dev.inputs()[idx].level, machine.inputs()[idx].level);
+        }
+    }
+
+    #[test]
+    fn machine_gain_and_fx_send_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, gain) in [(0usize, 10u32), (3, 30), (5, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_gain(idx, gain);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::PreampGain).expect("gain binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Index(gain));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].gain, machine.inputs()[idx].gain);
+        }
+        for (idx, db) in [(1usize, -6.5f32), (2, -400.0), (99, -1.0)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_channel_fx_send(ChannelId::Input(idx), db);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::FxSend).expect("fx send binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Number(db));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            if idx < machine.inputs().len() {
+                assert_eq!(dev.inputs()[idx].fx_send_db, machine.inputs()[idx].fx_send_db);
+            }
+        }
+    }
+
+    #[test]
+    fn uc_machine_bindings_match_setter_frames() {
+        use totalcontrol_protocol::{uc_input_binding, FieldId, Scalar};
+        // Phase: the 0x18 form, error parity past input 3.
+        for (idx, on) in [(0usize, true), (1, false), (3, true), (4, true)] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_phase(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(FieldId::Phase).expect("uc phase binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(setter_result.is_err(), machine_result.is_err(), "phase idx {idx}");
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            if idx < 4 {
+                assert_eq!(dev.inputs()[idx].phase, machine.inputs()[idx].phase);
+            }
+        }
+        // Masked 0x17 switches: phantom (inputs 0/1), pad and instrument
+        // (inputs 2/3), pair-aware through both paths.
+        for (field, idx, on) in [
+            (FieldId::Phantom, 0usize, true),
+            (FieldId::Phantom, 1, false),
+            (FieldId::Phantom, 2, true),
+            (FieldId::Pad, 2, true),
+            (FieldId::Pad, 3, false),
+            (FieldId::Pad, 0, true),
+            (FieldId::Instrument, 2, true),
+            (FieldId::Instrument, 3, true),
+            (FieldId::Instrument, 1, true),
+        ] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            let setter_result = match field {
+                FieldId::Phantom => dev.set_input_phantom(idx, on),
+                FieldId::Pad => dev.set_input_pad(idx, on),
+                _ => dev.set_input_instrument(idx, on),
+            };
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(field).expect("uc switch binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(
+                setter_result.is_err(),
+                machine_result.is_err(),
+                "{field:?} idx {idx} error parity"
+            );
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap(), "{field:?} idx {idx}");
+        }
+        // ReferenceLevel: the UC binding is the line-in reference word
+        // (bits 9:8 under mask 0x0fc0), mirroring set_line_in_ref.
+        for code in [0u32, 1, 3] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            dev.set_line_in_ref(code as u16).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(FieldId::ReferenceLevel).expect("uc reference binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(0), None, Scalar::Index(code))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.settings.line_in_ref, machine.settings.line_in_ref);
+        }
+        // PreampGain: the machine rewrites all four PGA words from the
+        // model (driver flush law), unlike the single-word setter.
+        let (mut machine, machine_writes) = open(Model::Uc);
+        machine.set_input_gain(0, 10).unwrap();
+        machine.set_input_gain(2, 12).unwrap();
+        machine_writes.lock().unwrap().clear();
+        let binding = uc_input_binding(FieldId::PreampGain).expect("uc preamp binding");
+        machine
+            .apply_binding(binding, ChannelId::Input(1), None, Scalar::Index(20))
+            .unwrap();
+        assert_eq!(
+            *machine_writes.lock().unwrap(),
+            vec![
+                Write::Vendor(protocol::req::PGA, 10, 0),
+                Write::Vendor(protocol::req::PGA, 20, 1),
+                Write::Vendor(protocol::req::PGA, 12, 2),
+                Write::Vendor(protocol::req::PGA, 0, 3),
+            ]
+        );
+        assert_eq!(machine.inputs()[1].gain, Some(20));
+        // Past the preamps the machine rejects without writing.
+        machine_writes.lock().unwrap().clear();
+        let rejected =
+            machine.apply_binding(binding, ChannelId::Input(4), None, Scalar::Index(1));
+        assert!(rejected.is_err());
+        assert!(machine_writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn machine_eq_fields_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // EqEnabled (bool), band freq, band gain, band type (code 1 =
+        // LowShelf on band 1), low-cut slope (raw dB/oct index).
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_enabled(2, true).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqEnabled).unwrap(),
+                ChannelId::Input(2),
+                None,
+                Scalar::Bool(true),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[2].eq, machine.inputs()[2].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_freq(1, 0, 1000).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand1Freq).unwrap(),
+                ChannelId::Input(1),
+                None,
+                Scalar::Number(1000.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[1].eq, machine.inputs()[1].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_gain(4, 1, -6.0).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand2Gain).unwrap(),
+                ChannelId::Input(4),
+                None,
+                Scalar::Number(-6.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[4].eq, machine.inputs()[4].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_type(0, 0, EqBandType::LowShelf).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand1Type).unwrap(),
+                ChannelId::Input(0),
+                None,
+                Scalar::Index(1),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[0].eq, machine.inputs()[0].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_low_cut_slope(3, 12).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::LowCutSlope).unwrap(),
+                ChannelId::Input(3),
+                None,
+                Scalar::Index(12),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[3].eq, machine.inputs()[3].eq);
+        assert_eq!(dev.input_settings[3], machine.input_settings[3]);
+    }
+
+    #[test]
+    fn machine_dynamics_fields_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // CompGain through the whole-struct setter vs the machine.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[0].dynamics.expect("dynamics present");
+        dynamics.gain_db = (-6.0f32).clamp(-30.0, 30.0);
+        dev.set_dynamics(ChannelId::Input(0), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::CompGain).unwrap(),
+                ChannelId::Input(0),
+                None,
+                Scalar::Number(-6.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[0].dynamics, machine.inputs()[0].dynamics);
+
+        // DynamicsEnabled via the 0/1 number form the server sends.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[1].dynamics.expect("dynamics present");
+        dynamics.on = true;
+        dev.set_dynamics(ChannelId::Input(1), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::DynamicsEnabled).unwrap(),
+                ChannelId::Input(1),
+                None,
+                Scalar::Number(1.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[1].dynamics, machine.inputs()[1].dynamics);
+    }
+
+    #[test]
+    fn machine_instrument_matches_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, on) in [(2usize, true), (3, false), (0, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_instrument(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Instrument).expect("instrument binding");
+            let machine_result = machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].instrument, machine.inputs()[idx].instrument);
+        }
+    }
+
+    #[test]
     fn uc_word_clock_termination_is_options_bit_0() {
         // Expected write sequence taken from RME's Windows driver capture
         // (firmware 138): Word In Termination on commits 0x0081 with SPDIF
         // professional set, off commits 0x0080; every option at its default
         // commits 0x0000. Asserted here through the mock transport.
         let (mut dev, writes) = open(Model::Uc);
+        dev.info.firmware = 138;
         writes.lock().unwrap().clear();
         dev.set_word_clock_termination(true).unwrap();
         dev.set_spdif_professional(true).unwrap();
@@ -11762,6 +16322,8 @@ mod tests {
         let (mut dev, _) = open(Model::Uc);
         dev.info.firmware = 127;
         assert!(!dev.capabilities().word_clock_termination);
+        assert!(dev.set_word_clock_termination(true).is_err());
+        assert!(!dev.settings.word_clock_termination);
         dev.info.firmware = 137;
         assert!(!dev.capabilities().word_clock_termination);
         dev.info.firmware = 138;
@@ -11853,6 +16415,53 @@ mod tests {
         assert!(w.contains(&Write::Words(vec![(0x41E1, neg)])));
         // No +0x180 "copy": 0x4320 is ADAT 3/4's own cell.
         assert!(!w.contains(&Write::Words(vec![(0x4320, ms)])));
+    }
+
+    #[test]
+    fn ucx_input_ms_proc_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.inputs[0].volumes[0] = 0.5;
+        dev.inputs[1].volumes[0] = 0.5;
+        writes.lock().unwrap().clear();
+        // A split member accepts its own M/S write; the partner is untouched.
+        dev.set_input_ms_proc(0, true).unwrap();
+        assert!(dev.inputs()[0].ms_proc);
+        assert!(!dev.inputs()[1].ms_proc);
+        let w = written_words(&writes);
+        assert!(w.contains(&(0x0005, 1)), "addressed NN05 is written");
+        assert!(!w.contains(&(0x0105, 1)), "partner NN05 is not written");
+        // The odd member stores its own value too.
+        dev.set_input_ms_proc(1, true).unwrap();
+        assert!(dev.inputs()[1].ms_proc);
+    }
+
+    #[test]
+    fn ucx_playback_ms_proc_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_playback_linked(0, false).unwrap();
+        dev.set_playback_ms_proc(0, true).unwrap();
+        assert!(dev.playbacks()[0].ms_proc);
+        assert!(!dev.playbacks()[1].ms_proc);
+        dev.set_playback_ms_proc(1, true).unwrap();
+        assert!(dev.playbacks()[1].ms_proc);
+    }
+
+    #[test]
+    fn ucx_channel_width_on_a_split_pair_stores_the_addressed_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.set_channel_width(ChannelId::Input(0), 0.5).unwrap();
+        assert_eq!(dev.inputs()[0].width, 0.5);
+        assert_eq!(dev.inputs()[1].width, 1.0, "partner width is untouched");
+        dev.set_channel_width(ChannelId::Input(1), -0.5).unwrap();
+        assert_eq!(dev.inputs()[1].width, -0.5);
+        assert_eq!(dev.inputs()[0].width, 0.5, "addressed width is kept");
+
+        dev.set_playback_linked(0, false).unwrap();
+        dev.set_channel_width(ChannelId::Playback(0), 0.25).unwrap();
+        assert_eq!(dev.playbacks()[0].width, 0.25);
+        assert_eq!(dev.playbacks()[1].width, 1.0, "partner width is untouched");
     }
 
     #[test]
@@ -12082,12 +16691,129 @@ mod tests {
     }
 
     #[test]
+    fn ucx_scene_apply_keeps_the_live_record_dry() {
+        // Record dry is device-owned: the options word read form reports it,
+        // so a scene that predates a change made on the unit does not write
+        // it back over the live value.
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_eq_for_record(true).unwrap();
+        let mut scene = dev.capture_scene();
+
+        scene.settings.eq_for_record = false;
+        writes.lock().unwrap().clear();
+        dev.apply_scene(&scene).unwrap();
+        assert!(dev.settings().eq_for_record);
+        assert!(!writes.lock().unwrap().iter().any(|w| matches!(
+            w,
+            Write::Vendor(protocol::req::SETTINGS, value, 1487) if value & 0x0100 != 0
+        )));
+
+        dev.set_eq_for_record(false).unwrap();
+        scene.settings.eq_for_record = true;
+        writes.lock().unwrap().clear();
+        dev.apply_scene(&scene).unwrap();
+        assert!(!dev.settings().eq_for_record);
+        assert!(!writes.lock().unwrap().iter().any(|w| matches!(
+            w,
+            Write::Vendor(protocol::req::SETTINGS, value, 1487) if value & 0x0100 == 0
+        )));
+    }
+
+    #[test]
+    fn ucx_state_mirrors_update_the_audio_config_model() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.clock_source = "SPDIF Coaxial".into();
+        // 0x3d20 is not a reliable clock mirror; the options-word read wins.
+        dev.apply_ucx_state_word(0x3d20, 3);
+        dev.apply_ucx_state_word(0x3d21, 5); // 96 kHz
+        dev.apply_ucx_state_word(0x3d22, 1); // single speed
+        dev.apply_ucx_state_word(0x3d40, 1); // termination
+        dev.apply_ucx_state_word(0x3d41, 1); // optical S/PDIF (1 = S/PDIF)
+        dev.apply_ucx_state_word(0x3d42, 1); // professional
+
+        let settings = dev.settings();
+        assert_eq!(settings.clock_source, "SPDIF Coaxial");
+        assert_eq!(settings.sample_rate, 96_000);
+        assert!(settings.word_clock_single_speed);
+        assert!(settings.word_clock_termination);
+        assert!(settings.optical_out_spdif);
+        assert!(settings.spdif_professional);
+
+        // The mirror is options-word bit 10: 0 = ADAT.
+        dev.apply_ucx_state_word(0x3d41, 0);
+        assert!(!dev.settings().optical_out_spdif);
+    }
+
+    #[test]
+    fn ucx_full_dump_supplies_preamp_and_reference_state() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        // The full dump is ready under the one completeness criterion:
+        // over 1500 words with the terminal word present.
+        for addr in 0..1600u16 {
+            dev.state_words.insert(addr, 0);
+        }
+        dev.state_words.insert(dev_profile_sentinel(&dev), 0);
+        dev.state_words.insert(0x0008, 1);    // AN1 48 V
+        dev.state_words.insert(0x0207, 120);  // AN3 gain, 0.1 dB
+        dev.state_words.insert(0x0208, 2);    // AN3 LoGain
+        dev.state_words.insert(0x0209, 1);    // AN3 Inst
+        dev.state_words.insert(0x000a, 1);    // AN1 AutoSet
+        dev.state_words.insert(0x020a, 1);    // AN3 AutoSet
+        dev.state_words.insert(0x1208, 2);    // Line Out reference
+        dev.state_words.insert(0x1808, 0);    // Phones reference
+        dev.state_words.insert(0x0407, 2);    // Line In 5-8 reference
+
+        let state = dev.readable_state().expect("UCX readable state");
+        assert!(state.dump_ready);
+        assert!(state.phantom[0]);
+        assert_eq!(state.input_level[2], Some(InputLevel::LoGain));
+        assert!(state.instrument[0]);
+        assert!(state.input_autoset[0]);
+        assert!(state.input_autoset[2]);
+        assert!(state.input_gain.contains(&(2, 24)));
+        assert!(state.output_ref.contains(&(2, 2)));
+        assert_eq!(state.input_ref_58, Some(2));
+
+        let scene = dev.capture_scene();
+        let differences = state.differences(&scene);
+        assert!(differences.iter().any(|item| item.contains("AN3 Level")));
+        assert!(differences.iter().any(|item| item.contains("AN1 AutoSet")));
+    }
+
+    #[test]
+    fn ucx_full_dump_supplied_state_restores_the_preamp_group() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let mut state = ReadableState {
+            from_word_dump: true,
+            dump_ready: true,
+            input_level: [None, None, Some(InputLevel::LoGain), None],
+            input_autoset: [true, false, false, false],
+            input_ref_58: Some(2),
+            ..ReadableState::default()
+        };
+        state.phantom[0] = true;
+        state.instrument[0] = true;
+        state.input_gain = vec![(2, 24)];
+        state.output_ref = vec![(0, 0), (2, 2)];
+
+        dev.restore_readable(&state).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x0008, 1)));
+        assert!(words.contains(&(0x0208, 2)));
+        assert!(words.contains(&(0x0209, 1)));
+        assert!(words.contains(&(0x000a, 1)));
+        assert!(words.contains(&(0x0207, 120)));
+        assert!(words.contains(&(0x0407, 2)));
+        assert!(words.contains(&(0x1208, 2)));
+    }
+
+    #[test]
     fn ucx_readable_state_reports_gain_and_volume_only() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.apply_ucx_state_word(0x0007, 400);
         dev.apply_ucx_state_word(0x1800, 0xfdda);
         let state = dev.readable_state().expect("UCX readable state");
-        assert!(state.ucx);
+        assert!(state.from_word_dump);
         assert_eq!(state.input_gain, vec![(0, 40)]);
         assert_eq!(state.output_volume.len(), 1);
 
@@ -12130,10 +16856,10 @@ mod tests {
         dev.set_word_clock_single_speed(true).unwrap();
         dev.set_eq_for_record(true).unwrap();
         dev.set_optical_out_format(true).unwrap();
-        // EQ+D on clears bit 8; SPDIF optical clears bit 10.
+        // EQ + D on clears bit 8; SPDIF optical sets bit 10.
         assert!(writes.lock().unwrap().contains(&Write::Vendor(
             protocol::req::SETTINGS,
-            0x00C8,
+            0x04C8,
             1487
         )));
         dev.set_eq_for_record(false).unwrap();
@@ -12141,7 +16867,7 @@ mod tests {
         dev.set_word_clock_termination(false).unwrap();
         assert!(writes.lock().unwrap().contains(&Write::Vendor(
             protocol::req::SETTINGS,
-            0x05C0,
+            0x01C0,
             1487
         )));
     }
@@ -12153,11 +16879,11 @@ mod tests {
         writes.lock().unwrap().clear();
         dev.set_optical_out_format(true).unwrap();
         dev.set_word_clock_termination(true).unwrap();
-        // Word Clock = index 3 (bits 1–2), EQ+D off, SPDIF optical,
+        // Word Clock = index 3 (bits 1–2), EQ + D off, SPDIF optical,
         // termination on.
         let w = writes.lock().unwrap();
-        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x0106, 1487)));
-        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x010E, 1487)));
+        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x0506, 1487)));
+        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x050E, 1487)));
     }
 
     #[test]
@@ -12170,6 +16896,22 @@ mod tests {
         let (mut dev, _writes) = open(Model::Ucx);
         assert!(dev.set_clock_source("LTC").is_err());
         assert_eq!(dev.settings().clock_source, "Internal");
+    }
+
+    #[test]
+    fn every_uc_and_ucx_profile_clock_name_is_encodable() {
+        // The profile owns the offered names; the setter maps above
+        // only encode them. Every name a profile lists must encode.
+        for model in [Model::Uc, Model::Ucx] {
+            let (mut dev, _writes) = open(model);
+            let sources = dev.settings().clock_sources.clone();
+            assert!(!sources.is_empty(), "{model:?}");
+            for source in sources {
+                dev.set_clock_source(&source)
+                    .unwrap_or_else(|e| panic!("{model:?} {source}: {e:?}"));
+                assert_eq!(dev.settings().clock_source, source);
+            }
+        }
     }
 
     #[test]
@@ -12210,15 +16952,15 @@ mod tests {
     }
 
     #[test]
-    fn ucx_device_group_wins_over_a_stale_scene() {
+    fn ucx_device_group_readback_uses_scene_for_record_dry() {
         // The UCX options word read form returns the live options under mask
         // 0x05cf (measured on firmware 46), so the device-owned options are
         // read at open and win over a scene that may predate a change made
-        // elsewhere, as on the UC. The reference levels have no readback and
-        // still come from the scene. Device word 0x00CE: Word Clock clock,
-        // optical SPDIF, SPDIF professional, single speed, termination on,
-        // EQ+D for Record enabled.
-        let (mut dev, writes) = open_ucx_with_settings(0x00CE);
+        // elsewhere, as on the UC. Record dry is bit 8 of the same word.
+        // Device word 0x04CE: Word Clock clock, optical SPDIF, SPDIF
+        // professional, single speed, termination on, EQ + D for Record
+        // enabled.
+        let (mut dev, writes) = open_ucx_with_settings(0x04CE);
         let mut scene = dev.capture_scene();
         scene.settings.clock_source = "Internal".into();
         scene.settings.optical_out_spdif = false;
@@ -12252,12 +16994,13 @@ mod tests {
         assert_eq!(last(0x1208), Some(1));
         assert_eq!(last(0x1808), Some(2));
         assert_eq!(last(0x0407), Some(3));
-        // The options word written at connect carries the device values.
+        // The options word written at connect carries the device values,
+        // including record dry, which the options read form reports.
         assert!(writes
             .lock()
             .unwrap()
             .iter()
-            .any(|w| matches!(w, Write::Vendor(protocol::req::SETTINGS, 0x00CE, 1487))));
+            .any(|w| matches!(w, Write::Vendor(protocol::req::SETTINGS, 0x04CE, 1487))));
     }
 
     #[test]
@@ -12271,18 +17014,19 @@ mod tests {
     }
 
     #[test]
-    fn ucx_scene_apply_adopts_saved_rate_without_writing_the_family_word() {
+    fn ucx_scene_apply_keeps_the_device_rate() {
         let (mut dev, writes) = open(Model::Ucx);
+        let before = dev.settings().sample_rate;
         let mut scene = dev.capture_scene();
         scene.settings.sample_rate = 44_100;
         writes.lock().unwrap().clear();
 
         dev.apply_scene(&scene).unwrap();
 
-        // The scene's rate is adopted into the model. The device family word is
-        // committed by the kernel at engine start; a scene apply must not write
-        // it into a running stream (a cross-family word moves the clock).
-        assert_eq!(dev.settings().sample_rate, 44_100);
+        // The rate is device-owned: a scene apply does not move the model or
+        // write the family word. The host moves the clock through the rate
+        // path.
+        assert_eq!(dev.settings().sample_rate, before);
         assert!(!writes
             .lock()
             .unwrap()
@@ -12348,6 +17092,92 @@ mod tests {
         assert!(!dev.outputs()[1].phase_r);
         assert!(!dev.solo(ChannelId::Input(0)).unwrap());
         assert!(!dev.inputs()[0].solo);
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_scales_both_destinations_by_0_71() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        // The desktop flush expands a mono playback send by the literal
+        // 0.71 factor to both FX destinations (0x47a0 and its +0x40 twin).
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
+    }
+
+    #[test]
+    fn a_linked_odd_playback_fx_send_writes_zero_left_and_full_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x47a1, 0)), "words {words:?}");
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(1.0))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_linked_ms_playback_fx_send_halves_and_negates_the_odd_right() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].ms_proc = true;
+        dev.playbacks[1].ms_proc = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(1), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        assert!(
+            words.contains(&(0x47a1, ucx::matrix_gain(0.5))),
+            "words {words:?}"
+        );
+        assert!(
+            words.contains(&(0x47e1, ucx::matrix_gain(-0.5))),
+            "words {words:?}"
+        );
+    }
+
+    #[test]
+    fn a_mono_playback_fx_send_applies_the_phase_negate() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].split = true;
+        dev.playbacks[1].split = true;
+        dev.playbacks[0].phase = true;
+        writes.lock().unwrap().clear();
+
+        dev.set_channel_fx_send(ChannelId::Playback(0), 0.0)
+            .unwrap();
+
+        let words = written_words(&writes);
+        let expected = ucx::matrix_gain(-0.71);
+        assert!(words.contains(&(0x47a0, expected)), "words {words:?}");
+        assert!(words.contains(&(0x47e0, expected)), "words {words:?}");
+    }
+
+    #[test]
+    fn ucx_scene_writes_input_record_enable() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let mut scene = dev.capture_scene();
+        scene.inputs[0].record = true;
+        scene.inputs[1].record = true;
+
+        dev.apply_scene(&scene).unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x0003, 1)), "input 1 record register");
+        assert!(words.contains(&(0x0103, 1)), "input 2 record register");
     }
 
     #[test]
@@ -12448,33 +17278,60 @@ mod tests {
         eq.bands[1].band_type = EqBandType::Bell;
         eq.bands[2].band_type = EqBandType::LowShelf;
         let mut s = ChannelSettings::default();
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[0].kind, 0, "band 1 has no high shelf");
         assert_eq!(s.eq.bands[1].kind, 0, "band 2 is fixed to Bell");
         assert_eq!(s.eq.bands[2].kind, 0, "band 3 has no low shelf");
 
         eq.bands[0].band_type = EqBandType::LowShelf;
         eq.bands[2].band_type = EqBandType::HighShelf;
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[0].kind, 1);
         assert_eq!(s.eq.bands[1].kind, 0);
         assert_eq!(s.eq.bands[2].kind, 1);
 
         eq.bands[2].band_type = EqBandType::LowPass;
-        apply_eq_to_settings(&eq, &mut s);
+        apply_eq_to_settings(&eq, &mut s, crate::device::GenerationKey { product: 6, version: 25 });
         assert_eq!(s.eq.bands[2].kind, 2);
     }
 
     #[test]
     fn meter_bank_reads_the_latest_power() {
         let mut b = [0u8; 244];
-        b[0..8].copy_from_slice(&(512u64 * 1000 * 1000).to_le_bytes());
+        // Power word at -3 dBFS: inside the -65..+6 conversion range.
+        b[0..8].copy_from_slice(&(1u64 << 54).to_le_bytes());
         b[240..244].copy_from_slice(&0x2222_2222u32.to_le_bytes());
         let p = MeterPacket::parse(&b).unwrap();
         let mut bank = MeterBank::default();
         bank.apply(&p);
         assert!(bank.playback(0) > 0.0);
         assert_eq!(bank.output(0, false), 0.0);
+    }
+
+    #[test]
+    fn meter_bank_taps_are_the_pre_and_post_effects_pages() {
+        // Distinct power per page: the standard tap reads the
+        // pre-effects pages, the Post FX tap the post-effects pages.
+        let packet = |tag: u32, power: u64, peak: u32| {
+            let mut b = [0u8; 244];
+            b[0..8].copy_from_slice(&power.to_le_bytes());
+            b[160..164].copy_from_slice(&peak.to_le_bytes());
+            b[240..244].copy_from_slice(&tag.to_le_bytes());
+            MeterPacket::parse(&b).unwrap()
+        };
+        let mut bank = MeterBank::default();
+        bank.apply(&packet(0x5555_5555, 512 * 10_000, 10_000)); // input pre
+        bank.apply(&packet(0x1111_1111, 512 * 40_000, 40_000)); // input post
+        bank.apply(&packet(0x3333_3333, 512 * 20_000, 20_000)); // output pre
+        bank.apply(&packet(0x6666_6666, 512 * 80_000, 80_000)); // output post
+        assert_eq!(bank.input(0), db_to_linear(protocol::power_dbfs(512 * 10_000)));
+        assert_eq!(bank.input_post(0), db_to_linear(protocol::power_dbfs(512 * 40_000)));
+        assert_eq!(bank.input_peak(0), db_to_linear(protocol::peak_dbfs(10_000)));
+        assert_eq!(bank.input_post_peak(0), db_to_linear(protocol::peak_dbfs(40_000)));
+        assert_eq!(bank.output(0, false), db_to_linear(protocol::power_dbfs(512 * 20_000)));
+        assert_eq!(bank.output(0, true), db_to_linear(protocol::power_dbfs(512 * 80_000)));
+        assert_eq!(bank.output_peak(0, false), db_to_linear(protocol::peak_dbfs(20_000)));
+        assert_eq!(bank.output_peak(0, true), db_to_linear(protocol::peak_dbfs(80_000)));
     }
 
     // State-word rate decode (UC spec §9.1 / UCX spec §11.7). The bytes are
@@ -12497,20 +17354,32 @@ mod tests {
     fn state_word_internal_ignores_the_external_fields() {
         // Internal top byte 2 (48 kHz) with arbitrary external-source fields.
         let w = (7 << 9) | (2 << 24) | (5 << 12) | (6 << 16) | (1 << 20);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(48_000));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(48_000)
+        );
     }
 
     #[test]
     fn state_word_external_sources_decode_their_own_field() {
         // SPDIF coax (source 1), index 5 -> 88.2 kHz in bits 12–15.
         let w = (1 << 9) | (5 << 12);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(88_200));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(88_200)
+        );
         // Optical (source 2), index 6 -> 96 kHz in bits 16–19.
         let w = (2 << 9) | (6 << 16);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(96_000));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(96_000)
+        );
         // Word clock (source 3), index 1 -> 44.1 kHz in bits 20–23.
         let w = (3 << 9) | (1 << 20);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(44_100));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(44_100)
+        );
     }
 
     #[test]
@@ -12524,6 +17393,56 @@ mod tests {
         // SPDIF coax source with an out-of-table index (15); the internal top
         // byte (1 -> 44.1 kHz) is the defensive fallback.
         let w = (1 << 9) | (15 << 12) | (1 << 24);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(44_100));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(44_100)
+        );
+    }
+
+    #[test]
+    fn ucx_input_sync_reports_locked_coax_only() {
+        // Internal 48 kHz, coax locked and in sync, coax rate 48 kHz.  This
+        // is the desk word measured with the UC feeding the UCX.
+        let w = 0x02f0_2f11;
+        let sync = Fireface::decode_ucx_input_sync(w);
+        assert_eq!(sync.len(), 1);
+        let coax = sync[0];
+        assert_eq!(coax.input, SyncInput::SpdifCoax);
+        assert!(coax.lock);
+        assert!(coax.sync);
+        assert_eq!(coax.rate, Some(48_000));
+    }
+
+    #[test]
+    fn ucx_input_sync_keeps_a_signal_that_is_not_locked() {
+        // Coax has a rate but no lock: the row stays, with no rate shown.
+        let w = (7 << 9) | (1 << 12) | (2 << 24);
+        let sync = Fireface::decode_ucx_input_sync(w);
+        assert_eq!(sync.len(), 1);
+        let coax = sync[0];
+        assert!(!coax.lock);
+        assert_eq!(coax.rate, Some(44_100));
+    }
+
+    #[test]
+    fn ucx_input_sync_omits_inputs_without_a_signal() {
+        // All three rate fields are the no-signal sentinel 15.
+        let w = (7 << 9) | (15 << 12) | (15 << 16) | (15 << 20) | (2 << 24);
+        assert!(Fireface::decode_ucx_input_sync(w).is_empty());
+    }
+
+    #[test]
+    fn ucx_input_sync_reports_optical_and_word_clock() {
+        let w = (7 << 9) | (6 << 16) | (1 << 20) | 0x66;
+        let sync = Fireface::decode_ucx_input_sync(w);
+        assert_eq!(sync.len(), 2);
+        let optical = sync[0];
+        assert_eq!(optical.input, SyncInput::Optical);
+        assert!(optical.lock && optical.sync);
+        assert_eq!(optical.rate, Some(96_000));
+        let word = sync[1];
+        assert_eq!(word.input, SyncInput::WordClock);
+        assert!(word.lock && word.sync);
+        assert_eq!(word.rate, Some(44_100));
     }
 }

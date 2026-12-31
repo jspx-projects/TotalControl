@@ -1590,12 +1590,11 @@ fn notify_viewport<Message>(
     content_bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
 ) -> bool {
-    if content_bounds.width <= bounds.width
-        && content_bounds.height <= bounds.height
-    {
-        return false;
-    }
-
+    // The fit state is published too: a consumer derives scrollbar
+    // presence from these metrics, so suppressing the report once the
+    // content fits would leave the last overflow state stale forever
+    // (a zoom-out or resize that ends the overflow never arrives).
+    // The dedup below keeps unchanged viewports from republishing.
     let viewport = Viewport {
         offset_x: state.offset_x,
         offset_y: state.offset_y,
@@ -1929,6 +1928,13 @@ impl State {
     }
 }
 
+/// A content extent that overflows the viewport by less than this many
+/// logical pixels counts as fitting. Layout rounding can leave a
+/// sub-pixel overflow; without the tolerance it lights a full-height
+/// thumb that cannot move. The scroll range itself stays exact, so a
+/// real overflow still scrolls to its end.
+pub const SCROLL_FIT_EPSILON: f32 = 1.0;
+
 #[derive(Debug)]
 /// State of both [`Scrollbar`]s.
 struct Scrollbars {
@@ -1946,13 +1952,13 @@ impl Scrollbars {
     ) -> Self {
         let translation = state.translation(direction, bounds, content_bounds);
 
-        let show_scrollbar_x = direction
-            .horizontal()
-            .filter(|_scrollbar| content_bounds.width > bounds.width);
+        let show_scrollbar_x = direction.horizontal().filter(|_scrollbar| {
+            content_bounds.width > bounds.width + SCROLL_FIT_EPSILON
+        });
 
-        let show_scrollbar_y = direction
-            .vertical()
-            .filter(|_scrollbar| content_bounds.height > bounds.height);
+        let show_scrollbar_y = direction.vertical().filter(|_scrollbar| {
+            content_bounds.height > bounds.height + SCROLL_FIT_EPSILON
+        });
 
         let y_scrollbar = if let Some(vertical) = show_scrollbar_y {
             let Scrollbar {

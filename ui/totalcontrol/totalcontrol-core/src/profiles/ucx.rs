@@ -22,163 +22,58 @@ use crate::profile::{
     Requirements, RoutingMode,
 };
 
-pub const CHANNELS: ChannelTable = ChannelTable {
-    inputs: &[
-        InputSpec {
-            name: "AN1",
-            channel_type: ChannelType::Mic,
-        },
-        InputSpec {
-            name: "AN2",
-            channel_type: ChannelType::Mic,
-        },
-        InputSpec {
-            name: "AN3",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN4",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN5",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN6",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN7",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN8",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "SPDIF",
-            channel_type: ChannelType::SPDIF,
-        },
-        InputSpec {
-            name: "SPDIF",
-            channel_type: ChannelType::SPDIF,
-        },
-        InputSpec {
-            name: "ADAT 1",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 2",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 3",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 4",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 5",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 6",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 7",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 8",
-            channel_type: ChannelType::ADAT,
-        },
+const fn pair(left: &'static str, right: &'static str, kind: ChannelType) -> OutputPairSpec {
+    OutputPairSpec { left, right, kind }
+}
+
+/// Hardware output pairs in device block order, each with the
+/// interconnect it carries.
+const PAIRS: &[OutputPairSpec] = &[
+    pair("PH 7", "PH 8", ChannelType::Phones),
+    pair("AN 1", "AN 2", ChannelType::Line),
+    pair("AN 3", "AN 4", ChannelType::Line),
+    pair("AN 5", "AN 6", ChannelType::Line),
+    pair("SPDIF L", "SPDIF R", ChannelType::SPDIF),
+    pair("AS 1", "AS 2", ChannelType::ADAT),
+    pair("ADAT 3", "ADAT 4", ChannelType::ADAT),
+    pair("ADAT 5", "ADAT 6", ChannelType::ADAT),
+    pair("ADAT 7", "ADAT 8", ChannelType::ADAT),
+];
+
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("Mic 1", Mic),
+        ("Mic 2", Mic),
+        ("AN 3", Instrument),
+        ("AN 4", Instrument),
+        ("AN 5", Line),
+        ("AN 6", Line),
+        ("AN 7", Line),
+        ("AN 8", Line),
+        ("SPDIF L", SPDIF),
+        ("SPDIF R", SPDIF),
+        ("AS 1", ADAT),
+        ("AS 2", ADAT),
+        ("ADAT 3", ADAT),
+        ("ADAT 4", ADAT),
+        ("ADAT 5", ADAT),
+        ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT),
+        ("ADAT 8", ADAT),
     ],
-    outputs: &[
-        OutputPairSpec {
-            left: "Phones 7",
-            right: "Phones 8",
-        },
-        OutputPairSpec {
-            left: "AN1",
-            right: "AN2",
-        },
-        OutputPairSpec {
-            left: "AN3",
-            right: "AN4",
-        },
-        OutputPairSpec {
-            left: "AN5",
-            right: "AN6",
-        },
-        OutputPairSpec {
-            left: "SPDIF",
-            right: "SPDIF",
-        },
-        OutputPairSpec {
-            left: "AS 1",
-            right: "AS 2",
-        },
-        OutputPairSpec {
-            left: "ADAT 3",
-            right: "ADAT 4",
-        },
-        OutputPairSpec {
-            left: "ADAT 5",
-            right: "ADAT 6",
-        },
-        OutputPairSpec {
-            left: "ADAT 7",
-            right: "ADAT 8",
-        },
+    outputs: (PAIRS),
+    playback: [
+        ("AN 1", "AN 2"),
+        ("AN 3", "AN 4"),
+        ("AN 5", "AN 6"),
+        ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
     ],
-    // TotalMix's software-playback row, in device order.  Playback id 0/1
-    // is the first pair (AN1/2); Phones is the fourth pair; the first
-    // optical pair is labelled AS 1/2 because the optical input is SPDIF.
-    playback_pairs: &[
-        OutputPairSpec {
-            left: "AN1",
-            right: "AN2",
-        },
-        OutputPairSpec {
-            left: "AN3",
-            right: "AN4",
-        },
-        OutputPairSpec {
-            left: "AN5",
-            right: "AN6",
-        },
-        OutputPairSpec {
-            left: "Phones 7",
-            right: "Phones 8",
-        },
-        OutputPairSpec {
-            left: "SPDIF",
-            right: "SPDIF",
-        },
-        OutputPairSpec {
-            left: "AS 1",
-            right: "AS 2",
-        },
-        OutputPairSpec {
-            left: "ADAT 3",
-            right: "ADAT 4",
-        },
-        OutputPairSpec {
-            left: "ADAT 5",
-            right: "ADAT 6",
-        },
-        OutputPairSpec {
-            left: "ADAT 7",
-            right: "ADAT 8",
-        },
-    ],
-    // TotalMix's bottom Hardware Outputs row: AN1/2, AN3/4, AN5/6,
-    // Phones 7/8, SPDIF, AS 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8.
-    output_order: &[1, 2, 3, 0, 4, 5, 6, 7, 8],
+    order: &[1, 2, 3, 0, 4, 5, 6, 7, 8],
 };
 
 const INPUT_OPS: OperationSet = OperationSet::new(
@@ -228,7 +123,6 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Volume,
         Operation::Mute,
-        Operation::Solo,
         Operation::Balance,
         Operation::Phase,
         Operation::Link,
@@ -239,10 +133,14 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::NoTrim,
         Operation::Loopback,
         Operation::TalkbackReceive,
+        Operation::Cue,
+        Operation::RefLevel,
     ],
     &[Operation::Volume, Operation::Balance],
 );
 
+// User-operable device settings. The options-word transport bits (MIDI,
+// stream/interface mode, large buffer) are not controls.
 const GLOBALS: GlobalSet = GlobalSet::new(
     &[
         GlobalControl::ClockSource,
@@ -265,7 +163,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -277,7 +175,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 1,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: crate::profile::GainMax::Fixed(65.0),
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -289,7 +187,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 2,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -301,7 +199,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 3,
         gain_min: 0.0,
-        gain_max: 12.0,
+        gain_max: crate::profile::GainMax::Fixed(12.0),
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -327,9 +225,10 @@ const REQUIRES: Requirements = Requirements {
     meter_len: Some(244),
 };
 
-pub const ISO: DeviceProfile = DeviceProfile {
-    id: ProfileId::UcxIso,
+pub const IF0: DeviceProfile = DeviceProfile {
+    id: ProfileId::UcxIf0,
     model_name: "Fireface UCX",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,
@@ -340,27 +239,61 @@ pub const ISO: DeviceProfile = DeviceProfile {
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
+    device_layout: Some(5),
+    main_display_pairs: Some([9, 7, 6]),
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
     channel_width: true,
     dsp: true,
+    record_arm: true,
+    balance_derived: false,
+    line_in_ref_split: true,
+    ref_level_without_input_level: false,
+    equal_power_pan_only: false,
+    output_strip_level_is_ref_code: true,
+    // Two logical MIDI ports (FIREFFACE-UCX-PROTOCOL-SPEC §2.5).
+    midi_ports: 2,
+    // Measured against the TotalMix FX load display at 44.1 kHz
+    // (43 calibration states, 2026-12-26); see `DspWeights`.
+    phones_paths: 4,
+    dsp_weights: crate::profile::DspWeights {
+        reverb: 16.9,
+        echo: 0.03,
+        dynamics: 2.716,
+        eq: 1.842,
+        auto_level: 2.804,
+        low_cut_unit: 1.442,
+    },
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {
     id: ProfileId::UcxIf5,
-    ..ISO
+    ..IF0
 };
 
 #[cfg(test)]
 mod tests {
     use super::CHANNELS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs_not_line_inputs() {
+        assert_eq!(CHANNELS.inputs[0].channel_type, ChannelType::Mic);
+        assert_eq!(CHANNELS.inputs[1].channel_type, ChannelType::Mic);
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
 
     #[test]
     fn totalmix_software_playback_row() {
         let names: Vec<&str> = CHANNELS.playback_pairs.iter().map(|p| p.left).collect();
         assert_eq!(
             names,
-            ["AN1", "AN3", "AN5", "Phones 7", "SPDIF", "AS 1", "ADAT 3", "ADAT 5", "ADAT 7"]
+            ["AN 1", "AN 3", "AN 5", "PH 7", "SPDIF L", "AS 1", "ADAT 3", "ADAT 5", "ADAT 7"]
         );
     }
 
@@ -371,8 +304,16 @@ mod tests {
     }
 
     #[test]
+    fn ucx_layout_and_main_display_presence_are_characterised() {
+        // The captured unit reports layout 5 (`model+0xc`); that row scans
+        // output pairs 0..6.
+        assert_eq!(super::IF0.device_layout, Some(5));
+        assert_eq!(super::IF0.main_display_pairs, Some([9, 7, 6]));
+    }
+
+    #[test]
     fn ucx_capabilities_match_the_shared_width_ms_and_pitch_paths() {
-        let caps = super::ISO.capabilities();
+        let caps = super::IF0.capabilities();
         assert!(caps.channel_width);
         assert!(caps.ms_proc);
         assert!(caps.pitch);

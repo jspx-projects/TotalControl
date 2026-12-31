@@ -1,0 +1,31 @@
+# Scoped password-free rules for the TotalControl bench helpers.
+#
+# Installed as /etc/sudoers.d/ff-bench by scripts/lab/install-sudoers, which
+# replaces @USER@ and @CHECKOUT@.  Edit this template and rerun the installer;
+# do not edit the installed copy.
+#
+# The rule trusts the checkout at @CHECKOUT@.  The bench user can already
+# load a module built from that checkout, so the password-free module install
+# adds no capability beyond what the insmod rule already grants.
+
+Cmnd_Alias FF_LAB = \
+    /usr/local/sbin/reset-fireface-usb, \
+    /usr/local/sbin/reload-fireface-uc, \
+    /usr/local/sbin/ff-lab, \
+    /usr/local/sbin/install-fireface-module
+
+Cmnd_Alias FF_BENCH = \
+    /usr/bin/rmmod snd_fireface_uc, \
+    /usr/bin/modprobe snd-pcm, \
+    /usr/bin/dmesg, \
+    /usr/bin/tee /sys/bus/usb/drivers/snd-fireface-uc/unbind, \
+    /usr/bin/insmod @CHECKOUT@/kernel/snd-fireface-uc.ko, \
+    /usr/bin/insmod @CHECKOUT@/kernel/snd-fireface-uc.ko *
+
+Cmnd_Alias FF_HELPERS = \
+    /usr/bin/install -m 0755 -o root -g root @CHECKOUT@/scripts/lab/reset-fireface-usb /usr/local/sbin/reset-fireface-usb, \
+    /usr/bin/install -m 0755 -o root -g root @CHECKOUT@/scripts/lab/reload-fireface-uc /usr/local/sbin/reload-fireface-uc, \
+    /usr/bin/install -m 0755 -o root -g root @CHECKOUT@/scripts/lab/ff-lab /usr/local/sbin/ff-lab, \
+    /usr/bin/install -m 0755 -o root -g root @CHECKOUT@/scripts/lab/install-fireface-module /usr/local/sbin/install-fireface-module
+
+@USER@ ALL=(root) NOPASSWD: FF_LAB, FF_BENCH, FF_HELPERS

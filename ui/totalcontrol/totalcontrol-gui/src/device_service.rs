@@ -10,8 +10,8 @@
 //!
 //! The service is the running path: the device handle is moved onto the
 //! service thread and the UI keeps a mirror.  `TOTALCONTROL_DEVICE_SERVICE=0`
-//! selects the direct path (the UI owns the device and is the meter
-//! consumer); the test suite defaults to the direct path so it can exercise
+//! selects the in-process fixture (the UI owns the device and is
+//! the meter consumer); the test suite defaults to the fixture so it can exercise
 //! the backend without a service thread.
 
 #![allow(dead_code)]
@@ -27,8 +27,8 @@ use tokio::sync::Notify;
 use totalcontrol_core::channel::{EqBandType, InputEq};
 use totalcontrol_core::fireface::abi::HwdepCounters;
 use totalcontrol_core::{
-    ChannelId, DeviceSettings, Dynamics, Echo, Error, InputChannel, InputLevel, OutputChannel,
-    PlaybackChannel, Reverb, RmeDevice, Scene, Sensitivity, TalkbackConfig,
+    ChannelId, DeviceSettings, Dynamics, Echo, Error, InputChannel, InputLevel, InputSyncState,
+    OutputChannel, PlaybackChannel, Reverb, RmeDevice, Scene, Sensitivity, TalkbackConfig,
 };
 
 use crate::app::DeviceHandle;
@@ -91,6 +91,9 @@ pub struct CommandInbox {
     queue: Mutex<VecDeque<Command>>,
     cv: Condvar,
     stop: AtomicBool,
+    /// Write errors reported by the service thread's command closures.  The
+    /// UI drains them from the next published snapshot.
+    errors: Mutex<VecDeque<String>>,
 }
 
 const COMMAND_CAP: usize = 256;
@@ -101,10 +104,21 @@ impl CommandInbox {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
+            errors: Mutex::new(VecDeque::new()),
         }
     }
 
     fn send(&self, command: Command) -> bool {
+        if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
+            let kind = match &command {
+                Command::SetVolume(..) => "SetVolume",
+                Command::SetMute(..) => "SetMute",
+                Command::ApplyScene(_) => "ApplyScene",
+                Command::Run(_) => "Run",
+                Command::Stop => "Stop",
+            };
+            eprintln!("link CMD enqueue {kind} inbox={:p}", self as *const _);
+        }
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }
@@ -147,12 +161,26 @@ impl CommandInbox {
         cmd
     }
 
-    fn drain(&self) -> Vec<Command> {
+    pub fn drain(&self) -> Vec<Command> {
         let cmds: Vec<Command> = self.queue.lock().unwrap().drain(..).collect();
         if !cmds.is_empty() {
             self.cv.notify_all();
         }
         cmds
+    }
+
+    fn report_error(&self, message: String) {
+        let mut errors = self.errors.lock().unwrap();
+        // Keep the notice bounded; the oldest unwritten error is the least
+        // useful when a burst of writes fails.
+        while errors.len() >= 8 {
+            errors.pop_front();
+        }
+        errors.push_back(message);
+    }
+
+    fn drain_errors(&self) -> Vec<String> {
+        self.errors.lock().unwrap().drain(..).collect()
     }
 
     fn request_stop(&self) {
@@ -175,12 +203,29 @@ impl CommandInbox {
 pub struct CommandSender(Arc<CommandInbox>);
 
 impl CommandSender {
+    /// A sender with no consumer: every send queues and is dropped.
+    /// The link client uses it in read-only mode (slice 1).
+    pub fn detached() -> Self {
+        Self(Arc::new(CommandInbox::new()))
+    }
+
+    /// A sender plus its inbox, for a consumer outside the device
+    /// service (the link client thread).
+    pub fn pair() -> (Self, Arc<CommandInbox>) {
+        let inbox = Arc::new(CommandInbox::new());
+        (Self(Arc::clone(&inbox)), inbox)
+    }
+
     pub fn send(&self, command: Command) -> Result<(), ()> {
         if self.0.send(command) {
             Ok(())
         } else {
             Err(())
         }
+    }
+
+    fn report_error(&self, message: String) {
+        self.0.report_error(message);
     }
 
     fn request_stop(&self) {
@@ -211,15 +256,19 @@ pub struct DeviceInfo {
     pub is_mock: bool,
     pub kind: crate::app::DeviceKind,
     pub target: crate::app::DeviceTarget,
-    /// Short personality label (`PC`, `AP`, `ISO`, `IF5`), when the
+    /// Short personality label (`PC`, `AP`, `IF0`, `IF5`), when the
     /// connection reports one.
     pub personality: Option<&'static str>,
     pub card_id: String,
     pub firmware: Option<u32>,
+    /// Register `0x1c` hardware-revision word, when the unit answered.
+    pub hardware_revision: Option<u32>,
     pub serial: Option<String>,
     pub rate_follows: bool,
     pub has_sensitivity: bool,
     pub outputs_one_per_pair: bool,
+    /// Per-input Level Range options on the backend that was captured.
+    pub input_level_options: Vec<Vec<(&'static str, u16)>>,
     /// Per-input meter availability on the backend that was captured.
     pub input_meters: Vec<bool>,
     /// The backend supplies its own software-playback metering, so the
@@ -238,6 +287,9 @@ pub struct Snapshot {
     pub hardware_volume: Option<f32>,
     pub panel_selection: Option<(bool, usize, usize)>,
     pub at: Instant,
+    /// Device write errors since the previous snapshot.  The UI turns each
+    /// one into a visible notice instead of the service discarding it.
+    pub errors: Vec<String>,
 }
 
 /// The UI-side copy of the model.
@@ -254,6 +306,8 @@ pub struct Mirror {
     connected: bool,
     hardware_volume: Option<f32>,
     panel_selection: Option<(bool, usize, usize)>,
+    /// Write errors waiting for the UI to show them.
+    errors: VecDeque<String>,
 }
 
 impl Mirror {
@@ -270,11 +324,12 @@ impl Mirror {
             connected: initial.connected,
             hardware_volume: initial.hardware_volume,
             panel_selection: initial.panel_selection,
+            errors: initial.errors.into(),
         }
     }
 
     pub fn meters(&self) -> MeterSnapshot {
-        *self.meters.lock().unwrap()
+        self.meters.lock().unwrap().clone()
     }
 
     pub fn meter_bus(&self) -> Arc<Mutex<MeterSnapshot>> {
@@ -291,6 +346,15 @@ impl Mirror {
         self.meters.lock().ok()?.device_rate
     }
 
+    /// Lock, sync and detected rate for each digital input, as last polled
+    /// by the service.
+    pub fn input_sync_status(&self) -> Vec<InputSyncState> {
+        self.meters
+            .lock()
+            .map(|m| m.input_sync.clone())
+            .unwrap_or_default()
+    }
+
     /// Apply a snapshot published by the service.  Returns false once the
     /// service has stopped.
     pub fn update(&mut self, snapshot: Snapshot) -> bool {
@@ -299,7 +363,14 @@ impl Mirror {
         self.connected = snapshot.connected;
         self.hardware_volume = snapshot.hardware_volume;
         self.panel_selection = snapshot.panel_selection;
+        self.errors.extend(snapshot.errors);
         true
+    }
+
+    /// The next device write error, if the service reported one.  The UI
+    /// shows it as a notice and calls this until it returns `None`.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.errors.pop_front()
     }
 
     pub fn inputs(&self) -> &[totalcontrol_core::InputChannel] {
@@ -344,15 +415,48 @@ impl Mirror {
         let _ = self.commands.send(Command::Run(Box::new(command)));
     }
 
+    /// Run a write on the device thread and report its error through the
+    /// next snapshot.  A command that the queue rejects is a stopped
+    /// service, so there is nothing left to report.
+    fn run_checked(
+        &self,
+        command: impl FnOnce(&mut DeviceHandle) -> Result<(), Error> + Send + 'static,
+    ) {
+        let sender = self.commands.clone();
+        self.run(move |d| {
+            if let Err(e) = command(d) {
+                sender.report_error(e.to_string());
+            }
+        });
+    }
+
+    /// Set the cue target by wire slot code (0 = Main Out, 1..4 =
+    /// Phones slots). The Recorder emits the code directly; other
+    /// backends resolve it to a pair from their own assignments.
+    pub fn set_cue_target_code(&self, code: Option<usize>, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        });
+    }
+
+    /// Set one Control Room Phones assignment (slot 1..4) by
+    /// internal pair. The Recorder emits the block-3 record; other
+    /// backends keep assignments GUI-local (no device call).
+    pub fn set_phones_assignment(&self, slot: usize, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_phones_assignment(slot, pair),
+            _ => Ok(()),
+        });
+    }
+
     /// The server-free idle device-rate write (the JACK / direct-ALSA pro
     /// path). Updates the local scene rate at once — the rate-change reapply
     /// captures the mirror scene immediately after this call — and queues the
     /// idle write on the service thread. The device readback confirms the rate.
     pub fn set_sample_rate_idle(&mut self, rate: u32) -> Result<(), Error> {
         self.scene.settings.sample_rate = rate;
-        self.run(move |d| {
-            let _ = d.set_sample_rate_idle(rate);
-        });
+        self.run_checked(move |d| d.set_sample_rate_idle(rate));
         Ok(())
     }
 
@@ -361,64 +465,44 @@ impl Mirror {
     pub fn apply_scene_at_connect(&mut self, scene: &Scene) -> Result<(), Error> {
         self.scene = scene.clone();
         let scene = scene.clone();
-        self.run(move |d| {
-            let _ = d.apply_scene_at_connect(&scene);
-        });
+        self.run_checked(move |d| d.apply_scene_at_connect(&scene));
         Ok(())
     }
 
     pub fn set_line_in_ref(&self, code: u16) {
-        self.run(move |d| {
-            let _ = d.set_line_in_ref(code);
-        });
+        self.run_checked(move |d| d.set_line_in_ref(code));
     }
 
     pub fn set_line_out_ref(&self, code: u16) {
-        self.run(move |d| {
-            let _ = d.set_line_out_ref(code);
-        });
+        self.run_checked(move |d| d.set_line_out_ref(code));
     }
 
     pub fn set_phones_ref(&self, code: u16) {
-        self.run(move |d| {
-            let _ = d.set_phones_ref(code);
-        });
+        self.run_checked(move |d| d.set_phones_ref(code));
     }
 
     pub fn set_line_in_ref_58(&self, code: u16) {
-        self.run(move |d| {
-            let _ = d.set_line_in_ref_58(code);
-        });
+        self.run_checked(move |d| d.set_line_in_ref_58(code));
     }
 
     pub fn set_spdif_professional(&self, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_spdif_professional(on);
-        });
+        self.run_checked(move |d| d.set_spdif_professional(on));
     }
 
     pub fn set_word_clock_single_speed(&self, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_word_clock_single_speed(on);
-        });
+        self.run_checked(move |d| d.set_word_clock_single_speed(on));
     }
 
     pub fn set_word_clock_termination(&self, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_word_clock_termination(on);
-        });
+        self.run_checked(move |d| d.set_word_clock_termination(on));
     }
 
     pub fn set_input_ms_proc(&self, idx: usize, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_input_ms_proc(idx, on);
-        });
+        self.run_checked(move |d| d.set_input_ms_proc(idx, on));
     }
 
     pub fn set_playback_ms_proc(&self, idx: usize, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_playback_ms_proc(idx, on);
-        });
+        self.run_checked(move |d| d.set_playback_ms_proc(idx, on));
     }
 
     pub fn set_talkback(&self, on: bool) {
@@ -427,15 +511,12 @@ impl Mirror {
 
     pub fn set_talkback_with(&self, on: bool, config: &TalkbackConfig) {
         let config = *config;
-        self.run(move |d| {
-            let _ = d.set_talkback_with(on, &config);
-        });
+        self.run_checked(move |d| d.set_talkback_with(on, &config));
     }
 
-    pub fn set_talkback_receive(&self, output: usize, on: bool) {
-        self.run(move |d| {
-            let _ = d.set_talkback_receive(output, on);
-        });
+    pub fn set_talkback_receive(&self, output: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_talkback_receive(output, on));
+        Ok(())
     }
 
     /// Push the local settings block to the service.  Link groupings and
@@ -445,7 +526,24 @@ impl Mirror {
     pub fn sync_settings(&self) {
         let settings = self.scene.settings.clone();
         self.run(move |d| {
-            *d.settings_mut() = settings;
+            // Only the host-model settings travel here.  The device-owned
+            // clock source, options, references and sample rate come from
+            // the unit; a stale scene copy must not overwrite the live
+            // model.  A later scene apply would then write the stale value
+            // back to the unit.
+            let mut live = d.settings().clone();
+            if live.clock_source != settings.clock_source {
+                log::info!(
+                    "sync_settings keeps live clock {} (scene {})",
+                    live.clock_source,
+                    settings.clock_source
+                );
+            }
+            live.input_link = settings.input_link;
+            live.output_link = settings.output_link;
+            live.input_pair_link = settings.input_pair_link;
+            live.mono = settings.mono;
+            *d.settings_mut() = live;
         });
     }
 }
@@ -499,7 +597,7 @@ fn scene_matrix_default(
         ChannelId::Playback(i) => {
             let ch = scene.playbacks.get(i)?;
             let volume = *ch.volumes.get(pair)?;
-            if info.is_uc {
+            if info.capabilities.output_balance_derived {
                 let pan = ch.pans.get(pair).copied().unwrap_or(0);
                 let p = pan.clamp(-100, 100) as f32 / 100.0;
                 let (left, right) = (volume, volume);
@@ -535,8 +633,20 @@ impl RmeDevice for Mirror {
         self.info.sample_rates
     }
 
+    fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
+        self.info
+            .input_level_options
+            .get(idx)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn capabilities(&self) -> totalcontrol_core::DeviceCapabilities {
         self.info.capabilities
+    }
+
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.scene.settings.talkback_active)
     }
 
     fn protocol_features(&self) -> bool {
@@ -587,6 +697,19 @@ impl RmeDevice for Mirror {
         self.info.capabilities.matrix_cells
     }
 
+    fn set_current_submix(&mut self, dest: u8) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_current_submix(dest));
+        Ok(())
+    }
+
+    fn main_send(&self, source: usize) -> Option<totalcontrol_core::scene::MainSend> {
+        self.scene
+            .main_sends
+            .iter()
+            .find(|send| send.source == source)
+            .copied()
+    }
+
     fn matrix_cell(&self, channel: ChannelId, block: usize) -> Option<f32> {
         let source = match channel {
             ChannelId::Input(i) => i,
@@ -612,9 +735,17 @@ impl RmeDevice for Mirror {
         block: usize,
         gain: f32,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_matrix_cell(channel, block, gain);
-        });
+        self.run_checked(move |d| d.set_matrix_cell(channel, block, gain));
+        Ok(())
+    }
+
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_split_source_fader(channel, block, gain));
         Ok(())
     }
 
@@ -676,6 +807,18 @@ impl RmeDevice for Mirror {
         &mut self.scene.settings
     }
 
+    fn reverb_generation_key(&self) -> totalcontrol_core::GenerationKey {
+        let version = if self.scene.settings.dsp_software_version == 0 {
+            1000
+        } else {
+            self.scene.settings.dsp_software_version
+        };
+        totalcontrol_core::GenerationKey {
+            product: totalcontrol_core::presets::reverb_product_id(self.model_name()),
+            version,
+        }
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         self.commands
             .send(Command::SetVolume(channel, output, volume))
@@ -709,9 +852,7 @@ impl RmeDevice for Mirror {
     }
 
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pan(channel, output, pan);
-        });
+        self.run_checked(move |d| d.set_pan(channel, output, pan));
         Ok(())
     }
 
@@ -757,9 +898,35 @@ impl RmeDevice for Mirror {
     }
 
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_solo(channel, solo);
-        });
+        self.run_checked(move |d| d.set_solo(channel, solo));
+        Ok(())
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        // Forward the destination pair with the write.  The trait
+        // default would drop it and call set_solo, which has no
+        // per-destination wire form.
+        self.run_checked(move |d| d.set_solo_at(channel, pair, solo));
+        Ok(())
+    }
+
+    fn set_input_phase_right(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_phase_right(idx, invert));
+        Ok(())
+    }
+
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_record(idx, on));
+        Ok(())
+    }
+
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_matrix_coefficient(channel, block, gain));
         Ok(())
     }
 
@@ -782,9 +949,7 @@ impl RmeDevice for Mirror {
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
         self.scene = scene.clone();
         let scene = scene.clone();
-        self.run(move |d| {
-            let _ = d.apply_scene(&scene);
-        });
+        self.run_checked(move |d| d.apply_scene(&scene));
         Ok(())
     }
 
@@ -794,31 +959,24 @@ impl RmeDevice for Mirror {
     }
 
     fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        log::info!("device service set_clock_source: {source}");
         let source = source.to_string();
-        self.run(move |d| {
-            let _ = d.set_clock_source(&source);
-        });
+        self.run_checked(move |d| d.set_clock_source(&source));
         Ok(())
     }
 
     fn set_sensitivity(&mut self, idx: usize, sensitivity: Sensitivity) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_sensitivity(idx, sensitivity);
-        });
+        self.run_checked(move |d| d.set_sensitivity(idx, sensitivity));
         Ok(())
     }
 
     fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pitch(pitch_percent);
-        });
+        self.run_checked(move |d| d.set_pitch(pitch_percent));
         Ok(())
     }
 
     fn write_pitch_clock(&mut self, pitch_percent: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.write_pitch_clock(pitch_percent);
-        });
+        self.run_checked(move |d| d.write_pitch_clock(pitch_percent));
         Ok(())
     }
 
@@ -843,9 +1001,7 @@ impl RmeDevice for Mirror {
             self.scene.settings.output_link.resize(pair + 1, true);
         }
         self.scene.settings.output_link[pair] = linked;
-        self.run(move |d| {
-            let _ = d.set_output_linked(pair, linked);
-        });
+        self.run_checked(move |d| d.set_output_linked(pair, linked));
         Ok(())
     }
 
@@ -854,9 +1010,7 @@ impl RmeDevice for Mirror {
             self.scene.settings.input_pair_link.resize(pair + 1, true);
         }
         self.scene.settings.input_pair_link[pair] = linked;
-        self.run(move |d| {
-            let _ = d.set_input_pair_linked(pair, linked);
-        });
+        self.run_checked(move |d| d.set_input_pair_linked(pair, linked));
         Ok(())
     }
 
@@ -866,30 +1020,22 @@ impl RmeDevice for Mirror {
                 playback.split = !linked;
             }
         }
-        self.run(move |d| {
-            let _ = d.set_playback_linked(pair, linked);
-        });
+        self.run_checked(move |d| d.set_playback_linked(pair, linked));
         Ok(())
     }
 
     fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_output_volume(pair, which, volume);
-        });
+        self.run_checked(move |d| d.set_output_volume(pair, which, volume));
         Ok(())
     }
 
     fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_output_mute(pair, which, mute);
-        });
+        self.run_checked(move |d| d.set_output_mute(pair, which, mute));
         Ok(())
     }
 
     fn set_output_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_output_solo(pair, which, solo);
-        });
+        self.run_checked(move |d| d.set_output_solo(pair, which, solo));
         Ok(())
     }
 
@@ -900,16 +1046,12 @@ impl RmeDevice for Mirror {
         output: usize,
         volume: f32,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_volume(pair, which, output, volume);
-        });
+        self.run_checked(move |d| d.set_input_volume(pair, which, output, volume));
         Ok(())
     }
 
     fn set_input_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_balance(pair, output, balance);
-        });
+        self.run_checked(move |d| d.set_input_balance(pair, output, balance));
         Ok(())
     }
 
@@ -919,23 +1061,47 @@ impl RmeDevice for Mirror {
         block: usize,
         balance: i8,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pair_block_balance(channel, block, balance);
-        });
+        self.run_checked(move |d| d.set_pair_block_balance(channel, block, balance));
+        Ok(())
+    }
+
+    fn set_pair_block_level(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        level: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_pair_block_level(channel, block, level));
+        Ok(())
+    }
+
+    fn set_pair_block_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_pair_block_pan(channel, block, pan));
+        Ok(())
+    }
+
+    fn set_cell_pan(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        pan: i8,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_cell_pan(channel, block, pan));
         Ok(())
     }
 
     fn set_input_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_mute(pair, which, mute);
-        });
+        self.run_checked(move |d| d.set_input_mute(pair, which, mute));
         Ok(())
     }
 
     fn set_input_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_solo(pair, which, solo);
-        });
+        self.run_checked(move |d| d.set_input_solo(pair, which, solo));
         Ok(())
     }
 
@@ -946,9 +1112,7 @@ impl RmeDevice for Mirror {
         output: usize,
         volume: f32,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_playback_volume(pair, which, output, volume);
-        });
+        self.run_checked(move |d| d.set_playback_volume(pair, which, output, volume));
         Ok(())
     }
 
@@ -958,294 +1122,231 @@ impl RmeDevice for Mirror {
         output: usize,
         balance: i8,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_playback_balance(pair, output, balance);
-        });
+        self.run_checked(move |d| d.set_playback_balance(pair, output, balance));
         Ok(())
     }
 
     fn set_playback_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_playback_mute(pair, which, mute);
-        });
+        self.run_checked(move |d| d.set_playback_mute(pair, which, mute));
         Ok(())
     }
 
     fn set_playback_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_playback_solo(pair, which, solo);
-        });
+        self.run_checked(move |d| d.set_playback_solo(pair, which, solo));
         Ok(())
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_phantom(idx, on);
-        });
+        self.run_checked(move |d| d.set_phantom(idx, on));
         Ok(())
     }
 
     fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pad(idx, on);
-        });
+        self.run_checked(move |d| d.set_pad(idx, on));
         Ok(())
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_gain(idx, gain);
-        });
+        self.run_checked(move |d| d.set_gain(idx, gain));
         Ok(())
     }
 
     fn set_input_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_gain(idx, gain);
-        });
+        self.run_checked(move |d| d.set_input_gain(idx, gain));
         Ok(())
     }
 
     fn set_input_gain_right(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_gain_right(idx, gain);
-        });
+        self.run_checked(move |d| d.set_input_gain_right(idx, gain));
         Ok(())
     }
 
     fn set_autoset(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_autoset(idx, on);
-        });
+        self.run_checked(move |d| d.set_autoset(idx, on));
         Ok(())
     }
 
     fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_instrument(idx, on);
-        });
+        self.run_checked(move |d| d.set_instrument(idx, on));
         Ok(())
     }
 
     fn set_input_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_instrument(idx, on);
-        });
+        self.run_checked(move |d| d.set_input_instrument(idx, on));
         Ok(())
     }
 
     fn set_input_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_phantom(idx, on);
-        });
+        self.run_checked(move |d| d.set_input_phantom(idx, on));
         Ok(())
     }
 
     fn set_input_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_pad(idx, on);
-        });
+        self.run_checked(move |d| d.set_input_pad(idx, on));
         Ok(())
     }
 
     fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_level(idx, level);
-        });
+        self.run_checked(move |d| d.set_input_level(idx, level));
         Ok(())
     }
 
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_ref_level(idx, raw);
-        });
+        self.run_checked(move |d| d.set_ref_level(idx, raw));
         Ok(())
     }
 
     fn set_stereo_split(&mut self, pb: usize, split: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_stereo_split(pb, split);
-        });
+        self.run_checked(move |d| d.set_stereo_split(pb, split));
         Ok(())
     }
 
     fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_channel_fx_send(channel, db);
-        });
+        self.run_checked(move |d| d.set_channel_fx_send(channel, db));
         Ok(())
     }
 
     fn set_fx_send(&mut self, db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_fx_send(db);
-        });
+        self.run_checked(move |d| d.set_fx_send(db));
         Ok(())
     }
 
     fn set_fx_return(&mut self, output: usize, db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_fx_return(output, db);
-        });
+        self.run_checked(move |d| d.set_fx_return(output, db));
         Ok(())
     }
 
     fn set_trim(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_trim(channel, db);
-        });
+        self.run_checked(move |d| d.set_trim(channel, db));
         Ok(())
     }
 
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_phase(idx, invert);
-        });
+        self.run_checked(move |d| d.set_phase(idx, invert));
         Ok(())
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_output_phase(idx, invert);
-        });
+        self.run_checked(move |d| d.set_output_phase(idx, invert));
         Ok(())
     }
 
     fn set_no_trim(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_no_trim(idx, on);
-        });
+        self.run_checked(move |d| d.set_no_trim(idx, on));
         Ok(())
     }
 
     fn set_width(&mut self, width: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_width(width);
-        });
+        self.run_checked(move |d| d.set_width(width));
         Ok(())
     }
 
     fn set_channel_width(&mut self, channel: ChannelId, width: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_channel_width(channel, width);
-        });
+        self.run_checked(move |d| d.set_channel_width(channel, width));
         Ok(())
     }
 
     fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_ms_proc(on);
-        });
+        self.run_checked(move |d| d.set_ms_proc(on));
         Ok(())
     }
 
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_an12(on);
-        });
+        self.run_checked(move |d| d.set_an12(on));
         Ok(())
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_input_link(linked);
-        });
+        self.run_checked(move |d| d.set_input_link(linked));
         Ok(())
     }
 
     fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_enabled(idx, on);
-        });
+        self.run_checked(move |d| d.set_eq_enabled(idx, on));
         Ok(())
     }
 
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq: u16) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_band_freq(idx, band, freq);
-        });
+        self.run_checked(move |d| d.set_eq_band_freq(idx, band, freq));
         Ok(())
     }
 
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_band_q(idx, band, q);
-        });
+        self.run_checked(move |d| d.set_eq_band_q(idx, band, q));
         Ok(())
     }
 
     fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_band_gain(idx, band, gain);
-        });
+        self.run_checked(move |d| d.set_eq_band_gain(idx, band, gain));
         Ok(())
     }
 
     fn set_eq_band_type(&mut self, idx: usize, band: usize, kind: EqBandType) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_band_type(idx, band, kind);
-        });
+        self.run_checked(move |d| d.set_eq_band_type(idx, band, kind));
         Ok(())
     }
 
     fn set_eq_low_cut_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_low_cut_enabled(idx, on);
-        });
+        self.run_checked(move |d| d.set_eq_low_cut_enabled(idx, on));
         Ok(())
     }
 
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq: u16) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_low_cut_freq(idx, freq);
-        });
+        self.run_checked(move |d| d.set_eq_low_cut_freq(idx, freq));
         Ok(())
     }
 
     fn set_eq_low_cut_slope(&mut self, idx: usize, slope: u8) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_low_cut_slope(idx, slope);
-        });
+        self.run_checked(move |d| d.set_eq_low_cut_slope(idx, slope));
         Ok(())
     }
 
     fn set_output_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        // Update the local model now, before queueing the write.
+        // `update_output_eq` is a read-modify-write of the whole
+        // block: without this, a second field change in the same
+        // update (the plot drag sends freq and gain together, and
+        // a preset import sends every field) reads the stale
+        // model and its queued block overwrites the first change
+        // — on an output the drag appeared to move nothing. The
+        // direct backends already mutate their model in the call;
+        // the Mirror now does the same, so every backend reads
+        // back what it just wrote.
+        if let Some(out) = self.scene.outputs.get_mut(idx) {
+            out.eq = Some(*eq);
+        }
         let eq = eq.clone();
-        self.run(move |d| {
-            let _ = d.set_output_eq(idx, &eq);
-        });
+        self.run_checked(move |d| d.set_output_eq(idx, &eq));
         Ok(())
     }
 
     fn apply_input_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        // Same local-model law as `set_output_eq` above: a whole
+        // EQ block applied now reads back in the next
+        // read-modify-write in the same update.
+        if let Some(input) = self.scene.inputs.get_mut(idx) {
+            input.eq = Some(*eq);
+        }
         let eq = eq.clone();
-        self.run(move |d| {
-            let _ = d.apply_input_eq(idx, &eq);
-        });
+        self.run_checked(move |d| d.apply_input_eq(idx, &eq));
         Ok(())
     }
 
     fn set_dynamics(&mut self, channel: ChannelId, dynamics: &Dynamics) -> Result<(), Error> {
         let dynamics = dynamics.clone();
-        self.run(move |d| {
-            let _ = d.set_dynamics(channel, &dynamics);
-        });
+        self.run_checked(move |d| d.set_dynamics(channel, &dynamics));
         Ok(())
     }
 
     fn set_reverb(&mut self, reverb: &Reverb) -> Result<(), Error> {
         let reverb = reverb.clone();
-        self.run(move |d| {
-            let _ = d.set_reverb(&reverb);
-        });
+        self.run_checked(move |d| d.set_reverb(&reverb));
         Ok(())
     }
 
     fn set_echo(&mut self, echo: &Echo) -> Result<(), Error> {
         let echo = echo.clone();
-        self.run(move |d| {
-            let _ = d.set_echo(&echo);
-        });
+        self.run_checked(move |d| d.set_echo(&echo));
         Ok(())
     }
 
@@ -1254,86 +1355,89 @@ impl RmeDevice for Mirror {
         // mirror scene immediately after this call.  A stale rate in that
         // capture would be written back to the unit when the reapply fires.
         self.scene.settings.sample_rate = rate;
-        self.run(move |d| {
-            let _ = d.set_sample_rate(rate);
-        });
+        self.run_checked(move |d| d.set_sample_rate(rate));
         Ok(())
     }
 
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_optical_out_format(spdif);
-        });
+        self.run_checked(move |d| d.set_optical_out_format(spdif));
+        Ok(())
+    }
+    fn set_optical1_format(&mut self, spdif: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_optical1_format(spdif));
+        Ok(())
+    }
+    fn set_optical2_format(&mut self, format: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_optical2_format(format));
+        Ok(())
+    }
+
+    fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_source(on));
+        Ok(())
+    }
+
+    fn set_word_clock_output(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_output(on));
         Ok(())
     }
 
     fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_eq_for_record(on);
-        });
+        self.run_checked(move |d| d.set_eq_for_record(on));
         Ok(())
     }
 
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_loopback(out, on);
-        });
+        self.run_checked(move |d| d.set_loopback(out, on));
         Ok(())
     }
 
     fn set_loopback_channel(&mut self, channel: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_loopback_channel(channel, on);
-        });
+        self.run_checked(move |d| d.set_loopback_channel(channel, on));
         Ok(())
     }
 
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_cue(idx, on);
-        });
+        self.run_checked(move |d| d.set_cue(idx, on));
         Ok(())
     }
 
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_dim(on);
-        });
+        self.run_checked(move |d| d.set_dim(on));
         Ok(())
     }
 
     fn set_dim_with(&mut self, on: bool, amount_db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_dim_with(on, amount_db);
-        });
+        self.run_checked(move |d| d.set_dim_with(on, amount_db));
         Ok(())
     }
 
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_main_recall(db);
-        });
+        self.run_checked(move |d| d.set_main_recall(db));
+        Ok(())
+    }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_recall_amount(db));
+        Ok(())
+    }
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        let name = name.to_string();
+        self.run_checked(move |d| d.set_channel_name(channel, &name));
         Ok(())
     }
 
     fn set_main_out(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_main_out(pair);
-        });
+        self.run_checked(move |d| d.set_main_out(pair));
         Ok(())
     }
 
     fn set_main_out_b(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_main_out_b(pair);
-        });
+        self.run_checked(move |d| d.set_main_out_b(pair));
         Ok(())
     }
 
     fn set_mute_fx(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_mute_fx(on);
-        });
+        self.run_checked(move |d| d.set_mute_fx(on));
         Ok(())
     }
 
@@ -1343,51 +1447,103 @@ impl RmeDevice for Mirror {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_external_input(on, source, gain_db);
-        });
+        self.run_checked(move |d| d.set_external_input(on, source, gain_db));
         Ok(())
     }
 
     fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_cue_target(pair);
-        });
+        self.run_checked(move |d| d.set_cue_target(pair));
         Ok(())
     }
 
     fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pfl(channel, on);
-        });
+        self.run_checked(move |d| d.set_pfl(channel, on));
         Ok(())
     }
 
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_pfl_mode(pfl, exclusive);
-        });
+        self.run_checked(move |d| d.set_pfl_mode(pfl, exclusive));
         Ok(())
     }
 
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_speaker_b(on);
-        });
+        self.run_checked(move |d| d.set_speaker_b(on));
         Ok(())
     }
 
     fn set_mono(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_mono(on);
-        });
+        self.run_checked(move |d| d.set_mono(on));
         Ok(())
     }
 
     fn set_speaker_b_linked(&mut self, on: bool) -> Result<(), Error> {
-        self.run(move |d| {
-            let _ = d.set_speaker_b_linked(on);
-        });
+        self.run_checked(move |d| d.set_speaker_b_linked(on));
+        Ok(())
+    }
+
+    // The hand-written inherent setters below also exist as inherent
+    // methods on Mirror. A call on a concrete `&mut Mirror` resolves
+    // to those inherent `&self` methods, but a call through the trait
+    // (DeviceHandle dispatch, Box<dyn RmeDevice>) lands here, so the
+    // trait law must exist too: without it the trait default silently
+    // dropped the write (talkback config was the visible symptom).
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &totalcontrol_core::TalkbackConfig,
+    ) -> Result<(), Error> {
+        let config = *config;
+        self.run_checked(move |d| d.set_talkback_with(on, &config));
+        Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_talkback_receive(output, on));
+        Ok(())
+    }
+
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_ms_proc(idx, on));
+        Ok(())
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_playback_ms_proc(idx, on));
+        Ok(())
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_in_ref(code));
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_out_ref(code));
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_phones_ref(code));
+        Ok(())
+    }
+
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_line_in_ref_58(code));
+        Ok(())
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_spdif_professional(on));
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_single_speed(on));
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_word_clock_termination(on));
         Ok(())
     }
 }
@@ -1404,17 +1560,34 @@ fn stopped() -> Error {
 ///
 /// `None` for `at` means no meter packet has arrived yet.  The canvases use
 /// `at` to interpolate between snapshots without a UI message.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MeterSnapshot {
     pub inputs: [f32; 18],
     pub playbacks: [f32; 18],
     pub outputs: [f32; 18],
-    /// Peak-hold values for the same channels, held and then falling as
-    /// `ballistics` says while the service polls at the device rate.  A canvas may only draw 30 frames a second; these catch
-    /// transients that fall between those frames.
+    /// Raw peak words for the same channels. The canvas holds and
+    /// falls them as `ballistics` says (`advance_bus`); the numeric
+    /// readout prints them raw. No producer holds its own copy.
     pub input_peaks: [f32; 18],
     pub playback_peaks: [f32; 18],
     pub output_peaks: [f32; 18],
+    /// Post-effects tap RMS words (inputs, outputs) and peak words,
+    /// same channel order as the standard arrays.  Playback has one
+    /// tap, so it has no post copy.  Zero unless `post_fx_available`.
+    pub inputs_post: [f32; 18],
+    pub outputs_post: [f32; 18],
+    pub input_peaks_post: [f32; 18],
+    pub output_peaks_post: [f32; 18],
+    /// Whether the backend supplies a post-effects meter tap (the
+    /// Options `post fx` switch).  Set by a producer that fills the
+    /// post arrays; the tick reads the post arrays only when the
+    /// user's switch is on and this is set.
+    pub post_fx_available: bool,
+    /// The user's Post FX meter switch, published on the bus by the
+    /// app (the `vu_release_db_s` pattern).  The canvas bar law
+    /// (`bus_levels`) draws the post arrays while this is set and
+    /// `post_fx_available` holds.  Producers never write it.
+    pub post_fx: bool,
     /// Device-backed input OVR flags: the analog low-word event or the digital
     /// over tag.  `None` means the backend has no input OVR word; the fader
     /// falls back to its peak threshold.
@@ -1435,6 +1608,9 @@ pub struct MeterSnapshot {
     pub counters: Option<HwdepCounters>,
     /// The rate the unit reports it is set to (device status), when known.
     pub device_rate: Option<u32>,
+    /// Lock, sync and detected rate for each reported digital
+    /// input that carries a signal.
+    pub input_sync: Vec<InputSyncState>,
     /// Whether anything is visibly moving.  The service derives this from
     /// the levels, the held peaks and the FX values; a canvas that sees
     /// `false` stops scheduling frames and waits for [`meter_stream`].
@@ -1450,6 +1626,48 @@ pub struct MeterSnapshot {
     /// unchanged.  Only the bar release is affected — the peak hold and
     /// peak release keep the device ballistics.
     pub vu_release_db_s: Option<u32>,
+    /// The user's peak-hold time choice in seconds. `None` keeps the
+    /// device ballistics' hold. Published by the app on the bus (the
+    /// `vu_release_db_s` pattern); producers apply it to
+    /// `ballistics.peak_hold_s`.
+    pub peak_hold_s: Option<f32>,
+    /// The user's RMS +3dB choice, published by the app on the bus.
+    /// Producers apply it to `ballistics.rms_plus_3db`. Defaults on.
+    pub rms_plus_3db: bool,
+}
+
+impl Default for MeterSnapshot {
+    fn default() -> Self {
+        Self {
+            inputs: [0.0; 18],
+            playbacks: [0.0; 18],
+            outputs: [0.0; 18],
+            input_peaks: [0.0; 18],
+            playback_peaks: [0.0; 18],
+            output_peaks: [0.0; 18],
+            inputs_post: [0.0; 18],
+            outputs_post: [0.0; 18],
+            input_peaks_post: [0.0; 18],
+            output_peaks_post: [0.0; 18],
+            post_fx_available: false,
+            post_fx: false,
+            input_ovr: None,
+            playback_ovr: None,
+            output_ovr: None,
+            fx: [0.0; 2],
+            fx_overload: [false; 2],
+            connected: false,
+            counters: None,
+            device_rate: None,
+            input_sync: Vec::new(),
+            active: false,
+            at: None,
+            ballistics: MeterBallistics::default(),
+            vu_release_db_s: None,
+            peak_hold_s: None,
+            rms_plus_3db: true,
+        }
+    }
 }
 
 /// A level or held peak above this keeps the meter canvases animating.
@@ -1457,24 +1675,20 @@ pub struct MeterSnapshot {
 /// below it so a decaying peak stops shortly after it leaves the scale.
 const METER_ACTIVE_FLOOR: f32 = 0.0005;
 
-/// Interim OVR count until the global host setting is wired into the
-/// service.  This is the TotalMix default.
-const OVR_FULL_SCALE_SAMPLES: u8 = 3;
-
 /// Gate the device's own consecutive-over counts.  The UC counts the
 /// samples at or above full scale inside each record window and clears
 /// the count with the next sample below full scale, so an over flag in
 /// the snapshot is the device's per-window count compared with the
 /// global OVR sample preference; the host runs no sample counting of
 /// its own.
-fn over_flags(held: &mut Option<[bool; 18]>, fresh: Option<&[u8]>) {
+fn over_flags(held: &mut Option<[bool; 18]>, fresh: Option<&[u8]>, threshold: u8) {
     let Some(fresh) = fresh else {
         *held = None;
         return;
     };
     let out = held.get_or_insert([false; 18]);
     for i in 0..18 {
-        out[i] = fresh.get(i).copied().unwrap_or(0) >= OVR_FULL_SCALE_SAMPLES;
+        out[i] = fresh.get(i).copied().unwrap_or(0) >= threshold;
     }
 }
 
@@ -1488,6 +1702,10 @@ fn meter_activity(m: &MeterSnapshot) -> bool {
         || hot(&m.input_peaks)
         || hot(&m.playback_peaks)
         || hot(&m.output_peaks)
+        || hot(&m.inputs_post)
+        || hot(&m.outputs_post)
+        || hot(&m.input_peaks_post)
+        || hot(&m.output_peaks_post)
         || hot(&m.fx)
 }
 
@@ -1496,13 +1714,14 @@ pub struct DeviceService {
     commands: CommandSender,
     snapshot: Arc<Mutex<Snapshot>>,
     meters: Arc<Mutex<MeterSnapshot>>,
+    ovr_samples: Arc<std::sync::atomic::AtomicU8>,
     updates: Option<Receiver<Snapshot>>,
     join: Option<JoinHandle<()>>,
 }
 
 /// Whether the device service owns the device.  The running application
-/// defaults to it; `TOTALCONTROL_DEVICE_SERVICE=0` selects the old direct path.
-/// Unit tests stay on the direct path unless they call
+/// defaults to it; `TOTALCONTROL_DEVICE_SERVICE=0` selects the in-process fixture.
+/// Unit tests stay on the fixture unless they call
 /// `attach_device_service` themselves, so the suite does not spawn a
 /// service thread per case.
 pub fn requested() -> bool {
@@ -1514,7 +1733,13 @@ pub fn requested() -> bool {
 
 impl DeviceService {
     /// Take ownership of `device` and start the service thread.
-    pub fn spawn(mut device: DeviceHandle) -> Self {
+    /// `ovr_samples` is the global OVR trigger count; change it live
+    /// with [`DeviceService::set_ovr_samples`].
+    pub fn spawn(mut device: DeviceHandle, ovr_samples: u8) -> Self {
+        let ovr_samples = Arc::new(std::sync::atomic::AtomicU8::new(ovr_samples.clamp(
+            crate::host_settings::OVR_SAMPLES_MIN,
+            crate::host_settings::OVR_SAMPLES_MAX,
+        )));
         let initial = live_scene(&device);
         let info = capture_info(&device);
         let snapshot = Arc::new(Mutex::new(Snapshot {
@@ -1524,6 +1749,7 @@ impl DeviceService {
             hardware_volume: device.hardware_volume(),
             panel_selection: device.panel_selection(),
             at: Instant::now(),
+            errors: Vec::new(),
         }));
         let meters = Arc::new(Mutex::new(MeterSnapshot::default()));
         let inbox = Arc::new(CommandInbox::new());
@@ -1532,6 +1758,7 @@ impl DeviceService {
 
         let thread_snapshot = Arc::clone(&snapshot);
         let thread_meters = Arc::clone(&meters);
+        let thread_ovr = Arc::clone(&ovr_samples);
         let join = thread::Builder::new()
             .name("totalcontrol-device-service".into())
             .spawn(move || {
@@ -1540,6 +1767,7 @@ impl DeviceService {
                     inbox,
                     thread_snapshot,
                     thread_meters,
+                    thread_ovr,
                     updates_tx,
                 );
             })
@@ -1549,9 +1777,21 @@ impl DeviceService {
             commands,
             snapshot,
             meters,
+            ovr_samples,
             updates: Some(updates_rx),
             join: Some(join),
         }
+    }
+
+    /// Set the global OVR trigger count (consecutive full-scale
+    /// samples), clamped to the offered range.
+    pub fn set_ovr_samples(&self, samples: u8) {
+        let clamped = samples.clamp(
+            crate::host_settings::OVR_SAMPLES_MIN,
+            crate::host_settings::OVR_SAMPLES_MAX,
+        );
+        self.ovr_samples
+            .store(clamped, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The current model snapshot.
@@ -1577,7 +1817,7 @@ impl DeviceService {
 
     /// The current meter snapshot.
     pub fn meters(&self) -> MeterSnapshot {
-        *self.meters.lock().unwrap()
+        self.meters.lock().unwrap().clone()
     }
 
     /// Queue a command.  Returns false once the service has stopped.
@@ -1611,6 +1851,7 @@ fn live_scene(device: &DeviceHandle) -> Scene {
     let mut scene = device.capture_scene();
     scene.settings.dim = device.settings().dim;
     scene.settings.speaker_b = device.settings().speaker_b;
+    scene.settings.dsp_software_version = device.reverb_generation_key().version;
     scene
 }
 
@@ -1635,7 +1876,7 @@ fn mirror_matrix_blocks(
         .unwrap_or([pair * 2, pair * 2 + 1])
 }
 
-fn capture_info(device: &DeviceHandle) -> DeviceInfo {
+pub(crate) fn capture_info(device: &DeviceHandle) -> DeviceInfo {
     DeviceInfo {
         model_name: device.model_name().to_string(),
         canonical_model: device.canonical_model().to_string(),
@@ -1660,10 +1901,14 @@ fn capture_info(device: &DeviceHandle) -> DeviceInfo {
         personality: device.personality_label(),
         card_id: device.card_id(),
         firmware: device.firmware(),
+        hardware_revision: device.hardware_revision(),
         serial: device.serial().map(str::to_owned),
         rate_follows: device.rate_follows_sound_server(),
         has_sensitivity: device.has_sensitivity_control(),
         outputs_one_per_pair: device.outputs_one_per_pair(),
+        input_level_options: (0..device.inputs().len())
+            .map(|i| device.input_level_options(i))
+            .collect(),
         input_meters: (0..device.inputs().len())
             .map(|i| device.has_input_meter(i))
             .collect(),
@@ -1676,6 +1921,7 @@ fn run(
     inbox: Arc<CommandInbox>,
     snapshot: Arc<Mutex<Snapshot>>,
     meters: Arc<Mutex<MeterSnapshot>>,
+    ovr_samples: Arc<std::sync::atomic::AtomicU8>,
     updates: Sender<Snapshot>,
 ) {
     let mut last_scene = Instant::now();
@@ -1687,7 +1933,7 @@ fn run(
     let mut last_overload = [false; 2];
     let mut last_counters = Instant::now() - Duration::from_secs(1);
     let mut last_rate = Instant::now() - Duration::from_secs(1);
-    let mut peak_at = [[(Instant::now(), 0.0); 18]; 3];
+    let mut last_sync = Instant::now() - Duration::from_secs(1);
 
     loop {
         if inbox.stopped() {
@@ -1697,7 +1943,7 @@ fn run(
         // waking immediately for a command.
         match inbox.recv_timeout(Duration::from_millis(8)) {
             Some(Command::Stop) => break,
-            Some(command) => apply(device, command),
+            Some(command) => apply(device, command, &inbox),
             None => {}
         }
         for command in inbox.drain() {
@@ -1707,10 +1953,28 @@ fn run(
             if inbox.stopped() || matches!(command, Command::Stop) {
                 return;
             }
-            apply(device, command);
+            apply(device, command, &inbox);
         }
         if inbox.stopped() {
             break;
+        }
+
+        // A write that failed on the service thread is published with the
+        // next snapshot so the UI can show it.  The error list is cleared
+        // from the stored snapshot so a later scene publish does not repeat
+        // the notice.
+        let errors = inbox.drain_errors();
+        if !errors.is_empty() {
+            let update = {
+                let mut s = snapshot.lock().unwrap();
+                s.errors = errors;
+                s.at = Instant::now();
+                let mut update = s.clone();
+                s.errors.clear();
+                update
+            };
+            let _ = updates.send(update);
+            snapshot_notify().notify_one();
         }
 
         // State/status events feed the model and the front panel.
@@ -1774,6 +2038,27 @@ fn run(
             } else {
                 vec![0.0; 18]
             };
+            let inputs_post = if connected {
+                device.device_input_meters_post()
+            } else {
+                None
+            };
+            let outputs_post = if connected {
+                device.device_output_meters_post()
+            } else {
+                None
+            };
+            let input_peaks_post = if connected {
+                device.input_peaks_post()
+            } else {
+                None
+            };
+            let output_peaks_post = if connected {
+                device.device_output_peaks_post()
+            } else {
+                None
+            };
+            let post_fx_available = connected && device.post_fx_available();
             let fx = if connected {
                 device.fx_meters().unwrap_or([0.0, 0.0])
             } else {
@@ -1811,20 +2096,39 @@ fn run(
             // clears.
             merge_over(m.playbacks.iter_mut(), over_flags_pb.as_deref());
             merge_over(m.outputs.iter_mut(), over_flags_out.as_deref());
-            m.ballistics = device.meter_ballistics();
-            if let Some(v) = m.vu_release_db_s {
-                m.ballistics.bar_release_db_s = v as f32;
-            }
-            let b = m.ballistics;
-            hold_peaks(&mut m.input_peaks, &input_peaks, &mut peak_at[0], b, now);
-            hold_peaks(
-                &mut m.playback_peaks,
-                &playback_peaks,
-                &mut peak_at[1],
-                b,
-                now,
+            m.ballistics = effective_ballistics(
+                device.meter_ballistics(),
+                m.vu_release_db_s,
+                m.peak_hold_s,
+                m.rms_plus_3db,
             );
-            hold_peaks(&mut m.output_peaks, &output_peaks, &mut peak_at[2], b, now);
+            // The snapshot carries the raw peak words. The peak line's
+            // hold and fall live in the canvas (`advance_bus`), the one
+            // place every producer's peaks pass through; the numeric
+            // readout prints the raw peak word from here.
+            for (slot, value) in m.input_peaks.iter_mut().zip(&input_peaks) {
+                *slot = value.max(0.0);
+            }
+            for (slot, value) in m.playback_peaks.iter_mut().zip(&playback_peaks) {
+                *slot = value.max(0.0);
+            }
+            for (slot, value) in m.output_peaks.iter_mut().zip(&output_peaks) {
+                *slot = value.max(0.0);
+            }
+            // Post-effects tap copies; zeroed when the backend has none.
+            m.post_fx_available = post_fx_available;
+            let fill_post = |dst: &mut [f32; 18], src: &Option<Vec<f32>>| {
+                for (slot, value) in dst.iter_mut().zip(src.iter().flatten()) {
+                    *slot = value.max(0.0);
+                }
+                if src.is_none() {
+                    dst.fill(0.0);
+                }
+            };
+            fill_post(&mut m.inputs_post, &inputs_post);
+            fill_post(&mut m.outputs_post, &outputs_post);
+            fill_post(&mut m.input_peaks_post, &input_peaks_post);
+            fill_post(&mut m.output_peaks_post, &output_peaks_post);
             m.input_ovr = input_ovr.map(|flags| {
                 let mut out = [false; 18];
                 for (i, flag) in out.iter_mut().enumerate() {
@@ -1832,8 +2136,17 @@ fn run(
                 }
                 out
             });
-            over_flags(&mut m.playback_ovr, playback_over_runs.as_deref());
-            over_flags(&mut m.output_ovr, output_over_runs.as_deref());
+            let ovr_threshold = ovr_samples.load(std::sync::atomic::Ordering::Relaxed);
+            over_flags(
+                &mut m.playback_ovr,
+                playback_over_runs.as_deref(),
+                ovr_threshold,
+            );
+            over_flags(
+                &mut m.output_ovr,
+                output_over_runs.as_deref(),
+                ovr_threshold,
+            );
             m.fx = fx;
             m.fx_overload = overload;
             m.connected = connected;
@@ -1850,6 +2163,16 @@ fn run(
             if last_rate.elapsed() >= Duration::from_millis(50) {
                 last_rate = Instant::now();
                 m.device_rate = device.device_rate();
+            }
+            // Digital-input lock and rate: diagnostic, not a control.  A
+            // quarter-second poll is enough for the Audio Config field.
+            if last_sync.elapsed() >= Duration::from_millis(250) {
+                last_sync = Instant::now();
+                let sync = device.input_sync_status();
+                if sync != m.input_sync {
+                    log::info!("digital input sync: {sync:?}");
+                }
+                m.input_sync = sync;
             }
             let active = meter_activity(&m);
             m.active = active;
@@ -1889,7 +2212,9 @@ fn run(
                     s.hardware_volume = hardware_volume;
                     s.panel_selection = panel_selection;
                     s.at = Instant::now();
-                    s.clone()
+                    let mut update = s.clone();
+                    s.errors.clear();
+                    update
                 };
                 let _ = updates.send(update);
                 snapshot_notify().notify_one();
@@ -1914,47 +2239,42 @@ where
     }
 }
 
-/// Hold each channel's peak for the device's hold time, then fall at its
-/// peak release.  The service sees every device packet, so a transient
-/// shorter than a canvas frame still reaches the needle.
-///
-/// `held` keeps when each peak was caught and its level then.  The fall is
-/// computed from that level, not from the last published one: this runs on
-/// every ~8 ms poll, and decaying the published value by the whole time
-/// since the hold compounded to about 600 dB in the first second.
-fn hold_peaks(
-    peaks: &mut [f32; 18],
-    fresh: &[f32],
-    held: &mut [(Instant, f32); 18],
-    ballistics: MeterBallistics,
-    now: Instant,
-) {
-    for (i, slot) in peaks.iter_mut().enumerate() {
-        let value = fresh.get(i).copied().unwrap_or(0.0).max(0.0);
-        if value >= *slot {
-            *slot = value;
-            held[i] = (now, value);
-        } else {
-            let (since, level) = held[i];
-            let past = now.duration_since(since).as_secs_f32() - ballistics.peak_hold_s;
-            if past > 0.0 {
-                let fall = 10f32.powf(-ballistics.peak_release_db_s * past / 20.0);
-                *slot = (level * fall).max(value);
-            }
-        }
+/// The ballistics a meter producer publishes: the device's measured
+/// rates with the user's VU-release choice applied to the bar
+/// release, the peak-hold choice applied to the peak hold, and the
+/// RMS +3dB choice. Both producers (the device service and the TCS
+/// client) publish through this one function, so client mode falls
+/// at the same rates.
+pub(crate) fn effective_ballistics(
+    base: MeterBallistics,
+    vu_release_db_s: Option<u32>,
+    peak_hold_s: Option<f32>,
+    rms_plus_3db: bool,
+) -> MeterBallistics {
+    MeterBallistics {
+        bar_release_db_s: vu_release_db_s.map_or(base.bar_release_db_s, |v| v as f32),
+        peak_hold_s: peak_hold_s.unwrap_or(base.peak_hold_s),
+        rms_plus_3db,
+        ..base
     }
 }
 
-fn apply(device: &mut DeviceHandle, command: Command) {
+fn apply(device: &mut DeviceHandle, command: Command, inbox: &CommandInbox) {
     match command {
         Command::SetVolume(channel, output, value) => {
-            let _ = device.set_volume(channel, output, value);
+            if let Err(e) = device.set_volume(channel, output, value) {
+                inbox.report_error(e.to_string());
+            }
         }
         Command::SetMute(channel, mute) => {
-            let _ = device.set_mute(channel, mute);
+            if let Err(e) = device.set_mute(channel, mute) {
+                inbox.report_error(e.to_string());
+            }
         }
         Command::ApplyScene(scene) => {
-            let _ = device.apply_scene(&scene);
+            if let Err(e) = device.apply_scene(&scene) {
+                inbox.report_error(e.to_string());
+            }
         }
         Command::Run(f) => f(device),
         Command::Stop => {}
@@ -1964,8 +2284,8 @@ fn apply(device: &mut DeviceHandle, command: Command) {
 #[cfg(test)]
 mod tests {
     use super::{
-        mirror_matrix_blocks, Command, CommandInbox, DeviceService, MeterBallistics, Mirror,
-        COMMAND_CAP,
+        effective_ballistics, mirror_matrix_blocks, Command, CommandInbox, DeviceService,
+        MeterBallistics, Mirror, COMMAND_CAP,
     };
     use crate::app::DeviceHandle;
     use std::sync::Arc;
@@ -2000,6 +2320,24 @@ mod tests {
     }
 
     #[test]
+    fn the_vu_release_choice_moves_only_the_bar_release() {
+        // The peak line's hold and fall are the canvas's law
+        // (`advance_bus`); the VU-release choice published to the
+        // producers moves only the bar release in the ballistics the
+        // snapshot carries to it.
+        let ballistics = MeterBallistics::TOTALMIX_REFERENCE;
+        let released = effective_ballistics(ballistics, Some(30), None, true);
+        assert_eq!(released.bar_release_db_s, 30.0);
+        assert_eq!(released.peak_hold_s, ballistics.peak_hold_s);
+        assert_eq!(released.peak_release_db_s, ballistics.peak_release_db_s);
+        assert_eq!(effective_ballistics(ballistics, None, None, true), ballistics);
+        let held = effective_ballistics(ballistics, None, Some(0.5), false);
+        assert_eq!(held.peak_hold_s, 0.5);
+        assert!(!held.rms_plus_3db);
+        assert_eq!(held.bar_release_db_s, ballistics.bar_release_db_s);
+    }
+
+    #[test]
     fn the_mirror_uses_the_ucx_matrix_block_order() {
         // UCX internal output order: Phones, AN1/2, AN3/4, AN5/6...
         // Display/DSP order: AN1/2, AN3/4, AN5/6, Phones...
@@ -2023,8 +2361,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_device_write_reaches_the_mirror() {
+        let mut service = DeviceService::spawn(mock(), 3);
+        assert!(
+            wait_for(|| !service.snapshot().scene.outputs.is_empty()),
+            "the initial snapshot arrives"
+        );
+        let mut updates = service.take_updates().expect("the update receiver");
+        let mut mirror = Mirror::new(
+            service.snapshot(),
+            service.command_sender(),
+            service.meter_bus(),
+        );
+        let report = service.command_sender();
+        assert!(service.send(Command::Run(Box::new(move |_| {
+            report.report_error("write rejected".into());
+        }))));
+
+        let start = Instant::now();
+        let mut seen = None;
+        while start.elapsed() < Duration::from_secs(2) {
+            if let Ok(snapshot) = updates.recv_timeout(Duration::from_millis(50)) {
+                mirror.update(snapshot);
+                if let Some(error) = mirror.take_error() {
+                    seen = Some(error);
+                    break;
+                }
+            }
+        }
+        assert_eq!(seen.as_deref(), Some("write rejected"));
+        service.stop();
+    }
+
+    #[test]
     fn the_service_publishes_a_snapshot_and_applies_commands() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
 
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
@@ -2053,7 +2424,7 @@ mod tests {
     /// the reapply fires.
     #[test]
     fn the_mirror_rate_setter_updates_the_local_scene_at_once() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the initial snapshot arrives"
@@ -2077,7 +2448,7 @@ mod tests {
 
     #[test]
     fn meters_are_published_without_the_model_changing() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().at.is_some()),
             "the meter snapshot is written"
@@ -2093,7 +2464,7 @@ mod tests {
     /// the loop's structural property.
     #[test]
     fn a_slow_command_freezes_meter_publication() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().at.is_some()),
             "the meter snapshot is written"
@@ -2127,7 +2498,7 @@ mod tests {
     /// closures keep their order.
     #[test]
     fn a_command_backlog_delays_later_commands() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the initial snapshot arrives"
@@ -2154,7 +2525,7 @@ mod tests {
 
     #[test]
     fn stop_preempts_a_command_backlog() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the service starts"
@@ -2230,7 +2601,7 @@ mod tests {
                 return;
             }
         };
-        let service = DeviceService::spawn(device);
+        let service = DeviceService::spawn(device, 3);
         assert!(wait_for(|| service.snapshot().connected), "device connects");
         let scene = service.snapshot().scene;
         let orig17 = scene.outputs[17].volume;
@@ -2308,25 +2679,25 @@ mod tests {
 
     #[test]
     fn the_meter_bus_carries_the_device_ballistics() {
-        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()));
+        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()), 3);
         assert!(
             wait_for(|| uc.meters().at.is_some()),
             "the UC meter snapshot is written"
         );
         assert_eq!(uc.meters().ballistics, MeterBallistics::TOTALMIX_UC);
         uc.stop();
-        let ucx = DeviceService::spawn(mock());
+        let ucx = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| ucx.meters().at.is_some()),
             "the UCX meter snapshot is written"
         );
-        assert_eq!(ucx.meters().ballistics, MeterBallistics::TOTALMIX_UCX);
+        assert_eq!(ucx.meters().ballistics, MeterBallistics::TOTALMIX_REFERENCE);
         ucx.stop();
     }
 
     #[test]
     fn the_vu_fallback_setting_sets_the_bar_release_only() {
-        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()));
+        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()), 3);
         assert!(
             wait_for(|| uc.meters().at.is_some()),
             "the UC meter snapshot is written"
@@ -2355,8 +2726,56 @@ mod tests {
     }
 
     #[test]
+    fn mirror_talkback_config_through_the_trait_records_all_five_fields() {
+        // The TC-client path: DeviceHandle dispatch calls the trait
+        // method on the Mirror, which must enqueue a Run; running that
+        // Run against a Recorder handle must emit the five chan3
+        // records. Before the Mirror trait override existed, the call
+        // resolved to the trait default and the write vanished.
+        let mut service = DeviceService::spawn(mock(), 3);
+        let _updates = service.take_updates().expect("the update receiver");
+        let mut mirror = Mirror::new(
+            service.snapshot(),
+            service.command_sender(),
+            service.meter_bus(),
+        );
+        let config = totalcontrol_core::TalkbackConfig {
+            source: Some(2),
+            dim_db: -12.0,
+            listenback: Some(4),
+            listenback_dim_db: -9.0,
+        };
+        <Mirror as RmeDevice>::set_talkback_with(&mut mirror, true, &config)
+            .expect("talkback config enqueues");
+        let commands = mirror.commands.0.drain();
+        let mut handle =
+            crate::app::DeviceHandle::Recorder(crate::tc_client::Recorder::new("Fireface UCX"));
+        for command in commands {
+            if let Command::Run(f) = command {
+                f(&mut handle);
+            }
+        }
+        let crate::app::DeviceHandle::Recorder(rec) = handle else {
+            panic!("recorder")
+        };
+        let expected = |property: u16, value: f32| {
+            totalcontrol_link::payload::block3_record(property, value)
+        };
+        assert_eq!(
+            rec.records,
+            [
+                expected(0x0028, 2.0),
+                expected(0x002a, -12.0),
+                expected(0x0029, 4.0),
+                expected(0x002b, -9.0),
+                expected(0x0027, 1.0),
+            ]
+        );
+    }
+
+    #[test]
     fn the_mirror_derives_routing_from_the_scene_level() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),
@@ -2387,12 +2806,13 @@ mod tests {
         );
 
         assert!(mirror.set_volume(ChannelId::Input(0), 0, 0.0));
+        let block = mirror.matrix_blocks_for_pair(0)[0];
         assert!(
             wait_for(|| {
                 while let Ok(snapshot) = updates.try_recv() {
                     mirror.update(snapshot);
                 }
-                mirror.matrix_cell(ChannelId::Input(0), 0).is_none()
+                mirror.matrix_cell(ChannelId::Input(0), block).is_none()
             }),
             "a zero send removes the mirror's routing"
         );
@@ -2407,7 +2827,7 @@ mod tests {
         let caps = device.capabilities();
         let order = device.output_display_order();
         let model = device.canonical_model().to_string();
-        let service = DeviceService::spawn(device);
+        let service = DeviceService::spawn(device, 3);
         let info = service.snapshot().info;
         assert_eq!(info.capabilities, caps);
         assert!(info.capabilities.fx, "the UCX mock has an FX bus");
@@ -2418,7 +2838,7 @@ mod tests {
 
     #[test]
     fn a_live_signal_marks_the_meter_bus_active() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().active),
             "the mock's live levels mark the bus active"
@@ -2446,95 +2866,8 @@ mod tests {
     }
 
     #[test]
-    fn a_held_peak_falls_ten_db_per_second_at_the_service_poll_rate() {
-        // The service calls `hold_peaks` on every ~8 ms poll; the fall
-        // after the hold must not depend on how often it is called.
-        let ucx = MeterBallistics::TOTALMIX_UCX;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.8], &mut at, ucx, start);
-        let mut now = start;
-        while now.duration_since(start) < Duration::from_millis(3000) {
-            now += Duration::from_millis(8);
-            super::hold_peaks(&mut peaks, &[0.0], &mut at, ucx, now);
-        }
-        let fell = now.duration_since(start).as_secs_f32() - 2.0;
-        let db = 20.0 * (peaks[0] / 0.8).log10();
-        assert!(
-            (db + 10.0 * fell).abs() < 0.2,
-            "{db:.2} dB {fell:.3} s after the hold, want {:.2}",
-            -10.0 * fell
-        );
-    }
-
-    #[test]
-    fn the_uc_peak_line_holds_two_seconds_then_falls_fifteen_db_per_second() {
-        // TotalMix FX with the UC: a 10 ms burst at -6 dBFS holds its
-        // line 2.0 s, then the line falls 15 dB/s.
-        let uc = MeterBallistics::TOTALMIX_UC;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.5], &mut at, uc, start);
-        let mut now = start;
-        while now.duration_since(start) < Duration::from_millis(3000) {
-            now += Duration::from_millis(8);
-            super::hold_peaks(&mut peaks, &[0.0], &mut at, uc, now);
-        }
-        let fell = now.duration_since(start).as_secs_f32() - 2.0;
-        let db = 20.0 * (peaks[0] / 0.5).log10();
-        assert!(
-            (db + 15.0 * fell).abs() < 0.2,
-            "{db:.2} dB {fell:.3} s after the hold, TotalMix falls {:.2}",
-            -15.0 * fell
-        );
-    }
-
-    #[test]
-    fn peak_hold_keeps_a_transient_and_then_falls() {
-        let ucx = MeterBallistics::TOTALMIX_UCX;
-        let start = Instant::now();
-        let mut peaks = [0.0; 18];
-        let mut at = [(start, 0.0); 18];
-        super::hold_peaks(&mut peaks, &[0.8], &mut at, ucx, start);
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // The bar may be at zero between frames; the peak is still held.
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(900),
-        );
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // Still held at 1.9 s: the default TotalMix hold is two seconds.
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(1900),
-        );
-        assert!((peaks[0] - 0.8).abs() < 1e-6);
-
-        // After the two-second hold it falls at 10 dB/s (a factor
-        // 10^(−1/2) per second against the 20 dB ruler).
-        super::hold_peaks(
-            &mut peaks,
-            &[0.0],
-            &mut at,
-            ucx,
-            start + Duration::from_millis(2900),
-        );
-        assert!((peaks[0] - 0.8 * 0.1f32.powf(0.45)).abs() < 1e-4);
-    }
-
-    #[test]
     fn runtime_dim_latches_and_reaches_the_saved_scene() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),
@@ -2573,7 +2906,7 @@ mod tests {
 
     #[test]
     fn a_mirror_applies_updates_and_sends_commands() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),

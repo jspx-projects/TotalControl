@@ -1,0 +1,290 @@
+//! The one menu card, used by every menu in the app: the Options
+//! menu, the Workspace menu, the EQ hamburger menu and its
+//! submenus, the EQ type dropdown and the Control Room Assign
+//! menu's two levels. It is
+//! configurable enough for those menus without new variants:
+//! items carry their own message, hover message, disabled and
+//! active states and optional text colour, the caller picks the
+//! text size and an optional scrolling height, and the width
+//! always derives from the widest item.
+//!
+//! Menu text does not scale with the GUI. Every caller passes the
+//! one font setting (`dialog_text_size`) as the text size and its
+//! own padding scale derived from that size (`text_size / 14.0`),
+//! so a menu's glyphs and padding follow the font setting at
+//! every window size. GUI scale only places the card.
+//!
+//! The construction is the Options menu's, in one place: ghost
+//! items with left labels at zero spacing in a dialog card. A card
+//! is only as wide as its widest item's text — measured with the
+//! rendered font (`dialog::text_width`, the same measuring law the
+//! dialog stacks use), an expandable item's `▸` marker measured
+//! as part of its label — plus the item and card padding and one
+//! small slack (`SPACE_MD`), so a label measured a hair narrow
+//! against the rendered font still fits on one line instead of
+//! wrapping. Callers place the card; a submenu flies out beside
+//! its parent item and never covers the main card.
+
+use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable};
+use iced::{Color, Element, Length};
+
+use crate::app::Message;
+use crate::theme;
+
+use super::dialog::text_width;
+
+/// One menu item: a label, the message its press sends, and the
+/// standard decorations. A disabled item sends nothing.
+pub struct MenuItem {
+    label: String,
+    message: Option<Message>,
+    hover_message: Option<Message>,
+    active: bool,
+    color: Option<Color>,
+    compact: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, message: Message) -> Self {
+        Self {
+            label: label.into(),
+            message: Some(message),
+            hover_message: None,
+            active: false,
+            color: None,
+            compact: false,
+        }
+    }
+
+    /// Render compact: an absolute (1.0x) line height and tight
+    /// vertical padding (`compact_item_height`), for long lists
+    /// that must fit a bounded panel without scrolling — the EQ
+    /// preset slot lists. The glyph size is unchanged.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    /// Mark the item selected: the open submenu's parent, or the
+    /// current value in a single-level list (a type dropdown, the
+    /// device menu, an assignment list). Renders with the
+    /// desaturated selected face (`theme::menu_item_button`).
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// Render inert: pressing it sends nothing.
+    pub fn disabled(mut self) -> Self {
+        self.message = None;
+        self
+    }
+
+    /// Colour this item's text (for example a band colour in the
+    /// EQ type dropdown).
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Send this message when the pointer enters the item — the
+    /// standard hover that opens an expandable item's submenu
+    /// (and, on a plain item, closes another item's submenu).
+    pub fn on_hover(mut self, message: Message) -> Self {
+        self.hover_message = Some(message);
+        self
+    }
+}
+
+/// The card padding at a menu's padding scale: the small standard
+/// spacing, in the font setting's units.
+pub fn card_padding(scale: f32) -> f32 {
+    theme::SPACE_SM * scale
+}
+
+/// One item's height at its text size and padding scale: the text
+/// line plus its vertical padding. The line height is the dialog
+/// law shared with the dialog stacks (`1.3 ×` the text size;
+/// `widgets::dialog`'s row law) — menu items render plain text at
+/// the default line height, so this is their rendered height. A
+/// caller aligning a submenu with its parent item derives the
+/// offset, and a caller bounding a scrolling submenu derives its
+/// height, from this one law.
+pub fn item_height(text_size: f32, scale: f32) -> f32 {
+    text_size * 1.3 + 2.0 * theme::SPACE_SM * scale
+}
+
+/// One compact item's height: the text line at an absolute (1.0x)
+/// line height plus tight vertical padding. A caller fitting a
+/// long list into a panel derives the list height from this law
+/// (`count * compact_item_height(..)` plus card padding).
+pub fn compact_item_height(text_size: f32, scale: f32) -> f32 {
+    text_size + 2.0 * theme::SPACE_TIGHT * scale
+}
+
+/// A label's measured width, an expandable item's trailing `▸`
+/// marker included: the marker is measured as its own glyph run
+/// (`" ▸"` after the trimmed label) so the width never depends on
+/// whether the measuring font carries the marker at all.
+fn measured_width(label: &str, text_size: f32) -> f32 {
+    match label.strip_suffix('▸') {
+        Some(base) => {
+            text_width(base.trim_end(), text_size) + text_width(" ▸", text_size)
+        }
+        None => text_width(label, text_size),
+    }
+}
+
+/// Build the menu card for `items` at `text_size` glyphs with
+/// padding at `scale` (the font setting's own scale — see the
+/// module doc). Returns the card element and its outer width
+/// (content plus card padding), so a caller placing a submenu
+/// beside the card can anchor from it. With `height`, the item
+/// list scrolls inside the card at that height (the EQ submenu's
+/// panel-height bound).
+pub fn menu_card<'a>(
+    items: Vec<MenuItem>,
+    text_size: f32,
+    scale: f32,
+    height: Option<f32>,
+) -> (Element<'a, Message>, f32) {
+    let card_pad = card_padding(scale);
+    let widest = items
+        .iter()
+        .map(|item| measured_width(&item.label, text_size))
+        .fold(0.0f32, f32::max);
+    // Item padding plus one `SPACE_MD` of slack: an exactly
+    // measured label can still wrap against the rendered font.
+    let content_w = widest + 3.0 * theme::SPACE_MD * scale;
+
+    let mut col = column![].spacing(0.0).width(Length::Fixed(content_w));
+    for item in items {
+        // Plain text at the default line height (`1.3 ×` size, the
+        // `item_height` law), never wrapping: the measured width
+        // above fits it on one line, and a label that still runs
+        // long clips instead of growing the item's height.
+        let mut label = iced::widget::text(item.label)
+            .size(text_size)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::None);
+        if item.compact {
+            label = label.line_height(iced::widget::text::LineHeight::Absolute(
+                iced::Pixels(text_size),
+            ));
+        }
+        if let Some(color) = item.color {
+            label = label.color(color);
+        }
+        let vertical_pad = if item.compact {
+            theme::SPACE_TIGHT * scale
+        } else {
+            theme::SPACE_SM * scale
+        };
+        let btn = button(label)
+            .padding([vertical_pad, theme::SPACE_MD * scale])
+            .width(Length::Fill);
+        // One face law for every item (`theme::menu_item_button`):
+        // a slightly brighter hover, a desaturated selected face.
+        let btn = btn.style(theme::menu_item_button(item.active));
+        let btn = match item.message {
+            Some(message) => btn.on_press(message),
+            None => btn,
+        };
+        // Hover rides on a mouse area around the button, the
+        // Assign menu's pattern: entering the item sends the
+        // hover message while the button keeps its own press.
+        let btn: Element<'a, Message> = match item.hover_message {
+            Some(message) => mouse_area(btn).on_enter(message).into(),
+            None => btn.into(),
+        };
+        col = col.push(btn);
+    }
+
+    let inner: Element<'a, Message> = match height {
+        Some(height) => scrollable(col)
+            .direction(scrollable::Direction::Vertical(
+                theme::hidden_scrollbar(),
+            ))
+            .style(theme::scrollable)
+            .width(Length::Fixed(content_w))
+            .height(Length::Fixed(height))
+            .into(),
+        None => col.into(),
+    };
+    let card = container(inner)
+        .style(theme::dialog)
+        .padding(card_pad)
+        .into();
+    (card, content_w + 2.0 * card_pad)
+}
+
+/// A main card with its open submenu beside it, aligned with the
+/// parent item (`dy` below the main card's top). The two cards sit
+/// in a row, never nested in a `Stack` whose base layer is the main
+/// card: `Stack` lays every layer out within the base layer's size,
+/// so a submenu offset by the main card's width would be squeezed
+/// into the sliver past the main card's right edge and could
+/// neither be seen nor reached. Every flyout menu composes through
+/// this one helper (GUI-SPEC §1.1).
+pub fn with_submenu<'a>(
+    main: Element<'a, Message>,
+    sub: Option<(Element<'a, Message>, f32)>,
+    gap: f32,
+) -> Element<'a, Message> {
+    match sub {
+        None => opaque(main),
+        Some((sub, dy)) => row![
+            opaque(main),
+            container(opaque(sub)).padding(iced::Padding {
+                top: dy,
+                ..iced::Padding::ZERO
+            }),
+        ]
+        .spacing(gap)
+        .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_is_only_as_wide_as_its_widest_item() {
+        let items = vec![
+            MenuItem::new("Ab", Message::Tick),
+            MenuItem::new("Longer Item", Message::Tick),
+        ];
+        let (_, outer) = menu_card(items, 12.0, 1.0, None);
+        let expect = text_width("Longer Item", 12.0)
+            + 3.0 * theme::SPACE_MD
+            + 2.0 * theme::SPACE_SM;
+        assert!((outer - expect).abs() < 0.01, "{outer} != {expect}");
+    }
+
+    #[test]
+    fn compact_items_are_one_line_plus_tight_padding() {
+        assert!((compact_item_height(14.0, 1.0) - 18.0).abs() < 0.01);
+        assert!(compact_item_height(14.0, 1.0) < item_height(14.0, 1.0));
+        // Sixteen preset slots fit a 350px panel from its top at
+        // the default text size (the EQ Rename submenu's law).
+        let list = 16.0 * compact_item_height(14.0, 1.0) + 2.0 * card_padding(1.0);
+        let avail = 350.0 - card_padding(1.0) - 22.0 - theme::FLYOUT_PAD;
+        assert!(list < avail, "list {list} >= avail {avail}");
+    }
+
+    #[test]
+    fn submenu_marker_counts_toward_the_width() {
+        let (_, outer) = menu_card(
+            vec![MenuItem::new("Recall ▸", Message::Tick)],
+            12.0,
+            1.0,
+            None,
+        );
+        let expect = text_width("Recall", 12.0)
+            + text_width(" ▸", 12.0)
+            + 3.0 * theme::SPACE_MD
+            + 2.0 * theme::SPACE_SM;
+        assert!((outer - expect).abs() < 0.01, "{outer} != {expect}");
+    }
+}

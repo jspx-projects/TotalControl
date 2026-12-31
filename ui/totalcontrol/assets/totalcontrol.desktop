@@ -1,12 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=TotalControl
-GenericName=Audio Mixer
-Comment=Open-source TotalMix replacement for RME audio interfaces on Linux
-Exec=totalcontrol
-Icon=totalcontrol
+GenericName=TotalControl tray
+Comment=Serve the RME mixer model to TotalMix Remote and open the TotalControl front-ends
+Exec=TotalControl-tray
+Icon=totalcontrol-server
 Terminal=false
-StartupNotify=true
-StartupWMClass=totalcontrol
+StartupNotify=false
 Categories=AudioVideo;Audio;Mixer;
-Keywords=RME;TotalMix;Babyface;Fireface;mixer;audio interface;
+Keywords=RME;TotalMix;Fireface;UCX;server;tray;settings;

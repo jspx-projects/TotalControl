@@ -30,6 +30,26 @@ pub fn workspaces_dir() -> PathBuf {
     data_dir().join("workspaces")
 }
 
+/// The directory holding TCS-state files.
+pub fn states_dir() -> PathBuf {
+    data_dir().join("state")
+}
+
+/// TCS-state for one unit.
+pub fn state_path(unit_key: &str) -> PathBuf {
+    states_dir().join(format!("state-{unit_key}.tcstate"))
+}
+
+/// The directory holding GUI config files.
+pub fn gui_dir() -> PathBuf {
+    data_dir().join("gui")
+}
+
+/// GUI config for one unit: presentation state only, owned by the GUI.
+pub fn gui_config_path(unit_key: &str) -> PathBuf {
+    gui_dir().join(format!("current-{unit_key}.tcgui"))
+}
+
 /// Make a model/serial pair safe for a file name.
 pub fn unit_key(model: &str, serial: Option<&str>) -> String {
     let safe = |text: &str| -> String {
@@ -55,29 +75,6 @@ pub fn unit_key(model: &str, serial: Option<&str>) -> String {
 /// Default file for one unit.
 pub fn current_path(unit_key: &str) -> PathBuf {
     workspaces_dir().join(format!("current-{unit_key}.tcws"))
-}
-
-/// `$XDG_CONFIG_HOME/totalcontrol/host-settings.json`.
-pub fn host_settings_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("totalcontrol").join("host-settings.json"))
-}
-
-/// The current workspace file recorded for the active unit, if the host
-/// settings file names one.
-pub fn active_current_path() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(host_settings_path()?).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let active = value.get("active_unit")?.as_str()?;
-    let path = value
-        .get("units")?
-        .get(active)?
-        .get("current_workspace")?
-        .as_str()?;
-    Some(PathBuf::from(path))
 }
 
 /// The scene stored in a `.tcws` file.
@@ -132,6 +129,18 @@ mod tests {
             unit_key("Fireface UCX", Some("2"))
         );
         assert!(!unit_key("Fireface UCX", Some("A/B")).contains('/'));
+    }
+
+    #[test]
+    fn tcs_state_paths_are_per_unit_files() {
+        assert_eq!(
+            state_path("Fireface-UCX-1234"),
+            states_dir().join("state-Fireface-UCX-1234.tcstate")
+        );
+        assert_ne!(
+            state_path("Fireface-UCX-1"),
+            state_path("Fireface-UCX-2")
+        );
     }
 
     #[test]

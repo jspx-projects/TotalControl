@@ -5,6 +5,10 @@ edition = "2021"
 description = "GUI for TotalControl — direct control of RME hardware DSP mixers on Linux"
 license = "GPL-3.0-only"
 
+[[bin]]
+name = "TotalControl-GUI"
+path = "src/main.rs"
+
 [features]
 default = ["alsa"]
 # ALSA class-compliant backend (Linux only) — pass-through to totalcontrol-core
@@ -13,15 +17,20 @@ alsa = ["totalcontrol-core/alsa", "dep:alsa"]
 
 [dependencies]
 totalcontrol-core = { path = "../totalcontrol-core", default-features = false }
+totalcontrol-link = { path = "../totalcontrol-link" }
 totalcontrol-layout = { path = "../totalcontrol-layout" }
 alsa = { version = "0.9", optional = true }
 iced = { version = "0.14", features = ["canvas", "tokio", "advanced", "image-without-codecs"] }
+# The text shaper iced/wgpu shapes with, used directly to measure
+# menu text at its rendered size (GUI-SPEC §16.11.1).
+cosmic-text = "0.15"
 log = "0.4"
 env_logger = "0.11"
 rosc = "0.11"
-tokio = { version = "1", features = ["net", "sync", "macros", "time"] }
+tokio = { version = "1", features = ["net", "sync", "macros", "time", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+x11rb = "0.13"
 png = "0.17"
 ksni = { version = "0.3.7", features = ["blocking"] }
 rfd = "0.18"

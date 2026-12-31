@@ -75,24 +75,26 @@ pub const STRIP_H: f32 = 350.0;
 pub const CONTENT_X: f32 = 6.0;
 /// Content width at zoom 1.0.
 pub const CONTENT_W: f32 = 78.0;
+/// Gap between neighbouring strips in a mixer row at zoom 1.0.
+pub const STRIP_GAP: f32 = 5.0;
 /// Top content inset at zoom 1.0.
 pub const CONTENT_Y: f32 = 4.0;
 /// Gap between stacked rows at zoom 1.0.
 pub const ROW_GAP: f32 = 1.0;
 
-pub const NAME_H: f32 = 13.0;
+pub const NAME_H: f32 = 14.0;
 pub const PAN_X: f32 = 12.0;
 pub const PAN_W: f32 = 54.0;
 pub const PAN_H: f32 = 54.0;
 pub const BUTTON_W: f32 = 38.0;
 pub const BUTTON_GAP: f32 = 2.0;
-pub const BUTTON_H: f32 = 18.0;
-pub const READOUT_H: f32 = 18.0;
-pub const MIDDLE_H: f32 = 205.0;
+pub const BUTTON_H: f32 = 19.0;
+pub const READOUT_H: f32 = 19.0;
+pub const MIDDLE_H: f32 = 200.0;
 pub const DB_X: f32 = 20.0;
 pub const DB_W: f32 = 38.0;
-pub const DB_READOUT_H: f32 = 14.0;
-pub const SUBMIX_H: f32 = 18.0;
+pub const DB_READOUT_H: f32 = 15.0;
+pub const SUBMIX_H: f32 = 19.0;
 
 pub const VU_X: f32 = 0.0;
 pub const VU_W: f32 = 13.0;
@@ -121,6 +123,7 @@ pub const COLLAPSE_W: f32 = 19.0;
 pub struct LayoutMetrics {
     pub strip_w: f32,
     pub strip_h: f32,
+    pub strip_gap: f32,
     pub content_x: f32,
     pub content_w: f32,
     pub content_y: f32,
@@ -160,6 +163,7 @@ impl Default for LayoutMetrics {
         Self {
             strip_w: STRIP_W,
             strip_h: STRIP_H,
+            strip_gap: STRIP_GAP,
             content_x: CONTENT_X,
             content_w: CONTENT_W,
             content_y: CONTENT_Y,
@@ -435,7 +439,7 @@ pub const TEMPLATES: &[TemplateSpec] = &[
         ChannelKind::Playback,
         Features {
             fx: true,
-            trim: false,
+            trim: true,
             eq: false,
             dynamics: false,
         },
@@ -444,7 +448,12 @@ pub const TEMPLATES: &[TemplateSpec] = &[
     TemplateSpec::new(
         TemplateId::PlaybackStereoNoFx,
         ChannelKind::Playback,
-        Features::none(),
+        Features {
+            fx: false,
+            trim: true,
+            eq: false,
+            dynamics: false,
+        },
         true,
     ),
     TemplateSpec::new(
@@ -1134,9 +1143,13 @@ impl Grid {
         let vu = r(m.content_x + m.vu_x, middle_y, m.vu_w, m.middle_h);
         let fader_canvas = r(m.content_x, middle_y, m.fader_canvas_w, m.middle_h);
         let fader = r(m.content_x + m.track_x, middle_y, m.track_w, m.middle_h);
+        // The FX fader centres on the tab stack's face — the part
+        // that reaches the card's right edge, where the glyphs under
+        // it are centred — not on the narrower glyph box.
+        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let fx = has_fx.then(|| {
             r(
-                m.content_x + m.tab_x + (m.tab_w - m.fx_w) / 2.0,
+                m.content_x + m.tab_x + (tab_face_w - m.fx_w) / 2.0,
                 middle_y,
                 m.fx_w,
                 m.fx_h,
@@ -1164,7 +1177,6 @@ impl Grid {
                 m.tab_h,
             ),
         ];
-        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let tab_faces = tab_glyphs.map(|g| Rect::new(g.x, g.y, tab_face_w * scale, g.height));
 
         let db_y = middle_y + m.middle_h + m.row_gap;
@@ -1252,12 +1264,12 @@ pub struct VisualTokens {
 }
 
 pub const VISUAL: VisualTokens = VisualTokens {
-    name_size: 13.0,
-    button_text_size: 11.0,
-    readout_size: 10.0,
+    name_size: 14.0,
+    button_text_size: 12.0,
+    readout_size: 11.0,
     micro_size: 8.0,
     tab_glyph_size: 13.0,
-    gear_glyph_size: 14.0,
+    gear_glyph_size: 17.0,
     knob_diameter: 42.0,
     knob_label_size: 15.0,
     fader_slot_w: 4.34,
@@ -1456,14 +1468,14 @@ mod tests {
         let l = layout(ChannelKind::Input);
         approx(l.card.height, STRIP_H);
         approx(rect(&l, ElementPlacement::Name).y, CONTENT_Y);
-        approx(rect(&l, ElementPlacement::Pan).y, 18.0);
-        approx(rect(&l, ElementPlacement::ButtonLeft).y, 73.0);
-        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 92.0);
-        approx(rect(&l, ElementPlacement::Meter).y, 111.0);
-        approx(rect(&l, ElementPlacement::Fader).y, 111.0);
-        approx(rect(&l, ElementPlacement::Level).y, 317.0);
+        approx(rect(&l, ElementPlacement::Pan).y, 19.0);
+        approx(rect(&l, ElementPlacement::ButtonLeft).y, 74.0);
+        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 94.0);
+        approx(rect(&l, ElementPlacement::Meter).y, 114.0);
+        approx(rect(&l, ElementPlacement::Fader).y, 114.0);
+        approx(rect(&l, ElementPlacement::Level).y, 315.0);
         let submix = rect(&l, ElementPlacement::Submix);
-        approx(submix.y, 332.0);
+        approx(submix.y, 331.0);
         approx(submix.bottom(), STRIP_H);
     }
 
@@ -1519,16 +1531,63 @@ mod tests {
 
     #[test]
     fn every_tab_row_reaches_the_right_edge_without_an_element() {
-        // A playback has no Trim tab; the reserved row still has geometry.
+        // The playback template carries its Trim tab in MR2.
         let l = standard(TemplateId::PlaybackStereo);
         assert!(
-            l.rect(ElementPlacement::Stack(Panel::Trim)).is_none(),
-            "the playback template has no Trim tab"
+            l.rect(ElementPlacement::Stack(Panel::Trim)).is_some(),
+            "the playback template has a Trim tab"
         );
         for (glyph, face) in l.stack_tabs {
             approx(face.right(), STRIP_W);
             assert!(face.contains(glyph));
         }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face() {
+        for scale in [1.0, 1.5] {
+            let l = StripLayout::for_kind(
+                ChannelKind::Input,
+                scale,
+                Features {
+                    fx: true,
+                    ..Features::default()
+                },
+            );
+            let fx = rect(&l, ElementPlacement::Fx);
+            let face = l
+                .face(ElementPlacement::Stack(Panel::Trim))
+                .expect("tab face");
+            approx(fx.centre_x(), face.centre_x());
+        }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face_for_custom_geometry() {
+        // The centre comes from the grid formula, so a layout
+        // document with different strip/tab/FX widths centres the
+        // FX rect on the tab face by construction.
+        let mut m = LayoutMetrics::default();
+        m.strip_w = 104.0;
+        m.content_x = 8.0;
+        m.tab_x = 64.0;
+        m.tab_w = 18.0;
+        m.fx_w = 24.0;
+        let l = StripLayout::for_metrics(
+            ChannelKind::Output,
+            2.0,
+            Features {
+                fx: true,
+                ..Features::default()
+            },
+            &m,
+        );
+        let fx = rect(&l, ElementPlacement::Fx);
+        let face = l
+            .face(ElementPlacement::Stack(Panel::Trim))
+            .expect("tab face");
+        approx(fx.centre_x(), face.centre_x());
+        approx(fx.width, 48.0);
     }
 
     #[test]
@@ -1937,6 +1996,7 @@ impl GuiLayoutConfig {
             }
         }
         let offsets = [
+            ("strip_gap", m.strip_gap),
             ("content_x", m.content_x),
             ("content_y", m.content_y),
             ("row_gap", m.row_gap),

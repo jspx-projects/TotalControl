@@ -4,17 +4,17 @@
 #   tools/ui-shot.sh /tmp/in12.png --flyouts settings:input:0
 #   tools/ui-shot.sh /tmp/all.png \
 #       --flyouts settings:input:0,settings:input:2,settings:playback:0,settings:output:2
-#   tools/ui-shot.sh /tmp/outs.png --scale 0.75 \
+#   tools/ui-shot.sh /tmp/outs.png \
 #       --flyouts settings:output:0,settings:output:2
 #
 # Set TOTALCONTROL_LAYOUT=/path/to/gui-layout.json to screenshot a candidate
 # layout document; it is copied into the throw-away config directory.
 #
 # Everything after the output path is passed to totalcontrol-gui, so the normal
-# automation flags work here: --view mixer|matrix|quick, --scale 0.75..1.75,
+# automation flags work here: --view mixer|matrix|quick,
 # --select-out N and --flyouts kind:channel:index[,kind:channel:index...].
-# Use --scale 0.75 when the hardware-output row must be visible: the full
-# three-row mixer plus a panel is taller than the window at 100 %.
+# The UI scale is derived from the window height; the placed window size
+# below sets it.
 #
 # The instance is a mock with a throw-away XDG_CONFIG_HOME: it never touches
 # the user's preferences, scene or hardware.  The window is placed through
@@ -38,11 +38,6 @@ cleanup() {
 trap cleanup EXIT
 
 (cd "$root" && cargo build -q -p totalcontrol-gui)
-
-# A readable default; the caller can override with --scale.
-if [[ " $* " != *" --scale "* ]]; then
-    set -- --scale 1.25 "$@"
-fi
 
 # A layout document under test is placed in the throw-away config directory,
 # so the shot shows the same strip definition the runtime reads.

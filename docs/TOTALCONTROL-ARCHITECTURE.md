@@ -66,8 +66,12 @@ contradicts a rule revises the rule.
 | `TOTALCONTROL-ARCHITECTURE.md` | runtime structure, threads, data flow, state ownership, control-surface boundary and host latency model |
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
-| `spec/TOTALCONTROL-STATE-SPEC.md` | state ownership, current workspace, autosave, restore, host settings and layout files |
-| `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, host operations, capabilities and scene compatibility |
+| `spec/TOTALCONTROL-SERVER-SPEC.md` | TCS lifecycle, unit ownership, serving states, candidate selection, advertising and release |
+| `spec/TOTALCONTROL-CLIENT-SPEC.md` | Native TCS↔GUI link: transport, handshake, state sync, writes, actions, undo journal, meters, engine status, settings and dialog planes, client rights and submix scope |
+| `spec/TOTALCONTROL-AUDIO-PATH-SPEC.md` | audio-path authority, rate and quantum ownership, desired values, stability minimum and the TCS engine service |
+| `spec/TOTALCONTROL-STATE-SPEC.md` | TCS-state, TCS settings and GUI config ownership, autosave, restore, tray settings and layout files |
+| `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
+| `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, TCS operations, capabilities and scene compatibility |
 | `spec/FIREFFACE-UCX-PROTOCOL-SPEC.md` | Fireface UCX transport, registers, writes and readback |
 | `spec/FIREFFACE-UC-PROTOCOL-SPEC.md` | Fireface UC transport, registers, writes and readback |
 | `spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md` | Babyface-classic transport, channel model, mixer writes, preamps, metering and hwdep ABI |
@@ -94,6 +98,9 @@ or open questions. Unresolved work belongs in `work/`.
 | Layer | Responsibility | Main code |
 |---|---|---|
 | Mixer model | channels, routing, settings, scenes | `totalcontrol-core` |
+| Device gate | sole owner of the server's device; executes every server write | `totalcontrol-server/src/device_gate.rs` |
+| Protocol tables | per-class field bindings, codecs and named sequences (pure data) | `totalcontrol-protocol` |
+| Writing machine | applies one protocol class's bindings and sequences to the transport | `totalcontrol-core` (`Fireface::apply_binding`, sequence executors) |
 | Device backend | read/write the model over one transport | `totalcontrol-core`, `DeviceHandle` |
 | Device service | own the real handle on its own thread | `totalcontrol-gui/src/device_service.rs` |
 | Application state | selection, view, undo, prefs, host scene | `totalcontrol-gui/src/app.rs` |
@@ -217,7 +224,9 @@ H3 moves device information into userspace promptly and continuously,
 without blocking the kernel side, and keeps all device I/O off the UI
 thread. H3 applies commands as model updates plus queued I/O; the
 control-I/O worker (H4) executes every F2 operation in submission order
-and owns the pacing, so the drain never waits on control writes. One
+and owns the pacing, so the drain never waits on control writes. State
+writes coalesce by device key in H4's journal and never wait for pacing;
+ordered actions stay barriers. One
 worker serves the Fireface and Babyface-classic backends; each supplies
 its I/O surface, the orchestration is shared. The design rationale is
 in [`spec/DRIVER-DESIGN.md`](spec/DRIVER-DESIGN.md) §15.
@@ -320,8 +329,32 @@ Examples:
 All control adapters enter through `Message`, so they share the same clamps,
 undo handling, host-scene merge and autosave. The update loop captures the
 scene before an undoable change and merges the confirmed device state after the
-command, either immediately on the direct path or after the next snapshot with
-the service.
+command, either immediately on the direct path (tests and offline
+reconstructions) or after the next snapshot with the service. The
+production GUI is a TC client: the confirming snapshot arrives from
+TCS over the link.
+
+### Server write path
+
+The server (`totalcontrol-server`) never calls a device setter directly.
+Its law and action bodies build `WriteOp` intents and hand them to the
+device gate. A collected plan runs through `submit`; an immediate
+operation runs through `submit_now` at its call site's position in the
+action. The gate is the only owner of the device handle, and its
+`DerefMut` does not exist: mutable access is gate submissions plus named
+passthroughs (device-model accessors, lifecycle drains). A ratchet test
+counts direct device writes in server production code and must stay at
+zero. The intent inventory is `TOTALCONTROL-MIXER-STATE-SPEC.md` §11.
+
+Atomic field writes execute through protocol bindings: `DriverRow`
+resolves a channel intent to its binding, and the core writing machine
+applies the binding to the model and the wire (see `apply_binding`).
+Multi-write actions (talkback, cue, external input, link transitions,
+dim, recall, assignment, mute FX, speaker B switch, UC full mixer) are
+named sequences in the protocol tables, executed step by step by the
+machine. Their guards stay in the announcing setter. The transport
+journal below the machine coalesces plain state writes by address and
+owns pacing; a `Barrier` intent is its flush expressed in a plan.
 
 ## 8. Control surfaces
 
@@ -331,6 +364,14 @@ A control surface is an adapter at the `Message` boundary.
 
 Widgets and global subscriptions emit `Message` values. They are the reference
 path for the other adapters.
+
+The tray owns the TotalControl lifecycle. Starting the tray starts one
+TCS process with `--model auto`; TCS selects the unit and waits when none is
+present. The tray shows every present supported unit and marks the served one.
+Selecting a unit switches the running TCS to it. Quit stops TCS, disconnects
+the GUI and Remote clients, then exits. The tray has no user-visible stopped
+state. The tray surface is defined in
+[`spec/TOTALCONTROL-GUI-SPEC.md`](spec/TOTALCONTROL-GUI-SPEC.md) §16.
 
 ### OSC
 
@@ -364,39 +405,68 @@ OSC uses the RME dialect because its bank/page/submix model maps onto
 the mixer's channel rows and send matrix. The address space is defined in
 `spec/TOTALCONTROL-OSC-SPEC.md`.
 
-## 9. State, scenes and persistence
+## 9. State ownership and persistence
 
-The device model is the runtime state. It is captured as a `Scene` — the
-internal name for one mixer state — for:
+The device model is runtime state. TCS owns the complete current host state,
+the **TCS-state**. A scene is a saved projection of TCS-state. Their contents
+and the default scene are defined in
+[`spec/TOTALCONTROL-SCENE-SPEC.md`](spec/TOTALCONTROL-SCENE-SPEC.md).
 
-- the current workspace;
-- snapshot slots;
-- undo and redo;
-- host-scene merge after a control change;
-- scene import and export.
+Every value has exactly one owner. TCS owns the mixer and every value that
+changes the device, a client or a protocol. A GUI owns only its own GUI
+configuration. TCS starts, restores, saves, serves and reconciles state with
+no GUI process running.
 
-The GUI state model is defined in
-[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The
-current workspace is the live state for one unit and the single source of
-workspace data. It is stored as a `.tcws` file and autosaved while dirty; an
-explicit workspace is a saved copy of the same schema. Host settings hold
-installation and per-unit operational values, while the GUI layout document
-holds the presentation definitions.
+| Layer | Owner | Storage |
+|---|---|---|
+| Device settings | The unit | Unit memory; read at connect and written by the device path |
+| TCS-state | TCS | `state/state-<unit-key>.tcstate` |
+| TCS settings | TCS | `tcs-settings.json` |
+| GUI config | TotalControl GUI | `gui/current-<unit-key>.tcgui` |
+| GUI layout | TotalControl GUI | `gui-layout.json` |
+| Tray config | TCS tray surface | `tray.json` |
+| Scene | TCS | Projection of TCS-state; snapshot slot or `.tcscene` file |
+| Snapshot | TCS-state | Scene copy in a TCS-state slot |
+| Device setup | The unit | Unit memory slot |
 
-A workspace includes the current scene, the eight snapshots and their names,
-channel labels, the four groups, the six layout slots, the mute/solo master
-sets and the temporary fader group, view and window state, Control Room state,
-virtual-surround settings and the sample rate, pitch/varispeed and active Dim
-and Speaker B states. The unit's six device setups and the device serial
-number remain device state.
+`unit-key` is the canonical model and serial. A unit without a serial uses the
+model as its key.
 
-Factory surround Workspaces are `Workspace` values built in memory and
-applied through the same `apply_workspace` scene path as a `.tcws` file.  They
-start from a clean mixer (no sends, FX returns, Reverb/Echo, EQ, dynamics,
-mutes, solos, labels, groups, layouts or snapshots) while retaining the
-device topology and device-owned clock, rate, references and preamps.  They
-have no file path, so the next Save opens Save As.  The layout code only
-writes the mixer scene, labels and group; it does not add a second
+No field is persisted by two owners. The combined `.tcws` workspace file is
+retired; TCS-state and GUI config are separate stores with separate owners.
+
+TCS is the only writer of TCS-state, TCS settings and snapshot slots. The
+TotalControl GUI reads TCS-state and sends actions. It never writes TCS-state.
+RME Remote and every other client are read/write views of the same TCS-state.
+
+TCS-state carries the mixer, Control Room, eight snapshots and their names,
+channel-label copies, four groups, six layout slots, mute/solo master sets,
+virtual-surround settings and the opaque Remote records. The per-unit startup
+policy is a TCS setting. The GUI config carries view and window state, temporary selection and
+group, Control Room panel open state, name-display choice, zoom, last file
+folder, VU display and the GUI configuration name.
+
+The unit's six device setups and the device serial number are device state.
+
+The TCS-state, TCS settings and GUI config models are defined in
+[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The mixer
+state model is defined in
+[`spec/TOTALCONTROL-MIXER-STATE-SPEC.md`](spec/TOTALCONTROL-MIXER-STATE-SPEC.md).
+The GUI layout document is GUI-owned presentation.
+
+TCS saves TCS-state while dirty at most once per 60 seconds. It also saves
+before it releases a unit (USB removal, switch or stop), on a clean
+`SIGTERM`/`SIGINT`, and after a mismatch choice changes TCS-state. `SIGKILL`
+cannot be handled; the last successful save is the recovery point. A failed
+save remains dirty and is retried.
+
+Factory surround scenes are built in memory and applied through the same
+`apply_scene` path as a `.tcscene` file. They start from a clean mixer (no
+sends, FX returns, Reverb/Echo, EQ, dynamics, mutes, solos or labels) while
+retaining the device topology and device-owned clock, rate, references and
+preamps. The snapshot, layout and group libraries are TCS-state and are not
+part of a scene. They have no file path, so the next Save opens Save As. The
+layout code only writes the mixer scene and labels; it does not add a second
 persistence format or a device setup.
 
 The direct 5.1/7.1 layouts use pair sends.  The 5.1/7.1 → 4.0 layouts also
@@ -406,20 +476,29 @@ dsp_output*0x40 + source`, while the UC uses its existing matrix path.  A
 selected split output channel is stored with its pair and side, so the UI can
 address and display the mono bus rather than both sides of the pair.
 
-Active Talkback, Listenback, External Input, PFL and cue selections are
-workspace state.  A snapshot stores the mixer scene; the workspace also
-stores the active monitoring controls.
+Control Room assignments, the External Input source and the Cue target are
+TCS-state; the Remote client can change them. Active Talkback and Listenback
+are transient. A snapshot stores the mixer scene; TCS-state also stores the
+active monitoring controls that are not sent to the unit.
 
-Startup sync compares the saved scene with the device where the backend can
-read state back.  Groups without readback are written from the saved scene.
+Startup sync belongs to TCS. At connect TCS captures the unit's pre-connect
+state before any write and compares it with TCS-state. If TCS-state is missing
+or invalid, TCS builds the default TCS-state. Groups without readback are
+written from TCS-state.
 
-For the UCX the window is built from the saved scene model without writing the
-device.  The pre-connect dump is requested asynchronously, collected while the
-window opens, and decoded before any scene write.  This keeps dump words and
-scene-write echoes from mixing on the same state stream.  If the decoded state
-matches, the scene is written and startup continues; otherwise the mismatch
-dialog is shown.  The direct device handle stays in the UI until that
-comparison is resolved, then moves to the device service.
+If the captured state differs, TCS does not advertise the unit. It publishes
+the pending mismatch and waits for a choice. The tray shows the dialog; a
+connected TotalControl GUI may present the same dialog on TCS's behalf. The
+comparison, the applied choice and the stored policy stay in TCS. The choice
+is stored per unit in TCS settings.
+
+For the UCX the comparison window is built from the saved scene model without
+writing the device. The pre-connect dump is requested before any scene write
+and decoded before startup continues. This keeps dump words and scene-write
+echoes from mixing on the same state stream. If the decoded state matches,
+the scene is written and startup continues; otherwise the mismatch dialog is
+shown. The device handle stays in TCS; the comparison happens before any
+scene write. The same transition runs after a USB reconnect.
 
 A connect restore leaves output registers that match the pre-connect dump
 unchanged.  A reapply after a runtime rate change or stream restart writes the
@@ -456,7 +535,9 @@ host ring -> USB URB queue -> device lead -> converters
 ```
 
 The host ring is the ALSA buffer managed by PipeWire or the application. The
-USB queue is the driver's feedback delay and queued URBs. The device lead is a
+USB queue is the driver's feedback delay and queued URBs. The ISO URB is
+`iso_packets` microframes (1..8, default 4 = 0.5 ms); the queue is `nurbs` URBs
+and the feedback horizon is floored at six packets. The device lead is a
 fixed vendor-path delay. The converters add a fixed small delay.
 
 ### Host audio path
@@ -472,14 +553,17 @@ detected from kernel facts, never configured:
 
 The PCM owner is read from `/proc/asound/<card>/pcm0p/sub0/status` (`owner_pid`
 resolved through `/proc/<pid>/comm`); the open stream's rate, period and buffer
-come from `hw_params` and the live ring delay from `status`. With nobody holding
-the PCM the path is idle. Detection follows the PCM owner, not a server's
+come from `hw_params`. The live queue state (fill, in-flight, delay, state) and
+the device clock come from the driver `SNAPSHOT` record on the hwdep node;
+`status` remains the fallback and the owner source. With nobody holding the PCM
+the path is idle. Detection follows the PCM owner, not a server's
 presence: a DAW running on PipeWire's JACK emulation is a PipeWire client.
 
 The `audio_path` module (core) holds the fact snapshot, the owner→path
 classification and the clock-authority decisions as pure functions over that
 snapshot. The `audio_path_service` (GUI) is the effectful shell: a kernel-fact
-collector reads procfs on a fast cadence, never blocked by a server call, and a
+collector reads the driver snapshot and procfs on a fast cadence, never blocked
+by a server call, and a
 PipeWire worker executes the engine intents and the graph reads, each bounded by
 a timeout. Both publish one latest-value engine snapshot; the GUI reads it on
 its own cadence and issues intents only. No sound-server call runs on the UI
@@ -498,28 +582,28 @@ conductor (`node.force-rate`, `node.force-quantum`, `node.lock-rate`,
 `node.lock-quantum`) and, while a change is being applied, the graph quantum the
 server actually runs (`pw-top`). A PipeWire client that sets a node force or
 lock overrides the graph defaults; TotalControl writes the defaults
-`clock.rate` / `clock.quantum` and adopts the running values. It never writes a
-global `clock.force-rate` / `clock.force-quantum`: the global force clears the
-client's node lock in the PipeWire graph. Under an external clock it writes the
-device rate as the preferred default and reports a mismatch; it does not force.
-The conducting node's name is the owner. The device keeps the last rate and
-quantum after the stream stops; TotalControl does not restore an older value.
-The quantum picker offers the driver floor intersected with the host policy
-bounds, so an entry it shows can be honoured.
+`clock.rate` / `clock.quantum` and adopts the running values. It writes a
+global `clock.force-rate` only as the source-rate-lock fallback, when a running
+PCM stays at another rate for 300 ms and no node or global force conducts the
+rate. It never clears a global force it did not write. Under an external clock
+it writes the device rate as the preferred default and reports a mismatch; it
+does not force. The conducting node's name is the owner. The device keeps the
+last rate and quantum after the stream stops; TotalControl does not restore an
+older value. The quantum picker offers only driver-valid values at or above the
+pitch-safe minimum, so an entry it shows can be honoured and leaves one graph
+cycle of slack for pitch.
 
-An idle default applies even when the graph is idle. A suspended node does not
-act on the metadata, because the graph re-prepares only while a stream runs.
-TotalControl applies the default by activating the graph with a brief capture
-stream. The capture is held open until the device confirms the rate and
-quantum, then closed; the apply is a closed loop of write, activate, confirm and
-retry. The capture reads the inputs and injects nothing into the playback path.
-PipeWire owns the PCM and multiplexes the capture, so a DAW keeps its stream.
+An idle default applies at the next graph start. A suspended node does not act
+on the metadata, because the graph re-prepares only while a stream runs; the
+suspended device keeps its last rate until a stream opens. TotalControl does
+not open an idle stream.
 The scheduling policy pins `api.alsa.period-size` to the running graph quantum
 on both Pro Audio nodes and sizes the cushion `H = 2·P` from that running
 value, not from the stored target. The ALSA node retains its last negotiated
 period as a node property; an unpinned or bumped period would override the
-graph quantum and run the PCM at the wrong period. The idle re-prepare pins the
-period before and after its quantum bump and confirms both directions.
+graph quantum and run the PCM at the wrong period. The bounded quantum transfer
+pins the period before and after its driver-valid bump and confirms both
+directions.
 TotalControl never writes a global quantum force under a host stream: the
 stream owns the quantum, and the policy props land at the next natural
 re-prepare.
@@ -540,33 +624,39 @@ holds the policy pending and applies it with a confirmed re-prepare once the
 nodes exist. The scheduling state is therefore the same on every path — fresh
 start, owner release, reconnect.
 
-The GUI reports output latency, not a measured acoustic round trip:
+The GUI reports **Latency out** (host to analog output) and **Latency in**
+(analog input to host); the host-to-host round trip is their sum.
 
-- **Live:** `output latency = snd_pcm_delay + device lead + converter delay`.
-  `snd_pcm_delay` is the ring occupancy (`appl_ptr − hw_ptr`) plus the
-  in-flight URB queue (`runtime->delay`); the display splits out the in-flight
-  queue so the USB queue is counted once. The host term is labelled `graph` on
-  the PipeWire and JACK paths and `ring` on direct ALSA.
-- **Model estimate:** the graph quantum plus the in-flight queue, the device
-  lead and the converter delay. This is the planning value; it is not combined
-  with a live `snd_pcm_delay`.
+- **Latency out:** `snd_pcm_delay + A(rate)`. `snd_pcm_delay` is the ring
+  occupancy plus the in-flight URB queue; the display splits the live
+  in-flight so the queue is counted once. On UCX ISO and IF5, A uses the UCX
+  DA delay (7 samples); on UC it uses the UC DA delay (28 samples). Both add
+  half of the measured digital remainder. The host term's label follows the
+  authority: `graph` on the PipeWire and JACK paths, `ring` on direct ALSA.
+- **Latency in:** `capture snd_pcm_delay + B(rate)`, with `B = D - A`. B uses
+  the same converter split as A. D is the measured device span after the live
+  host queue. A rate with no D measurement, or no capture stream, shows `—`.
+- **Idle:** while nothing plays, the graph quantum is the host term of
+  Latency out; Latency in is `—`.
 
-The input latency (ADC, input queue and capture ring) is not reported yet; the
-`Input` row shows `—`. The host-to-host round trip is the sum of the two rows
-once the input is measured.
-
-Every buffer is counted once. The host ring and the in-flight queue are
-distinct terms.
-
-The UC PC and AP device sides are loopback-measured at 32, 44.1, 48, 96 and
-192 kHz; the display applies the live queue delta. The UCX and the
-uncalibrated UC rates use the model with the same terms. The engine poll reads
-the PipeWire inputs off the UI task and refreshes the module queue from sysfs.
-The calibration is per personality; a firmware or device-path change needs a
-repeat measurement. The measured device values are tabulated in
-[`spec/TOTALCONTROL-GUI-SPEC.md`](spec/TOTALCONTROL-GUI-SPEC.md) §13. The
-quantum/period/URB geometry is defined in
-[`spec/DRIVER-DESIGN.md`](spec/DRIVER-DESIGN.md) §4.1.2.
+Every buffer is counted once. The device span D is measured by the
+output-5 to input-5 loopback after the capture start-alignment correction.
+On UC the split uses the UC converters (DA 28; AD 43.2 at 1x/2x, 38.2 at
+4x); on UCX ISO and IF5 it uses the UCX converters (DA 7; AD 14 at 1x/2x,
+11 at 4x). Both split the digital remainder symmetrically. The UC PC 192 kHz
+span uses one endpoint pair's queue. Only D is directly measured; the
+converter half is vendor data and the digital remainder is the model. The
+device values are tabulated in
+[`spec/TOTALCONTROL-GUI-SPEC.md`](spec/TOTALCONTROL-GUI-SPEC.md) §13. The UC PC table covers 32–192 kHz; the UC AP table covers
+32/44.1/48/88.2/96/176.4/192; the UCX ISO table covers
+32/44.1/48/88.2/96/176.4/192. The UCX IF5 interrupt transport uses the
+measured unit span 74/112/192 frames at 1x/2x/4x, split into A/B 33/41, 52/60
+and 94/98. Its two-URB host queue is counted live by `snd_pcm_delay`, so it is
+not part of the table. The engine poll reads the PipeWire
+inputs off the UI task and refreshes the live playback/capture delays from the
+kernel snapshot. The calibration is per personality and rate; a firmware or
+device-path change needs a repeat measurement. The quantum/period/URB geometry
+is defined in [`spec/DRIVER-DESIGN.md`](spec/DRIVER-DESIGN.md) §4.1.2.
 
 The vendor path and the class-compliant path are mutually exclusive device
 personalities. In class-compliant mode the stock `snd-usb-audio` driver drives
@@ -598,7 +688,10 @@ follower; an unlinked follower is skipped and must recover on its own.
 The host scheduling policy is one (DRIVER-DESIGN §4.1): interrupt scheduling
 with the period-aligned cushion `H = 2·period`, set before each rate/quantum
 change; a non-aligned IRQ wake threshold collapses the ring fill at fractional
-rates. **JACK** opens the PCM directly with a just-in-time fill. The refill
+rates. **JACK** opens the PCM directly with a just-in-time fill. Its `-p`/`-n` are the
+driver period and buffer; the interrupt whole-URB and buffer-minimum rules
+apply, and JACK's real-time scheduling is the favorable case for the short-URB
+queue. The refill
 wake cushion (`api.alsa.headroom`) requires `buffer > period + headroom`; below
 that limit the SPA wake thresholds degenerate and the graph cycles at buffer
 granularity, so the period count keeps the inequality at every quantum.
@@ -676,19 +769,26 @@ beside it.
 ### Another device backend
 
 A new device model or transport implements `RmeDevice` and adds a
-`DeviceHandle` variant. Control surfaces do not change.
+`DeviceHandle` variant. Control surfaces do not change. A UCX-like model
+also adds its protocol class entry: field bindings and named sequences
+in `totalcontrol-protocol`, each row carrying `verified_for` and a spec
+reference, proven by frame equality against the current setters before
+`DriverRow` dispatches to the machine. A genuinely new codec or step
+kind is a design change with specification evidence, not a table entry.
 
 ## 13. Code map
 
 | Area | Location |
 |---|---|
 | Model and `RmeDevice` | `ui/totalcontrol/totalcontrol-core/src/device.rs` |
+| Protocol tables and vocabulary | `ui/totalcontrol/totalcontrol-protocol` |
+| Device gate | `ui/totalcontrol/totalcontrol-server/src/device_gate.rs` |
 | Scene and persistence | `totalcontrol-core/src/scene.rs` |
 | Fireface UC/UCX hwdep backend | `totalcontrol-core/src/fireface/` |
 | USB resource layer | `kernel/` |
 | Device service | `totalcontrol-gui/src/device_service.rs` |
 | Application state and update loop | `totalcontrol-gui/src/app.rs` |
-| OSC bridge | `totalcontrol-gui/src/osc.rs`, `osc_rme.rs` |
-| MIDI controller engine | `totalcontrol-gui/src/controllers/`, `midi.rs`; definitions in `data/midi-controllers/` |
+| OSC service (TCS) | `totalcontrol/src/osc.rs`, `osc_rme.rs`, `osc_global.rs`; spawned by `surfaces.rs` |
+| MIDI controller engine | `totalcontrol-gui/src/controllers/`, `midi.rs`; definitions in `data/midi-controllers/`. Hosting domains: CONTROLLER-SPEC §2.1 |
 | GUI widgets | `totalcontrol-gui/src/widgets/` |
 | Developer tools | `docs/DEVELOPMENT-TOOLS.md` |
