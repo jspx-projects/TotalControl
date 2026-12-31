@@ -109,4 +109,97 @@ static inline u32 ff_madi_seed(u32 rate, u16 *law, u32 *sum_out)
 	return total;
 }
 
+/* Stream-open buffer code on EP0 register 0x10 (FF_REQ_SETTINGS):
+ * wValue carries the code, wIndex the 0x7000 bit mask for register
+ * bits 12-14, which the write replaces and leaves the rest of the
+ * register untouched.  The reference selects the code in two steps
+ * at stream start: a size class from the sample rate band and the
+ * host "ASIO Latency" preference (registry value, probe config
+ * field 0x34, default 1; the module parameter madi_asio_latency
+ * carries the same 0..7 selection), then a fixed size-to-code map.
+ * Size law: the base size doubles per rate band (0x100 at 50 kHz
+ * and below, then 0x200/0x400/0x800/0x1000 above 50/100/200/400
+ * kHz); preferences 0-3 keep the base, 4-7 shift it right by
+ * 1-4; any other preference takes the band default (0x100 at the
+ * lowest band, 0x200, 0x200, 0x400, 0x400 upward).  A companion
+ * field takes 8/4/2/1 for preferences 0/1/2/other (4 at 32 kHz for
+ * preference 0); the reference stores it beside the size class
+ * and no consumer of it appears in the decoded corpus, so the
+ * kernel reproduces the size-to-code law only.  The stream-stop
+ * transition writes the fixed code 0x4000 under the same mask
+ * before the stream stops. */
+#define FF_MADI_BUFFER_MASK	0x7000
+#define FF_MADI_BUFFER_STOP_CODE	0x4000
+#define FF_MADI_BUFFER_STOP_MS	180
+
+static inline u32 ff_madi_buffer_size(u32 rate, u32 pref)
+{
+	u32 base, dflt;
+
+	if (400000 < rate) {
+		base = 0x1000;
+		dflt = 0x400;
+	} else if (200000 < rate) {
+		base = 0x800;
+		dflt = 0x400;
+	} else if (100000 < rate) {
+		base = 0x400;
+		dflt = 0x200;
+	} else if (50000 < rate) {
+		base = 0x200;
+		dflt = 0x200;
+	} else {
+		base = 0x100;
+		dflt = 0x100;
+	}
+	switch (pref) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+		return base;
+	case 4:
+		return base >> 1;
+	case 5:
+		return base >> 2;
+	case 6:
+		return base >> 3;
+	case 7:
+		return base >> 4;
+	default:
+		return dflt;
+	}
+}
+
+static inline u16 ff_madi_buffer_code_for_size(u32 size)
+{
+	switch (size) {
+	case 0x10:
+		return 0x6000;
+	case 0x20:
+		return 0x5000;
+	case 0x40:
+		return 0x0000;
+	case 0x80:
+		return 0x1000;
+	case 0x100:
+		return 0x2000;
+	case 0x200:
+		return 0x3000;
+	case 0x400:
+		return 0x4000;
+	case 0x800:
+		return 0x6000;
+	case 0x1000:
+		return 0x7000;
+	default:
+		return 0x2000;
+	}
+}
+
+static inline u16 ff_madi_buffer_code(u32 rate, u32 pref)
+{
+	return ff_madi_buffer_code_for_size(ff_madi_buffer_size(rate, pref));
+}
+
 #endif /* FF_MADI_PITCH_H */

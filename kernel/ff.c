@@ -85,6 +85,10 @@ MODULE_PARM_DESC(uc_pc_frames, "Fireface UC PC interrupt transport: frames per U
 module_param(fixed_rate, uint, 0644);
 MODULE_PARM_DESC(fixed_rate, "Only allow this sample rate (0 = any supported rate).");
 
+static unsigned int madi_asio_latency = 1;
+module_param(madi_asio_latency, uint, 0644);
+MODULE_PARM_DESC(madi_asio_latency, "MADI pitch transport: ASIO Latency preference 0..7 for the stream-open buffer code (default 1, the reference default); other values take the reference band default.");
+
 /* -- sample rates and bandwidth classes ----------------------------- */
 
 static const struct ff_mode ff_pc_modes[] = {
@@ -237,6 +241,28 @@ static const struct ff_mode ff_mfusb_modes[] = {
 	{ .alt = 1, .neps = 1, .words = 64, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 6 },
 	{ .alt = 1, .neps = 1, .words = 32, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 12 },
 	{ .alt = 1, .neps = 1, .words = 16, .in_mps = 0xc00, .out_mps = 0xc00, .max_frames = 24 },
+};
+
+/* Digiface Dante, Digiface Ravenna and RME USB.IO USB 3.0
+ * personalities (MADI pitch transport, queued cell law):
+ * alternate 2 isochronous both ways at 8192 bytes per interval
+ * (descriptor ROM SuperSpeed companions; alternate 1 carries
+ * the capture endpoint as bulk).  Capture words 128/64/32,
+ * playback words 64/32/16 at 1x/2x/4x (driver word leaf). */
+static const struct ff_mode ff_cdf_usb3_modes[] = {
+	{ .alt = 2, .neps = 1, .words = 128, .out_words = 64, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 6 },
+	{ .alt = 2, .neps = 1, .words = 64, .out_words = 32, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 12 },
+	{ .alt = 2, .neps = 1, .words = 32, .out_words = 16, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 24 },
+};
+
+/* Digiface AVB USB 3.0 personality (MADI pitch transport,
+ * queued cell law): alternate 2 isochronous both ways at 8192
+ * bytes per interval; words 128/64/32 at 1x/2x/4x in both
+ * directions (driver word leaf, no direction argument). */
+static const struct ff_mode ff_avb_usb3_modes[] = {
+	{ .alt = 2, .neps = 1, .words = 128, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 6 },
+	{ .alt = 2, .neps = 1, .words = 64, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 12 },
+	{ .alt = 2, .neps = 1, .words = 32, .in_mps = 0x2000, .out_mps = 0x2000, .max_frames = 24 },
 };
 
 /* Digiface USB (MADI pitch transport, queued cell law): capture
@@ -914,8 +940,11 @@ static const struct ff_ops ff_ucx_ops = {
 
 /* Packed personalities: the kernel selects the audio alternate
  * setting only.  Clock, settings and mute words belong to the
- * userspace packed backend, which owns the device state; the kernel
- * writes no device words beyond SET_INTERFACE. */
+ * userspace packed backend, which owns the device state.  The MADI
+ * pitch family additionally writes the stream-open buffer code on
+ * EP0 register 0x10 (see ff_engine_start) and the fixed stop code
+ * at stream stop (ff_packed_stream_stop); no other packed
+ * personality writes device words beyond SET_INTERFACE. */
 static int ff_packed_noop(struct ff *chip)
 {
 	(void)chip;
@@ -936,6 +965,32 @@ static int ff_packed_stream(struct ff *chip, unsigned int channels)
 	return 0;
 }
 
+/* The reference writes the buffer code at stream start and the
+ * fixed stop code at stream stop, both as wValue under the 0x7000
+ * mask in wIndex on register 0x10.  The start write runs from
+ * ff_engine_start, before the URBs are set up; this stop runs
+ * from ff_engine_stop, before the URBs are killed. */
+static int ff_madi_send_buffer_code(struct ff *chip, u16 code)
+{
+	return ff_vendor_send(chip, FF_REQ_SETTINGS, code,
+			      FF_MADI_BUFFER_MASK, NULL, 0);
+}
+
+static int ff_packed_stream_stop(struct ff *chip, unsigned int channels)
+{
+	(void)channels;
+
+	if (!(chip->caps & FF_TCAP_MADI_PITCH))
+		return 0;
+	/* Reference stop transition: write the fixed code, wait
+	 * FF_MADI_BUFFER_STOP_MS, then stop the stream.  ff_engine_stop
+	 * kills the URBs after this returns, so the wait is observed
+	 * with the stream still running, as in the reference. */
+	ff_madi_send_buffer_code(chip, FF_MADI_BUFFER_STOP_CODE);
+	msleep(FF_MADI_BUFFER_STOP_MS);
+	return 0;
+}
+
 static int ff_packed_hw_mute(struct ff *chip, bool mute)
 {
 	(void)chip;
@@ -947,7 +1002,7 @@ static const struct ff_ops ff_packed_ops = {
 	.init = ff_packed_noop,
 	.set_rate = ff_packed_set_rate,
 	.stream_start = ff_packed_stream,
-	.stream_stop = ff_packed_stream,
+	.stream_stop = ff_packed_stream_stop,
 	.hw_mute = ff_packed_hw_mute,
 };
 
@@ -1066,6 +1121,10 @@ enum {
 	FF_DEV_UFX_III_USB3,
 	FF_DEV_UFX_PLUS_USB3,
 	FF_DEV_USB_MADI,
+	FF_DEV_DIGIFACE_AVB_USB3,
+	FF_DEV_DIGIFACE_DANTE_USB3,
+	FF_DEV_DIGIFACE_RAVENNA_USB3,
+	FF_DEV_RME_USB_IO_USB3,
 	FF_DEV_COUNT
 };
 
@@ -2056,6 +2115,128 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_rate = 192000,
 		.meter_len = 512,
 		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface AVB, USB 3.0 personality (MADI pitch
+		 * transport, queued cell law): alternate 2 iso
+		 * both ways at 8192 bytes per interval; IF1 word
+		 * channel EP 0x05 OUT, meter EP 0x84 (1024-byte
+		 * fetch); no MIDI interface (the class-2/6 and
+		 * class-10 interfaces stay unclaimed).  Words
+		 * 128/64/32 in both directions (driver leaf). */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AC,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_avb_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_avb_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = FF_IFACE_NONE,
+		.midi_out_ep = 0,
+		.midi_in_ep = 0,
+		.midi_ports = 0,
+		.max_channels = 128,
+		.max_playback = 128,
+		.max_rate = 192000,
+		.meter_len = 1024,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface Dante, USB 3.0 personality (MADI pitch
+		 * transport, queued cell law): alternate 2 iso
+		 * both ways at 8192 bytes per interval; IF1 word
+		 * channel EP 0x05 OUT, meter EP 0x84 (1024-byte
+		 * fetch), IF3 MIDI pair.  Capture words
+		 * 128/64/32, playback words 64/32/16 (driver
+		 * word leaf). */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AD,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_cdf_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_cdf_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 128,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 1024,
+		.ops = &ff_packed_ops,
+	}, {
+		/* Digiface Ravenna, USB 3.0 personality (MADI
+		 * pitch transport, queued cell law): same
+		 * geometry, words and meter fetch as the
+		 * Digiface Dante USB 3.0 personality. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AE,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_cdf_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_cdf_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 128,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 1024,
+		.ops = &ff_packed_ops,
+	}, {
+		/* RME USB.IO, USB 3.0 personality (MADI pitch
+		 * transport, queued cell law): same geometry,
+		 * words and meter fetch as the Digiface Dante
+		 * USB 3.0 personality. */
+		.vendor = FF_VENDOR_RME,
+		.product = FF_PRODUCT_ID_AF,
+		.iface = 0,
+		.transport = FF_XPORT_ISO,
+		.quirks = 0,
+		.modes = ff_cdf_usb3_modes,
+		.n_modes = ARRAY_SIZE(ff_cdf_usb3_modes),
+		.audio_iface = 0,
+		.out_ep = 0x02,
+		.in_ep = 0x81,
+		.status_iface = FF_IFACE_NONE,
+		.state_iface = 1,
+		.state_out_ep = 0x05,
+		.state_in_ep = 0,
+		.meter_in_ep = 0x84,
+		.midi_iface = 3,
+		.midi_out_ep = 0x07,
+		.midi_in_ep = 0x86,
+		.midi_ports = 1,
+		.max_channels = 128,
+		.max_playback = 64,
+		.max_rate = 192000,
+		.meter_len = 1024,
+		.ops = &ff_packed_ops,
 	},
 };
 
@@ -2138,6 +2319,14 @@ static const struct usb_device_id ff_ids[] = {
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_UFX_PLUS_USB3] },
 	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AB, 0),
 	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_USB_MADI] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AC, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_AVB_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AD, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_DANTE_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AE, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_DIGIFACE_RAVENNA_USB3] },
+	{ USB_DEVICE_INTERFACE_NUMBER(FF_VENDOR_RME, FF_PRODUCT_ID_AF, 0),
+	  .driver_info = (kernel_ulong_t)&ff_devices[FF_DEV_RME_USB_IO_USB3] },
 	{ }
 };
 MODULE_DEVICE_TABLE(usb, ff_ids);
@@ -4631,6 +4820,20 @@ static int ff_engine_start(struct ff *chip)
 	if (ret < 0)
 		return ret;
 
+	/* MADI pitch family: the reference stream start writes the
+	 * buffer code on EP0 register 0x10 after SET_INTERFACE and
+	 * before the URBs are submitted (default-law code from the
+	 * sample rate, ff_madi_buffer_code).  The write shares the
+	 * SETTINGS request with the UCX session word, but the pitch
+	 * gate keeps it off every other personality. */
+	if (chip->caps & FF_TCAP_MADI_PITCH) {
+		ret = ff_madi_send_buffer_code(chip,
+					       ff_madi_buffer_code(chip->rate,
+								   madi_asio_latency));
+		if (ret < 0)
+			return ret;
+	}
+
 	/* Windows sends the session-open trio before the stream starts, not
 	 * after the URBs are submitted.  On the UC the trio is what opens the
 	 * device's audio path at all; sending it after the endpoints are
@@ -5787,6 +5990,10 @@ static u32 ff_caps_for_desc(const struct ff_device_desc *d)
 	case FF_PRODUCT_ID_V:
 	case FF_PRODUCT_ID_X:
 	case FF_PRODUCT_ID_AB:
+	case FF_PRODUCT_ID_AC:
+	case FF_PRODUCT_ID_AD:
+	case FF_PRODUCT_ID_AE:
+	case FF_PRODUCT_ID_AF:
 		caps |= FF_TCAP_FLASH_GUARD | FF_TCAP_PACKED_INFO |
 			FF_TCAP_MADI_PITCH | FF_TCAP_QUEUED_WORDS;
 		break;

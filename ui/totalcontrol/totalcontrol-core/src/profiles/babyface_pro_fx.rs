@@ -9,9 +9,9 @@
 //! function places both products in the same case).
 //! Operations are the UCX sibling set (this model has a
 //! DSP effects section), provisional until the per-product
-//! capability-mask bits are differential-decoded. No kernel driver or
-//! hardware backend exists yet; this profile is reachable through the
-//! mock simulation only.
+//! capability-mask bits are differential-decoded. The kernel binds
+//! this unit on the interrupt transport (interface 5); hardware
+//! stream-open confirmation is pending.
 
 use crate::profile::{
     DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet, ProfileId,

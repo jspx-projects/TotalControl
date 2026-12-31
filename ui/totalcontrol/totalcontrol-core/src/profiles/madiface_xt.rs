@@ -15,9 +15,10 @@
 //! inputs and no pad, instrument or level bit. Channel names are
 //! the factory display names (Mic 1/2, AES L/R, then generated
 //! MADI bank-index names; outputs AN 1/2, AES L/R, PH L/R, then
-//! the same generated names). No kernel driver binds the USB 3.0
-//! personality yet; this profile is reachable through the mock
-//! simulation only. The USB 2.0 personality below is kernel-bound.
+//! the same generated names). The kernel binds the USB 3.0
+//! personality at alternate 2 and the USB 2.0 personality below
+//! at alternate 1; hardware stream-open confirmation is pending
+//! for both.
 
 use crate::profile::{ChannelTable, DeviceProfile, GainMax, LayoutSpec, MeterLayout, MeterSpec,
     Operation, OperationSet, PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode};

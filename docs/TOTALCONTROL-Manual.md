@@ -92,7 +92,10 @@ changes made after start send through the queue, and the Digiface Dante
 and Digiface Ravenna also take one startup register write. The kernel
 driver binds the USB 2.0 personalities of the MADIface USB, Digiface USB,
 Digiface AVB, Digiface Dante, Digiface Ravenna and RME USB.IO for audio,
-meters and mixer words. The kernel driver also binds the USB.MADI.
+meters and mixer words. The kernel driver also binds the USB 3.0
+personalities of the Digiface AVB, Digiface Dante, Digiface Ravenna and
+RME USB.IO, which carry more capture channels than the USB 2.0
+personalities at the same rate. The kernel driver also binds the USB.MADI.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the
@@ -690,9 +693,13 @@ When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
 The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
-opens the Audio Configuration panel immediately left of the CONTROLS sidebar,
-which carries clock source, sample rate, pitch, the digital input formats, the
-word clock options and firmware and serial information.
+opens the Audio Configuration panel immediately left of the CONTROLS sidebar.
+The panel has two columns. The left column holds the device settings (clock
+source, sample rate, current rate, pitch, the digital input formats and the
+word clock options), the global flags and the audio engine group. The right
+column holds **DEVICE INFO** (model, serial, firmware, digital-input lock,
+stream state, format and channels) and **DIAGNOSTICS** (delay, ring fill and
+the transport counters).
 
 `Word clock in 75 Ohm termination` switches the internal 75 Ohm resistor that
 terminates the word-clock input. The option appears only on devices that
@@ -723,12 +730,10 @@ the nominal rate with your pitch applied; otherwise it is the rate the unit
 reports. The picker always shows the nominal rate in use, and `Current rate`
 always shows the truth, so a pitched clock is displayed correctly.
 
-`Input status` lists the digital inputs that carry a signal, in the order
+The **DEVICE INFO** group lists the three digital inputs in the order
 S/PDIF coax, Optical, Word clock. Each row shows `Lock` or `No lock` and the
-detected rate. The rate is an em dash when the input is not locked. The section
-is absent when no digital input carries a signal. A row appears when a source
-becomes active, so the panel below it moves down; the row disappears when the
-signal goes away.
+detected rate, or `No signal` when the input carries none. The rate is an em
+dash when the input is not locked.
 
 TCS has one playback policy: interrupt scheduling with a period-aligned
 safety cushion. There is no scheduling mode to choose. The quantum sets the

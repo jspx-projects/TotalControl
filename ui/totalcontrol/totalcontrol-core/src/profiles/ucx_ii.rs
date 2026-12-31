@@ -9,8 +9,9 @@
 //! of `FUN_14005e140`, asm-verified tables `0x140199460` input /
 //! `0x1401a8b60` output). Operations are the UCX sibling
 //! set, provisional until the per-product capability-mask bits are
-//! differential-decoded. No kernel driver or hardware backend exists
-//! yet; this profile is reachable through the mock simulation only.
+//! differential-decoded. The kernel binds this unit on the interrupt
+//! transport (interface 5); hardware stream-open confirmation is
+//! pending.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,

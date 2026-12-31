@@ -11,8 +11,9 @@
 //! absent from every 802 input mask, so the input operation set is
 //! the UFX sibling set without those two operations.
 //! Record arm is false: the 802 patcher branch never writes the
-//! field-15 registers. No kernel driver or hardware backend exists
-//! yet; this profile is reachable through the mock simulation only.
+//! field-15 registers. The kernel binds this unit on the interrupt
+//! transport (interface 5); hardware stream-open confirmation is
+//! pending.
 
 use crate::profile::{
     DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet, PreampSpec,

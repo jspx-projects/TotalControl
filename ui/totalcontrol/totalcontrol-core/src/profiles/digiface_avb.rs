@@ -7,9 +7,12 @@
 //! function's default branch), with the phones pair named PH L/R.
 //! No channel carries a preamp. Operations are the Digiface USB
 //! sibling set, provisional. The kernel binds the USB 2.0
-//! personality (USB product `0x3ff2`) on the pitch transport with
-//! verbatim queued words; this profile is also reachable through
-//! the mock simulation. The profile meter length stays unset.
+//! personality (USB product `0x3ff2`) at alternate 1 and the
+//! USB 3.0 personality (`0x3ff1`) at alternate 2 on the pitch
+//! transport with verbatim queued words; hardware stream-open
+//! confirmation is pending for both. This profile is also
+//! reachable through the mock simulation. The profile meter
+//! length stays unset.
 
 
 use crate::profile::{ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId,

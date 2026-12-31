@@ -122,6 +122,82 @@ int main(void)
 		      law[11][i]);
 	}
 
+	/* Stream-open buffer code: size class by rate band and
+	 * ASIO Latency preference, then the fixed size-to-code map
+	 * (including its duplicates and the zero code for 0x40).
+	 * Default preference 1 keeps the base size at every band. */
+	{
+		static const struct { unsigned int rate; u16 code; } bc[] = {
+			{ 32000, 0x2000 }, { 44100, 0x2000 },
+			{ 48000, 0x2000 }, { 50000, 0x2000 },
+			{ 50001, 0x3000 }, { 88200, 0x3000 },
+			{ 96000, 0x3000 }, { 100000, 0x3000 },
+			{ 100001, 0x4000 }, { 176400, 0x4000 },
+			{ 192000, 0x4000 }, { 200000, 0x4000 },
+			{ 200001, 0x6000 }, { 400000, 0x6000 },
+			{ 400001, 0x7000 },
+		};
+		/* Full table: base 0x100<<band for prefs 0-3, then
+		 * >>1..>>4 for prefs 4-7; out-of-range takes the band
+		 * default size. */
+		static const struct { unsigned int rate; u32 pref; u32 size; } tbl[] = {
+			{ 48000, 0, 0x100 }, { 48000, 3, 0x100 },
+			{ 48000, 4, 0x80 }, { 48000, 5, 0x40 },
+			{ 48000, 6, 0x20 }, { 48000, 7, 0x10 },
+			{ 48000, 8, 0x100 },
+			{ 88200, 0, 0x200 }, { 88200, 4, 0x100 },
+			{ 88200, 7, 0x20 }, { 88200, 99, 0x200 },
+			{ 176400, 2, 0x400 }, { 176400, 4, 0x200 },
+			{ 176400, 5, 0x100 }, { 176400, 7, 0x40 },
+			{ 176400, 8, 0x200 },
+			{ 256000, 1, 0x800 }, { 256000, 4, 0x400 },
+			{ 256000, 7, 0x80 }, { 256000, 8, 0x400 },
+			{ 512000, 3, 0x1000 }, { 512000, 4, 0x800 },
+			{ 512000, 7, 0x100 }, { 512000, 9, 0x400 },
+		};
+		static const struct { u32 size; u16 code; } mp[] = {
+			{ 0x10, 0x6000 }, { 0x20, 0x5000 },
+			{ 0x40, 0x0000 }, { 0x80, 0x1000 },
+			{ 0x100, 0x2000 }, { 0x200, 0x3000 },
+			{ 0x400, 0x4000 }, { 0x800, 0x6000 },
+			{ 0x1000, 0x7000 }, { 0x33, 0x2000 },
+		};
+		unsigned int j;
+
+		for (j = 0; j < sizeof(bc) / sizeof(bc[0]); j++)
+			CHECK(ff_madi_buffer_code(bc[j].rate, 1) == bc[j].code,
+			      "buffer code rate %u pref 1: %#x want %#x",
+			      bc[j].rate,
+			      ff_madi_buffer_code(bc[j].rate, 1),
+			      bc[j].code);
+		for (j = 0; j < sizeof(tbl) / sizeof(tbl[0]); j++)
+			CHECK(ff_madi_buffer_size(tbl[j].rate, tbl[j].pref) ==
+				      tbl[j].size,
+			      "buffer size rate %u pref %u: %#x want %#x",
+			      tbl[j].rate, tbl[j].pref,
+			      ff_madi_buffer_size(tbl[j].rate, tbl[j].pref),
+			      tbl[j].size);
+		for (j = 0; j < sizeof(mp) / sizeof(mp[0]); j++)
+			CHECK(ff_madi_buffer_code_for_size(mp[j].size) ==
+				      mp[j].code,
+			      "buffer code size %#x: %#x want %#x",
+			      mp[j].size,
+			      ff_madi_buffer_code_for_size(mp[j].size),
+			      mp[j].code);
+		/* Spot end-to-end codes off the default preference. */
+		CHECK(ff_madi_buffer_code(48000, 7) == 0x6000,
+		      "48k pref7 code %#x", ff_madi_buffer_code(48000, 7));
+		CHECK(ff_madi_buffer_code(48000, 5) == 0x0000,
+		      "48k pref5 code %#x", ff_madi_buffer_code(48000, 5));
+		CHECK(ff_madi_buffer_code(176400, 4) == 0x3000,
+		      "176k pref4 code %#x",
+		      ff_madi_buffer_code(176400, 4));
+		CHECK(FF_MADI_BUFFER_STOP_CODE == 0x4000,
+		      "stop buffer code %#x", FF_MADI_BUFFER_STOP_CODE);
+		CHECK(FF_MADI_BUFFER_MASK == 0x7000,
+		      "buffer mask %#x", FF_MADI_BUFFER_MASK);
+	}
+
 	if (failures) {
 		fprintf(stderr, "madi-pitch-test: %d failure(s)\n", failures);
 		return 1;

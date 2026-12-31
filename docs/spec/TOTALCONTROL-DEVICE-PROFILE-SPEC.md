@@ -134,6 +134,18 @@ The kernel driver also binds the three USB 3.0 personalities
 alternate 2 (196 inputs on the MADIface XT, 94 on the two Fireface
 units, at the 1x rate); hardware stream-open confirmation is pending.
 
+The Digiface AVB, Digiface Dante, Digiface Ravenna and RME USB.IO
+share one profile per unit across both USB personalities; selection
+is by USB product id. The kernel driver binds the USB 2.0
+personalities (`0x3ff2`, `0x3fa1`, `0x3f8a`, `0x3f8d`) at alternate 1
+and the USB 3.0 personalities (`0x3ff1`, `0x3fa2`, `0x3f8b`,
+`0x3f8e`) at alternate 2 on the MADI pitch transport. At the 1x
+rate the USB 3.0 personalities carry 128 capture words per frame
+on all four units and 128 playback words on the Digiface AVB and
+64 on the other three; the USB 2.0 personalities carry 64 words
+per frame in both directions. Hardware stream-open confirmation
+is pending for both personalities of all four units.
+
 The new-model profiles carry 1x channel counts.
 Their factory channel names are the name-table names.
 Their preamp gain ranges on the profiled rows follow the gain-range law.

@@ -8,8 +8,9 @@ The RME USB.IO is a USB interface board for a host device.
 It uses the Df model class.
 The userspace packed backend serves this model over the hwdep
 transport through the queued cell law of §6.
-The kernel driver binds the USB 2.0 personality on the pitch
-transport with verbatim queued words.
+The kernel driver binds the USB 2.0 personality and the USB 3.0
+personality at alternate 2 on the pitch transport with verbatim
+queued words.
 
 ## Contents
 
@@ -48,6 +49,27 @@ The profile sets `record_arm: false`.
 
 No preamps exist on this product.
 The gain law has no case for `0x29`.
+
+### USB transport
+
+| Property | USB 2.0 personality | USB 3.0 personality |
+|---|---|---|
+| USB product ID | `0x3f8d` | `0x3f8e` |
+| Audio interface | 0, alternate 1 at every band | 0, alternate 2 at every band |
+| Capture endpoint | EP `0x81`, isochronous | EP `0x81`, isochronous, 8192 bytes per interval |
+| Playback endpoint | EP `0x02`, isochronous | EP `0x02`, isochronous, 8192 bytes per interval |
+| Packets per transfer | 128, variable lengths (MADI pitch transport) | 128, variable lengths (MADI pitch transport) |
+| Capture words per frame | 64 (1x), 32 (2x), 16 (4x) | 128 (1x), 64 (2x), 32 (4x) |
+| Playback words per frame | 64 (1x), 32 (2x), 16 (4x) | 64 (1x), 32 (2x), 16 (4x) |
+| Word channel | EP `0x05` OUT, interface 1, bulk | EP `0x05` OUT, interface 1, bulk |
+| Meter endpoint | EP `0x84` IN, interface 1, bulk, 512 bytes per fetch | EP `0x84` IN, interface 1, bulk, 1024 bytes per fetch |
+| MIDI pair | EP `0x07` OUT, EP `0x86` IN, interface 3, one port | EP `0x07` OUT, EP `0x86` IN, interface 3, one port |
+
+Alternate 1 of the USB 3.0 personality carries the capture
+endpoint as bulk in the descriptor ROM.
+Alternate 2 carries both audio endpoints as isochronous.
+Hardware stream-open confirmation is pending for both
+personalities.
 
 Room EQ does not exist on this product.
 The user guide marks the Room EQ snapshot entry not available for the USB.IO.
@@ -114,9 +136,9 @@ The profile lists Internal only, because no selectable clock source exists for t
 ## 8. Metering
 
 The profile carries meter layout `Unified`.
-The macOS driver geometry for this product is not in the decoded corpus (open item 1).
+The Windows driver meter geometry for this product is the same law as the Digiface Dante: a 512-byte fetch for the USB 2.0 personality (marker dword at byte offset `0x120`) and a 1024-byte fetch for the USB 3.0 personality (marker dword at byte offset 800), with the same page slot law.
+The kernel fetches the personality length.
 
 ## 9. Open items
 
-1. Meter geometry and reader law for this product.
-2. Count-word writes for product `0x29`.
+1. Count-word writes for product `0x29`.

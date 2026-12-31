@@ -103,6 +103,10 @@
 #define FF_PRODUCT_ID_Z		0x3f83
 #define FF_PRODUCT_ID_AA	0x3fc1
 #define FF_PRODUCT_ID_AB	0x3f8f
+#define FF_PRODUCT_ID_AC	0x3ff1
+#define FF_PRODUCT_ID_AD	0x3fa2
+#define FF_PRODUCT_ID_AE	0x3f8b
+#define FF_PRODUCT_ID_AF	0x3f8e
 
 #define FF_IFACE_NONE		0xff
 

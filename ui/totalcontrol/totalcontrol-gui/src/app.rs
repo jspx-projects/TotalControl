@@ -144,6 +144,28 @@ pub enum DeviceKind {
     /// A control-only device: our hwdep control card paired with a mainline
     /// audio card. The first such device is the Digiface USB.
     Digiface,
+    /// The packed (queued-word) models, served standalone only through
+    /// TCS: each kind is one retail model, shared by its transport
+    /// personalities.  Identity only here; there is no standalone
+    /// backend for them in this process.
+    BabyfaceProFx,
+    Ufx,
+    UfxIi,
+    UfxIii,
+    UfxPlus,
+    Fireface802,
+    UcxIi,
+    MadifacePro,
+    MadifaceUsb,
+    DigifaceAes,
+    DigifaceDante,
+    DigifaceRavenna,
+    MultifaceIii,
+    MultifaceDante,
+    MadifaceXt,
+    DigifaceAvb,
+    RmeUsbIo,
+    UsbMadi,
     /// The in-memory device, as a Fireface UCX: EQ, dynamics, FX and the
     /// Control Room, all without hardware.
     MockUcx,
@@ -305,13 +327,31 @@ fn choose_startup_target(
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 9] = [
+    pub const ALL: [DeviceKind; 27] = [
         DeviceKind::Fireface,
         DeviceKind::Ucx,
         DeviceKind::Uc,
         DeviceKind::BabyfaceClassic,
         DeviceKind::BabyfacePro,
         DeviceKind::Digiface,
+        DeviceKind::BabyfaceProFx,
+        DeviceKind::Ufx,
+        DeviceKind::UfxIi,
+        DeviceKind::UfxIii,
+        DeviceKind::UfxPlus,
+        DeviceKind::Fireface802,
+        DeviceKind::UcxIi,
+        DeviceKind::MadifacePro,
+        DeviceKind::MadifaceUsb,
+        DeviceKind::DigifaceAes,
+        DeviceKind::DigifaceDante,
+        DeviceKind::DigifaceRavenna,
+        DeviceKind::MultifaceIii,
+        DeviceKind::MultifaceDante,
+        DeviceKind::MadifaceXt,
+        DeviceKind::DigifaceAvb,
+        DeviceKind::RmeUsbIo,
+        DeviceKind::UsbMadi,
         DeviceKind::MockUcx,
         DeviceKind::MockUc,
         DeviceKind::MockBabyfaceClassic,
@@ -325,6 +365,24 @@ impl DeviceKind {
             DeviceKind::BabyfaceClassic => "Babyface-classic (experimental)",
             DeviceKind::BabyfacePro => "Babyface Pro (experimental)",
             DeviceKind::Digiface => "Digiface USB",
+            DeviceKind::BabyfaceProFx => "Babyface Pro FX",
+            DeviceKind::Ufx => "Fireface UFX",
+            DeviceKind::UfxIi => "Fireface UFX II",
+            DeviceKind::UfxIii => "Fireface UFX III",
+            DeviceKind::UfxPlus => "Fireface UFX+",
+            DeviceKind::Fireface802 => "Fireface 802",
+            DeviceKind::UcxIi => "Fireface UCX II",
+            DeviceKind::MadifacePro => "MADIface Pro",
+            DeviceKind::MadifaceUsb => "MADIface USB",
+            DeviceKind::DigifaceAes => "Digiface AES",
+            DeviceKind::DigifaceDante => "Digiface Dante",
+            DeviceKind::DigifaceRavenna => "Digiface Ravenna",
+            DeviceKind::MultifaceIii => "Multiface III",
+            DeviceKind::MultifaceDante => "Multiface Dante",
+            DeviceKind::MadifaceXt => "MADIface XT",
+            DeviceKind::DigifaceAvb => "Digiface AVB",
+            DeviceKind::RmeUsbIo => "RME USB.IO",
+            DeviceKind::UsbMadi => "USB.MADI",
             DeviceKind::MockUcx => "Fireface UCX (simulated)",
             DeviceKind::MockUc => "Fireface UC (simulated)",
             DeviceKind::MockBabyfaceClassic => "Babyface-classic (simulated)",
@@ -356,29 +414,27 @@ impl DeviceKind {
             ProfileId::BabyfaceClassic => Some(Self::BabyfaceClassic),
             ProfileId::BabyfacePro => Some(Self::BabyfacePro),
             ProfileId::DigifaceUsb => Some(Self::Digiface),
-            ProfileId::BabyfaceProFx
-            | ProfileId::BabyfaceProFx
-            | ProfileId::Ufx
-            | ProfileId::UfxIi
-            | ProfileId::UfxIii
-            | ProfileId::UfxIiiUsb2
-            | ProfileId::UfxPlus
-            | ProfileId::UfxPlusUsb2
-            | ProfileId::Fireface802
-            | ProfileId::UcxIi
-            | ProfileId::UcIi
-            | ProfileId::MadifacePro
-            | ProfileId::MadifaceUsb
-            | ProfileId::DigifaceAes
-            | ProfileId::DigifaceDante
-            | ProfileId::DigifaceRavenna
-            | ProfileId::MultifaceIii
-            | ProfileId::MultifaceDante
-            | ProfileId::MadifaceXt
-            | ProfileId::MadifaceXtUsb2
-            | ProfileId::DigifaceAvb
-            | ProfileId::RmeUsbIo
-            | ProfileId::UsbMadi => None,
+            ProfileId::BabyfaceProFx => Some(Self::BabyfaceProFx),
+            ProfileId::Ufx => Some(Self::Ufx),
+            ProfileId::UfxIi => Some(Self::UfxIi),
+            ProfileId::UfxIii | ProfileId::UfxIiiUsb2 => Some(Self::UfxIii),
+            ProfileId::UfxPlus | ProfileId::UfxPlusUsb2 => Some(Self::UfxPlus),
+            ProfileId::Fireface802 => Some(Self::Fireface802),
+            ProfileId::UcxIi => Some(Self::UcxIi),
+            ProfileId::MadifacePro => Some(Self::MadifacePro),
+            ProfileId::MadifaceUsb => Some(Self::MadifaceUsb),
+            ProfileId::DigifaceAes => Some(Self::DigifaceAes),
+            ProfileId::DigifaceDante => Some(Self::DigifaceDante),
+            ProfileId::DigifaceRavenna => Some(Self::DigifaceRavenna),
+            ProfileId::MultifaceIii => Some(Self::MultifaceIii),
+            ProfileId::MultifaceDante => Some(Self::MultifaceDante),
+            ProfileId::MadifaceXt | ProfileId::MadifaceXtUsb2 => Some(Self::MadifaceXt),
+            ProfileId::DigifaceAvb => Some(Self::DigifaceAvb),
+            ProfileId::RmeUsbIo => Some(Self::RmeUsbIo),
+            ProfileId::UsbMadi => Some(Self::UsbMadi),
+            // The phantom UC II (USB 0x3f81) is never bound and has no
+            // selectable kind, deliberately.
+            ProfileId::UcIi => None,
         }
     }
 
@@ -1282,6 +1338,24 @@ impl DeviceHandle {
             DeviceKind::Ucx => Fireface::open_ucx().ok().map(DeviceHandle::Fireface),
             #[cfg(feature = "alsa")]
             DeviceKind::Uc => Fireface::open_uc().ok().map(DeviceHandle::Fireface),
+            DeviceKind::BabyfaceProFx
+            | DeviceKind::Ufx
+            | DeviceKind::UfxIi
+            | DeviceKind::UfxIii
+            | DeviceKind::UfxPlus
+            | DeviceKind::Fireface802
+            | DeviceKind::UcxIi
+            | DeviceKind::MadifacePro
+            | DeviceKind::MadifaceUsb
+            | DeviceKind::DigifaceAes
+            | DeviceKind::DigifaceDante
+            | DeviceKind::DigifaceRavenna
+            | DeviceKind::MultifaceIii
+            | DeviceKind::MultifaceDante
+            | DeviceKind::MadifaceXt
+            | DeviceKind::DigifaceAvb
+            | DeviceKind::RmeUsbIo
+            | DeviceKind::UsbMadi => None,
             #[cfg(not(feature = "alsa"))]
             _ => None,
         }
@@ -3189,6 +3263,8 @@ pub enum Message {
     EngineRate(u32),
     /// Force PipeWire's quantum (buffer size in samples), `0` = default.
     EngineQuantum(u32),
+    /// The source-rate lock: force the graph to the playing source's rate.
+    EngineSourceLock(bool),
     /// Zero the transport-error display against the driver's current counters.
     ResetTransportErrors,
     /// Periodic re-read of the PipeWire clock (another app may change it).
@@ -4029,6 +4105,13 @@ pub struct TotalControl {
     /// kept in the preferences and applied again at launch.
     pub engine_force_rate: u32,
     pub engine_force_quantum: u32,
+    /// The TCS source-rate lock (`audio_engine` settings page): the graph
+    /// follows the playing source's rate. Adopted from TCS; written back
+    /// on toggle.
+    pub engine_source_rate_lock: bool,
+    /// The playback PCM state from the engine status plane (`RUNNING`,
+    /// `XRUN`, …); empty while no stream is open.
+    pub pcm_state: String,
     /// The retired playback-mode setting. It is kept for preferences
     /// compatibility and ignored by the application.
     pub engine_rate_mode: EngineRateMode,
@@ -4858,6 +4941,8 @@ fn new_with_device_handle(
         quantum_reforced: false,
         engine_force_rate: 0,
         engine_force_quantum: 0,
+        engine_source_rate_lock: false,
+        pcm_state: String::new(),
         engine_rate_mode: EngineRateMode::Auto,
         pitch_clock_applied: None,
         pitch_clock_dirty: true,
@@ -12072,7 +12157,9 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
             period: st.get("period")?.as_u64()? as u32,
             buffer: st.get("buffer")?.as_u64()? as u32,
             channels: st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-            format: totalcontrol_core::pw_clock::PcmFormat::S32Le,
+            format: totalcontrol_core::pw_clock::PcmFormat::parse(
+                st.get("format").and_then(|v| v.as_str()).unwrap_or(""),
+            ),
         })
     });
     let num = |k: &str| status.get(k).and_then(|v| v.as_u64()).map(|v| v as u32);
@@ -12090,6 +12177,7 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
         })
     });
     state.graph_quantum = num("graph_quantum");
+    state.pcm_state = text("pcm_state");
     state.device_rate_hz = num("device_rate").filter(|r| *r > 0);
     let lat = |k: &str| {
         status.get(k).and_then(|v| {
@@ -12278,6 +12366,9 @@ fn apply_tc_client_update(
                 link.settings_get("startup");
                 link.settings_get("audio_engine");
             }
+            if state.show_device_panel {
+                link.settings_get("audio_engine");
+            }
             if state.show_midi_settings {
                 link.settings_get("midi");
                 link.settings_get("arc");
@@ -12386,6 +12477,10 @@ fn apply_tc_client_update(
                     .get("desired_quantum")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as u32;
+                state.engine_source_rate_lock = data
+                    .get("source_rate_lock")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(state.engine_source_rate_lock);
             }
             "osc" => {
                 if let Some(v) = data.get("enabled").and_then(|v| v.as_bool()) {
@@ -14042,6 +14137,24 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     DeviceKind::BabyfaceClassic => ("babyface-classic", false),
                     DeviceKind::BabyfacePro => ("babyface-pro", false),
                     DeviceKind::Fireface | DeviceKind::Digiface => ("auto", false),
+                    DeviceKind::BabyfaceProFx
+                    | DeviceKind::Ufx
+                    | DeviceKind::UfxIi
+                    | DeviceKind::UfxIii
+                    | DeviceKind::UfxPlus
+                    | DeviceKind::Fireface802
+                    | DeviceKind::UcxIi
+                    | DeviceKind::MadifacePro
+                    | DeviceKind::MadifaceUsb
+                    | DeviceKind::DigifaceAes
+                    | DeviceKind::DigifaceDante
+                    | DeviceKind::DigifaceRavenna
+                    | DeviceKind::MultifaceIii
+                    | DeviceKind::MultifaceDante
+                    | DeviceKind::MadifaceXt
+                    | DeviceKind::DigifaceAvb
+                    | DeviceKind::RmeUsbIo
+                    | DeviceKind::UsbMadi => ("packed", false),
                 };
                 tc_action(
                     state,
@@ -16247,6 +16360,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             if !state.show_device_panel {
                 suspend_mixer_input(state);
+                if let Some(link) = &state.tc_client {
+                    link.settings_get("audio_engine");
+                }
             }
             state.show_device_panel = !state.show_device_panel;
             state.show_settings = false;
@@ -16887,6 +17003,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 ));
             }
             notify_osc_raw(state, "/sample_rate", vec![OscType::Int(rate as i32)]);
+        }
+        Message::EngineSourceLock(on) => {
+            state.engine_source_rate_lock = on;
+            if let Some(link) = &state.tc_client {
+                link.settings_set(
+                    "audio_engine",
+                    serde_json::json!({ "source_rate_lock": on }),
+                );
+            }
         }
         Message::EngineQuantum(quantum) => {
             // Under an external owner the quantum is the owner's ALSA period,
@@ -18885,22 +19010,9 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
     // Match Control Room Settings: 16 pt at the current UI scale.
     let text_size = theme::TEXT_DIALOG * scale;
-    let settings = state.device.settings();
-    let modifiers = state.modifiers;
 
     // Caption column shared by every labelled row, so the controls line up.
-    // "Single speed:" wraps above "word clock", so the column only needs the
-    // longest remaining caption.
     const LABEL_W: f32 = 110.0;
-    let section = |label: &'static str| -> Element<'static, Message> {
-        row![
-            text(label).color(theme::text_sec()).size(text_size),
-            iced::widget::rule::horizontal(1),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Center)
-        .into()
-    };
 
     let header = row![
         text("Audio Config")
@@ -18914,32 +19026,59 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
     ]
     .align_y(iced::Alignment::Center);
 
-    let mut body = column![header]
+    // The two-column layout of the settings application's Audio page: the
+    // left column carries DEVICE, GLOBAL and AUDIO ENGINE; DEVICE INFO and
+    // DIAGNOSTICS sit in the right column behind a vertical rule.
+    let mut left = column![device_group(state, LABEL_W)]
         .spacing(theme::SPACE_LG * scale)
-        .width(Length::Fill);
+        .width(Length::Fixed(360.0 * scale));
+    left = left.push(global_section(state, LABEL_W));
+    left = left.push(engine_section(state, LABEL_W));
+    let right = column![
+        device_info_section(state, LABEL_W),
+        diagnostics_section(state, LABEL_W),
+    ]
+    .spacing(theme::SPACE_XL * scale)
+    .width(Length::Fill);
+    let body = column![
+        header,
+        row![
+            left,
+            iced::widget::rule::vertical(1),
+            right,
+        ]
+        .spacing(theme::SPACE_XL * scale)
+        .align_y(iced::Alignment::Start),
+    ]
+    .spacing(theme::SPACE_LG * scale)
+    .width(Length::Fill);
+    popover(state, body.into(), Message::ToggleDevicePanel, 760.0)
+}
 
-    // One device-owned group for every model: identity, clock, sample rate
-    // and the format switches the unit itself holds. `device_group` leaves
-    // out the rows a model has no register for.
-    body = body.push(device_group(state, LABEL_W));
-
-    if state.device.rate_follows_sound_server() || state.device.is_mock() {
-        body = body.push(engine_section(state, LABEL_W));
-    }
-
-    // There is no SPDIF enable/emphasis/professional row here. Those are
-    // generic IEC958 controls that `snd-usb-audio` synthesizes; the hwdep
-    // backends do not expose them. The card's SPDIF settings are "Optical
-    // Out
-    // ADAT/SPDIF" and "SPDIF In TMS"; see PROTOCOL.md's captured UI
-    // reference). They reached TotalControl through the CC-mode ALSA surface,
-    // and once `open()` started refusing CC-mode cards they were three
-    // buttons that could not do anything on any backend. The real
-    // optical-format control lives in the device group above.
-
+/// The GLOBAL group: the protocol-global flags and the width. Capability
+/// gated; one owner per row (EQ + D for record lives here, as in the
+/// settings page).
+fn global_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let settings = state.device.settings();
+    let modifiers = state.modifiers;
     let caps = state.device.capabilities();
-    // Capability only (audit I2): the UC's profile has no DSP surface
-    // (`dsp: false`), so no model veto is needed to exclude it here.
+    let section = |label: &'static str| -> Element<'static, Message> {
+        row![
+            text(label).color(theme::text_sec()).size(text_size),
+            iced::widget::rule::horizontal(1),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let caption = |label: &'static str| {
+        text(label)
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fixed(label_w * scale))
+    };
     if caps.protocol_features {
         let knob_cell =
             |label: &'static str, k: Element<'static, Message>| -> Element<'static, Message> {
@@ -18949,39 +19088,32 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                     .width(Length::Fill)
                     .into()
             };
-        let mut output_row = row![].spacing(theme::SPACE_MD * scale);
-        // Pitch is owned by the slider in the device group above; there is
-        // no pitch knob here.
+        let mut body = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
         if caps.width {
-            output_row = output_row.push(knob_cell(
-                "Width",
-                knob(Knob {
-                    value: settings.width,
-                    range: (-1.0, 1.0),
-                    label: format!("{:+.2}", settings.width),
-                    secondary_value: None,
-                    on_readout_change: None,
-                    arc_from_center: true,
-                    level_arc_color: Some(theme::text_primary()),
-                    interactive: true,
-                    wheel_step: None,
-                    db_curve: false,
-                    log_scale: false,
-                    modifiers,
-                    scale,
-                    on_change: Box::new(|v| Message::WidthChanged(v.clamp(-1.0, 1.0))),
-                    on_reset: Box::new(|| Message::WidthChanged(0.0)),
-                }),
-            ));
+            body = body.push(
+                row![knob_cell(
+                    "Width",
+                    knob(Knob {
+                        value: settings.width,
+                        range: (-1.0, 1.0),
+                        label: format!("{:+.2}", settings.width),
+                        secondary_value: None,
+                        on_readout_change: None,
+                        arc_from_center: true,
+                        level_arc_color: Some(theme::text_primary()),
+                        interactive: true,
+                        wheel_step: None,
+                        db_curve: false,
+                        log_scale: false,
+                        modifiers,
+                        scale,
+                        on_change: Box::new(|v| Message::WidthChanged(v.clamp(-1.0, 1.0))),
+                        on_reset: Box::new(|| Message::WidthChanged(0.0)),
+                    }),
+                )]
+                .spacing(theme::SPACE_MD * scale),
+            );
         }
-        if caps.width {
-            body = body.push(output_row);
-        }
-
-        // The global flags as a two-column grid of equal toggles, the same
-        // family as the sidebar's group cells.  Only include a toggle when
-        // the backend has a path that reaches the device or a real host
-        // mode; otherwise a press would only change cached state.
         let mut flags: Vec<(&'static str, bool, fn(bool) -> Message)> = Vec::new();
         if caps.an12 {
             flags.push(("AN 1>2", settings.an12, Message::An12Changed));
@@ -18989,57 +19121,358 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
         if caps.input_link {
             flags.push(("Input Link", settings.input_link, Message::InputLinkChanged));
         }
-        // EQ + D for record and the optical-out format live in the
-        // device group above, capability-gated there (audit I3): one
-        // owner per row. The copies that stood here were vetoed for
-        // every UC-family model and capability-false elsewhere, so
-        // they never rendered on any backend.
-        if !flags.is_empty() {
-            let mut grid = column![section("GLOBAL")].spacing(theme::SPACE_SM * scale);
-            for pair in flags.chunks(2) {
-                let mut line = row![].spacing(theme::SPACE_SM * scale);
-                for &(label, active, on_toggle) in pair {
-                    line = line.push(
-                        iced::widget::button(strip::centered_label_wide(label, text_size))
-                            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                            .width(Length::Fill)
-                            .style(theme::toggle_button(active, theme::ACCENT))
-                            .on_press(on_toggle(!active)),
-                    );
-                }
-                if pair.len() == 1 {
-                    line = line.push(iced::widget::Space::new().width(Length::Fill));
-                }
-                grid = grid.push(line);
+        for pair in flags.chunks(2) {
+            let mut line = row![].spacing(theme::SPACE_SM * scale);
+            for &(label, active, on_toggle) in pair {
+                line = line.push(
+                    iced::widget::button(strip::centered_label_wide(label, text_size))
+                        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                        .width(Length::Fill)
+                        .style(theme::toggle_button(active, theme::ACCENT))
+                        .on_press(on_toggle(!active)),
+                );
             }
-            body = body.push(grid);
+            if pair.len() == 1 {
+                line = line.push(iced::widget::Space::new().width(Length::Fill));
+            }
+            body = body.push(line);
         }
+        if caps.eq_for_record {
+            body = body.push(
+                row![
+                    caption("EQ + D for record"),
+                    button(strip::centered_label_fixed(
+                        if settings.eq_for_record {
+                            "\u{2713}"
+                        } else {
+                            ""
+                        },
+                        text_size,
+                    ))
+                    .padding(0)
+                    .width(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .style(theme::toggle_button(settings.eq_for_record, theme::ACCENT))
+                    .on_press(Message::EqForRecordChanged(!settings.eq_for_record)),
+                ]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        body.spacing(theme::SPACE_SM * scale)
+            .width(Length::Fill)
+            .into()
     } else if !(caps.word_clock_termination && !caps.eq_for_record) {
-        // This text shows for the backends whose card is short without
-        // the DSP surface (Babyface-classic, CC mode) but not for the
-        // UC, which carries word-clock termination and the optical
-        // format without EQ-for-record (its profile globals). The
-        // Babyface-classic carries neither global (clock and sample
-        // rate only), so the listed features are absent there exactly
-        // as the text says; CC backends report no word-clock
-        // termination. The capability pair replaces the old UC model
-        // check with the same truth table (audit I2, decode-based).
-        // Say why the card is shorter rather than leaving two knobs and
-        // five toggles silently missing: on the class-compliant personality
-        // everything below the sample rate lives in RME's own protocol.
-        body = body.push(
-            text(
-                "Class Compliant mode: routing, preamps, gains and clock only. \
-                 Pitch, Width, MS Proc, AN 1>2, Input Link, EQ + D for record and \
-                 the optical-out format are RME-protocol features, and the \
-                 strips drop EQ, Trim, Phase \u{00d8}, Split and Loopback for the \
-                 same reason.",
-            )
+        // Say why the card is shorter rather than leaving rows silently
+        // missing: on the class-compliant personality everything below the
+        // sample rate lives in RME's own protocol.
+        text(
+            "Class Compliant mode: routing, preamps, gains and clock only. \
+             Pitch, Width, MS Proc, AN 1>2, Input Link, EQ + D for record and \
+             the optical-out format are RME-protocol features, and the \
+             strips drop EQ, Trim, Phase \u{00d8}, Split and Loopback for the \
+             same reason.",
+        )
+        .color(theme::text_sec())
+        .size(text_size)
+        .into()
+    } else {
+        iced::widget::Space::new().into()
+    }
+}
+
+/// The right column's DEVICE INFO group: identity and live stream facts,
+/// as the settings page reports them.
+fn device_info_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let section = |label: &'static str| -> Element<'static, Message> {
+        row![
+            text(label).color(theme::text_sec()).size(text_size),
+            iced::widget::rule::horizontal(1),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let caption = |label: &'static str| {
+        text(label)
             .color(theme::text_sec())
-            .size(text_size),
+            .size(text_size)
+            .width(Length::Fixed(label_w * scale))
+    };
+    let row_for = |label: &'static str, value: String| -> Element<'static, Message> {
+        row![
+            caption(label),
+            text(value).color(theme::text_sec()).size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    };
+    let mut body = column![section("DEVICE INFO")]
+        .spacing(theme::SPACE_MD * scale)
+        .width(Length::Fill);
+    let model = state.device.canonical_model();
+    body = body.push(row_for(
+        "Model",
+        if model.is_empty() {
+            "\u{2014}".into()
+        } else {
+            model.to_string()
+        },
+    ));
+    body = body.push(row_for(
+        "Serial",
+        state
+            .device
+            .serial()
+            .map(str::to_string)
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    body = body.push(row_for(
+        "Firmware",
+        state
+            .device
+            .firmware()
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    let sync = state.device.input_sync_status();
+    for (label, kind) in [
+        ("S/PDIF coax", SyncInput::SpdifCoax),
+        ("Optical", SyncInput::Optical),
+        ("Word clock", SyncInput::WordClock),
+    ] {
+        let value = match sync.iter().flatten().find(|s| s.input == kind) {
+            Some(s) if s.lock => match s.rate {
+                Some(rate) => format!("Lock \u{00b7} {}", hz_label(rate)),
+                None => "Lock".into(),
+            },
+            Some(_) => "No lock".into(),
+            None => "No signal".into(),
+        };
+        body = body.push(row_for(label, value));
+    }
+    body = body.push(row_for(
+        "State",
+        if state.pcm_state.is_empty() {
+            "No playback stream".into()
+        } else {
+            state.pcm_state.clone()
+        },
+    ));
+    body = body.push(row_for(
+        "Format",
+        state
+            .card_stream
+            .map(|stream| stream.format.label().to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    body = body.push(row_for(
+        "Channels",
+        state
+            .card_stream
+            .filter(|stream| stream.channels > 0)
+            .map(|stream| stream.channels.to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+    ));
+    body.into()
+}
+
+
+/// The right column's DIAGNOSTICS group: the transport counters in the
+/// three reset groups. Counting runs on every tick, independent of this
+/// panel; `reset` rebaselines the counted rows.
+fn diagnostics_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let text_size = theme::TEXT_DIALOG * scale;
+    let caption = |label: &'static str| {
+        text(label)
+            .color(theme::text_sec())
+            .size(text_size)
+            .width(Length::Fixed(label_w * scale))
+    };
+    let mut body = column![
+        row![
+            text("DIAGNOSTICS").color(theme::text_sec()).size(text_size),
+            iced::widget::rule::horizontal(1),
+            strip::hint(
+                button(strip::centered_label_auto(
+                    "reset",
+                    theme::TEXT_DIALOG * scale
+                ))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
+                .style(theme::ghost_button)
+                .on_press(Message::ResetTransportErrors),
+                "Clear counters.",
+                scale,
+            ),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+    let frames = |value: Option<u32>| {
+        value
+            .map(|frames| format!("{frames} frames"))
+            .unwrap_or_else(|| "\u{2014}".into())
+    };
+    for (label, value) in [
+        ("Delay", frames(state.pcm_delay)),
+        ("Ring fill", frames(state.pcm_fill)),
+    ] {
+        body = body.push(
+            row![
+                caption(label),
+                text(value).color(theme::text_sec()).size(text_size),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
         );
     }
-    popover(state, body.into(), Message::ToggleDevicePanel, 360.0)
+    if let (Some(now), Some(base)) = (state.transport_counters, state.transport_baseline) {
+        let delta = transport_delta(&now, &base);
+        let perrun_base = state.transport_perrun_base.unwrap_or(now);
+        let perrun = transport_delta(&now, &perrun_base);
+        let usb_run = perrun.in_status_err + perrun.out_pkt_status;
+        let bad_run_in = perrun.in_short + perrun.in_misaligned;
+        let bad_run_out = perrun.out_pkt_len_err + perrun.out_capacity_err;
+        let feedback_run = perrun.in_pos_gap
+            + perrun.in_frames_mismatch
+            + perrun.out_fb_ahead
+            + perrun.out_fb_stale;
+        let pointer = delta.hw_ptr_mismatch + delta.delta_zero;
+        let (stall_value, stall_bad, stall_tip) =
+            if ring_cushion_ns(state.card_stream).is_some() {
+                (
+                    format!("{:.1} ms", now.ring_max_stall_ns as f64 / 1_000_000.0),
+                    u32::from(max_stall_is_red(
+                        state.card_stream,
+                        now.ring_max_stall_ns,
+                    )),
+                    "Current stream. Longest host write stall after startup; red when it exceeds the playable ring cushion (buffer minus one period) at the current rate. Correlate with underrun/overrun.",
+                )
+            } else {
+                (
+                    "\u{2014}".into(),
+                    0,
+                    "No playback stream: max stall is measured only while a stream runs.",
+                )
+            };
+        let sections: [(
+            &'static str,
+            &'static str,
+            Vec<(&'static str, String, u32, &'static str)>,
+        ); 3] = [
+            (
+                "Scheduling",
+                "Underrun/overrun are cumulative and cleared by reset: the metric for tuning quantum and host load. Never cleared by a stream restart.",
+                vec![(
+                    "underrun / overrun",
+                    format!("{} / {}", delta.out_underruns, delta.in_overruns),
+                    delta.out_underruns + delta.in_overruns,
+                    "Cumulative. Playback ring ran dry / capture ring overflowed.",
+                )],
+            ),
+            (
+                "This stream",
+                "Cleared when the stream restarts: a rate or quantum change, or a recovery. Not cleared by starting or stopping a player. Ring stall and packet-level transport detail for the current stream.",
+                vec![
+                    ("max stall", stall_value, stall_bad, stall_tip),
+                    (
+                        "usb",
+                        usb_run.to_string(),
+                        usb_run,
+                        "USB packet status errors this stream.",
+                    ),
+                    (
+                        "bad packets",
+                        format!("{} / {}", bad_run_in, bad_run_out),
+                        bad_run_in + bad_run_out,
+                        "Short, malformed or dropped packets this stream.",
+                    ),
+                    (
+                        "feedback",
+                        feedback_run.to_string(),
+                        feedback_run,
+                        "Clock-tracking packet detail this stream: position gaps, frame-count mismatches, feedback ahead/stale.",
+                    ),
+                ],
+            ),
+            (
+                "Session",
+                "Cumulative, cleared by reset. Engine, transport and clock faults accumulated since the last reset.",
+                vec![
+                    (
+                        "recover",
+                        delta.recoveries.to_string(),
+                        delta.recoveries,
+                        "Cumulative. Driver engine restarted after a fault.",
+                    ),
+                    (
+                        "gaps",
+                        format!("{} / {}", delta.in_gaps, delta.out_gaps),
+                        delta.in_gaps + delta.out_gaps,
+                        "Cumulative. Missing USB packets (late or absent completions).",
+                    ),
+                    (
+                        "rate mismatch",
+                        delta.rate_mismatch.to_string(),
+                        delta.rate_mismatch,
+                        "Cumulative. Sustained capture cadence disagrees with the set rate.",
+                    ),
+                    (
+                        "pointer",
+                        pointer.to_string(),
+                        pointer,
+                        "Cumulative. Driver buffer pointer diverged from the ALSA core pointer.",
+                    ),
+                    (
+                        "events dropped",
+                        delta.events_dropped.to_string(),
+                        delta.events_dropped,
+                        "Cumulative. Control events discarded (hwdep queue full).",
+                    ),
+                ],
+            ),
+        ];
+        for (header, header_tip, rows) in sections {
+            body = body.push(strip::hint(
+                header3(header, scale),
+                header_tip,
+                scale,
+            ));
+            for (label, value, bad, tip) in rows {
+                let colour = if bad == 0 {
+                    theme::text_sec()
+                } else {
+                    Color::from_rgb8(0xe0, 0x5a, 0x5a)
+                };
+                body = body.push(
+                    row![
+                        strip::hint(
+                            text(label).size(text_size).color(theme::text_sec()),
+                            tip,
+                            scale
+                        ),
+                        iced::widget::Space::new().width(Length::Fill),
+                        text(value).size(text_size).color(colour),
+                    ]
+                    .spacing(theme::SPACE_MD * scale)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
+    } else {
+        body = body.push(
+            text("The daemon does not publish driver diagnostics.")
+                .color(theme::text_sec())
+                .size(text_size),
+        );
+    }
+    body.into()
 }
 
 /// The card of the Audio Configuration inspector, docked immediately left
@@ -22331,16 +22764,6 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             .align_y(iced::Alignment::Center)
     };
 
-    let firmware = state
-        .device
-        .firmware()
-        .map(|f| f.to_string())
-        .unwrap_or_else(|| "\u{2014}".into());
-    let serial = state
-        .device
-        .serial()
-        .map(str::to_string)
-        .unwrap_or_else(|| "\u{2014}".into());
     // The device rate row: an editable picker of the device-supported rates.
     // Selecting a rate routes through the engine-rate path for rate-following
     // devices, so it changes the card, not just the model value.
@@ -22575,13 +22998,6 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             Message::SpdifProfessionalChanged,
         ));
     }
-    if caps.eq_for_record {
-        body = body.push(check_row(
-            "EQ + D for record",
-            settings.eq_for_record,
-            Message::EqForRecordChanged(!settings.eq_for_record),
-        ));
-    }
     // Software word-clock termination is capability-gated: the earlier UC
     // sets termination with a rear mechanical switch and reports no software
     // control, so the row is hidden there.
@@ -22647,57 +23063,6 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             .spacing(theme::SPACE_MD * scale)
             .align_y(iced::Alignment::Center),
         );
-    }
-    if state.device.firmware().is_some() {
-        body = body.push(
-            row![
-                caption("Firmware"),
-                readout(firmware, text_size),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    if state.device.serial().is_some() {
-        body = body.push(
-            row![
-                caption("Serial"),
-                readout(serial, text_size),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    // Digital-input lock and detected rate.  Only UCX reports the status
-    // word, and only inputs that carry a signal get a row, so an unused
-    // unit does not grow a permanent diagnostic block.
-    let sync = state.device.input_sync_status();
-    let present: Vec<_> = sync.iter().flatten().collect();
-    if !present.is_empty() {
-        body = body.push(section("INPUT STATUS"));
-        for sync in present {
-            let label = match sync.input {
-                SyncInput::SpdifCoax => "S/PDIF coax",
-                SyncInput::Optical => "Optical",
-                SyncInput::WordClock => "Word clock",
-            };
-            let state_text = if sync.lock { "Lock" } else { "No lock" };
-            let rate = if sync.lock {
-                sync.rate
-                    .map(rate_label)
-                    .unwrap_or_else(|| "\u{2014}".into())
-            } else {
-                "\u{2014}".into()
-            };
-            body = body.push(
-                row![
-                    caption(label),
-                    readout(format!("{state_text} \u{00b7} {rate}"), text_size),
-                ]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-            );
-        }
     }
     body.spacing(theme::SPACE_MD * scale)
         .width(Length::Fill)
@@ -22958,18 +23323,6 @@ fn engine_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
     });
     body = body.push(
         row![
-            caption("Latency in"),
-            strip::hint(
-                latency_in_readout(state, rtl_clock),
-                "Latency in (analog input to host)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .align_y(iced::Alignment::Start),
-    );
-    body = body.push(
-        row![
             caption("Latency out"),
             strip::hint(
                 latency_out_readout(state, rtl_clock),
@@ -22980,177 +23333,121 @@ fn engine_section(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Start),
     );
-    // Transport diagnostics in three sections by reset behaviour:
-    //  - Scheduling: underrun/overrun, cumulative, cleared only by reset.
-    //  - This stream: ring stall and per-run transport detail, cleared on
-    //    stream restart (rate/quantum change or recovery), not by player
-    //    start/stop.
-    //  - Session: cumulative counters, cleared only by reset.
-    // `reset` rebaselines the counted rows; max stall follows the stream.
-    // Counting runs on every tick, independent of this drawer. The manual
-    // explains meaning and mitigation.
-    if let (Some(now), Some(base)) = (state.transport_counters, state.transport_baseline) {
-        let delta = transport_delta(&now, &base);
-        // Per-run detail since the last reset (or engine-run start). The
-        // kernel resets these counters on every engine run; the baseline
-        // makes `reset` clear them too, so no row survives a reset.
-        let perrun_base = state.transport_perrun_base.unwrap_or(now);
-        let perrun = transport_delta(&now, &perrun_base);
+    body = body.push(
+        row![
+            caption("Latency in"),
+            strip::hint(
+                latency_in_readout(state, rtl_clock),
+                "Latency in (analog input to host)",
+                scale,
+            ),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Start),
+    );
+    if let Some(stream) = state.card_stream {
         body = body.push(
             row![
-                strip::hint(header2("Diagnostics", scale), "Transport error counters.", scale),
-                iced::widget::Space::new().width(Length::Fill),
-                strip::hint(
-                    button(strip::centered_label_auto(
-                        "reset",
-                        theme::TEXT_DIALOG * scale
-                    ))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .style(theme::ghost_button)
-                    .on_press(Message::ResetTransportErrors),
-                    "Clear counters.",
-                    scale,
-                ),
+                caption("Period"),
+                text(format!("{} frames", stream.period))
+                    .color(theme::text_sec())
+                    .size(text_size),
             ]
             .spacing(theme::SPACE_MD * scale)
             .align_y(iced::Alignment::Center),
         );
-        // Section 2 values: per-run transport detail (this stream). The
-        // per-run counters reset on stream restart, so the expected startup
-        // and rate-switch packet burst is naturally excluded.
-        let usb_run = perrun.in_status_err + perrun.out_pkt_status;
-        let bad_run_in = perrun.in_short + perrun.in_misaligned;
-        let bad_run_out = perrun.out_pkt_len_err + perrun.out_capacity_err;
-        let feedback_run = perrun.in_pos_gap
-            + perrun.in_frames_mismatch
-            + perrun.out_fb_ahead
-            + perrun.out_fb_stale;
-        // Section 3 values: cumulative session counters.
-        let pointer = delta.hw_ptr_mismatch + delta.delta_zero;
-        // The max stall is a per-stream watermark. Judge it only against the
-        // stream that produced it: the playable ring cushion is the queued
-        // audio above the next period, in time. No stream means no judgement.
-        let (stall_value, stall_bad, stall_tip) =
-            if ring_cushion_ns(state.card_stream).is_some() {
-                (
-                    format!("{:.1} ms", now.ring_max_stall_ns as f64 / 1_000_000.0),
-                    u32::from(max_stall_is_red(
-                        state.card_stream,
-                        now.ring_max_stall_ns,
-                    )),
-                    "Current stream. Longest host write stall after startup; red when it exceeds the playable ring cushion (buffer minus one period) at the current rate. Correlate with underrun/overrun.",
-                )
-            } else {
-                (
-                    "\u{2014}".into(),
-                    0,
-                    "No playback stream: max stall is measured only while a stream runs.",
-                )
-            };
-        let sections: [(
-            &'static str,
-            &'static str,
-            Vec<(&'static str, String, u32, &'static str)>,
-        ); 3] = [
-            (
-                "Scheduling",
-                "Underrun/overrun are cumulative and cleared by reset: the metric for tuning quantum and host load. Never cleared by a stream restart.",
-                vec![(
-                    "underrun / overrun",
-                    format!("{} / {}", delta.out_underruns, delta.in_overruns),
-                    delta.out_underruns + delta.in_overruns,
-                    "Cumulative. Playback ring ran dry / capture ring overflowed.",
-                )],
-            ),
-            (
-                "This stream",
-                "Cleared when the stream restarts: a rate or quantum change, or a recovery. Not cleared by starting or stopping a player. Ring stall and packet-level transport detail for the current stream.",
-                vec![
-                    ("max stall", stall_value, stall_bad, stall_tip),
-                    (
-                        "usb",
-                        usb_run.to_string(),
-                        usb_run,
-                        "USB packet status errors this stream.",
-                    ),
-                    (
-                        "bad packets",
-                        format!("{} / {}", bad_run_in, bad_run_out),
-                        bad_run_in + bad_run_out,
-                        "Short, malformed or dropped packets this stream.",
-                    ),
-                    (
-                        "feedback",
-                        feedback_run.to_string(),
-                        feedback_run,
-                        "Clock-tracking packet detail this stream: position gaps, frame-count mismatches, feedback ahead/stale.",
-                    ),
-                ],
-            ),
-            (
-                "Session",
-                "Cumulative, cleared by reset. Engine, transport and clock faults accumulated since the last reset.",
-                vec![
-                    (
-                        "recover",
-                        delta.recoveries.to_string(),
-                        delta.recoveries,
-                        "Cumulative. Driver engine restarted after a fault.",
-                    ),
-                    (
-                        "gaps",
-                        format!("{} / {}", delta.in_gaps, delta.out_gaps),
-                        delta.in_gaps + delta.out_gaps,
-                        "Cumulative. Missing USB packets (late or absent completions).",
-                    ),
-                    (
-                        "rate mismatch",
-                        delta.rate_mismatch.to_string(),
-                        delta.rate_mismatch,
-                        "Cumulative. Sustained capture cadence disagrees with the set rate.",
-                    ),
-                    (
-                        "pointer",
-                        pointer.to_string(),
-                        pointer,
-                        "Cumulative. Driver buffer pointer diverged from the ALSA core pointer.",
-                    ),
-                    (
-                        "events dropped",
-                        delta.events_dropped.to_string(),
-                        delta.events_dropped,
-                        "Cumulative. Control events discarded (hwdep queue full).",
-                    ),
-                ],
-            ),
-        ];
-        for (header, header_tip, rows) in sections {
-            body = body.push(strip::hint(
-                header3(header, scale),
-                header_tip,
-                scale,
-            ));
-            for (label, value, bad, tip) in rows {
-                let colour = if bad == 0 {
-                    theme::text_sec()
-                } else {
-                    Color::from_rgb8(0xe0, 0x5a, 0x5a)
-                };
-                body = body.push(
-                    row![
-                        strip::hint(
-                            text(label).size(text_size).color(theme::text_sec()),
-                            tip,
-                            scale
-                        ),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text(value).size(text_size).color(colour),
-                    ]
-                    .spacing(theme::SPACE_MD * scale)
-                    .align_y(iced::Alignment::Center),
-                );
-            }
-        }
+        body = body.push(
+            row![
+                caption("Ring buffer"),
+                text(format!("{} frames", stream.buffer))
+                    .color(theme::text_sec())
+                    .size(text_size),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    let source_label = if let Some(conductor) = state.conductor.as_ref() {
+        conductor.name.clone()
+    } else if external_owner {
+        clock_owner_name(state)
+    } else {
+        "\u{2014}".into()
+    };
+    body = body.push(
+        row![
+            caption("Source"),
+            text(source_label).color(theme::text_sec()).size(text_size),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    );
+    let source_rate = state
+        .conductor
+        .as_ref()
+        .map(|conductor| conductor.force_rate)
+        .unwrap_or(0);
+    if source_rate > 0 {
+        body = body.push(
+            row![
+                caption("Source rate"),
+                text(hz_label(source_rate))
+                    .color(theme::text_sec())
+                    .size(text_size),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    // The source-rate lock: editable while PipeWire is present and no node
+    // conducts the rate (the settings page's law). It stays visible and
+    // keeps its checked state while inoperable.
+    let lock_editable = !external_owner && clock.is_some() && state.conductor.is_none();
+    let lock_check = button(strip::centered_label_fixed(
+        if state.engine_source_rate_lock {
+            "\u{2713}"
+        } else {
+            ""
+        },
+        text_size,
+    ))
+    .padding(0)
+    .width(Length::Fixed(SETTINGS_CONTROL_H * scale))
+    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+    .style(theme::toggle_button(
+        state.engine_source_rate_lock,
+        theme::ACCENT,
+    ));
+    let lock_row = row![
+        caption(""),
+        if lock_editable {
+            lock_check
+                .on_press(Message::EngineSourceLock(!state.engine_source_rate_lock))
+        } else {
+            lock_check
+        },
+        text("Force graph to source rate")
+            .color(theme::text_sec())
+            .size(text_size),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .align_y(iced::Alignment::Center);
+    body = body.push(strip::hint(
+        lock_row,
+        "Only use this when the source is not a DAW.",
+        scale,
+    ));
+    if !state.pcm_state.is_empty() {
+        body = body.push(
+            row![
+                caption("State"),
+                text(state.pcm_state.clone())
+                    .color(theme::text_sec())
+                    .size(text_size),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
     }
     if let Some((percent, db)) = state.host_volume {
         let colour = if db < -0.5 {
@@ -31057,9 +31354,26 @@ mod tests {
             DeviceKind::from_canonical_model("Digiface USB"),
             Some(DeviceKind::Digiface)
         );
-        // A profile with no selectable kind, and an unknown name, both
-        // resolve to none instead of a substring guess.
-        assert_eq!(DeviceKind::from_canonical_model("Fireface UFX III"), None);
+        // Every real profile resolves to its own kind; an unknown name
+        // resolves to none instead of a substring guess.
+        assert_eq!(
+            DeviceKind::from_canonical_model("Fireface UFX III"),
+            Some(DeviceKind::UfxIii)
+        );
+        assert_eq!(
+            DeviceKind::from_canonical_model("Fireface UFX III (USB2)"),
+            Some(DeviceKind::UfxIii)
+        );
+        assert_eq!(
+            DeviceKind::from_canonical_model("MADIface XT (USB2)"),
+            Some(DeviceKind::MadifaceXt)
+        );
+        assert_eq!(
+            DeviceKind::from_canonical_model("USB.MADI"),
+            Some(DeviceKind::UsbMadi)
+        );
+        // The phantom UC II has no selectable kind, deliberately.
+        assert_eq!(DeviceKind::from_canonical_model("Fireface UC II"), None);
         assert_eq!(DeviceKind::from_canonical_model(""), None);
     }
 
@@ -31075,6 +31389,24 @@ mod tests {
             DeviceKind::BabyfaceClassic,
             DeviceKind::BabyfacePro,
             DeviceKind::Digiface,
+            DeviceKind::BabyfaceProFx,
+            DeviceKind::Ufx,
+            DeviceKind::UfxIi,
+            DeviceKind::UfxIii,
+            DeviceKind::UfxPlus,
+            DeviceKind::Fireface802,
+            DeviceKind::UcxIi,
+            DeviceKind::MadifacePro,
+            DeviceKind::MadifaceUsb,
+            DeviceKind::DigifaceAes,
+            DeviceKind::DigifaceDante,
+            DeviceKind::DigifaceRavenna,
+            DeviceKind::MultifaceIii,
+            DeviceKind::MultifaceDante,
+            DeviceKind::MadifaceXt,
+            DeviceKind::DigifaceAvb,
+            DeviceKind::RmeUsbIo,
+            DeviceKind::UsbMadi,
             DeviceKind::MockUcx,
             DeviceKind::MockUc,
             DeviceKind::MockBabyfaceClassic,

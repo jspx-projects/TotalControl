@@ -32,9 +32,9 @@ pub mod ufx_plus;
 use crate::profile::{DeviceProfile, ProfileId};
 
 /// The compiled profile table. One entry per supported `(model, transport)`.
-/// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
-/// entries are experimental: no kernel driver or hardware backend serves
-/// them yet, and selection reaches them only through the mock simulation.
+/// Every entry except the UC II simulation profile is served through a
+/// kernel hwdep node; the UC II entry is reachable through the mock
+/// simulation only and its USB product identity is never bound.
 pub const ALL: [&DeviceProfile; 29] = [
     &uc::PC,
     &uc::AP,

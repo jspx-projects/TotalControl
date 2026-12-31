@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use totalcontrol_core::babyface_classic::BabyfaceClassic;
 use totalcontrol_core::fireface::device::{DeviceInfo, Model};
+use totalcontrol_core::fireface::packed_device::PackedFireface;
+use totalcontrol_core::profile::ProfileId;
 
 /// The tray configuration: the last served unit and the Remote port.
 pub use totalcontrol_core::tray_config::Config as Selection;
@@ -23,15 +26,20 @@ pub use totalcontrol_core::tray_config::Config as Selection;
 /// One discovered unit, as the menu needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
-    pub model: Model,
+    /// The canonical model name (`Model::name` for UC/UCX, the profile's
+    /// `model_name` otherwise): the string the server reports as served.
+    pub name: String,
+    /// The `--model` switch argument naming this unit's class
+    /// (`uc`/`ucx`/`babyface-classic`/`babyface-pro`/`packed`).
+    pub switch_arg: &'static str,
     pub serial: String,
     /// The driver ABI serves this build.
     pub compatible: bool,
 }
 
 impl Unit {
-    pub fn name(&self) -> &'static str {
-        self.model.name()
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// `Fireface UCX (serial)`, with the driver warning when unusable.  The
@@ -55,22 +63,78 @@ impl Unit {
     }
 }
 
-/// Every hwdep-visible Fireface, compatible or not.
+/// Every hwdep-visible unit, compatible or not: the UC/UCX funnel first,
+/// then the Babyface pair, then every packed profile.  The three sources
+/// are disjoint by USB product id; a `(name, serial)` already listed is
+/// not listed twice (an empty serial is not an identity, so it never
+/// deduplicates).
 pub fn scan() -> Vec<Unit> {
-    totalcontrol_core::fireface::device::Fireface::enumerate_all()
+    let mut units: Vec<Unit> = totalcontrol_core::fireface::device::Fireface::enumerate_all()
         .into_iter()
         .map(|info: DeviceInfo| {
             let compatible = info.abi_compatible();
             Unit {
-                model: info.model,
+                name: info.model.name().to_string(),
+                switch_arg: model_arg(info.model),
                 serial: info.serial,
                 compatible,
             }
         })
-        .collect()
+        .collect();
+    let mut push = |unit: Unit, units: &mut Vec<Unit>| {
+        let duplicate = !unit.serial.is_empty()
+            && units
+                .iter()
+                .any(|seen| seen.name == unit.name && seen.serial == unit.serial);
+        if !duplicate {
+            units.push(unit);
+        }
+    };
+    for (name, switch_arg, entries) in [
+        (
+            totalcontrol_core::profiles::profile(ProfileId::BabyfaceClassic)
+                .model_name
+                .to_string(),
+            "babyface-classic",
+            BabyfaceClassic::discover_all(),
+        ),
+        (
+            totalcontrol_core::profiles::profile(ProfileId::BabyfacePro)
+                .model_name
+                .to_string(),
+            "babyface-pro",
+            BabyfaceClassic::discover_pro_all(),
+        ),
+    ] {
+        for (_, serial, compatible) in entries {
+            push(
+                Unit {
+                    name: name.clone(),
+                    switch_arg,
+                    serial,
+                    compatible,
+                },
+                &mut units,
+            );
+        }
+    }
+    for (_, profile_id, serial, compatible) in PackedFireface::discover_all() {
+        push(
+            Unit {
+                name: totalcontrol_core::profiles::profile(profile_id)
+                    .model_name
+                    .to_string(),
+                switch_arg: "packed",
+                serial,
+                compatible,
+            },
+            &mut units,
+        );
+    }
+    units
 }
 
-/// The daemon's argument for a model.
+/// The daemon's argument for a UC/UCX model.
 pub fn model_arg(model: Model) -> &'static str {
     match model {
         Model::Uc => "uc",
@@ -715,7 +779,7 @@ pub fn switch_to(model: &str, serial: &str) -> Result<Running, String> {
             Ok(running)
         }
         _ => {
-            let switched = switch(model_arg(unit.model), Some(&unit.serial))?;
+            let switched = switch(unit.switch_arg, Some(&unit.serial))?;
             let same_serial = unit.serial.is_empty()
                 || switched.serial.as_deref() == Some(unit.serial.as_str());
             if switched.model != unit.name() || !same_serial {
@@ -804,7 +868,8 @@ mod tests {
 
     fn unit(model: Model) -> Unit {
         Unit {
-            model,
+            name: model.name().to_string(),
+            switch_arg: model_arg(model),
             serial: "test".into(),
             compatible: true,
         }

@@ -1856,6 +1856,12 @@ pub fn profile_for_usb_product(vendor: u32, usb_product: u32) -> Option<ProfileI
     if vendor != 0 && vendor != 0x2a39 && vendor != 0x0424 {
         return None;
     }
+    // The UC II identity (`0x3f81`) is not a retail product; the
+    // kernel never binds it and the packed backend never claims
+    // it. Its profile serves the mock simulation only.
+    if usb_product == crate::fireface::abi::PRODUCT_UC_II {
+        return None;
+    }
     // The USB 2.0 personalities share the mixer product with
     // their USB 3.0 siblings but carry reduced wire counts and
     // their own profiles; select them by USB product id.
@@ -1923,9 +1929,30 @@ impl PackedFireface<HwdepPackedTransport> {
     /// Every bound packed unit the kernel driver exposes, as
     /// `(card, profile, serial)` triples, selected by USB product id.
     pub fn discover() -> Vec<(i32, ProfileId, String)> {
+        Self::discover_entries(false)
+            .into_iter()
+            .filter(|(_, _, _, compatible)| *compatible)
+            .map(|(card, profile_id, serial, _)| (card, profile_id, serial))
+            .collect()
+    }
+
+    /// Every bound packed unit, including ones whose driver ABI this
+    /// build cannot serve, as `(card, profile, serial, compatible)`
+    /// quadruples.  Enumeration only: the caller lists incompatible
+    /// units with a warning and never opens them for service.
+    pub fn discover_all() -> Vec<(i32, ProfileId, String, bool)> {
+        Self::discover_entries(true)
+    }
+
+    fn discover_entries(unchecked: bool) -> Vec<(i32, ProfileId, String, bool)> {
         let mut found = Vec::new();
         for card in 0..32 {
-            let Ok(hw) = Hwdep::open(card) else {
+            let opened = if unchecked {
+                Hwdep::open_unchecked(card)
+            } else {
+                Hwdep::open(card)
+            };
+            let Ok(hw) = opened else {
                 continue;
             };
             let Ok(info) = hw.info() else {
@@ -1934,7 +1961,8 @@ impl PackedFireface<HwdepPackedTransport> {
             let Some(profile_id) = profile_for_usb_product(info.vendor, info.product) else {
                 continue;
             };
-            found.push((card, profile_id, info.serial_str()));
+            let compatible = info.abi >= crate::fireface::abi::ABI_VERSION;
+            found.push((card, profile_id, info.serial_str(), compatible));
         }
         found
     }
@@ -2407,12 +2435,24 @@ mod tests {
             Some(ProfileId::UsbMadi)
         );
         assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_AVB_USB2),
+            Some(ProfileId::DigifaceAvb)
+        );
+        assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_AVB_USB3),
             Some(ProfileId::DigifaceAvb)
         );
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_DANTE_USB2),
             Some(ProfileId::DigifaceDante)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_DANTE_USB3),
+            Some(ProfileId::DigifaceDante)
+        );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_RAVENNA_USB2),
+            Some(ProfileId::DigifaceRavenna)
         );
         assert_eq!(
             profile_for_usb_product(0x2a39, PRODUCT_DIGIFACE_RAVENNA_USB3),
@@ -2422,6 +2462,13 @@ mod tests {
             profile_for_usb_product(0x2a39, PRODUCT_RME_USB_IO_USB2),
             Some(ProfileId::RmeUsbIo)
         );
+        assert_eq!(
+            profile_for_usb_product(0x2a39, PRODUCT_RME_USB_IO_USB3),
+            Some(ProfileId::RmeUsbIo)
+        );
+        // The UC II identity is not a retail product and is
+        // never claimed by the packed backend.
+        assert_eq!(profile_for_usb_product(0x2a39, PRODUCT_UC_II), None);
         assert_eq!(profile_for_usb_product(0x2a39, 0x9999), None);
         assert_eq!(profile_for_usb_product(0x1234, PRODUCT_UCX_II), None);
     }

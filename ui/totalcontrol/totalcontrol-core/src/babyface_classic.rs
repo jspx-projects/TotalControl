@@ -534,14 +534,38 @@ impl BabyfaceClassic {
     /// Every consumer of `variant` the kernel driver exposes, as
     /// `(card, serial)` pairs.
     fn discover_variant(variant: Variant) -> Vec<(i32, String)> {
+        Self::discover_variant_entries(variant, false)
+            .into_iter()
+            .filter(|(_, _, compatible)| *compatible)
+            .map(|(card, serial, _)| (card, serial))
+            .collect()
+    }
+
+    /// Every consumer of `variant`, including ones whose driver ABI
+    /// this build cannot serve, as `(card, serial, compatible)`
+    /// triples.  Enumeration only.
+    fn discover_variant_all(variant: Variant) -> Vec<(i32, String, bool)> {
+        Self::discover_variant_entries(variant, true)
+    }
+
+    fn discover_variant_entries(
+        variant: Variant,
+        unchecked: bool,
+    ) -> Vec<(i32, String, bool)> {
         let mut found = Vec::new();
         for card in 0..32 {
-            let Ok(hw) = Hwdep::open(card) else {
+            let opened = if unchecked {
+                Hwdep::open_unchecked(card)
+            } else {
+                Hwdep::open(card)
+            };
+            let Ok(hw) = opened else {
                 continue;
             };
             if let Ok(info) = hw.info() {
                 if variant.matches_product(info.product) {
-                    found.push((card, info.serial_str()));
+                    let compatible = info.abi >= crate::fireface::abi::ABI_VERSION;
+                    found.push((card, info.serial_str(), compatible));
                 }
             }
         }
@@ -558,6 +582,18 @@ impl BabyfaceClassic {
     /// `(card, serial)` pairs.
     pub fn discover_pro() -> Vec<(i32, String)> {
         Self::discover_variant(Variant::Pro)
+    }
+
+    /// Every Babyface-classic, including driver-incompatible ones,
+    /// as `(card, serial, compatible)` triples.
+    pub fn discover_all() -> Vec<(i32, String, bool)> {
+        Self::discover_variant_all(Variant::Classic)
+    }
+
+    /// Every Babyface Pro, including driver-incompatible ones, as
+    /// `(card, serial, compatible)` triples.
+    pub fn discover_pro_all() -> Vec<(i32, String, bool)> {
+        Self::discover_variant_all(Variant::Pro)
     }
 
     /// The UcBf product this handle serves.

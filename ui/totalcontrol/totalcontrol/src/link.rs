@@ -3553,6 +3553,7 @@ fn engine_status_json(
         "conductor": conductor,
         "stream": snap.stream.map(|st| serde_json::json!({
             "rate": st.rate, "period": st.period, "buffer": st.buffer, "channels": st.channels,
+            "format": st.format.label(),
         })),
         "pcm_delay": snap.delay,
         "pcm_fill": snap.fill,

@@ -16,10 +16,10 @@
 //! for inputs and outputs, then generated MADI names).
 //! Operations and clocks are the UFX II sibling set, provisional
 //! until the per-product capability-mask
-//! bits are differential-decoded. No kernel driver binds the
-//! USB 3.0 personality yet; this profile is reachable through the
-//! mock simulation only. The USB 2.0 personality below is
-//! kernel-bound.
+//! bits are differential-decoded. The kernel binds the USB 3.0
+//! personality at alternate 2 and the USB 2.0 personality below
+//! at alternate 1; hardware stream-open confirmation is pending
+//! for both.
 
 use crate::profile::{
     ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId,

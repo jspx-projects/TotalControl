@@ -1737,7 +1737,11 @@ Its title is `Audio Config`, matching the Options menu item. The device card's
 tooltip is `Audio Config` while a device is connected and `Audio Config (only
 while a device is connected)` otherwise. The panel is a scrollable inspector, not
 a modal and not dimmed; a click outside or `Escape` closes it. It starts with
-the group the unit itself owns. Where
+the group the unit itself owns. The panel has two columns. The left column is
+360 px at scale 1 and holds DEVICE, GLOBAL and AUDIO ENGINE. A vertical rule
+separates it from DEVICE INFO and DIAGNOSTICS in the right column. The
+two-column shape is the settings application's Audio Config shape (§16.10).
+Where
 the unit has no readback, the saved scene value is written at connect and the
 sheet shows that value. A value is written when it changes there.
 
@@ -1755,8 +1759,6 @@ sheet shows that value. A value is written when it changes there.
 | Word clock in<br>75 Ohm termination | — | yes |
 | EQ + D for record | — | yes |
 | Pitch | yes | yes |
-| Firmware | yes | yes |
-| Serial | yes | yes |
 
 On/off options are checkboxes after their caption. `Optical` and `SPDIF` are
 dropdowns (`ADAT`/`SPDIF`, `Consumer`/`Professional`). Every caption and
@@ -1775,17 +1777,17 @@ never lists host engine modes. It is shown on every path. The picker is active
 only while audio is stopped (no PCM owner and no host stream); while audio
 runs it is a read-only report of the actual source.
 
-The `Input status` section lists only the digital inputs that carry a signal,
-in the order S/PDIF coax, Optical and Word clock. Each row shows `Lock` or
-`No lock` and the detected rate in kHz; the rate is an em dash when the input
-is not locked. The section is absent when no input carries a signal. Rows
-appear and disappear as signals arrive, so the controls below them move.
+The DEVICE INFO group reports the model, serial and firmware, then the three
+digital inputs in the order S/PDIF coax, Optical and Word clock. Each row shows
+`Lock` or `No lock` and the detected rate in kHz, or `No signal` when the input
+carries none; the rate is an em dash when the input is not locked. DEVICE INFO
+then reports the playback `State`, `Format` and `Channels`.
 
 The `Single speed word clock` row and the `Word clock in` row with its
 `75 Ohm termination` label are clock-sync controls shown on every path. The
 label names the internal 75 Ohm resistor that terminates the word-clock
 input. The signal-path settings (Optical and SPDIF format, the UC
-reference levels, EQ + D for record) and the Firmware/Serial readouts stay. The `Sample rate` row is the nominal-rate picker
+reference levels, EQ + D for record) stay in the left column. The `Sample rate` row is the nominal-rate picker
 with three states, derived from the detected audio path and the host stream:
 
 | State | Condition | Presentation |
@@ -1813,8 +1815,8 @@ Read-only reports (the current rate, Graph and the latency readout) use the
 secondary text colour; editable controls use the primary colour; a grayed
 owner-controlled value uses the disabled text colour.
 
-Pitch is a -5.0 % … +5.0 % slider at the end of the device controls, directly
-above the Firmware readout. Drag and wheel
+Pitch is a -5.0 % … +5.0 % slider at the end of the device controls in the
+left column. Drag and wheel
 move in 0.1 % steps. The pitch slider has no Shift fine mode (0.1 % is already
 fine enough). Double-click resets to 0.0 %. Every change is stored immediately
 and written to the device clock at once. While the IRQ policy is still being

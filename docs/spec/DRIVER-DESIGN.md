@@ -236,10 +236,53 @@ Quirks:
 Model-specific behaviour belongs in a descriptor quirk or an `ff_ops`
 callback; the shared PCM/URB path stays model-independent.
 
-The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II, MADIface XT USB 2.0, Fireface UFX III USB 2.0, Fireface UFX+ USB 2.0, MADIface XT USB 3.0, Fireface UFX III USB 3.0, Fireface UFX+ USB 3.0, MADIface USB USB 2.0, Digiface USB, Digiface AVB USB 2.0, Digiface Dante USB 2.0, Digiface Ravenna USB 2.0, RME USB.IO USB 2.0, MADIface Pro) use no-op `ff_ops`:
-the kernel selects the audio alternate setting and writes no device
-words beyond `SET_INTERFACE`. Clock, settings and mute words belong
-to the userspace packed backend, which owns the device state.
+The packed personalities (UCX II, Fireface 802, Fireface UFX, Babyface Pro FX, Multiface III, Multiface Dante, Digiface AES, Fireface UFX II, MADIface XT USB 2.0, Fireface UFX III USB 2.0, Fireface UFX+ USB 2.0, MADIface XT USB 3.0, Fireface UFX III USB 3.0, Fireface UFX+ USB 3.0, MADIface USB USB 2.0, Digiface USB, Digiface AVB USB 2.0, Digiface Dante USB 2.0, Digiface Ravenna USB 2.0, RME USB.IO USB 2.0, Digiface AVB USB 3.0, Digiface Dante USB 3.0, Digiface Ravenna USB 3.0, RME USB.IO USB 3.0, MADIface Pro) share `ff_packed_ops`:
+the kernel selects the audio alternate setting and, outside the
+buffer code below, writes no device words beyond `SET_INTERFACE`.
+Clock, settings and mute words belong to the userspace packed
+backend, which owns the device state.
+The MADI pitch-transport personalities write the stream buffer
+code on EP0 register `0x10`: at stream start, after
+`SET_INTERFACE` and before the URBs are submitted, `wValue` carries
+the code and `wIndex` the `0x7000` mask — `0x2000` at 50 kHz and
+below, `0x3000` above 50 kHz, `0x4000` above 100 kHz, `0x6000`
+above 200 kHz, `0x7000` above 400 kHz. At stream stop the fixed
+code `0x4000` goes out under the same mask, followed by 180 ms
+before the URBs are killed. The host buffer-size preference is the
+`ASIO Latency` registry value (absent = 1), exposed here as the
+writable module parameter `madi_asio_latency`. The packet-slot size
+doubles per rate band — `0x100` at 50 kHz and below, `0x200` above
+50 kHz, `0x400` above 100 kHz, `0x800` above 200 kHz, `0x1000` above
+400 kHz (strict `>` thresholds). Preferences 0–3 keep the band size;
+4/5/6/7 shift it right by 1/2/3/4. An out-of-range preference takes
+the band default size (`0x100`/`0x200`/`0x200`/`0x400`/`0x400` by
+band). Size to code: `0x10`→`0x6000`, `0x20`→`0x5000`,
+`0x40`→`0x0000`, `0x80`→`0x1000`, `0x100`→`0x2000`, `0x200`→`0x3000`,
+`0x400`→`0x4000`, `0x800`→`0x6000`, `0x1000`→`0x7000`, any other
+size→`0x2000`. Whether hardware stream-open requires the buffer code
+remains open.
+
+The Fireface-driver personalities (UCX II, 802, UFX, Babyface Pro,
+Babyface Pro FX) have no `0x7000` buffer code in the decoded driver
+corpus: their stream start writes register `0x10` only under mask
+`0x8000` (value 0 or `0x8000`), the write the UCX ops already send.
+Their `ASIO Latency` preference instead maps through a rate-band
+frames table — high band (above 100 kHz): pref 0→`0x2000`, 1→`0x1000`,
+2→`0x800`, 3→`0x400`, 4→`0x200`, 5→`0x180`, 6→`0x100`, 7→`0xc0`;
+middle band: 0→`0x1000`, 1→`0x800`, 2→`0x400`, 3→`0x200`, 4→`0x100`,
+5→`0xc0`, 6→`0x80`, 7→`0x60`; low band (below 50001 Hz): 0→`0x800`,
+1→`0x400`, 2→`0x200`, 3→`0x100`, 4→`0x80`, 5→`0x60`, 6→`0x40`,
+7→`0x30`; preference 3 and any out-of-range value take the default
+arm (the pref-3 value of the band). The frames value
+is stored in the driver info block and the preference is persisted
+to the `ASIO Latency` registry value and echoed by the info ioctl;
+no consumer of the frames value exists in the decompiled corpus.
+Register writes in that driver are suppressed while the device
+flag at `+0x228` is nonzero; the flag is zeroed at connect and no
+nonzero store exists in the decompiled corpus. Its remaining
+setters write register `0x1a` (index offset by model), register
+`0x17` (models 1 and `0xd` only) and register `0x21`, all under the
+same gate.
 At probe, a packed personality reads register `0x1c` (4 bytes) and
 the register `0x11` block (20 bytes) into the hwdep info fields
 `info_reg1c` and `info_reg11[5]`, in block order.
@@ -276,6 +319,10 @@ the register `0x11` block (20 bytes) into the hwdep info fields
 | Digiface Dante (USB 2.0 personality, USB product `0x3fa1`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
 | Digiface Ravenna (USB 2.0 personality, USB product `0x3f8a`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
 | RME USB.IO (USB 2.0 personality, USB product `0x3f8d`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and packet maxima as the MADIface USB personality; word channel EP `0x05` on interface 1, meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
+| Digiface AVB (USB 3.0 personality, USB product `0x3ff1`) | ISO IF0 | float32 | queued personality on the MADI pitch transport (`FF_TCAP_QUEUED_WORDS` verbatim slot words, no parity); alternate 2 at every band (128/64/32 words per frame at 1x/2x/4x, both directions); IN and OUT 8192 bytes per interval; word channel EP `0x05` on interface 1, meter EP `0x84` (1024 bytes); no MIDI interface |
+| Digiface Dante (USB 3.0 personality, USB product `0x3fa2`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; alternate 2 at every band (capture 128/64/32, playback 64/32/16 words per frame at 1x/2x/4x); IN and OUT 8192 bytes per interval; word channel EP `0x05` on interface 1, meter EP `0x84` (1024 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
+| Digiface Ravenna (USB 3.0 personality, USB product `0x3f8b`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and geometry as the Digiface Dante USB 3.0 personality; word channel EP `0x05` on interface 1, meter EP `0x84` (1024 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
+| RME USB.IO (USB 3.0 personality, USB product `0x3f8e`) | ISO IF0 | float32 | queued personality on the MADI pitch transport; same word leaf and geometry as the Digiface Dante USB 3.0 personality; word channel EP `0x05` on interface 1, meter EP `0x84` (1024 bytes), MIDI EP `0x07`/`0x86` on interface 3, one port |
 | MADIface Pro (USB product `0x3fc3`) | ISO IF0 | float32 | packed personality on the MADI pitch transport (`FF_TCAP_MADI_PITCH`, `FF_TCAP_QUEUED_WORDS`); alternate 1 at every band (capture 70/38/20, playback 70/38/22 words per frame at 1x/2x/4x); IN max packet `0xc00`, OUT max packet `0x1300`; word channel EP `0x0b` on interface 1 (state response EP `0x8a` is interrupt-attributed and stays unadvertised), meter EP `0x84` (512 bytes), MIDI EP `0x07`/`0x86` on interface 2, one port |
 
 The wire format is keyed to the transport: interrupt personalities carry

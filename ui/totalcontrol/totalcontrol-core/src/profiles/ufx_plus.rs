@@ -13,12 +13,10 @@
 //! then generated MADI names); this profile reuses the UFX III
 //! channel table directly. Preamp rows and ranges are the UFX II
 //! rows (same gain-law case). Record arm is true. Operations are
-//! the UFX sibling set, provisional. No kernel driver binds the
-//! USB 3.0 personality yet; this profile is reachable through the
-//! mock simulation only. The USB 2.0 personality below is
-//! kernel-bound on the MADI pitch transport (audio, meters and
-//! the EP `0x0b`/`0x8a` word pair); hardware stream-open
-//! confirmation is pending.
+//! the UFX sibling set, provisional. The kernel binds the USB 3.0
+//! personality at alternate 2 and the USB 2.0 personality below
+//! at alternate 1 (audio, meters and the EP `0x0b`/`0x8a` word
+//! pair); hardware stream-open confirmation is pending for both.
 
 use crate::profile::{DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId, Requirements, RoutingMode};
 
