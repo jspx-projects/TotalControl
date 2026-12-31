@@ -241,6 +241,19 @@ pub fn reverb_fifteen_name_generation(product: u32, version: u16) -> bool {
     }
 }
 
+/// The initial per-algorithm room-scale table for one (product,
+/// version word) pair: the legacy-generation variant on a unit
+/// below its fifteen-name threshold, the current-generation
+/// variant otherwise. The variant gate is the exact complement of
+/// [`reverb_fifteen_name_generation`].
+pub fn room_scale_init(product: u32, version: u16) -> [f32; 15] {
+    if reverb_fifteen_name_generation(product, version) {
+        crate::channel::ROOM_SCALE_BY_KIND_INIT
+    } else {
+        crate::channel::ROOM_SCALE_BY_KIND_INIT_LEGACY
+    }
+}
+
 /// Reverb algorithm, model leaf to device-wire index, for one
 /// generation. Current generation: leaf and wire orderings
 /// differ above index 3 — leaf 4..6 (Envelope, Gated, Space)
@@ -435,6 +448,30 @@ mod tests {
         assert!(reverb_fifteen_name_generation(0, 0));
         // The pre-info default word (1000) selects current everywhere.
         assert!(reverb_fifteen_name_generation(6, 1000));
+    }
+
+    #[test]
+    fn room_scale_init_selects_the_generation_variant() {
+        // Legacy generation (below each fifteen-name threshold) and
+        // current generation differ at indices 1, 2, 7, 11 and 12.
+        let legacy = room_scale_init(6, 24);
+        assert_eq!(legacy[1], 2.5);
+        assert_eq!(legacy[2], 3.0);
+        assert_eq!(legacy[7], 3.0);
+        assert_eq!(legacy[11], 3.0);
+        assert_eq!(legacy[12], 3.0);
+        for (product, version) in [(6, 25), (4, 160), (5, 0), (6, 1000)] {
+            let current = room_scale_init(product, version);
+            assert_eq!(current[1], 2.0, "product {product} version {version}");
+            assert_eq!(current[2], 2.0);
+            assert_eq!(current[7], 2.0);
+            assert_eq!(current[11], 2.0);
+            assert_eq!(current[12], 2.0);
+        }
+        // The remaining entries agree in both variants.
+        assert_eq!(legacy[0], room_scale_init(6, 25)[0]);
+        assert_eq!(legacy[13], room_scale_init(6, 25)[13]);
+        assert_eq!(legacy[14], room_scale_init(6, 25)[14]);
     }
 
     #[test]

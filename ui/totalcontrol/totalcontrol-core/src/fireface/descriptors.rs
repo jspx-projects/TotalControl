@@ -91,7 +91,10 @@ pub const HM_OUTPUT_HEAD: &[DescriptorEntry] = &[e(0x2, 0x2, 1.0), e(0x3, 0x3, 1
 /// HM_LOOP entries.
 pub const HM_LOOP: &[DescriptorEntry] = &[e(0x15, 0xa, 1.0), e(0x18, 0xb, 1.0), e(0x17, 0xc, 1.0), e(0x16, 0xd, 1.0), e(0x22, 0xe, 1.0), e(0x1b, 0xf, 10.0), e(0x19, 0x10, 1.0), e(0x1a, 0x11, 10.0), e(0x1e, 0x12, 10.0), e(0x1c, 0x13, 1.0), e(0x1d, 0x14, 10.0), e(0x23, 0x15, 1.0), e(0x21, 0x16, 10.0), e(0x1f, 0x17, 1.0), e(0x20, 0x18, 10.0), e(0x25, 0x19, 1.0), e(0x29, 0x1a, 10.0), e(0x2a, 0x1b, 1.0), e(0x2b, 0x1c, 1.0), e(0x2c, 0x1d, 10.0), e(0x2d, 0x1e, 10.0), e(0x2e, 0x1f, 10.0), e(0x2f, 0x20, 10.0), e(0x24, 0x21, 1.0), e(0x26, 0x22, 10.0), e(0x27, 0x23, 10.0), e(0x28, 0x24, 10.0)];
 
-/// HM_SETTINGS entries.
+/// HM_SETTINGS entries, the base table. Fields 63 and 64
+/// move to registers `0x2b` and `0x2c` when the settings tail
+/// applies; field 62 at register `0x2a` exists only with the
+/// tail.
 pub const HM_SETTINGS: &[DescriptorEntry] = &[e(0x2c, 0x0, 1.0), e(0x2d, 0x1, 1.0), e(0x2e, 0x2, 1.0), e(0x2f, 0x3, 1.0), e(0x34, 0x4, 100.0), e(0x31, 0x5, 1.0), e(0x32, 0x6, 1.0), e(0x33, 0x7, 1.0), e(0x30, 0x8, 1.0), e(0x35, 0x9, 10.0), e(0x36, 0xa, 1.0), e(0x37, 0xb, 1.0), e(0x38, 0xc, 10.0), e(0x39, 0xd, 100.0), e(0x3a, 0x26, 1.0), e(0x3b, 0x27, 1.0), e(0x3c, 0x28, 100.0), e(0x3d, 0x29, 1.0), e(0x3f, 0x2a, 10.0), e(0x40, 0x2b, 100.0)];
 
 /// HM_GATED_SETTINGS entries.
@@ -224,6 +227,31 @@ fn ucxufx_settings(product: u32, version: u8) -> Vec<DescriptorEntry> {
     rows
 }
 
+/// The Hm settings rows for one product and version byte. The
+/// settings tail adds field 62 at register `0x2a` with factor
+/// 1.0 and moves fields 63 and 64 to registers `0x2b` and
+/// `0x2c`. It applies on product 8 at version `0x24` and above
+/// and on every other product at version `0x18` and above.
+fn hm_settings(product: u32, version: u8) -> Vec<DescriptorEntry> {
+    let tail = if product == 8 {
+        version >= 0x24
+    } else {
+        version >= 0x18
+    };
+    let mut rows = HM_SETTINGS.to_vec();
+    if tail {
+        for entry in &mut rows {
+            if entry.field == 0x3f {
+                entry.register = 0x2b;
+            } else if entry.field == 0x40 {
+                entry.register = 0x2c;
+            }
+        }
+        rows.push(e(0x3e, 0x2a, 1.0));
+    }
+    rows
+}
+
 /// The descriptor set for one word-dump class, product and
 /// version byte. Selection laws: FIREFFACE-UCX-PROTOCOL-SPEC
 /// Receive descriptors with FIREFFACE-UFX-PROTOCOL-SPEC
@@ -344,7 +372,7 @@ pub fn descriptor_set(decoder: DumpDecoder, product: u32, version: u8) -> Descri
             let base = DescriptorSet {
                 input: merged(HM_INPUT_HEAD, HM_LOOP),
                 output: merged(HM_OUTPUT_HEAD, HM_LOOP),
-                settings: HM_SETTINGS.to_vec(),
+                settings: hm_settings(product, version),
                 output_dsp: Vec::new(),
             };
             if product == 8 {
@@ -378,5 +406,75 @@ pub fn descriptor_set(decoder: DumpDecoder, product: u32, version: u8) -> Descri
             settings: Vec::new(),
             output_dsp: Vec::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings_entry(product: u32, version: u8, field: u16) -> Option<DescriptorEntry> {
+        descriptor_set(DumpDecoder::Hm, product, version)
+            .settings
+            .into_iter()
+            .find(|entry| entry.field == field)
+    }
+
+    #[test]
+    fn hm_settings_tail_applies_on_product_8_at_version_0x24() {
+        assert_eq!(
+            settings_entry(8, 0x24, 0x3e),
+            Some(e(0x3e, 0x2a, 1.0))
+        );
+        assert_eq!(
+            settings_entry(8, 0x24, 0x3f),
+            Some(e(0x3f, 0x2b, 10.0))
+        );
+        assert_eq!(
+            settings_entry(8, 0x24, 0x40),
+            Some(e(0x40, 0x2c, 100.0))
+        );
+    }
+
+    #[test]
+    fn hm_settings_tail_does_not_apply_on_product_8_below_0x24() {
+        assert_eq!(settings_entry(8, 0x23, 0x3e), None);
+        assert_eq!(
+            settings_entry(8, 0x23, 0x3f),
+            Some(e(0x3f, 0x2a, 10.0))
+        );
+        assert_eq!(
+            settings_entry(8, 0x23, 0x40),
+            Some(e(0x40, 0x2b, 100.0))
+        );
+    }
+
+    #[test]
+    fn hm_settings_tail_applies_on_other_products_at_version_0x18() {
+        assert_eq!(
+            settings_entry(7, 0x18, 0x3e),
+            Some(e(0x3e, 0x2a, 1.0))
+        );
+        assert_eq!(
+            settings_entry(7, 0x18, 0x3f),
+            Some(e(0x3f, 0x2b, 10.0))
+        );
+        assert_eq!(
+            settings_entry(7, 0x18, 0x40),
+            Some(e(0x40, 0x2c, 100.0))
+        );
+    }
+
+    #[test]
+    fn hm_settings_tail_does_not_apply_on_other_products_below_0x18() {
+        assert_eq!(settings_entry(7, 0x17, 0x3e), None);
+        assert_eq!(
+            settings_entry(7, 0x17, 0x3f),
+            Some(e(0x3f, 0x2a, 10.0))
+        );
+        assert_eq!(
+            settings_entry(7, 0x17, 0x40),
+            Some(e(0x40, 0x2b, 100.0))
+        );
     }
 }

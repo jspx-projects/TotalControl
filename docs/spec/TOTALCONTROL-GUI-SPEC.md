@@ -1146,6 +1146,10 @@ stops at -64.5 dB at the bottom of the track.  The position below that
 selects the -65 dB value, shown as inf; the shared scale mapping keeps the
 VU labels and fader marks on the same line.
 
+A drag position whose converted level is strictly within 0.06 dB of
+0 dB publishes exactly unity. The pixel detent around the widget's
+default value remains as a drag feel aid.
+
 The narrow dark groove under the cap is the **fader slot**.  The channel
 fader and the thin FX fader use the same slot width: 4.3 px at zoom 1.  The
 slot is slightly lighter than the page black.  The channel fader's fill
