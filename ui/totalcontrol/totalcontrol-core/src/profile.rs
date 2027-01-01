@@ -623,6 +623,36 @@ impl ProfileId {
         }
     }
 
+    /// Which remote controls the unit itself forwards to the
+    /// host. Derived from the product id in this one place,
+    /// following the reference host's per-class receive laws:
+    /// the UcxUfx class carries the mini-DIN word (the 802 alone
+    /// also carries the forwarded ARC USB words, at generation
+    /// `0x14` or above); the UfxP and UsbH19 classes carry the
+    /// forwarded ARC USB words; the Hm class carries both words
+    /// (the mini-DIN law below generation `0x35`); the UcBf and
+    /// Df classes carry no forwarded remote words.
+    pub fn remote_forwarding(self) -> RemoteForwarding {
+        match self.settings_class() {
+            SettingsClass::UcBf | SettingsClass::Df => RemoteForwarding {
+                din_arc: false,
+                arc_usb_forwarded: false,
+            },
+            SettingsClass::UcxUfx => RemoteForwarding {
+                din_arc: true,
+                arc_usb_forwarded: self.tmfx_product() == 0x0a,
+            },
+            SettingsClass::UfxP | SettingsClass::UsbH19 => RemoteForwarding {
+                din_arc: false,
+                arc_usb_forwarded: true,
+            },
+            SettingsClass::Hm => RemoteForwarding {
+                din_arc: true,
+                arc_usb_forwarded: true,
+            },
+        }
+    }
+
     /// How the unit reports its stored state at connect. Derived from
     /// the product id in this one place, following the reference
     /// host's per-class upload receivers: each settings class has one
@@ -816,6 +846,38 @@ pub enum IoClass {
     /// `CCardIOUFXpTb`: UFX+ over Thunderbolt. No profile carries
     /// this class; every profile here uses the USB host connection.
     UfxPtb,
+}
+
+/// Which remote controls the unit itself forwards to the host.
+///
+/// The original ARC on the mini-DIN REMOTE jack and an ARC USB in
+/// the unit's own USB socket reach the host through the unit: the
+/// firmware forwards their key and encoder words in the unit's
+/// word stream, and the host executes the stored assignments.
+/// An ARC USB on a host USB port is a different path: it is a USB
+/// MIDI device of the host and never enters the unit's word
+/// stream. Both paths execute through the one shared assignment
+/// executor against the same command vocabulary; they differ in
+/// the bank whose assignments they run (device bank for the
+/// mini-DIN keys, PC bank for the ARC USB keys) and in the wire
+/// words that carry them.
+///
+/// Derived from the product id in this one place, following the
+/// reference host's per-class forwarded-remote receive laws.
+/// The flags state which forwarded words the profile's receive
+/// class carries. Generation can select between the two laws
+/// inside one class (Fireface 802 at generation `0x14`, the Hm
+/// class at generation `0x35`); the runtime branch laws are in
+/// the device protocol specifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RemoteForwarding {
+    /// The unit forwards the original ARC (mini-DIN) key and
+    /// encoder word: device-bank keys Prog and A to F.
+    pub din_arc: bool,
+    /// The unit forwards an ARC USB plugged into its own USB
+    /// socket: PC-bank keys 1 to 15 and the footswitch, with
+    /// their encoder word.
+    pub arc_usb_forwarded: bool,
 }
 
 /// Channel topology for one model.
@@ -1133,6 +1195,11 @@ impl DeviceProfile {
     /// The reference host's serving connection class of this profile.
     pub fn io_class(&self) -> IoClass {
         self.id.io_class()
+    }
+
+    /// Which remote controls the unit itself forwards to the host.
+    pub fn remote_forwarding(&self) -> RemoteForwarding {
+        self.id.remote_forwarding()
     }
 
     /// How the unit reports its stored state at connect.
@@ -1966,6 +2033,51 @@ mod dsp_load_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn remote_forwarding_follows_the_settings_class() {
+        let none = RemoteForwarding {
+            din_arc: false,
+            arc_usb_forwarded: false,
+        };
+        assert_eq!(ProfileId::UcPc.remote_forwarding(), none);
+        assert_eq!(ProfileId::DigifaceDante.remote_forwarding(), none);
+        assert_eq!(
+            ProfileId::UcxIf0.remote_forwarding(),
+            RemoteForwarding {
+                din_arc: true,
+                arc_usb_forwarded: false
+            }
+        );
+        assert_eq!(
+            ProfileId::Fireface802.remote_forwarding(),
+            RemoteForwarding {
+                din_arc: true,
+                arc_usb_forwarded: true
+            }
+        );
+        assert_eq!(
+            ProfileId::UfxIi.remote_forwarding(),
+            RemoteForwarding {
+                din_arc: false,
+                arc_usb_forwarded: true
+            }
+        );
+        assert_eq!(
+            ProfileId::UcxIi.remote_forwarding(),
+            RemoteForwarding {
+                din_arc: false,
+                arc_usb_forwarded: true
+            }
+        );
+        assert_eq!(
+            ProfileId::MadifaceXt.remote_forwarding(),
+            RemoteForwarding {
+                din_arc: true,
+                arc_usb_forwarded: true
+            }
+        );
     }
 
     #[test]
