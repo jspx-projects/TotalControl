@@ -452,23 +452,28 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     let phase = rme_channel_phase(ctx, cid, false);
     let phase_right = rme_channel_phase(ctx, cid, true);
     let linked = pair_linked(ctx.scene, cid);
+    // The odd channel of a linked pair sends only its exempt
+    // properties (gain, phase, autoset); everything else on
+    // this page stays silent, as on page 1.
+    let suppressed = linked_odd_suppressed(ctx.scene, cid);
 
-    ctx.value(
-        "/2/volume".into(),
-        crate::osc_rme::gain_to_fader(gain),
-    );
-    ctx.string("/2/volumeVal".into(), rme_db_string(gain));
-    ctx.value("/2/pan".into(), crate::osc_rme::pan_norm(pan));
-    ctx.string("/2/panVal".into(), rme_pan_string(pan));
-    ctx.boolean("/2/mute".into(), muted);
-    ctx.boolean("/2/solo".into(), soloed);
+    if !suppressed {
+        ctx.value("/2/volume".into(), crate::osc_rme::gain_to_fader(gain));
+        ctx.string("/2/volumeVal".into(), rme_db_string(gain));
+        ctx.value("/2/pan".into(), crate::osc_rme::pan_norm(pan));
+        ctx.string("/2/panVal".into(), rme_pan_string(pan));
+        ctx.boolean("/2/mute".into(), muted);
+        ctx.boolean("/2/solo".into(), soloed);
+    }
     if let Some(phase) = phase {
         ctx.boolean("/2/phase".into(), phase);
     }
     if let Some(phase_right) = phase_right {
         ctx.boolean("/2/phaseRight".into(), phase_right);
     }
-    ctx.boolean("/2/stereo".into(), linked);
+    if !suppressed {
+        ctx.boolean("/2/stereo".into(), linked);
+    }
 
     let input = match cid {
         ChannelId::Input(i) => ctx.scene.inputs.get(i).cloned(),
@@ -487,52 +492,62 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ctx.value("/2/gainRight".into(), norm);
             ctx.string("/2/gainRightVal".into(), format!("{db:.1} dB"));
         }
-        ctx.boolean("/2/phantom".into(), ch.phantom);
-        ctx.boolean("/2/instrument".into(), ch.instrument);
-        ctx.boolean("/2/pad".into(), ch.pad);
-        ctx.boolean("/2/autoset".into(), ch.autoset);
-        let level = ch
-            .level
-            .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
-        if let Some(level) = level {
-            ctx.send(
-                "/2/refLevel".into(),
-                vec![OscType::Int(level.code() as i32)],
-            );
+        if !suppressed {
+            ctx.boolean("/2/phantom".into(), ch.phantom);
+            ctx.boolean("/2/instrument".into(), ch.instrument);
+            ctx.boolean("/2/pad".into(), ch.pad);
         }
-        ctx.boolean("/2/msProc".into(), ch.ms_proc);
-        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
-        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
-        ctx.value("/2/reverbSend".into(), send);
+        ctx.boolean("/2/autoset".into(), ch.autoset);
+        if !suppressed {
+            let level = ch
+                .level
+                .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
+            if let Some(level) = level {
+                ctx.send(
+                    "/2/refLevel".into(),
+                    vec![OscType::Int(level.code() as i32)],
+                );
+            }
+            ctx.boolean("/2/msProc".into(), ch.ms_proc);
+            ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+            let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+            ctx.value("/2/reverbSend".into(), send);
+        }
     }
 
-    if let Some(ch) = match cid {
-        ChannelId::Playback(i) => ctx.scene.playbacks.get(i).cloned(),
-        _ => None,
-    } {
-        ctx.boolean("/2/msProc".into(), ch.ms_proc);
-        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
-        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
-        ctx.value("/2/reverbSend".into(), send);
-    }
+    if !suppressed {
+        if let Some(ch) = match cid {
+            ChannelId::Playback(i) => ctx.scene.playbacks.get(i).cloned(),
+            _ => None,
+        } {
+            ctx.boolean("/2/msProc".into(), ch.ms_proc);
+            ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+            let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+            ctx.value("/2/reverbSend".into(), send);
+        }
 
-    if let Some(ch) = match cid {
-        ChannelId::Output(i) => ctx.scene.outputs.get(i).cloned(),
-        _ => None,
-    } {
-        let ret = (1.0 + ch.fx_return_db / 65.0).clamp(0.0, 1.0);
-        ctx.value("/2/reverbReturn".into(), ret);
-        ctx.boolean("/2/cue".into(), ch.cue);
-        ctx.boolean("/2/talkbackSel".into(), ch.talkback);
-        ctx.boolean("/2/noTrim".into(), ch.no_trim);
-        ctx.boolean("/2/loopback".into(), ch.loopback);
-    }
+        if let Some(ch) = match cid {
+            ChannelId::Output(i) => ctx.scene.outputs.get(i).cloned(),
+            _ => None,
+        } {
+            let ret = (1.0 + ch.fx_return_db / 65.0).clamp(0.0, 1.0);
+            ctx.value("/2/reverbReturn".into(), ret);
+            ctx.boolean("/2/cue".into(), ch.cue);
+            ctx.boolean("/2/talkbackSel".into(), ch.talkback);
+            ctx.boolean("/2/noTrim".into(), ch.no_trim);
+            ctx.boolean("/2/loopback".into(), ch.loopback);
+        }
 
-    let low_cut = rme_channel_low_cut(ctx, cid);
-    if let Some(on) = low_cut {
-        ctx.boolean("/2/lowcutEnable".into(), on);
+        let low_cut = rme_channel_low_cut(ctx, cid);
+        if let Some(on) = low_cut {
+            ctx.boolean("/2/lowcutEnable".into(), on);
+        }
     }
-    let eq = rme_channel_eq(ctx, cid);
+    let eq = if suppressed {
+        None
+    } else {
+        rme_channel_eq(ctx, cid)
+    };
     if let Some(eq) = eq {
         ctx.boolean("/2/lowcutEnable".into(), eq.low_cut_enabled);
         ctx.value(
@@ -584,10 +599,14 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
         }
     }
 
-    let dynamics = match cid {
-        ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.dynamics),
-        ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.dynamics),
-        ChannelId::Playback(_) => None,
+    let dynamics = if suppressed {
+        None
+    } else {
+        match cid {
+            ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.dynamics),
+            ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.dynamics),
+            ChannelId::Playback(_) => None,
+        }
     };
     if let Some(d) = dynamics {
         ctx.boolean("/2/compexpEnable".into(), d.on);
@@ -627,8 +646,10 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ((d.auto_rise_s - 0.1) / 9.8).clamp(0.0, 1.0),
         );
     }
-    let name = scene_name(ctx.scene, cid);
-    ctx.string("/2/trackname".into(), name);
+    if !suppressed {
+        let name = scene_name(ctx.scene, cid);
+        ctx.string("/2/trackname".into(), name);
+    }
 }
 
 #[cfg(test)]
@@ -704,6 +725,29 @@ mod tests {
         let addrs = ctx_page1(&scene, &rme, ChannelId::Input(0), 1);
         assert!(addrs.iter().any(|a| a == "/1/volume1"), "{addrs:?}");
         assert!(addrs.iter().any(|a| a == "/1/trackname1"), "{addrs:?}");
+    }
+
+    #[test]
+    fn page2_suppresses_non_exempt_fields_on_the_linked_odd_channel() {
+        // Input 1 is the odd side of a linked pair: only the
+        // exempt gain, phase and autoset properties send.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.inputs[1].gain = Some(10);
+        let rme = RmeState {
+            channel: 1,
+            gain_max_34: 24,
+            ..RmeState::default()
+        };
+        let out = ctx_out(&scene, &rme);
+        let has = |addr: &str| out.iter().any(|(a, _)| a == addr);
+        assert!(has("/2/gain"), "{out:?}");
+        assert!(has("/2/phase"), "{out:?}");
+        assert!(has("/2/autoset"), "{out:?}");
+        assert!(!has("/2/volume"), "{out:?}");
+        assert!(!has("/2/phantom"), "{out:?}");
+        assert!(!has("/2/stereo"), "{out:?}");
+        assert!(!has("/2/trackname"), "{out:?}");
     }
 
     #[test]
