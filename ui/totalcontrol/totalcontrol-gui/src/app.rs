@@ -529,6 +529,9 @@ impl RmeDevice for DeviceHandle {
     fn capabilities(&self) -> totalcontrol_core::DeviceCapabilities {
         delegate!(self, capabilities)
     }
+    fn block5_tables(&self) -> &'static [totalcontrol_core::presets::Block5Table] {
+        delegate!(self, block5_tables)
+    }
     fn protocol_features(&self) -> bool {
         delegate!(self, protocol_features)
     }
@@ -2877,6 +2880,30 @@ pub enum Message {
     /// (each knob sends the full struct so the backend writes one block).
     DynamicsEnabled(ChannelId, bool),
     DynamicsChanged(ChannelId, Dynamics),
+    /// Open/close the Dynamics slideout's hamburger menu (the same
+    /// preset menu as the EQ slideout's, preset family 1).
+    ToggleDynMenu(ChannelId),
+    /// Open/close a second-level list inside the Dynamics menu.
+    DynMenuSub(ChannelId, EqMenuSub),
+    /// Hover inside the Dynamics menu.
+    DynMenuHover(ChannelId, Option<EqMenuSub>),
+    /// Pick a slot in a Dynamics preset list (zero-based slot).
+    DynPresetAction(ChannelId, EqMenuSub, usize),
+    /// Reset the channel's Dynamics to the factory state.
+    DynMenuReset(ChannelId),
+    /// Export the channel's Dynamics to a preset file.
+    DynMenuExport(ChannelId),
+    /// Import a Dynamics preset file and apply it.
+    DynMenuImport(ChannelId),
+    /// Pick a slot in Rename's list: opens the rename dialog for
+    /// that Dynamics preset slot (zero-based).
+    DynPresetRename(ChannelId, usize),
+    /// The Dynamics rename dialog's text changed.
+    DynPresetRenameChanged(String),
+    /// Commit the Dynamics rename dialog.
+    DynPresetRenameCommit,
+    /// Close the Dynamics rename dialog without renaming.
+    DynPresetRenameCancel,
     /// Global FX panel.
     ReverbChanged(Reverb),
     EchoChanged(Echo),
@@ -3439,6 +3466,8 @@ pub(crate) const DB_INPUT_ID: &str = "strip-db";
 pub(crate) const SLOT_NAME_INPUT_ID: &str = "slot-name";
 /// The EQ preset rename dialog's text field id.
 pub(crate) const EQ_PRESET_NAME_INPUT_ID: &str = "eq-preset-name";
+/// The Dynamics preset rename dialog's text field id.
+pub(crate) const DYN_PRESET_NAME_INPUT_ID: &str = "dyn-preset-name";
 
 // ── App state ────────────────────────────────────────────────────
 
@@ -3626,6 +3655,15 @@ pub struct TotalControl {
     /// (base `0x0080`); standalone they are local state, seeded
     /// with the default labels.
     pub eq_preset_names: [String; 16],
+    /// The Dynamics slideout's hamburger menu state, like `eq_menu`.
+    pub dyn_menu: Option<(ChannelId, Option<EqMenuSub>)>,
+    /// The sixteen Dynamics preset slot names the Rename list shows
+    /// (block-5 base `0x0090` in TC-client mode, local otherwise).
+    pub dyn_preset_names: [String; 16],
+    /// The Dynamics preset slot currently being renamed; see
+    /// `eq_rename_edit`.
+    pub dyn_rename_edit: Option<(ChannelId, usize)>,
+    pub dyn_rename_buf: String,
     /// The EQ preset slot currently being renamed in the small
     /// rename dialog (channel, zero-based slot); `eq_rename_buf`
     /// is the typed text. Enter commits, Escape drops it.
@@ -4787,6 +4825,7 @@ fn new_with_device_handle(
     }
     let layout = layout_document.resolve_for(device.canonical_model());
     crate::theme::install_palette(layout.colors.clone());
+    crate::theme::install_plot_style(layout.plot_style.clone());
     let controller_protocols = crate::controllers::load::load_all();
     let controller_devices = crate::controllers::discover::controller_devices(&device.card_id());
 
@@ -4827,6 +4866,10 @@ fn new_with_device_handle(
         eq_type_menu: None,
         eq_menu: None,
         eq_preset_names: std::array::from_fn(|i| crate::tc_client::default_eq_preset_name(i)),
+        dyn_menu: None,
+        dyn_preset_names: std::array::from_fn(|i| crate::tc_client::default_dyn_preset_name(i)),
+        dyn_rename_edit: None,
+        dyn_rename_buf: String::new(),
         eq_rename_edit: None,
         eq_rename_buf: String::new(),
         stereo_anim: HashMap::new(),
@@ -9433,6 +9476,88 @@ fn apply_eq_preset(
     notify_osc_bool(state, format!("/{kind}/{id}/eq"), eq.enabled);
 }
 
+/// The Dynamics preset document for one channel's current Dynamics,
+/// named as the export dialog's default file stem.
+fn dyn_preset_document(name: &str, d: &Dynamics) -> EffectPresetDocument {
+    EffectPresetDocument {
+        format: EFFECT_PRESET_FORMAT.to_string(),
+        version: EFFECT_PRESET_VERSION,
+        family: "dynamics".to_string(),
+        name: name.to_string(),
+        parameters: serde_json::to_value(d).unwrap_or(serde_json::Value::Null),
+    }
+}
+
+/// Parse and validate one preset file's text as a Dynamics preset.
+/// Nothing is applied on error; ranges are clamped on apply, like
+/// knob moves.
+fn parse_dyn_preset(text: &str) -> Result<Dynamics, String> {
+    let document: EffectPresetDocument =
+        serde_json::from_str(text).map_err(|e| format!("not an effect preset file: {e}"))?;
+    if document.format != EFFECT_PRESET_FORMAT {
+        return Err(format!(
+            "not a TotalControl effect preset file (format {:?})",
+            document.format
+        ));
+    }
+    if document.version != EFFECT_PRESET_VERSION {
+        return Err(format!(
+            "unsupported effect preset version {}",
+            document.version
+        ));
+    }
+    if document.family != "dynamics" {
+        return Err(format!(
+            "preset family {:?} is not a Dynamics preset",
+            document.family
+        ));
+    }
+    let d: Dynamics = serde_json::from_value(document.parameters)
+        .map_err(|e| format!("invalid Dynamics parameters: {e}"))?;
+    Ok(d.clamped())
+}
+
+/// The factory Dynamics state the slideout's Reset writes: the
+/// host's post-reset state (the same values the server's reset
+/// transition writes), applied as one complete `DynamicsChanged`.
+fn factory_dynamics_state() -> Dynamics {
+    Dynamics {
+        on: false,
+        gain_db: 0.0,
+        attack_ms: 9,
+        release_ms: 299,
+        comp_threshold_db: -30.0,
+        comp_ratio: 1.0,
+        exp_threshold_db: -60.0,
+        exp_ratio: 1.0,
+        auto_level: false,
+        auto_max_gain_db: 6.0,
+        auto_headroom_db: 6.0,
+        auto_rise_s: 5.0,
+    }
+}
+
+/// Commit the Dynamics preset rename dialog; see
+/// `commit_eq_preset_rename`.
+fn commit_dyn_preset_rename(state: &mut TotalControl) {
+    let Some((_cid, slot)) = state.dyn_rename_edit.take() else {
+        return;
+    };
+    let name = state.dyn_rename_buf.trim().to_string();
+    state.dyn_rename_buf.clear();
+    let name = if name.is_empty() {
+        crate::tc_client::default_dyn_preset_name(slot)
+    } else {
+        name
+    };
+    if let Some(slot_name) = state.dyn_preset_names.get_mut(slot) {
+        *slot_name = name.clone();
+    }
+    if let Some(link) = &state.tc_client {
+        link.rename_dyn_preset(slot, &name);
+    }
+}
+
 /// Current dynamics of one hardware input/output, or the defaults if the
 /// backend has no state yet.
 fn dynamics_for(state: &TotalControl, cid: ChannelId) -> Dynamics {
@@ -12798,6 +12923,7 @@ fn apply_tc_client_update(
     }
     state.snapshot_names = update.snapshot_names;
     state.eq_preset_names = update.eq_preset_names;
+    state.dyn_preset_names = update.dyn_preset_names;
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
     // recall or store from any origin selected.  Only a served
@@ -13968,6 +14094,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             .layout_document
                             .resolve_for(state.device.canonical_model());
                         crate::theme::install_palette(state.layout.colors.clone());
+                        crate::theme::install_plot_style(state.layout.plot_style.clone());
                         state.connected = state.device.is_connected();
                         let mut deferred_dump_restore = false;
                         if state.device.needs_scene_restore()
@@ -15389,6 +15516,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 Some((cid, band))
             };
             state.eq_menu = None;
+            state.dyn_menu = None;
         }
         Message::ToggleEqMenu(cid) => {
             state.eq_menu = if matches!(state.eq_menu, Some((c, _)) if c == cid) {
@@ -15397,6 +15525,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 Some((cid, None))
             };
             state.eq_type_menu = None;
+            state.dyn_menu = None;
         }
         Message::EqMenuSub(cid, sub) => {
             // Pressing an expandable item opens its submenu, the
@@ -15726,6 +15855,148 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 format!("{base}/auto/rise"),
                 vec![OscType::Float(d.auto_rise_s)],
             );
+        }
+        Message::ToggleDynMenu(cid) => {
+            state.dyn_menu = if matches!(state.dyn_menu, Some((c, _)) if c == cid) {
+                None
+            } else {
+                Some((cid, None))
+            };
+            state.eq_menu = None;
+            state.eq_type_menu = None;
+        }
+        Message::DynMenuSub(cid, sub) => {
+            if matches!(state.dyn_menu, Some((c, _)) if c == cid) {
+                state.dyn_menu = Some((cid, Some(sub)));
+            }
+        }
+        Message::DynMenuHover(cid, sub) => {
+            if matches!(state.dyn_menu, Some((c, _)) if c == cid) {
+                state.dyn_menu = Some((cid, sub));
+            }
+        }
+        Message::DynPresetAction(cid, sub, slot) => {
+            state.dyn_menu = None;
+            let (group, channel) = match cid {
+                ChannelId::Input(idx) => (0, idx),
+                ChannelId::Output(idx) => (2, idx),
+                ChannelId::Playback(_) => return Task::none(),
+            };
+            // Family 1 is the Dynamics preset family; recall and
+            // store take the zero-based slot, factory the one-based.
+            let (op, slot) = match sub {
+                EqMenuSub::Recall => ("preset_recall", slot),
+                EqMenuSub::Save => ("preset_store", slot),
+                EqMenuSub::Factory => ("preset_factory", slot + 1),
+                EqMenuSub::Rename => return Task::none(),
+            };
+            tc_action(
+                state,
+                op,
+                serde_json::json!({
+                    "group": group,
+                    "channel": channel,
+                    "family": 1,
+                    "slot": slot,
+                }),
+            );
+        }
+        Message::DynMenuReset(cid) => {
+            state.dyn_menu = None;
+            let _ = update(state, Message::DynamicsChanged(cid, factory_dynamics_state()));
+        }
+        Message::DynMenuExport(cid) => {
+            state.dyn_menu = None;
+            let d = dynamics_for(state, cid);
+            if let Some(path) = FileDialog::new()
+                .add_filter("TotalControl Dynamics Preset", &[DYNAMICS_PRESET_EXTENSION])
+                .set_directory(workspace_dialog_dir(state))
+                .set_file_name("dyn-preset.tcdyn")
+                .save_file()
+                .map(|path| preset_path(path, DYNAMICS_PRESET_EXTENSION))
+            {
+                let name = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("dyn-preset")
+                    .to_string();
+                let document = dyn_preset_document(&name, &d);
+                match serde_json::to_string_pretty(&document)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        std::fs::write(&path, text).map_err(|e| e.to_string())
+                    }) {
+                    Ok(()) => {
+                        state.notice = Some((
+                            format!("Saved Dynamics preset to {}", path.display()),
+                            Instant::now(),
+                        ));
+                    }
+                    Err(e) => {
+                        state.notice = Some((
+                            format!("Could not save Dynamics preset: {e}"),
+                            Instant::now(),
+                        ));
+                    }
+                }
+            }
+        }
+        Message::DynMenuImport(cid) => {
+            state.dyn_menu = None;
+            if let Some(path) = FileDialog::new()
+                .add_filter("TotalControl Dynamics Preset", &[DYNAMICS_PRESET_EXTENSION])
+                .set_directory(workspace_dialog_dir(state))
+                .pick_file()
+            {
+                match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| parse_dyn_preset(&text))
+                {
+                    Ok(d) => {
+                        let _ = update(state, Message::DynamicsChanged(cid, d));
+                        if state
+                            .notice
+                            .as_ref()
+                            .is_none_or(|(text, _)| !text.contains("Could not apply"))
+                        {
+                            state.notice = Some((
+                                format!("Loaded Dynamics preset from {}", path.display()),
+                                Instant::now(),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        state.notice = Some((
+                            format!("Could not load Dynamics preset: {e}"),
+                            Instant::now(),
+                        ));
+                    }
+                }
+            }
+        }
+        Message::DynPresetRename(cid, slot) => {
+            state.dyn_menu = None;
+            state.dyn_rename_buf = state
+                .dyn_preset_names
+                .get(slot)
+                .cloned()
+                .unwrap_or_else(|| crate::tc_client::default_dyn_preset_name(slot));
+            state.dyn_rename_edit = Some((cid, slot));
+            state.field_opening = true;
+            return Task::batch([
+                iced::widget::operation::focus(DYN_PRESET_NAME_INPUT_ID),
+                iced::widget::operation::select_all(DYN_PRESET_NAME_INPUT_ID),
+            ]);
+        }
+        Message::DynPresetRenameChanged(text) => {
+            state.dyn_rename_buf = text;
+        }
+        Message::DynPresetRenameCommit => {
+            commit_dyn_preset_rename(state);
+        }
+        Message::DynPresetRenameCancel => {
+            state.dyn_rename_edit = None;
+            state.dyn_rename_buf.clear();
         }
         Message::OscRmeFx { echo, field, value } => {
             if echo {
@@ -16278,6 +16549,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     if matches!(state.eq_menu, Some((c, _)) if c == cid) {
                         state.eq_menu = None;
                     }
+                }
+                if kind == strip::FlyoutKind::Dynamics
+                    && matches!(state.dyn_menu, Some((c, _)) if c == cid)
+                {
+                    state.dyn_menu = None;
                 }
                 begin_flyout_close(state, cid, kind, now);
                 state.pending_flyout = None;
@@ -18606,6 +18882,7 @@ fn switch_device(state: &mut TotalControl, target: DeviceTarget) -> Result<(), S
         .layout_document
         .resolve_for(state.device.canonical_model());
     crate::theme::install_palette(state.layout.colors.clone());
+    crate::theme::install_plot_style(state.layout.plot_style.clone());
     state.current_unit_key = None;
     state.current_workspace_path = None;
     state.startup_workspace_scene = None;
@@ -19158,35 +19435,29 @@ fn eq_menu_overlay_layer<'a>(
     let cards = eq_menu_cards(state, cid, scale, Some(avail))?;
     let font_scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
     let gap = theme::SPACE_TIGHT * font_scale;
-    let sub_w = cards.sub.as_ref().map_or(0.0, |(_, w, _, _)| *w);
-    let flipped = ham_x + cards.main_outer_w + gap + sub_w > win_w;
-    let main_left = if flipped {
-        (ham_x + strip::EQ_HAM_W * scale - cards.main_outer_w).max(0.0)
-    } else {
-        ham_x
-    };
-    let (row_left, row_cards) = match cards.sub {
-        Some((sub, _, dy, _)) if flipped => (
-            (main_left - gap - sub_w).max(0.0),
-            row![
-                container(opaque(sub)).padding(iced::Padding {
-                    top: dy,
-                    ..iced::Padding::ZERO
-                }),
-                opaque(cards.main),
-            ]
-            .spacing(gap)
-            .into(),
-        ),
-        sub => (
-            main_left,
-            crate::widgets::menu::with_submenu(
-                cards.main,
-                sub.map(|(elem, _, dy, _)| (elem, dy)),
-                gap,
-            ),
-        ),
-    };
+    let sub_w = cards.sub.as_ref().map(|(_, w, _, _)| *w);
+    // The one placement law (`widgets::menu::place_cards`): the
+    // main card at the hamburger's left edge expanding right, the
+    // pair flipping left at the window's right edge.
+    let placement = crate::widgets::menu::place_cards(
+        ham_x,
+        ham_x + state.layout.slideouts.ham_w * scale,
+        cards.main_outer_w,
+        sub_w,
+        gap,
+        0.0,
+        win_w,
+    );
+    let row_left = placement
+        .sub_left
+        .filter(|_| placement.flipped)
+        .unwrap_or(placement.main_left);
+    let row_cards = crate::widgets::menu::pair_row(
+        cards.main,
+        cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+        gap,
+        placement.flipped,
+    );
     // Sibling layers, the top-bar menus' pattern: the catcher
     // below takes every press outside the cards; the card layer
     // is opaque at its own bounds.
@@ -19383,6 +19654,12 @@ fn view_inner(
     }
     if state.eq_rename_edit.is_some() {
         base = stack(vec![base, eq_preset_rename_modal(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+    if state.dyn_rename_edit.is_some() {
+        base = stack(vec![base, dyn_preset_rename_modal(state)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -21259,6 +21536,44 @@ fn eq_preset_rename_modal(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_LG * scale)
     .width(Length::Fill);
     centered_dialog(state, body.into(), Message::EqPresetRenameCancel, 360.0)
+}
+
+/// The small Dynamics preset rename dialog, the Dynamics twin of
+/// `eq_preset_rename_modal`.
+fn dyn_preset_rename_modal(state: &TotalControl) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let input = text_input("Dynamics preset name", &state.dyn_rename_buf)
+        .id(DYN_PRESET_NAME_INPUT_ID)
+        .on_input(Message::DynPresetRenameChanged)
+        .on_submit(Message::DynPresetRenameCommit)
+        .size(theme::TEXT_DIALOG * scale)
+        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale]);
+    let body = column![
+        text("Rename Dynamics preset")
+            .size(theme::TEXT_XL * scale)
+            .color(theme::text_primary()),
+        input,
+        row![
+            iced::widget::button(strip::centered_label_auto(
+                "Cancel",
+                theme::TEXT_DIALOG * scale
+            ))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::DynPresetRenameCancel),
+            iced::widget::button(strip::centered_label_auto(
+                "OK",
+                theme::TEXT_DIALOG * scale
+            ))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_LG * scale])
+            .style(theme::ghost_button)
+            .on_press(Message::DynPresetRenameCommit),
+        ]
+        .spacing(theme::SPACE_MD * scale),
+    ]
+    .spacing(theme::SPACE_LG * scale)
+    .width(Length::Fill);
+    centered_dialog(state, body.into(), Message::DynPresetRenameCancel, 360.0)
 }
 
 /// Unsaved-workspace confirmation.  It is an in-app modal, not a native
@@ -25288,7 +25603,7 @@ fn strip_params<'a>(
         has_autoset: false,
         autoset: false,
         has_dynamics: false,
-        dynamics_on: false,
+        dynamics_active: false,
         has_eq: false,
         eq_enabled: false,
         has_trim: false,
@@ -25457,7 +25772,7 @@ fn strip_params<'a>(
                 has_autoset: caps.input_autoset && i < 2,
                 autoset: ch.autoset,
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
-                dynamics_on: ch.dynamics.is_some_and(|d| d.on),
+                dynamics_active: ch.dynamics.is_some_and(|d| d.on || d.auto_level),
                 has_eq: ch.eq.is_some(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_trim: true,
@@ -25618,7 +25933,7 @@ fn strip_params<'a>(
                 has_eq: ch.eq.is_some(),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
-                dynamics_on: ch.dynamics.is_some_and(|d| d.on),
+                dynamics_active: ch.dynamics.is_some_and(|d| d.on || d.auto_level),
                 loopback: ch.loopback,
                 stereo_linked: linked,
                 mute: ch.mute,
@@ -26074,8 +26389,8 @@ fn start_stereo_anim(state: &mut TotalControl, cid: ChannelId, linked: bool) {
 fn flyout_width(state: &TotalControl, cid: ChannelId, kind: strip::FlyoutKind) -> f32 {
     match kind {
         strip::FlyoutKind::Settings => rendered_strip_width(state, cid),
-        strip::FlyoutKind::Eq => strip::EQ_FLYOUT_W * state.ui_scale,
-        strip::FlyoutKind::Dynamics => strip::DYN_FLYOUT_W * state.ui_scale,
+        strip::FlyoutKind::Eq => strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * state.ui_scale,
+        strip::FlyoutKind::Dynamics => strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * state.ui_scale,
         strip::FlyoutKind::Trim => strip::FLYOUT_W,
         strip::FlyoutKind::Route => strip::FLYOUT_W,
     }
@@ -26524,6 +26839,7 @@ fn settings_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: state.layout.slideouts.knob_truncated,
             level_arc_color: Some(theme::PHANTOM),
             label_color: None,
             interactive: true,
@@ -26718,6 +27034,7 @@ fn settings_popover(
                         }) as Box<dyn Fn(bool, f32) -> Message>
                     }),
                     arc_from_center: false,
+                    truncated_bottom: state.layout.slideouts.knob_truncated,
                     level_arc_color: Some(theme::PHANTOM),
                     label_color: None,
                     interactive: true,
@@ -26765,6 +27082,7 @@ fn settings_popover(
                     secondary_value: None,
                     on_readout_change: None,
                     arc_from_center: true,
+                    truncated_bottom: state.layout.slideouts.knob_truncated,
                     level_arc_color: Some(theme::PHANTOM),
                     label_color: None,
                     interactive: true,
@@ -26877,6 +27195,7 @@ fn settings_popover(
                     secondary_value: None,
                     on_readout_change: None,
                     arc_from_center: true,
+                    truncated_bottom: state.layout.slideouts.knob_truncated,
                     level_arc_color: Some(theme::PHANTOM),
                     label_color: None,
                     interactive: true,
@@ -27012,6 +27331,7 @@ fn settings_popover(
                 secondary_value: None,
                 on_readout_change: None,
                 arc_from_center: false,
+                truncated_bottom: state.layout.slideouts.knob_truncated,
                 level_arc_color: Some(theme::PHANTOM),
                 label_color: None,
                 interactive: true,
@@ -27137,6 +27457,40 @@ fn settings_popover(
 
 /// The Dynamics flyout: Compressor, Expander, the shared CompEx gain/attack/
 /// release and Auto Level, in the order of the UCX manual (§25.3.3).
+/// The Dynamics flyout's content, built on the same four-stack
+/// grid as the EQ slideout (`layout.slideouts` in
+/// `gui-layout.json`, GUI-SPEC §4.5/§6): a label stack and three
+/// knob stacks inside the standard guards, the header row at the
+/// panel top, and the amplitude plot taking the height the grid
+/// leaves over, so the panel is exactly the strip height and the
+/// plot is as high as the budget allows.
+///
+/// - row 1: the `DYN` on/off button, hugging its label like the
+///   EQ button, and the hamburger menu button in the fourth stack;
+/// - row 2: the amplitude plot, full panel width, with the
+///   expander (green), unity (blue) and compressor (red) segments
+///   of the transfer curve;
+/// - row 3: the shared gain, attack and release knobs, each with
+///   its standard label under it;
+/// - row 4: the section row — `compressor` over the compressor
+///   column (aligned under Attack), `expander` over the expander
+///   column (aligned under Release);
+/// - rows 5-6: the threshold and ratio knobs, compressor red and
+///   expander green, with the row labels in the label stack;
+/// - last row: the two-line `auto`/`level` button in the label
+///   stack and the Auto Level knobs (max gain, headroom, rise),
+///   each with its standard label under it.
+///
+/// All labels take the standard secondary text colour; only the
+/// knob arcs carry the section colours, through the one
+/// desaturation law (`theme::section_color`): compressor and
+/// expander follow `Dynamics.on`, the Auto Level knobs follow the
+/// independent `Dynamics.auto_level`. The hamburger menu draws
+/// in place over the panel (the EQ Control Room construction),
+/// placed by the one menu law (`widgets::menu::place_cards`):
+/// the main card at the hamburger's left edge expanding right,
+/// the submenu right of it, widening the allocation only by the
+/// pair's overflow past the panel.
 fn dynamics_popover(
     state: &TotalControl,
     cid: ChannelId,
@@ -27145,354 +27499,450 @@ fn dynamics_popover(
 ) -> Element<'_, Message> {
     let d = dynamics_for(state, cid);
     let modifiers = state.modifiers;
-    // Vertical proportions follow the measured TotalMix FX 2.x panel:
-    // graph 71, gap 3, gain row 60, gap 10, comp/exp 96.4,
-    // gap 3, auto level 62.  These land on the measured line centres.
-    // The header row is the one exception: it takes the shared
-    // title row (`strip::TITLE_H` at `strip::TITLE_TOP`) so its
-    // label baseline aligns with the channel title's, like every
-    // slideout's row 1.
-    let ds = scale * 0.76;
-    let mut col = column![].spacing(0.0);
+    // The shared slideout grid, resolved from the layout document.
+    let so = &state.layout.slideouts;
+    let pad = so.pad * scale;
+    let label_cell_w = so.label_cell() * scale;
+    let knob_w = so.knob_box(&state.layout.visual) * scale;
+    let knob_h = so.knob_box_h(&state.layout.visual) * scale;
+    let guard = so.guard * scale;
+    let ds = scale * so.knob_scale;
+    let text_xs = theme::TEXT_XS * scale;
+    let row_gap = so.row_gap * scale;
+    let plot_top_gap = so.plot_top_gap * scale;
+    let plot_gap = so.plot_gap * scale;
+    let knob_gap = so.knob_gap * scale;
+    let btn_h = so.section_row_h * scale;
+    let header_h = so.header_h * scale;
+    let top_pad = so.header_top(&state.layout.geometry) * scale;
+    let panel_h = state.layout.geometry.strip_h * scale;
+    let label_h = so.knob_label_h * scale;
+    // The plot takes the remainder of the panel budget.
+    let plot_h = so.plot_height(
+        crate::widgets::layout::SlideoutPanel::Dynamics,
+        &state.layout.geometry,
+        &state.layout.visual,
+    ) * scale;
 
-    // One knob cell.  `label_gap` is the vertical distance from the knob
-    // box to its label; the gain row uses the larger RME spacing, Auto
-    // Level uses the closer spacing.
-    let cell = move |label: Option<&'static str>,
-                     label_gap: f32,
-                     overlap: bool,
-                     colour: Color,
-                     value: f32,
-                     range: (f32, f32),
-                     value_text: String,
-                     reset: f32,
-                     mutate: fn(&mut Dynamics, f32)|
-          -> Element<'static, Message> {
-        let d = d;
-        let knob_box = 54.0 * ds;
-        let face = container(knob(Knob {
-            value,
-            range,
-            label: value_text,
-            secondary_value: None,
-            on_readout_change: None,
-            arc_from_center: range.0 < 0.0,
-            level_arc_color: Some(colour),
-            label_color: None,
-            interactive: true,
-            wheel_step: None,
-            db_curve: false,
-            log_scale: false,
-            modifiers,
-            scale: ds,
-            on_change: Box::new(move |v| {
-                let mut next = d;
-                mutate(&mut next, v);
-                Message::DynamicsChanged(cid, next)
+    let mut col = column![].spacing(0.0);
+    let gap_row = |h: f32| iced::widget::Space::new().height(Length::Fixed(h));
+    let label_text = |content: &'static str| text(content).size(text_xs).color(theme::text_sec());
+    let label1 = |content: &'static str| {
+        container(label_text(content))
+            .width(Length::Fixed(label_cell_w))
+            .center_x(Length::Fixed(label_cell_w))
+    };
+    let label2 = |top: &'static str, bottom: &'static str| {
+        container(
+            column![label_text(top), label_text(bottom)]
+                .spacing(0.0)
+                .align_x(iced::Alignment::Center),
+        )
+        .width(Length::Fixed(label_cell_w))
+        .center_x(Length::Fixed(label_cell_w))
+    };
+    let blank_cell = || {
+        container(iced::widget::Space::new())
+            .width(Length::Fixed(label_cell_w))
+            .center_x(Length::Fixed(label_cell_w))
+    };
+    let blank_knob = || {
+        container(iced::widget::Space::new())
+            .width(Length::Fixed(knob_w))
+            .center_x(Length::Fixed(knob_w))
+    };
+
+    // One knob in its stack cell, optionally with the standard
+    // label under it (the label area is the grid's reserved
+    // `knob_label_h`, so labeled rows budget exactly).
+    #[allow(clippy::too_many_arguments)]
+    let cell = |label: Option<&'static str>,
+                colour: Color,
+                arc_from_center: bool,
+                value: f32,
+                range: (f32, f32),
+                value_text: String,
+                reset: f32,
+                mutate: fn(&mut Dynamics, f32)|
+     -> Element<'static, Message> {
+        let knob_el = eq_knob_cell(
+            knob(Knob {
+                value,
+                range,
+                label: value_text,
+                secondary_value: None,
+                on_readout_change: None,
+                arc_from_center,
+                truncated_bottom: so.knob_truncated,
+                level_arc_color: Some(colour),
+                label_color: None,
+                interactive: true,
+                wheel_step: None,
+                db_curve: false,
+                log_scale: false,
+                modifiers,
+                scale: ds,
+                on_change: Box::new(move |v| {
+                    let mut next = d;
+                    mutate(&mut next, v);
+                    Message::DynamicsChanged(cid, next)
+                }),
+                on_reset: Box::new(move || {
+                    let mut next = d;
+                    mutate(&mut next, reset);
+                    Message::DynamicsChanged(cid, next)
+                }),
             }),
-            on_reset: Box::new(move || {
-                let mut next = d;
-                mutate(&mut next, reset);
-                Message::DynamicsChanged(cid, next)
-            }),
-        }))
-        .width(Length::Fill)
-        .center_x(Length::Fill);
+            knob_w,
+        );
         match label {
-            Some(label) => {
-                let label_text = text(label)
-                    .size(theme::TEXT_XS * scale)
-                    .color(colour)
-                    .width(Length::Fill)
-                    .center();
-                if overlap {
-                    let chip = container(label_text)
-                        .padding([0.0, theme::SPACE_TIGHT * scale])
-                        .style(theme::label_backdrop);
-                    // Keep the label in the same bottom position but give the
-                    // knob 4 px more room above it, reducing the overlap.
-                    let stack_h = knob_box + 8.0 * scale;
-                    iced::widget::Stack::new()
-                        .width(Length::Fill)
-                        .height(Length::Fixed(stack_h))
-                        .push(face)
-                        .push(
-                            container(chip)
-                                .width(Length::Fill)
-                                .height(Length::Fixed(stack_h))
-                                .align_y(iced::Alignment::End)
-                                .center_x(Length::Fill),
-                        )
-                        .into()
-                } else {
-                    column![face, label_text]
-                        .spacing(label_gap * scale)
-                        .align_x(iced::Alignment::Center)
-                        .width(Length::Fill)
-                        .into()
-                }
-            }
-            None => face.into(),
+            Some(label) => column![
+                knob_el,
+                container(label_text(label))
+                    .width(Length::Fixed(knob_w))
+                    .height(Length::Fixed(label_h))
+                    .center_x(Length::Fixed(knob_w))
+                    .align_y(iced::Alignment::Start),
+            ]
+            .spacing(0.0)
+            .align_x(iced::Alignment::Center)
+            .into(),
+            None => knob_el.into(),
         }
     };
 
-    let toggle = |on: bool, msg: Message| -> Element<'static, Message> {
-        button(strip::centered_label_auto(
-            if on { "ON" } else { "OFF" },
-            theme::TEXT_XS * scale,
-        ))
-        .padding([0.0, theme::SPACE_SM * scale])
-        .style(theme::toggle_button(on, theme::PHANTOM))
-        .on_press(msg)
-        .into()
-    };
-
-    col = col.push(
+    // Row 1: the DYN toggle hugging its label, the hamburger in
+    // the fourth stack — the EQ header's construction.
+    let menu_open = matches!(state.dyn_menu, Some((c, _)) if c == cid);
+    let strip_name_text = theme::TEXT_STRIP_NAME * scale;
+    let dyn_text = text("DYN")
+        .size(strip_name_text)
+        .color(if d.on {
+            theme::ON_ACTIVE
+        } else {
+            theme::text_primary()
+        });
+    let mut ham_text = text("☰").size(strip_name_text);
+    if menu_open {
+        ham_text = ham_text.color(theme::ON_ACTIVE);
+    }
+    let dyn_button_w =
+        crate::widgets::dialog::text_width("DYN", strip_name_text) + 2.0 * theme::SPACE_MD * scale;
+    let header = row![
         container(
-            row![
-                toggle(d.on, Message::DynamicsEnabled(cid, !d.on)),
-                text("dynamics").size(theme::TEXT_SM * scale),
-                iced::widget::Space::new().width(Length::Fill),
-            ]
-            .spacing(theme::SPACE_SM * scale)
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill),
-        )
-        .height(Length::Fixed(strip::TITLE_H * scale))
-        .align_y(iced::Alignment::Center),
-    );
-
-    col = col.push(dynamics_plot(d, 75.0 * scale, scale));
-    col = col.push(iced::widget::Space::new().height(Length::Fixed(3.0 * scale)));
-
-    col = col.push(
-        row![
-            cell(
-                Some("gain"),
-                theme::KNOB_LABEL_GAP,
-                false,
-                theme::text_primary(),
-                d.gain_db,
-                (-30.0, 30.0),
-                format!("{:+.1}", d.gain_db),
-                0.0,
-                |d, v| d.gain_db = v,
-            ),
-            cell(
-                Some("attack"),
-                theme::KNOB_LABEL_GAP,
-                false,
-                theme::text_primary(),
-                d.attack_ms as f32,
-                (0.0, 200.0),
-                format!("{}", d.attack_ms),
-                10.0,
-                |d, v| d.attack_ms = v.round().clamp(0.0, 200.0) as u16,
-            ),
-            cell(
-                Some("release"),
-                theme::KNOB_LABEL_GAP,
-                false,
-                theme::text_primary(),
-                d.release_ms as f32,
-                (100.0, 999.0),
-                format!("{}", d.release_ms),
-                300.0,
-                |d, v| d.release_ms = v.round().clamp(100.0, 999.0) as u16,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill),
-    );
-    col = col.push(iced::widget::Space::new().height(Length::Fixed(10.0 * scale)));
-
-    let mut comp_rows = column![].spacing(3.4 * scale);
-    let mut comp_exp = column![].spacing(theme::KNOB_LABEL_GAP * scale);
-    let blank = || -> Element<'static, Message> {
-        container(iced::widget::Space::new())
-            .width(Length::Fill)
-            .into()
-    };
-    let heading = |label: &'static str, colour: Color| -> Element<'static, Message> {
-        container(
-            text(label)
-                .size(theme::TEXT_XS * scale)
-                .color(colour)
+            button(dyn_text)
+                .padding([0.0, theme::SPACE_MD * scale])
+                .height(Length::Fixed(header_h))
                 .width(Length::Fill)
-                .center(),
+                .style(theme::toggle_button(d.on, theme::PHANTOM))
+                .on_press(Message::DynamicsEnabled(cid, !d.on)),
         )
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fixed(dyn_button_w)),
+        iced::widget::Space::new().width(Length::Fill),
+        container(
+            button(
+                container(ham_text)
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .height(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .padding([0.0, theme::SPACE_TIGHT * scale])
+            .height(Length::Fixed(header_h))
+            .width(Length::Fill)
+            .style(theme::toggle_button(menu_open, theme::ACCENT))
+            .on_press(Message::ToggleDynMenu(cid)),
+        )
+        .width(Length::Fixed(state.layout.slideouts.ham_w * scale)),
+    ]
+    .align_y(iced::Alignment::Center);
+    col = col.push(eq_guard_row(header.into(), pad));
+    col = col.push(gap_row(plot_top_gap));
+
+    // Row 2: the amplitude plot, full panel width, edge to edge.
+    col = col.push(dynamics_plot(d, plot_h, scale));
+    col = col.push(gap_row(plot_gap));
+
+    // Row 3: shared gain, attack and release, standard labels
+    // under the knobs; the label stack stays empty in this row.
+    let shared_color = theme::section_color(theme::text_primary(), d.on);
+    let shared_row = row![
+        blank_cell(),
+        cell(
+            Some("gain"),
+            shared_color,
+            true,
+            d.gain_db,
+            (-30.0, 30.0),
+            format!("{:+.1}", d.gain_db),
+            0.0,
+            |d, v| d.gain_db = v,
+        ),
+        cell(
+            Some("attack"),
+            shared_color,
+            false,
+            d.attack_ms as f32,
+            (0.0, 200.0),
+            format!("{}", d.attack_ms),
+            10.0,
+            |d, v| d.attack_ms = v.round().clamp(0.0, 200.0) as u16,
+        ),
+        cell(
+            Some("release"),
+            shared_color,
+            false,
+            d.release_ms as f32,
+            (100.0, 999.0),
+            format!("{}", d.release_ms),
+            300.0,
+            |d, v| d.release_ms = v.round().clamp(100.0, 999.0) as u16,
+        ),
+    ]
+    .spacing(guard)
+    .align_y(iced::Alignment::Start);
+    col = col.push(eq_guard_row(shared_row.into(), pad));
+    col = col.push(gap_row(row_gap));
+
+    // Row 4: the section row. The compressor heading stands over
+    // the compressor column, the expander heading over the
+    // expander column; the label and gain stacks stay empty.
+    let heading = |content: &'static str| {
+        container(label_text(content))
+            .width(Length::Fixed(knob_w))
+            .center_x(Length::Fixed(knob_w))
+            .height(Length::Fixed(btn_h))
+            .align_y(iced::Alignment::Center)
     };
-    comp_exp = comp_exp.push(
-        row![
-            blank(),
-            heading("compressor", theme::mred()),
-            heading("expander", theme::mgreen()),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill),
-    );
-    let row_label = |top: &'static str, bottom: &'static str| -> Element<'static, Message> {
+    let section_row = row![blank_cell(), blank_knob(), heading("compressor"), heading("expander"),]
+        .spacing(guard)
+        .align_y(iced::Alignment::Center)
+        .height(Length::Fixed(btn_h));
+    col = col.push(eq_guard_row(section_row.into(), pad));
+    col = col.push(gap_row(knob_gap));
+
+    // Row 5: thresholds. Compressor red, expander green, both
+    // dimmed by the Dynamics section's desaturation law.
+    let threshold_row = row![
+        label2("threshold", "dB"),
+        blank_knob(),
+        cell(
+            None,
+            theme::dyn_comp_color(d.on),
+            false,
+            d.comp_threshold_db,
+            (-60.0, 0.0),
+            format!("{:.1}", d.comp_threshold_db),
+            -30.0,
+            |d, v| d.comp_threshold_db = v,
+        ),
+        cell(
+            None,
+            theme::dyn_exp_color(d.on),
+            false,
+            d.exp_threshold_db,
+            (-99.0, -20.0),
+            format!("{:.1}", d.exp_threshold_db),
+            -60.0,
+            |d, v| d.exp_threshold_db = v,
+        ),
+    ]
+    .spacing(guard)
+    .align_y(iced::Alignment::Center);
+    col = col.push(eq_guard_row(threshold_row.into(), pad));
+    col = col.push(gap_row(knob_gap));
+
+    // Row 6: ratios.
+    let ratio_row = row![
+        label1("ratio"),
+        blank_knob(),
+        cell(
+            None,
+            theme::dyn_comp_color(d.on),
+            false,
+            d.comp_ratio,
+            (1.0, 10.0),
+            format!("{:.1}", d.comp_ratio),
+            1.0,
+            |d, v| d.comp_ratio = v,
+        ),
+        cell(
+            None,
+            theme::dyn_exp_color(d.on),
+            false,
+            d.exp_ratio,
+            (1.0, 10.0),
+            format!("{:.1}", d.exp_ratio),
+            1.0,
+            |d, v| d.exp_ratio = v,
+        ),
+    ]
+    .spacing(guard)
+    .align_y(iced::Alignment::Center);
+    col = col.push(eq_guard_row(ratio_row.into(), pad));
+    col = col.push(gap_row(row_gap));
+
+    // Last row: the auto/level button in the label stack and the
+    // Auto Level knobs with their standard labels. The Auto Level
+    // section desaturates on its own switch, independently of
+    // the Dynamics section above it.
+    let auto_text_color = if d.auto_level {
+        theme::ON_ACTIVE
+    } else {
+        theme::text_sec()
+    };
+    let auto_button = button(
         container(
             column![
-                text(top)
-                    .size(theme::TEXT_XS * scale)
-                    .color(theme::text_sec()),
-                text(bottom)
-                    .size(theme::TEXT_XS * scale)
-                    .color(theme::text_sec()),
+                text("auto").size(text_xs).color(auto_text_color),
+                text("level").size(text_xs).color(auto_text_color),
             ]
-            .width(Length::Fill),
+            .spacing(0.0)
+            .align_x(iced::Alignment::Center),
         )
         .width(Length::Fill)
-        .align_x(iced::Alignment::Start)
-        .into()
-    };
-    comp_rows = comp_rows.push(
-        row![
-            row_label("threshold", "dB"),
-            cell(
-                None,
-                0.0,
-                false,
-                theme::mred(),
-                d.comp_threshold_db,
-                (-60.0, 0.0),
-                format!("{:.1}", d.comp_threshold_db),
-                -30.0,
-                |d, v| d.comp_threshold_db = v,
-            ),
-            cell(
-                None,
-                0.0,
-                false,
-                theme::mgreen(),
-                d.exp_threshold_db,
-                (-99.0, -20.0),
-                format!("{:.1}", d.exp_threshold_db),
-                -60.0,
-                |d, v| d.exp_threshold_db = v,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    );
-    comp_rows = comp_rows.push(
-        row![
-            container(
-                text("ratio 1:")
-                    .size(theme::TEXT_XS * scale)
-                    .color(theme::text_sec()),
-            )
-            .width(Length::Fill)
-            .align_x(iced::Alignment::Start),
-            cell(
-                None,
-                0.0,
-                false,
-                theme::mred(),
-                d.comp_ratio,
-                (1.0, 10.0),
-                format!("{:.1}", d.comp_ratio),
-                1.0,
-                |d, v| d.comp_ratio = v,
-            ),
-            cell(
-                None,
-                0.0,
-                false,
-                theme::mgreen(),
-                d.exp_ratio,
-                (1.0, 10.0),
-                format!("{:.1}", d.exp_ratio),
-                1.0,
-                |d, v| d.exp_ratio = v,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    );
-    comp_exp = comp_exp.push(comp_rows);
-    col = col.push(comp_exp);
-    col = col.push(iced::widget::Space::new().height(Length::Fixed(3.0 * scale)));
+        .center_x(Length::Fill),
+    )
+    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+    .width(Length::Fill)
+    .style(theme::toggle_button(d.auto_level, theme::PHANTOM))
+    .on_press(Message::DynamicsChanged(
+        cid,
+        Dynamics {
+            auto_level: !d.auto_level,
+            ..d
+        },
+    ));
+    let auto_color = theme::dyn_auto_color(d.auto_level);
+    let auto_row = row![
+        // The button stands centred on the knob height of its row,
+        // so it aligns with the knobs beside it, not with their
+        // labels below.
+        container(auto_button)
+            .width(Length::Fixed(label_cell_w))
+            .height(Length::Fixed(knob_h))
+            .align_y(iced::Alignment::Center),
+        cell(
+            Some("max gain"),
+            auto_color,
+            false,
+            d.auto_max_gain_db,
+            (0.0, 18.0),
+            format!("{:.1}", d.auto_max_gain_db),
+            6.0,
+            |d, v| d.auto_max_gain_db = v,
+        ),
+        cell(
+            Some("headroom"),
+            auto_color,
+            false,
+            d.auto_headroom_db,
+            (3.0, 12.0),
+            format!("{:.1}", d.auto_headroom_db),
+            6.0,
+            |d, v| d.auto_headroom_db = v,
+        ),
+        cell(
+            Some("rise"),
+            auto_color,
+            false,
+            d.auto_rise_s,
+            (0.1, 9.9),
+            format!("{:.1}", d.auto_rise_s),
+            5.0,
+            |d, v| d.auto_rise_s = v,
+        ),
+    ]
+    .spacing(guard)
+    .align_y(iced::Alignment::Start);
+    col = col.push(eq_guard_row(auto_row.into(), pad));
 
-    let mut auto = column![].spacing(theme::KNOB_LABEL_GAP * scale);
-    auto = auto.push(
-        row![
-            toggle(
-                d.auto_level,
-                Message::DynamicsChanged(
-                    cid,
-                    Dynamics {
-                        auto_level: !d.auto_level,
-                        ..d
-                    }
-                )
-            ),
-            text("auto level")
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec()),
-            iced::widget::Space::new().width(Length::Fill),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    );
-    auto = auto.push(
-        row![
-            cell(
-                Some("max gain"),
-                0.0,
-                true,
-                theme::text_primary(),
-                d.auto_max_gain_db,
-                (0.0, 18.0),
-                format!("{:.1}", d.auto_max_gain_db),
-                6.0,
-                |d, v| d.auto_max_gain_db = v,
-            ),
-            cell(
-                Some("headroom"),
-                0.0,
-                true,
-                theme::text_primary(),
-                d.auto_headroom_db,
-                (3.0, 12.0),
-                format!("{:.1}", d.auto_headroom_db),
-                6.0,
-                |d, v| d.auto_headroom_db = v,
-            ),
-            cell(
-                Some("rise time"),
-                0.0,
-                true,
-                theme::text_primary(),
-                d.auto_rise_s,
-                (0.1, 9.9),
-                format!("{:.1}", d.auto_rise_s),
-                5.0,
-                |d, v| d.auto_rise_s = v,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill),
-    );
-    col = col.push(auto);
-
-    // Keep the scrollable wrapper as a safety net; at normal size the
-    // content fits the panel and no scrollbar is shown.
-    flyout_card(
-        scrollable(col)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
-            .style(theme::scrollable)
+    // No scrollable: the grid fits the panel's fixed height
+    // exactly (the plot is solved from the remainder), so there
+    // is nothing to scroll. The panel background stays on the
+    // body; the outer container only allocates the submenu's
+    // flyout width beyond it.
+    let body = container(
+        container(col)
+            .padding(iced::Padding {
+                top: top_pad,
+                bottom: pad,
+                left: 0.0,
+                right: 0.0,
+            })
             .width(Length::Fill)
             .height(Length::Fill),
-        width,
-        scale,
     )
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(panel_h))
+    .style(theme::panel)
+    .clip(true);
+
+    // The menu cards draw in place over the panel. A `Stack`
+    // lays every layer out within its base layer's size, so the
+    // base is a transparent spacer of the full allocation (panel
+    // plus the submenu's overflow past it); with the panel as
+    // base, the submenu would be squeezed into the sliver past
+    // the main card (see `widgets::menu::with_submenu`).
+    let cards = dyn_menu_cards(state, cid, scale, Some(eq_preset_avail(scale, &state.layout)));
+    let menu_top = eq_menu_top(scale, &state.layout);
+    let gap = theme::SPACE_TIGHT * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
+    // The one placement law (`widgets::menu::place_cards`), as in
+    // every host: the main card at the hamburger's left edge,
+    // expanding right. This host grows its allocation rightward by
+    // the pair's overflow past the panel — the row pushes its
+    // following strips over, and a right-pinned host shifts the
+    // panel left by the same amount — so the right bound is
+    // unbounded here and the pair never flips.
+    let placement = cards.as_ref().map(|cards| {
+        crate::widgets::menu::place_cards(
+            (width - pad - so.ham_w * scale).max(0.0),
+            (width - pad).max(0.0),
+            cards.main_outer_w,
+            cards.sub.as_ref().map(|(_, w, _, _)| *w),
+            gap,
+            0.0,
+            f32::INFINITY,
+        )
+    });
+    let menu_extra_w = match (&cards, &placement) {
+        (Some(cards), Some(placement)) => {
+            (placement
+                .right_edge(cards.main_outer_w, cards.sub.as_ref().map(|(_, w, _, _)| *w))
+                - width)
+            .max(0.0)
+        }
+        _ => 0.0,
+    };
+    let mut stack = iced::widget::Stack::new()
+        .push(
+            iced::widget::Space::new()
+                .width(Length::Fixed(width + menu_extra_w))
+                .height(Length::Fixed(panel_h)),
+        )
+        .push(body);
+    if let (Some(cards), Some(placement)) = (cards, placement) {
+        stack = stack.push(container(cards.main).padding(iced::Padding {
+            left: placement.main_left,
+            top: menu_top,
+            right: 0.0,
+            bottom: 0.0,
+        }));
+        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
+            stack = stack.push(container(sub).padding(iced::Padding {
+                left: sub_left,
+                top: menu_top + dy,
+                right: 0.0,
+                bottom: 0.0,
+            }));
+        }
+    }
+
+    container(stack)
+        .width(Length::Fixed(width + menu_extra_w))
+        .height(Length::Fixed(panel_h))
+        .clip(true)
+        .into()
 }
 
 /// The Trim flyout's content: a single knob, -65..0 dB on the fader's
@@ -27531,6 +27981,7 @@ fn trim_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: state.layout.slideouts.knob_truncated,
             level_arc_color: Some(theme::text_primary()),
             label_color: None,
             interactive: true,
@@ -27599,9 +28050,8 @@ fn eq_type_short(kind: EqBandType) -> &'static str {
 /// The full type name in the type dropdown: the RME decode names
 /// (`NN41`/`NN48`: Bell, Shelf — low on band 1, high on band 3 —
 /// and Low Pass; UCX-PROTOCOL-SPEC §8.1, OSC-SPEC §7.2). The
-/// dropdown lists only selector types (`eq_available_types`), so
-/// `Off` never appears here; Low Pass names a band the device
-/// reported, on its button.
+/// dropdown lists the band's register types (`eq_available_types`)
+/// other than its current one, so `Off` never appears here.
 fn eq_type_name(kind: EqBandType) -> &'static str {
     match kind {
         EqBandType::Off => "Off",
@@ -27612,25 +28062,17 @@ fn eq_type_name(kind: EqBandType) -> &'static str {
     }
 }
 
-/// The types a type dropdown lists for `band`: the selector law,
-/// shared by every backend that has EQ and every product — band 1
-/// Bell/Low Shelf, band 2 fixed Bell, band 3 Bell/High Shelf. The
-/// band 3 register also carries Low Pass (value 2,
-/// `EqBandType::for_band`); a band the device reports with that
-/// value shows it on its button, but no selector offers it, and
-/// the per-band setters still accept it where a scene or a remote
-/// command carries it. Off is not a register value and is never
-/// listed. Band 2's single member Bell is the one the button
-/// already shows, so it opens no dropdown; a legacy band carrying
-/// the host alias Off still opens band 2's list (the one register
-/// member differs from the alias) and band 1/3's lists, where
-/// choosing a register type replaces the alias.
+/// The types a type dropdown can list for `band`: the device
+/// register law (`EqBandType::for_band`), shared by every backend
+/// that has EQ and every product — band 1 Bell/Low Shelf, band 2
+/// fixed Bell, band 3 Bell/High Shelf/Low Pass. The one list behind
+/// the selector is the one the per-band setters accept, so every
+/// register type is offered and no other. Off is not a register
+/// value and is never listed. The dropdown itself drops the band's
+/// current type; a band with no other type (band 2 as Bell) opens
+/// no dropdown.
 fn eq_available_types(band: usize) -> &'static [EqBandType] {
-    match band {
-        0 => &[EqBandType::Bell, EqBandType::LowShelf],
-        1 => &[EqBandType::Bell],
-        _ => &[EqBandType::Bell, EqBandType::HighShelf],
-    }
+    EqBandType::for_band(band)
 }
 
 /// One knob stack cell: the knob centred in its fixed stack width.
@@ -27662,8 +28104,9 @@ fn eq_guard_row<'a>(el: Element<'a, Message>, pad: f32) -> Element<'a, Message> 
 /// definition, so both land at the same place. Row 1 sits at the
 /// header row's own top and height (`strip::EQ_TOP` /
 /// `strip::EQ_HEADER_H`, the budget terms in `eq_plot::PLOT_H`).
-fn eq_menu_top(scale: f32) -> f32 {
-    (strip::EQ_TOP + strip::EQ_HEADER_H) * scale + theme::SPACE_SM * scale
+fn eq_menu_top(scale: f32, layout: &crate::widgets::layout::GuiLayoutConfig) -> f32 {
+    let so = &layout.slideouts;
+    (so.header_top(&layout.geometry) + so.header_h) * scale + so.plot_top_gap * scale
 }
 
 /// The open EQ hamburger menu's two cards, built once and placed by
@@ -27724,8 +28167,173 @@ fn eq_preset_submenu_layout(
 /// guard. The bound for hosts whose area ends at the panel
 /// (Quick view, Control Room in place); the mixer rows host
 /// grows instead and passes no bound.
-fn eq_preset_avail(scale: f32) -> f32 {
-    (strip::EQ_FLYOUT_H * scale - eq_menu_top(scale) - theme::FLYOUT_PAD * scale).max(0.0)
+fn eq_preset_avail(scale: f32, layout: &crate::widgets::layout::GuiLayoutConfig) -> f32 {
+    (layout.geometry.strip_h * scale
+        - eq_menu_top(scale, layout)
+        - layout.slideouts.pad * scale)
+        .max(0.0)
+}
+
+/// Which slideout's preset menu a card build serves. One builder
+/// for both (EQ family 0, Dynamics family 1): the menu order, the
+/// submenu layout law and the label sources are shared; only the
+/// messages, the profile name table and the factory labels differ.
+/// The FX menu (next) joins as further variants: a family adds
+/// its prefix, server family, open state, saved names and
+/// messages here, and the builder body needs no change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetMenuFamily {
+    Eq,
+    Dynamics,
+}
+
+impl PresetMenuFamily {
+    /// The block-5 name-table prefix identifying this family's
+    /// table in a device profile.
+    fn prefix(self) -> &'static str {
+        match self {
+            PresetMenuFamily::Eq => "EQ Preset",
+            PresetMenuFamily::Dynamics => "Dynamics Preset",
+        }
+    }
+
+    /// The server preset-action family number.
+    fn server_family(self) -> u8 {
+        match self {
+            PresetMenuFamily::Eq => 0,
+            PresetMenuFamily::Dynamics => 1,
+        }
+    }
+
+    /// The factory slot count the server table defines for this
+    /// family (the length of one factory value row), or 0 when the
+    /// server has no such family.
+    fn factory_slots(self) -> usize {
+        totalcontrol_core::presets::PRESET_FAMILIES
+            .iter()
+            .find(|entry| entry.family == self.server_family())
+            .and_then(|entry| entry.factory.first())
+            .map(|row| row.len())
+            .unwrap_or(0)
+    }
+
+    /// The served slot names of this family.
+    fn saved_names<'a>(self, state: &'a TotalControl) -> &'a [String] {
+        match self {
+            PresetMenuFamily::Eq => &state.eq_preset_names,
+            PresetMenuFamily::Dynamics => &state.dyn_preset_names,
+        }
+    }
+
+    /// The default label of one zero-based slot with no served name.
+    fn default_name(self, slot: usize) -> String {
+        match self {
+            PresetMenuFamily::Eq => crate::tc_client::default_eq_preset_name(slot),
+            PresetMenuFamily::Dynamics => crate::tc_client::default_dyn_preset_name(slot),
+        }
+    }
+
+    /// The open-menu state of this family.
+    fn open(self, state: &TotalControl) -> Option<(ChannelId, Option<EqMenuSub>)> {
+        match self {
+            PresetMenuFamily::Eq => state.eq_menu,
+            PresetMenuFamily::Dynamics => state.dyn_menu,
+        }
+    }
+
+    fn hover_msg(self, cid: ChannelId, sub: Option<EqMenuSub>) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqMenuHover(cid, sub),
+            PresetMenuFamily::Dynamics => Message::DynMenuHover(cid, sub),
+        }
+    }
+
+    fn sub_msg(self, cid: ChannelId, sub: EqMenuSub) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqMenuSub(cid, sub),
+            PresetMenuFamily::Dynamics => Message::DynMenuSub(cid, sub),
+        }
+    }
+
+    fn import_msg(self, cid: ChannelId) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqMenuImport(cid),
+            PresetMenuFamily::Dynamics => Message::DynMenuImport(cid),
+        }
+    }
+
+    fn export_msg(self, cid: ChannelId) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqMenuExport(cid),
+            PresetMenuFamily::Dynamics => Message::DynMenuExport(cid),
+        }
+    }
+
+    fn reset_msg(self, cid: ChannelId) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqMenuReset(cid),
+            PresetMenuFamily::Dynamics => Message::DynMenuReset(cid),
+        }
+    }
+
+    fn action_msg(self, cid: ChannelId, sub: EqMenuSub, slot: usize) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqPresetAction(cid, sub, slot),
+            PresetMenuFamily::Dynamics => Message::DynPresetAction(cid, sub, slot),
+        }
+    }
+
+    fn rename_msg(self, cid: ChannelId, slot: usize) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::EqPresetRename(cid, slot),
+            PresetMenuFamily::Dynamics => Message::DynPresetRename(cid, slot),
+        }
+    }
+
+    /// The factory submenu labels. EQ uses the decoded factory
+    /// name table; Dynamics factory names are not decoded, so its
+    /// slots take the slot labels the profile table defines.
+    fn factory_labels(self, table: Option<totalcontrol_core::presets::Block5Table>) -> Vec<String> {
+        match self {
+            PresetMenuFamily::Eq => EQ_FACTORY_NAMES
+                .iter()
+                .enumerate()
+                .map(|(slot, name)| {
+                    if name.is_empty() {
+                        table
+                            .map(|t| t.label(slot as u16))
+                            .unwrap_or_else(|| format!("EQ Preset {}", slot + 1))
+                    } else {
+                        (*name).to_string()
+                    }
+                })
+                .collect(),
+            PresetMenuFamily::Dynamics => (0..self.factory_slots())
+                .map(|slot| {
+                    table
+                        .map(|t| t.label(slot as u16))
+                        .unwrap_or_else(|| format!("Dynamics Preset {}", slot + 1))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The profile's block-5 name table for one preset family, found by
+/// its label prefix. Every current profile assigns the default
+/// tables (EQ base `0x0080`, Dynamics base `0x0090`, 16 slots);
+/// reading the count and labels from the connected device's profile
+/// keeps the menus correct if a profile ever differs.
+fn preset_table(
+    state: &TotalControl,
+    family: PresetMenuFamily,
+) -> Option<totalcontrol_core::presets::Block5Table> {
+    state
+        .device
+        .block5_tables()
+        .iter()
+        .find(|table| table.prefix == family.prefix())
+        .copied()
 }
 
 fn eq_menu_cards(
@@ -27734,7 +28342,33 @@ fn eq_menu_cards(
     scale: f32,
     avail_below_main_top: Option<f32>,
 ) -> Option<EqMenuCards<'_>> {
-    let open_sub = match state.eq_menu {
+    preset_menu_cards(state, cid, scale, avail_below_main_top, PresetMenuFamily::Eq)
+}
+
+fn dyn_menu_cards(
+    state: &TotalControl,
+    cid: ChannelId,
+    scale: f32,
+    avail_below_main_top: Option<f32>,
+) -> Option<EqMenuCards<'_>> {
+    preset_menu_cards(
+        state,
+        cid,
+        scale,
+        avail_below_main_top,
+        PresetMenuFamily::Dynamics,
+    )
+}
+
+fn preset_menu_cards(
+    state: &TotalControl,
+    cid: ChannelId,
+    scale: f32,
+    avail_below_main_top: Option<f32>,
+    family: PresetMenuFamily,
+) -> Option<EqMenuCards<'_>> {
+    let open_state = family.open(state);
+    let open_sub = match open_state {
         Some((c, sub)) if c == cid => sub,
         _ => return None,
     };
@@ -27745,72 +28379,84 @@ fn eq_menu_cards(
     let text_size = state.dialog_text_size;
     let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
     use crate::widgets::menu::MenuItem;
-    let plain_hover = Message::EqMenuHover(cid, None);
-    let expandable = |label: &str, sub: EqMenuSub| {
-        MenuItem::new(label.to_string(), Message::EqMenuSub(cid, sub))
-            .on_hover(Message::EqMenuHover(cid, Some(sub)))
-            .active(open_sub == Some(sub))
+    let plain_hover = family.hover_msg(cid, None);
+    // The profile's name table gates the slot lists: a profile
+    // without this family's table (or with a different slot count)
+    // changes Recall, Save and Rename, never a hard-coded 16.
+    let table = preset_table(state, family);
+    let slot_count = table.map(|t| t.slots as usize).unwrap_or(0);
+    let factory_labels = family.factory_labels(table);
+    let mut main_items: Vec<MenuItem> = Vec::new();
+    let mut parent_index: Option<(EqMenuSub, usize)> = None;
+    let mut push_expandable = |main_items: &mut Vec<MenuItem>,
+                               parent_index: &mut Option<(EqMenuSub, usize)>,
+                               label: &str,
+                               sub: EqMenuSub| {
+        if parent_index.is_none() || open_sub == Some(sub) {
+            *parent_index = Some((sub, main_items.len()));
+        }
+        main_items.push(
+            MenuItem::new(label.to_string(), family.sub_msg(cid, sub))
+                .on_hover(family.hover_msg(cid, Some(sub)))
+                .active(open_sub == Some(sub)),
+        );
     };
-    let main_items = vec![
-        expandable("Recall ▸", EqMenuSub::Recall),
-        expandable("Save ▸", EqMenuSub::Save),
-        MenuItem::new("Import", Message::EqMenuImport(cid))
-            .on_hover(plain_hover.clone()),
-        MenuItem::new("Export", Message::EqMenuExport(cid))
-            .on_hover(plain_hover.clone()),
-        expandable("Factory ▸", EqMenuSub::Factory),
-        MenuItem::new("Reset", Message::EqMenuReset(cid))
-            .on_hover(plain_hover.clone()),
-        expandable("Rename ▸", EqMenuSub::Rename),
-    ];
+    if slot_count > 0 {
+        push_expandable(&mut main_items, &mut parent_index, "Recall ▸", EqMenuSub::Recall);
+        push_expandable(&mut main_items, &mut parent_index, "Save ▸", EqMenuSub::Save);
+    }
+    main_items.push(
+        MenuItem::new("Import", family.import_msg(cid)).on_hover(plain_hover.clone()),
+    );
+    main_items.push(
+        MenuItem::new("Export", family.export_msg(cid)).on_hover(plain_hover.clone()),
+    );
+    if !factory_labels.is_empty() {
+        push_expandable(
+            &mut main_items,
+            &mut parent_index,
+            "Factory ▸",
+            EqMenuSub::Factory,
+        );
+    }
+    main_items.push(MenuItem::new("Reset", family.reset_msg(cid)).on_hover(plain_hover));
+    if slot_count > 0 {
+        push_expandable(&mut main_items, &mut parent_index, "Rename ▸", EqMenuSub::Rename);
+    }
     let (main, main_outer_w) =
         crate::widgets::menu::menu_card(main_items, text_size, font_scale, None);
 
-    let sub = open_sub.map(|sub| {
-        let parent_index = match sub {
-            EqMenuSub::Recall => 0usize,
-            EqMenuSub::Save => 1usize,
-            EqMenuSub::Factory => 4usize,
-            EqMenuSub::Rename => 6usize,
-        };
+    let sub = open_sub.and_then(|sub| {
+        let parent_idx = parent_index.filter(|(s, _)| *s == sub).map(|(_, i)| i)?;
         let slots: Vec<String> = match sub {
-            EqMenuSub::Factory => EQ_FACTORY_NAMES
-                .iter()
-                .enumerate()
-                .map(|(slot, name)| {
-                    if name.is_empty() {
-                        format!("EQ Preset {}", slot + 1)
-                    } else {
-                        (*name).to_string()
-                    }
+            EqMenuSub::Factory => factory_labels.clone(),
+            EqMenuSub::Recall | EqMenuSub::Save => (0..slot_count)
+                .map(|slot| {
+                    table
+                        .map(|t| t.label(slot as u16))
+                        .unwrap_or_else(|| family.default_name(slot))
                 })
                 .collect(),
-            EqMenuSub::Recall | EqMenuSub::Save => {
-                (1..=16).map(|slot| format!("EQ Preset {slot}")).collect()
-            }
             // The standard list Rename shows: the served preset
             // names, the default label where a slot has none.
-            EqMenuSub::Rename => state
-                .eq_preset_names
-                .iter()
-                .enumerate()
-                .map(|(slot, name)| {
-                    if name.is_empty() {
-                        crate::tc_client::default_eq_preset_name(slot)
-                    } else {
-                        name.clone()
-                    }
-                })
-                .collect(),
+            EqMenuSub::Rename => {
+                let names = family.saved_names(state);
+                (0..slot_count)
+                    .map(|slot| match names.get(slot) {
+                        Some(name) if !name.is_empty() => name.clone(),
+                        _ => family.default_name(slot),
+                    })
+                    .collect()
+            }
         };
         let sub_items: Vec<MenuItem> = slots
             .into_iter()
             .enumerate()
             .map(|(slot, label)| {
                 let message = if sub == EqMenuSub::Rename {
-                    Message::EqPresetRename(cid, slot)
+                    family.rename_msg(cid, slot)
                 } else {
-                    Message::EqPresetAction(cid, sub, slot)
+                    family.action_msg(cid, sub, slot)
                 };
                 MenuItem::new(label, message).compact(true)
             })
@@ -27820,7 +28466,7 @@ fn eq_menu_cards(
         // parent item unless the host bound requires a shift.
         let count = sub_items.len();
         let (dy, height) = eq_preset_submenu_layout(
-            parent_index,
+            parent_idx,
             count,
             text_size,
             font_scale,
@@ -27836,7 +28482,7 @@ fn eq_menu_cards(
         };
         let (elem, outer_w) =
             crate::widgets::menu::menu_card(sub_items, text_size, font_scale, height);
-        (elem, outer_w, dy, outer_h)
+        Some((elem, outer_w, dy, outer_h))
     });
 
     Some(EqMenuCards {
@@ -27912,25 +28558,31 @@ fn eq_popover(
     let q_limits =
         totalcontrol_core::presets::eq_q_range(state.device.reverb_generation_key());
     let low_cut_supported = state.device.capabilities().low_cut;
+    let eq_supported = state.device.capabilities().eq;
     let modifiers = state.modifiers;
     // The grid (strip.rs): label stack, one knob stack per band,
     // guard-width gaps. The panel width and height are this grid at
     // compile time; `width` is the animated flyout width, which the
     // grid fills.
-    let pad = theme::FLYOUT_PAD * scale;
-    let label_cell_w = strip::EQ_LABEL_CELL_W * scale;
-    let knob_w = strip::EQ_KNOB_BOX * scale;
-    let guard = strip::EQ_GUARD * scale;
-    let eq_scale = scale * strip::EQ_KNOB_SCALE;
+    // The grid comes from the effective layout document
+    // (`slideouts` in `gui-layout.json`); the `strip::EQ_*`
+    // constants are its compiled defaults.
+    let so = &state.layout.slideouts;
+    let pad = so.pad * scale;
+    let label_cell_w = so.label_cell() * scale;
+    let knob_w = so.knob_box(&state.layout.visual) * scale;
+    let guard = so.guard * scale;
+    let eq_scale = scale * so.knob_scale;
     let text_xs = theme::TEXT_XS * scale;
     // The standard spacing between rows, and the height of a
     // single-line row (header and type buttons: text line plus its
     // tight vertical padding). The overlay anchors below derive from
     // these, so a dropdown always lands under its button.
-    let row_gap = theme::SPACE_SM * scale;
-    let plot_gap = strip::EQ_PLOT_GAP * scale;
-    let knob_gap = strip::EQ_KNOB_GAP * scale;
-    let btn_h = strip::EQ_TYPE_ROW_H * scale;
+    let row_gap = so.row_gap * scale;
+    let plot_top_gap = so.plot_top_gap * scale;
+    let plot_gap = so.plot_gap * scale;
+    let knob_gap = so.knob_gap * scale;
+    let btn_h = so.section_row_h * scale;
     // Row 1's geometry: the header row is the nameplate text at
     // its default line height (`strip::EQ_HEADER_H` = 1.3 ×
     // `TITLE_H`), centred on the channel title row by its top
@@ -27942,9 +28594,15 @@ fn eq_popover(
     // so the EQ title's baseline — stays at the same distance
     // from the panel top as the channel name's does from the
     // strip top.
-    let header_h = strip::EQ_HEADER_H * scale;
-    let top_pad = strip::EQ_TOP * scale;
-    let panel_h = strip::EQ_FLYOUT_H * scale;
+    let header_h = so.header_h * scale;
+    let top_pad = so.header_top(&state.layout.geometry) * scale;
+    let panel_h = state.layout.geometry.strip_h * scale;
+    // The plot takes the remainder of the panel budget.
+    let plot_h = so.plot_height(
+        crate::widgets::layout::SlideoutPanel::Eq,
+        &state.layout.geometry,
+        &state.layout.visual,
+    );
 
     // Zero column spacing: every inter-row gap is an explicit row,
     // so the plot gap and the knob-row gaps carry their own heights
@@ -28014,17 +28672,18 @@ fn eq_popover(
             .style(theme::toggle_button(menu_open, theme::ACCENT))
             .on_press(Message::ToggleEqMenu(cid)),
         )
-        .width(Length::Fixed(strip::EQ_HAM_W * scale)),
+        .width(Length::Fixed(state.layout.slideouts.ham_w * scale)),
     ]
     .align_y(iced::Alignment::Center);
     col = col.push(eq_guard_row(header.into(), pad));
-    col = col.push(gap_row(row_gap));
+    col = col.push(gap_row(plot_top_gap));
 
     // Row 2: the response plot, full panel width, edge to edge.
     col = col.push(eq_plot(
         eq,
         state.device.settings().sample_rate,
         scale,
+        plot_h,
         modifiers,
         EqPlotActions {
             on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(cid, band, freq, gain)),
@@ -28063,9 +28722,10 @@ fn eq_popover(
         // The button opens the dropdown only when another type is
         // selectable; a single-member band (band 2 as Bell) shows
         // its only member already and opens nothing (§4.2).
-        let has_other = eq_available_types(band)
-            .iter()
-            .any(|kind| *kind != b.band_type);
+        let has_other = eq_supported
+            && eq_available_types(band)
+                .iter()
+                .any(|kind| *kind != b.band_type);
         let active = eq.enabled && b.band_type != EqBandType::Off;
         let btn_text_color = if active {
             theme::ON_ACTIVE
@@ -28113,6 +28773,7 @@ fn eq_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: true,
+            truncated_bottom: so.knob_truncated,
             level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
             label_color: if eq.enabled {
                         None
@@ -28145,6 +28806,7 @@ fn eq_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: so.knob_truncated,
             level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
             label_color: if eq.enabled {
                         None
@@ -28177,6 +28839,7 @@ fn eq_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: so.knob_truncated,
             level_arc_color: Some(theme::eq_band_color(band, eq.enabled)),
             label_color: if eq.enabled {
                         None
@@ -28239,23 +28902,27 @@ fn eq_popover(
     let slope_cell = |slopes: [u8; 2]| {
         let mut cell = row![].spacing(theme::SPACE_TIGHT * scale);
         for slope in slopes {
-            cell = cell.push(
-                button(strip::centered_label_wide(
-                    format!("{slope}"),
-                    text_xs,
-                ))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
-                .width(Length::Fill)
-                .style(theme::toggle_button(
-                    eq.low_cut_slope_db_oct == slope,
-                    if eq.low_cut_enabled {
-                        theme::PHANTOM
-                    } else {
-                        theme::muted(theme::PHANTOM)
-                    },
-                ))
-                .on_press(Message::EqLowCutSlope(cid, slope)),
-            );
+            // The slope choice belongs to the low cut: on a backend
+            // without one (`capabilities().low_cut`) the buttons keep
+            // their faces but take no press, like the low/cut label.
+            let mut btn = button(strip::centered_label_wide(
+                format!("{slope}"),
+                text_xs,
+            ))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
+            .width(Length::Fill)
+            .style(theme::toggle_button(
+                eq.low_cut_slope_db_oct == slope,
+                if eq.low_cut_enabled {
+                    theme::PHANTOM
+                } else {
+                    theme::muted(theme::PHANTOM)
+                },
+            ));
+            if low_cut_supported {
+                btn = btn.on_press(Message::EqLowCutSlope(cid, slope));
+            }
+            cell = cell.push(btn);
         }
         container(cell).width(Length::Fixed(knob_w))
     };
@@ -28269,6 +28936,7 @@ fn eq_popover(
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: so.knob_truncated,
             // The low cut is independent of the EQ bypass (Manual
             // §7): its knob's ring and readout follow the low cut's
             // own state alone.
@@ -28325,46 +28993,76 @@ fn eq_popover(
     // anchors derive from the row heights above, so each layer lands
     // directly under the button that opened it. Opening one closes
     // the other (the toggle handlers clear both).
-    let mut stack = iced::widget::Stack::new().push(body);
-
     // The hamburger menu cards. In the mixer rows and the Quick
     // view they float as overlays anchored at the hamburger
     // (`mixer_row_block`, `quick_block`) and draw_menu is false
     // here: the slideout, menu included, is the same in those
     // views. In the Control Room view there is no overlay host
     // (the section is pinned to the window's right edge), so the
-    // cards draw in place: the main card at the panel's left
-    // guard, the submenu directly right of it aligned with its
-    // parent item, widening the row allocation only by what the
-    // submenu needs beyond the panel.
-    let mut menu_extra_w = 0.0f32;
-    if draw_menu {
-        if let Some(cards) =
-            eq_menu_cards(state, cid, scale, Some(eq_preset_avail(scale)))
-        {
-            let menu_top = eq_menu_top(scale);
-            let gap = theme::SPACE_TIGHT
-                * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
-            if let Some((_, sub_outer_w, _, _)) = &cards.sub {
-                menu_extra_w = (pad + cards.main_outer_w + gap + sub_outer_w
-                    - strip::EQ_FLYOUT_W * scale)
-                    .max(0.0);
-            }
-            let sub_left = pad + cards.main_outer_w + gap;
-            stack = stack.push(container(cards.main).padding(iced::Padding {
-                left: pad,
-                top: menu_top,
+    // cards draw in place, placed by the one menu law
+    // (`widgets::menu::place_cards`): the main card at the
+    // hamburger's left edge expanding right, the submenu directly
+    // right of it aligned with its parent item, widening the row
+    // allocation only by what the pair needs beyond the panel.
+    let cards = if draw_menu {
+        eq_menu_cards(state, cid, scale, Some(eq_preset_avail(scale, &state.layout)))
+    } else {
+        None
+    };
+    let menu_top = eq_menu_top(scale, &state.layout);
+    let menu_gap = theme::SPACE_TIGHT
+        * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
+    // The one placement law, as in every host: the main card at
+    // the hamburger's left edge expanding right. This host grows
+    // its allocation rightward by the pair's overflow past the
+    // panel, so the right bound is unbounded and the pair never
+    // flips.
+    let placement = cards.as_ref().map(|cards| {
+        crate::widgets::menu::place_cards(
+            (width - pad - so.ham_w * scale).max(0.0),
+            (width - pad).max(0.0),
+            cards.main_outer_w,
+            cards.sub.as_ref().map(|(_, w, _, _)| *w),
+            menu_gap,
+            0.0,
+            f32::INFINITY,
+        )
+    });
+    let menu_extra_w = match (&cards, &placement) {
+        (Some(cards), Some(placement)) => {
+            (placement
+                .right_edge(cards.main_outer_w, cards.sub.as_ref().map(|(_, w, _, _)| *w))
+                - width)
+            .max(0.0)
+        }
+        _ => 0.0,
+    };
+    // A `Stack` lays every layer out within its base layer's size,
+    // so the base is a transparent spacer of the full allocation
+    // (panel plus the in-place submenu's overflow past it); with
+    // the panel as base, the submenu would be squeezed into the
+    // sliver past the main card (`widgets::menu::with_submenu`).
+    let mut stack = iced::widget::Stack::new()
+        .push(
+            iced::widget::Space::new()
+                .width(Length::Fixed(width + menu_extra_w))
+                .height(Length::Fixed(panel_h)),
+        )
+        .push(body);
+    if let (Some(cards), Some(placement)) = (cards, placement) {
+        stack = stack.push(container(cards.main).padding(iced::Padding {
+            left: placement.main_left,
+            top: menu_top,
+            right: 0.0,
+            bottom: 0.0,
+        }));
+        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
+            stack = stack.push(container(sub).padding(iced::Padding {
+                left: sub_left,
+                top: menu_top + dy,
                 right: 0.0,
                 bottom: 0.0,
             }));
-            if let Some((sub, _, dy, _)) = cards.sub {
-                stack = stack.push(container(sub).padding(iced::Padding {
-                    left: sub_left,
-                    top: menu_top + dy,
-                    right: 0.0,
-                    bottom: 0.0,
-                }));
-            }
         }
     }
 
@@ -28378,31 +29076,31 @@ fn eq_popover(
             let menu_text = state.dialog_text_size;
             let font_scale = menu_text / theme::DIALOG_TEXT_DEFAULT;
             use crate::widgets::menu::MenuItem;
+            // The dropdown lists the band's other types only: the
+            // current type is already on the button, so it is not
+            // offered again.
             let items: Vec<MenuItem> = eq_available_types(band)
                 .iter()
+                .filter(|kind| **kind != current)
                 .map(|kind| {
                     MenuItem::new(
                         eq_type_name(*kind),
                         Message::EqBandType(cid, band, *kind),
                     )
                     .color(theme::eq_band_text_color(band, eq.enabled))
-                    .active(*kind == current)
                 })
                 .collect();
             let (styled, drop_w) =
                 crate::widgets::menu::menu_card(items, menu_text, font_scale, None);
             let drop_top = top_pad
                 + header_h
-                + row_gap
-                + crate::widgets::eq_plot::PLOT_H * scale
+                + plot_top_gap
+                + plot_h * scale
                 + plot_gap
                 + btn_h
                 + row_gap;
-            let mut drop_left = pad
-                + (strip::EQ_LABEL_CELL_W
-                    + strip::EQ_GUARD
-                    + band as f32 * (strip::EQ_KNOB_BOX + strip::EQ_GUARD))
-                    * scale;
+            let mut drop_left =
+                pad + label_cell_w + guard + band as f32 * (knob_w + guard);
             // A wide option list flips left at the panel's right
             // guard instead of running off the panel.
             if drop_left + drop_w > width - pad {
@@ -28846,6 +29544,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         secondary_value: None,
         on_readout_change: None,
         arc_from_center: range.0 < 0.0,
+        truncated_bottom: false,
         level_arc_color: Some(colour),
         label_color: None,
         interactive: true,
@@ -29758,8 +30457,8 @@ fn control_room_visual_width(state: &TotalControl, scale: f32, now: Instant) -> 
         let cid = ChannelId::Output(pair * 2);
         for (kind, width) in [
             (strip::FlyoutKind::Settings, strip::STRIP_W * scale),
-            (strip::FlyoutKind::Eq, strip::EQ_FLYOUT_W * scale),
-            (strip::FlyoutKind::Dynamics, strip::DYN_FLYOUT_W * scale),
+            (strip::FlyoutKind::Eq, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * scale),
+            (strip::FlyoutKind::Dynamics, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * scale),
         ] {
             if let Some(w) = flyout_slot(state, cid, kind, width, now) {
                 extra = extra.max(w);
@@ -30088,8 +30787,8 @@ fn control_room_panel(
         // overlap the channel row, which never moves.
         for (kind, width) in [
             (strip::FlyoutKind::Settings, strip_w),
-            (strip::FlyoutKind::Eq, strip::EQ_FLYOUT_W * scale),
-            (strip::FlyoutKind::Dynamics, strip::DYN_FLYOUT_W * scale),
+            (strip::FlyoutKind::Eq, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * scale),
+            (strip::FlyoutKind::Dynamics, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * scale),
         ] {
             let Some(panel_w) = flyout_slot(state, cid, kind, width, anim_now) else {
                 continue;
@@ -30700,7 +31399,7 @@ fn mixer_view(
                 state,
                 cid,
                 strip::FlyoutKind::Eq,
-                strip::EQ_FLYOUT_W * state.ui_scale,
+                strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * state.ui_scale,
                 anim_now,
             ) {
                 input_strips = input_strips.push(
@@ -30716,7 +31415,7 @@ fn mixer_view(
                 state,
                 cid,
                 strip::FlyoutKind::Dynamics,
-                strip::DYN_FLYOUT_W * state.ui_scale,
+                strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * state.ui_scale,
                 anim_now,
             ) {
                 input_strips = input_strips.push(
@@ -30757,7 +31456,7 @@ fn mixer_view(
                     input_width
                         + (input_item_count - 1) as f32 * strip_gap
                         - theme::FLYOUT_PAD * state.ui_scale
-                        - strip::EQ_HAM_W * state.ui_scale,
+                        - state.layout.slideouts.ham_w * state.ui_scale,
                 ));
             }
             if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
@@ -30963,7 +31662,7 @@ fn mixer_view(
                 state,
                 cid,
                 strip::FlyoutKind::Eq,
-                strip::EQ_FLYOUT_W * state.ui_scale,
+                strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * state.ui_scale,
                 anim_now,
             ) {
                 out_strips = out_strips.push(
@@ -30979,7 +31678,7 @@ fn mixer_view(
                 state,
                 cid,
                 strip::FlyoutKind::Dynamics,
-                strip::DYN_FLYOUT_W * state.ui_scale,
+                strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * state.ui_scale,
                 anim_now,
             ) {
                 out_strips = out_strips.push(
@@ -31001,7 +31700,7 @@ fn mixer_view(
                     out_width
                         + (out_item_count - 1) as f32 * strip_gap
                         - theme::FLYOUT_PAD * state.ui_scale
-                        - strip::EQ_HAM_W * state.ui_scale,
+                        - state.layout.slideouts.ham_w * state.ui_scale,
                 ));
             }
         }
@@ -31254,7 +31953,7 @@ fn mixer_view(
         2.0 * block_h + 2.0 * theme::SPACE_LG
     };
     let y_in_block =
-        SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale);
+        SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale, &state.layout);
     let eq_anchor = match (input_eq_menu_x, out_eq_menu_x) {
         (Some((cid, ham_x)), _) => Some((
             cid,
@@ -31512,8 +32211,8 @@ fn quick_block<'a>(
     let mut panel: Option<(Element<'a, Message>, f32, bool)> = None;
     let candidates = [
         (Settings, strip_w),
-        (Eq, strip::EQ_FLYOUT_W * big_scale),
-        (Dynamics, strip::DYN_FLYOUT_W * big_scale),
+        (Eq, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * big_scale),
+        (Dynamics, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * big_scale),
         (Trim, strip::FLYOUT_W * big_scale),
         (Route, strip::FLYOUT_W * big_scale),
     ];
@@ -31571,7 +32270,7 @@ fn quick_block<'a>(
                     state,
                     cid,
                     big_scale,
-                    Some(eq_preset_avail(big_scale)),
+                    Some(eq_preset_avail(big_scale, &state.layout)),
                 ) {
                     layers.push(
                         mouse_area(
@@ -31589,23 +32288,24 @@ fn quick_block<'a>(
                     let ham_left = strip_w
                         + gap
                         + (panel_w - pad - strip::EQ_KNOB_BOX * big_scale);
-                    let y_top = eq_menu_top(big_scale);
+                    let y_top = eq_menu_top(big_scale, &state.layout);
                     let menu_gap = theme::SPACE_TIGHT
                         * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
-                    let sub_outer_w = cards.sub.as_ref().map_or(0.0, |(_, w, _, _)| *w);
-                    let mut main_left = ham_left;
-                    let flipped =
-                        main_left + cards.main_outer_w > strip_w + gap + panel_w;
-                    if flipped {
-                        main_left = ham_left + strip::EQ_KNOB_BOX * big_scale
-                            - cards.main_outer_w;
-                    }
-                    let main_left = main_left.max(0.0);
-                    let sub_left = if flipped {
-                        (main_left - menu_gap - sub_outer_w).max(0.0)
-                    } else {
-                        main_left + cards.main_outer_w + menu_gap
-                    };
+                    // The one placement law, bounded by the block's
+                    // right edge: the pair flips left past it.
+                    let placement = crate::widgets::menu::place_cards(
+                        ham_left,
+                        ham_left + state.layout.slideouts.ham_w * big_scale,
+                        cards.main_outer_w,
+                        cards.sub.as_ref().map(|(_, w, _, _)| *w),
+                        menu_gap,
+                        0.0,
+                        strip_w + gap + panel_w,
+                    );
+                    let main_left = placement.main_left;
+                    let sub_left = placement
+                        .sub_left
+                        .unwrap_or(main_left + cards.main_outer_w + menu_gap);
                     layers.push(
                         container(opaque(cards.main))
                             .padding(iced::Padding {
@@ -33218,6 +33918,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -33268,6 +33969,7 @@ mod tests {
                 dialog: None,
                 snapshot_names: Default::default(),
                 eq_preset_names: Default::default(),
+                dyn_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,
@@ -33319,6 +34021,7 @@ mod tests {
                 dialog: None,
                 snapshot_names: Default::default(),
                 eq_preset_names: Default::default(),
+                dyn_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,
@@ -33375,6 +34078,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -33481,6 +34185,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -33530,6 +34235,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -33728,6 +34434,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -35701,28 +36408,27 @@ mod tests {
     #[test]
     fn eq_type_dropdown_lists_every_type_the_band_can_take() {
         use totalcontrol_core::channel::EqBandType as T;
-        // The selector law: band 1 Bell/Low Shelf, band 3
-        // Bell/High Shelf, band 2 fixed Bell — no Off (the
-        // registers carry no such value). Band 3's register also
-        // carries Low Pass (a `for_band` value the setters accept);
-        // the selector does not offer it, matching the shared
-        // descriptor maximum of 1.0 on both selector bands.
-        assert_eq!(eq_available_types(1), &[T::Bell]);
+        // The selector law is the register law: band 1
+        // Bell/Low Shelf, band 2 fixed Bell, band 3
+        // Bell/High Shelf/Low Pass — every type the per-band
+        // setters accept, and no Off (the registers carry no
+        // such value). The dropdown drops the current type at
+        // build time; a band 2 as Bell therefore opens nothing.
+        assert_eq!(eq_available_types(0), T::for_band(0));
+        assert_eq!(eq_available_types(1), T::for_band(1));
+        assert_eq!(eq_available_types(2), T::for_band(2));
         assert_eq!(eq_available_types(0), &[T::Bell, T::LowShelf]);
-        assert_eq!(eq_available_types(2), &[T::Bell, T::HighShelf]);
+        assert_eq!(eq_available_types(1), &[T::Bell]);
+        assert_eq!(
+            eq_available_types(2),
+            &[T::Bell, T::HighShelf, T::LowPass]
+        );
         for band in 0..3 {
             assert!(
                 !eq_available_types(band).contains(&T::Off),
                 "band {band} offers the host alias Off"
             );
-            assert!(
-                T::for_band(band)
-                    .iter()
-                    .all(|t| *t == T::LowPass || eq_available_types(band).contains(t)),
-                "band {band} selector omits a register type other than Low Pass"
-            );
         }
-        assert!(T::for_band(2).contains(&T::LowPass));
     }
 
     #[test]
@@ -36336,6 +37042,7 @@ mod tests {
             dialog: None,
             snapshot_names: Default::default(),
             eq_preset_names: Default::default(),
+            dyn_preset_names: Default::default(),
             units: Vec::new(),
             served: None,
             info: None,
@@ -36385,6 +37092,7 @@ mod tests {
                 dialog: None,
                 snapshot_names: Default::default(),
                 eq_preset_names: Default::default(),
+                dyn_preset_names: Default::default(),
                 units: Vec::new(),
                 served: None,
                 info: None,

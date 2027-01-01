@@ -40,19 +40,25 @@ use crate::theme;
 /// line height, the height row 1's button faces take so their
 /// glyphs centre on the face) and the type row
 /// (`strip::EQ_TYPE_ROW_H`), and the four knob rows
-/// (`EQ_KNOB_BOX`). The plot takes what remains, so the whole panel
+/// (`EQ_KNOB_BOX_H`, the truncated slideout knob box). The plot
+/// takes what remains, so the whole panel
 /// fits without scrolling and the bottom guard stays inside the
 /// panel.
+#[cfg(test)]
 pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
     - (super::strip::EQ_TOP + theme::FLYOUT_PAD)
     - super::strip::EQ_GAPS_TOTAL
     - super::strip::EQ_HEADER_H
     - super::strip::EQ_TYPE_ROW_H
-    - 4.0 * super::strip::EQ_KNOB_BOX;
+    - 4.0 * super::strip::EQ_KNOB_BOX_H;
 const MARGIN_LEFT: f32 = 0.0;
 const MARGIN_RIGHT: f32 = 0.0;
-const MARGIN_TOP: f32 = 6.0;
-const MARGIN_BOTTOM: f32 = 14.0;
+/// The top margin is the central plot style's (`plot_style` in the
+/// layout document): the strip over the graph area where the band
+/// numbers stand, shared with the Dynamics graph. It is read from
+/// the style at layout time, not compiled in, so the document
+/// governs it.
+const MARGIN_BOTTOM: f32 = 0.0;
 
 const DB_MIN: f32 = -24.0;
 const DB_MAX: f32 = 24.0;
@@ -83,6 +89,7 @@ pub fn eq_plot<'a, Message: 'a>(
     eq: InputEq,
     sample_rate: u32,
     scale: f32,
+    height: f32,
     modifiers: Modifiers,
     actions: EqPlotActions<Message>,
 ) -> iced::Element<'a, Message> {
@@ -94,7 +101,7 @@ pub fn eq_plot<'a, Message: 'a>(
         actions,
     })
     .width(iced::Length::Fill)
-    .height(iced::Length::Fixed(PLOT_H * scale))
+    .height(iced::Length::Fixed(height * scale))
     .into()
 }
 
@@ -128,11 +135,12 @@ struct EqPlot<Message> {
 impl<Message> EqPlot<Message> {
     fn plot_rect(&self, size: Size) -> Rectangle {
         let scale = self.scale;
+        let margin_top = theme::plot_style().top_margin;
         Rectangle::new(
-            Point::new(MARGIN_LEFT * scale, MARGIN_TOP * scale),
+            Point::new(MARGIN_LEFT * scale, margin_top * scale),
             Size::new(
                 (size.width - (MARGIN_LEFT + MARGIN_RIGHT) * scale).max(1.0),
-                (size.height - (MARGIN_TOP + MARGIN_BOTTOM) * scale).max(1.0),
+                (size.height - (margin_top + MARGIN_BOTTOM) * scale).max(1.0),
             ),
         )
     }
@@ -391,17 +399,23 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let scale = self.scale;
+        // The central plot style (`theme::PlotStyle`): this plot's
+        // background, grid, reference line, curve width and labels
+        // all come from the one config every slideout graph shares.
+        let style = theme::plot_style();
         let plot = self.plot_rect(bounds.size());
 
-        frame.fill_rectangle(
-            Point::new(plot.x, plot.y),
-            Size::new(plot.width, plot.height),
-            theme::bg_deep(),
-        );
+        // The central plot style (`theme::PlotStyle`): the deep background
+        // over the whole canvas — the graph area and its top strip
+        // alike, so the graphical area is one background in every
+        // slideout plot — the border-colour grid and the dim
+        // reference line, shared with the Dynamics graph so both
+        // graphical areas match.
+        frame.fill_rectangle(Point::new(0.0, 0.0), bounds.size(), style.background);
 
         let grid = Stroke::default()
-            .with_color(theme::border())
-            .with_width(scale);
+            .with_color(style.grid)
+            .with_width(style.grid_width * scale);
         for db in [-24.0, -12.0, 0.0, 12.0, 24.0] {
             let y = db_to_y(db, plot);
             let zero = db == 0.0;
@@ -409,8 +423,8 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 &Path::line(Point::new(plot.x, y), Point::new(plot.x + plot.width, y)),
                 if zero {
                     Stroke::default()
-                        .with_color(theme::ACCENT_DIM)
-                        .with_width(scale)
+                        .with_color(style.reference)
+                        .with_width(style.grid_width * scale)
                 } else {
                     grid.clone()
                 },
@@ -474,8 +488,9 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             let gap = 2.5 * scale;
             // The dotted line stops under the band number: it
             // starts below the number's glyph box (its top offset
-            // plus its size, plus a small gap).
-            let mut y = plot.y + (5.0 + theme::TEXT_STRIP_BUTTON) * scale;
+            // plus its size, plus a small gap). The numbers stand
+            // slightly into the top margin, above the plot edge.
+            let mut y = plot.y + (2.0 + theme::TEXT_STRIP_BUTTON) * scale;
             while y < plot.y + plot.height {
                 let end = (y + dash).min(plot.y + plot.height);
                 frame.stroke(
@@ -486,7 +501,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             }
             frame.fill_text(Text {
                 content: (i + 1).to_string(),
-                position: Point::new(x, plot.y + 1.0 * scale),
+                position: Point::new(x, plot.y - 2.0 * scale),
                 color,
                 size: (theme::TEXT_STRIP_BUTTON * scale).into(),
                 align_x: advanced_text::Alignment::Center,
@@ -537,7 +552,9 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 });
                 frame.stroke(
                     &path_from(&points),
-                    Stroke::default().with_color(color).with_width(1.6 * scale),
+                    Stroke::default()
+                        .with_color(color)
+                        .with_width(style.curve_width * scale),
                 );
             }
         }
@@ -581,8 +598,8 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 frame.fill_text(Text {
                     content,
                     position,
-                    color: theme::text_sec(),
-                    size: (theme::TEXT_MICRO * scale).into(),
+                    color: style.label_color,
+                    size: (style.label_size * scale).into(),
                     align_x,
                     align_y,
                     ..Text::default()
@@ -617,24 +634,32 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             );
             // Only the interior readings: the 20 Hz and 20 kHz
             // labels sit centred on the plot edges and are cut
-            // off there, so they are not drawn.
+            // off there, so they are not drawn.  The readings stand
+            // inside the plot's bottom edge, on the curve area
+            // itself, so no margin is spent below the plot and the
+            // response area takes the full canvas height.
             for f in [100.0, 1_000.0, 10_000.0] {
                 label(
                     freq_label(f).into(),
-                    Point::new(freq_to_x(f, plot), plot.y + plot.height + 4.0 * scale),
+                    Point::new(
+                        freq_to_x(f, plot),
+                        plot.y + plot.height - 2.0 * scale,
+                    ),
                     advanced_text::Alignment::Center,
-                    iced::alignment::Vertical::Top,
+                    iced::alignment::Vertical::Bottom,
                 );
             }
+            // The bypass word stands inside the plot's top-right
+            // corner, clear of the frequency readings at the bottom.
             if !self.eq.enabled {
                 label(
                     "BYPASS".into(),
                     Point::new(
-                        plot.x + plot.width - 2.0 * scale,
-                        plot.y + plot.height - 2.0 * scale,
+                        plot.x + plot.width - 3.0 * scale,
+                        plot.y + 1.0 * scale,
                     ),
                     advanced_text::Alignment::Right,
-                    iced::alignment::Vertical::Bottom,
+                    iced::alignment::Vertical::Top,
                 );
             }
         }

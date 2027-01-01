@@ -218,6 +218,73 @@ pub fn menu_card<'a>(
     (card, content_w + 2.0 * card_pad)
 }
 
+/// Where a main card and its open submenu stand, from one law for
+/// every host: the main card's left edge at its anchor's left edge
+/// (`anchor_l`), expanding right, the submenu beside it on the
+/// right; when the pair would pass `right_bound`, the pair flips —
+/// the main card right-aligned with the anchor's right edge
+/// (`anchor_r`), the submenu to its left. Neither card's left edge
+/// passes `left_bound`. A host that can grow its allocation to the
+/// right passes an unbounded `right_bound` and the pair never
+/// flips; a host pinned inside a fixed area (a window, a block)
+/// passes that area's right edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuPlacement {
+    /// Left edge of the main card, in the host's coordinates.
+    pub main_left: f32,
+    /// Left edge of the submenu card, when one is open.
+    pub sub_left: Option<f32>,
+    /// Whether the pair flipped to the anchor's left side.
+    pub flipped: bool,
+}
+
+impl MenuPlacement {
+    /// The pair's right edge in the host's coordinates: the wider
+    /// reach of the two cards. A host growing its allocation to the
+    /// right widens by the excess of this edge over its base width.
+    pub fn right_edge(&self, main_w: f32, sub_w: Option<f32>) -> f32 {
+        let main_right = self.main_left + main_w;
+        match (self.sub_left, sub_w) {
+            (Some(left), Some(w)) => main_right.max(left + w),
+            _ => main_right,
+        }
+    }
+}
+
+/// Place a main card (outer width `main_w`) and its open submenu
+/// (outer width `sub_w`, when open) beside an anchor spanning
+/// `anchor_l..anchor_r`, under the one law above. `gap` stands
+/// between the cards.
+pub fn place_cards(
+    anchor_l: f32,
+    anchor_r: f32,
+    main_w: f32,
+    sub_w: Option<f32>,
+    gap: f32,
+    left_bound: f32,
+    right_bound: f32,
+) -> MenuPlacement {
+    let pair_w = main_w + sub_w.map_or(0.0, |w| gap + w);
+    let flipped = anchor_l + pair_w > right_bound;
+    if flipped {
+        let main_left = (anchor_r - main_w).max(left_bound);
+        let sub_left = sub_w.map(|w| (main_left - gap - w).max(left_bound));
+        MenuPlacement {
+            main_left,
+            sub_left,
+            flipped: true,
+        }
+    } else {
+        let main_left = anchor_l.max(left_bound);
+        let sub_left = sub_w.map(|w| main_left + main_w + gap);
+        MenuPlacement {
+            main_left,
+            sub_left,
+            flipped: false,
+        }
+    }
+}
+
 /// A main card with its open submenu beside it, aligned with the
 /// parent item (`dy` below the main card's top). The two cards sit
 /// in a row, never nested in a `Stack` whose base layer is the main
@@ -242,6 +309,31 @@ pub fn with_submenu<'a>(
         ]
         .spacing(gap)
         .into(),
+    }
+}
+
+/// A main card and its open submenu as one row of cards, in the
+/// order `place_cards` settled: the submenu right of the main card,
+/// or left of it when the pair flipped. A host painting the cards
+/// as one element uses this; a host stacking them as separate
+/// layers places each at its `MenuPlacement` left edge instead.
+pub fn pair_row<'a>(
+    main: Element<'a, Message>,
+    sub: Option<(Element<'a, Message>, f32)>,
+    gap: f32,
+    flipped: bool,
+) -> Element<'a, Message> {
+    match sub {
+        Some((sub, dy)) if flipped => row![
+            container(opaque(sub)).padding(iced::Padding {
+                top: dy,
+                ..iced::Padding::ZERO
+            }),
+            opaque(main),
+        ]
+        .spacing(gap)
+        .into(),
+        sub => with_submenu(main, sub, gap),
     }
 }
 
@@ -271,6 +363,36 @@ mod tests {
         let list = 16.0 * compact_item_height(14.0, 1.0) + 2.0 * card_padding(1.0);
         let avail = 350.0 - card_padding(1.0) - 22.0 - theme::FLYOUT_PAD;
         assert!(list < avail, "list {list} >= avail {avail}");
+    }
+
+    #[test]
+    fn cards_open_right_of_the_anchor_and_flip_at_the_bound() {
+        // The pair fits before the bound: the main card at the
+        // anchor's left edge, the submenu right of it.
+        let p = place_cards(100.0, 124.0, 90.0, Some(120.0), 2.0, 0.0, 400.0);
+        assert_eq!(p.main_left, 100.0);
+        assert_eq!(p.sub_left, Some(192.0));
+        assert!(!p.flipped);
+        assert_eq!(p.right_edge(90.0, Some(120.0)), 312.0);
+        // The pair passes the bound: the main card right-aligned
+        // with the anchor's right edge, the submenu to its left.
+        let p = place_cards(300.0, 324.0, 90.0, Some(120.0), 2.0, 0.0, 400.0);
+        assert_eq!(p.main_left, 234.0);
+        assert_eq!(p.sub_left, Some(112.0));
+        assert!(p.flipped);
+        // An unbounded bound (a host growing its allocation) never
+        // flips, however far right the anchor stands.
+        let p = place_cards(300.0, 324.0, 90.0, Some(120.0), 2.0, 0.0, f32::INFINITY);
+        assert!(!p.flipped);
+        // No submenu: the main card alone flips at the bound.
+        let p = place_cards(350.0, 374.0, 90.0, None, 2.0, 0.0, 400.0);
+        assert_eq!(p.main_left, 284.0);
+        assert_eq!(p.sub_left, None);
+        assert!(p.flipped);
+        // Left edges never pass the left bound.
+        let p = place_cards(30.0, 54.0, 90.0, Some(120.0), 2.0, 0.0, 100.0);
+        assert_eq!(p.main_left, 0.0);
+        assert_eq!(p.sub_left, Some(0.0));
     }
 
     #[test]

@@ -199,24 +199,31 @@ pub(crate) const FLYOUT_W: f32 = 140.0;
 /// knob footprint and the flyout guard padding at compile time, so the
 /// slideout width is exactly label + three knobs + guards, with no
 /// hand-set slack.
-pub(crate) const EQ_KNOB_SCALE: f32 = 0.9;
+pub(crate) const EQ_KNOB_SCALE: f32 = totalcontrol_layout::SLIDEOUTS.knob_scale;
 /// One band stack's width at `scale == 1.0`: the knob box at the EQ
 /// knob scale.
 pub(crate) const EQ_KNOB_BOX: f32 = crate::widgets::knob::BOX_SIZE * EQ_KNOB_SCALE;
+/// One band stack's height at `scale == 1.0`: the truncated
+/// slideout knob box (the disc segment below the sweep chord is
+/// not drawn), at the EQ knob scale. The four knob rows budget
+/// this height; the width above is unchanged.
+pub(crate) const EQ_KNOB_BOX_H: f32 =
+    crate::widgets::knob::TRUNCATED_BOX_SIZE * EQ_KNOB_SCALE;
 /// The row-label stack's text width at `scale == 1.0` (two-line labels
 /// such as `gain` over `dB`).
-pub(crate) const EQ_LABEL_W: f32 = 32.0;
+pub(crate) const EQ_LABEL_W: f32 = totalcontrol_layout::SLIDEOUTS.label_w;
 /// The label stack's cell width: the text width plus the tight gap
 /// that separates the label column from the first stack.
-pub(crate) const EQ_LABEL_CELL_W: f32 = EQ_LABEL_W + theme::SPACE_TIGHT;
+pub(crate) const EQ_LABEL_CELL_W: f32 =
+    EQ_LABEL_W + totalcontrol_layout::SLIDEOUTS.tight_gap;
 /// The guard between stacks: the same padding that guards the panel
 /// contents from the panel edge (`theme::FLYOUT_PAD`), and the same
 /// guard the response plot stops at.
-pub(crate) const EQ_GUARD: f32 = theme::FLYOUT_PAD;
+pub(crate) const EQ_GUARD: f32 = totalcontrol_layout::SLIDEOUTS.guard;
 /// Width (at `scale == 1.0`) of the EQ flyout: guard padding, the
 /// label stack, three knob stacks and the guards between them.
 pub(crate) const EQ_FLYOUT_W: f32 =
-    2.0 * theme::FLYOUT_PAD + EQ_LABEL_CELL_W + 3.0 * EQ_KNOB_BOX + 3.0 * EQ_GUARD;
+    2.0 * totalcontrol_layout::SLIDEOUTS.pad + EQ_LABEL_CELL_W + 3.0 * EQ_KNOB_BOX + 3.0 * EQ_GUARD;
 
 /// Height (at `scale == 1.0`) of the EQ flyout: exactly the standard
 /// strip height. Top and bottom guards, the six inter-row gaps
@@ -232,26 +239,34 @@ pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 /// `eq_plot::PLOT_H` and in the type dropdown's anchor, so the
 /// panel fits its fixed height exactly instead of overflowing it
 /// by the line-height excess and scrolling.
-pub(crate) const EQ_TYPE_ROW_H: f32 =
-    1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT;
+pub(crate) const EQ_TYPE_ROW_H: f32 = totalcontrol_layout::SLIDEOUTS.section_row_h;
+
+/// Gap between the header row and the response plot below it at
+/// scale 1: half the standard row gap, so the plot stands close
+/// under the header and takes the saved height itself.
+pub(crate) const EQ_PLOT_TOP_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_top_gap;
 
 /// Gap between the response plot and the type row below it at
-/// scale 1: twice the standard row gap, so the plot stands clear
-/// of the first knob row under it.
-pub(crate) const EQ_PLOT_GAP: f32 = 2.0 * theme::SPACE_SM;
+/// scale 1: a third of the former plot gap, so the plot stands
+/// close over the first knob row under it and takes the saved
+/// height itself.
+pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 
 /// Gap between successive knob rows (gain, freq, Q, low cut) at
 /// scale 1: half the standard row gap. The panel height is fixed,
 /// so the wider plot gap is paid for here.
-pub(crate) const EQ_KNOB_GAP: f32 = theme::SPACE_TIGHT;
+pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// The EQ panel's six inter-row gaps at scale 1, in row order:
-/// header→plot and type→gain at the standard gap, plot→type at
-/// `EQ_PLOT_GAP`, and the three knob-row gaps at `EQ_KNOB_GAP`.
+/// header→plot at `EQ_PLOT_TOP_GAP`, type→gain at the standard
+/// gap, plot→type at `EQ_PLOT_GAP`, and the three knob-row gaps
+/// at `EQ_KNOB_GAP`.
 /// Budgeted in `eq_plot::PLOT_H` and in the panel-budget test, so
 /// the grid fits its fixed height exactly.
-pub(crate) const EQ_GAPS_TOTAL: f32 =
-    2.0 * theme::SPACE_SM + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP;
+pub(crate) const EQ_GAPS_TOTAL: f32 = EQ_PLOT_TOP_GAP
+    + totalcontrol_layout::SLIDEOUTS.row_gap
+    + EQ_PLOT_GAP
+    + 3.0 * EQ_KNOB_GAP;
 
 /// The channel title's geometry, measured from the strip card's top
 /// (`CONTENT_Y` in the layout metrics — the y every strip's name rect
@@ -271,13 +286,13 @@ pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
 /// exactly and the glyphs sit centred on the face — at
 /// `TITLE_H` the line box overflows the face and the glyphs
 /// ride low, spilling past its bottom edge.
-pub(crate) const EQ_HEADER_H: f32 = 1.3 * TITLE_H;
+pub(crate) const EQ_HEADER_H: f32 = totalcontrol_layout::SLIDEOUTS.header_h;
 
 /// Width of the EQ slideout's hamburger button at scale 1: a little
 /// wider than the header height. The hamburger is its own element
 /// with its own size; it does not take the EQ button's width (the
 /// enable button hugs its label — GUI-SPEC §4.5).
-pub(crate) const EQ_HAM_W: f32 = 1.3 * EQ_HEADER_H;
+pub(crate) const EQ_HAM_W: f32 = totalcontrol_layout::SLIDEOUTS.ham_w;
 /// Top inset of the EQ slideout's row 1 at scale 1: `TITLE_TOP`
 /// shifted up by half the header row's overflow past `TITLE_H`,
 /// so the taller header row's centre is the channel title row's
@@ -286,9 +301,21 @@ pub(crate) const EQ_HAM_W: f32 = 1.3 * EQ_HEADER_H;
 /// top, while the glyphs centre on their taller faces.
 pub(crate) const EQ_TOP: f32 = TITLE_TOP - (EQ_HEADER_H - TITLE_H) / 2.0;
 
-/// Width of the Dynamics flyout — two control columns plus the Auto Level
-/// block, matching the manual's panel grouping.
-pub(crate) const DYN_FLYOUT_W: f32 = 230.0;
+/// Width of the Dynamics flyout at `scale == 1.0`: the shared
+/// slideout grid's width, the same panel width as the EQ flyout
+/// (`totalcontrol_layout::Slideouts::panel_width`).
+pub(crate) const DYN_FLYOUT_W: f32 = EQ_FLYOUT_W;
+
+/// The runtime width at `scale == 1.0` of one slideout panel under
+/// the effective layout document.
+pub(crate) fn slideout_width(
+    layout: &GuiLayoutConfig,
+    panel: totalcontrol_layout::SlideoutPanel,
+) -> f32 {
+    layout
+        .slideouts
+        .panel_width(&layout.visual, panel)
+}
 
 /// Which flyout (at most one, and only one per strip) is open — the gear
 /// icon opens `Settings` (48V/PAD/Sensitivity, moved out of the strip's
@@ -466,7 +493,12 @@ pub struct StripParams<'a> {
     pub autoset: bool,
     /// Whether this channel has a Dynamics panel (UCX inputs/outputs).
     pub has_dynamics: bool,
-    pub dynamics_on: bool,
+    /// Whether any Dynamics slideout section is active (the Dynamics
+    /// section or Auto Level): lights the strip's D tab while the
+    /// slideout is closed, the one lighting law of every slideout
+    /// tab. The tab itself suppresses the light while its slideout
+    /// is open.
+    pub dynamics_active: bool,
     /// Whether this input has an EQ strip at all (the 4 analog inputs
     /// only — see `InputChannel::eq`).
     pub has_eq: bool,
@@ -1634,6 +1666,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         secondary_value: None,
         on_readout_change: None,
         arc_from_center: true,
+        truncated_bottom: false,
         level_arc_color: Some(theme::PHANTOM),
         label_color: None,
         interactive: balance_available,
@@ -1809,7 +1842,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         slideout_tab(
             "D",
             dyn_open,
-            p.dynamics_on,
+            p.dynamics_active,
             Message::ToggleFlyout(cid, FlyoutKind::Dynamics),
             if dyn_open {
                 "Hide Dynamics"
@@ -2231,14 +2264,20 @@ mod tests {
             1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT,
             "type row height",
         );
-        // The plot stands clear of the type row below it, and the
-        // knob rows sit tighter together: the wider plot gap is
-        // paid for by the three knob-row gaps.
-        close(EQ_PLOT_GAP, 2.0 * theme::SPACE_SM, "plot gap");
+        // The plot stands close in the grid (one rule for both
+        // slideouts): a tight gap over it and a third of the former
+        // plot gap under it, the saved height going to the plot;
+        // the knob rows sit tighter still.
+        close(EQ_PLOT_TOP_GAP, theme::SPACE_TIGHT, "plot top gap");
+        close(
+            EQ_PLOT_GAP,
+            2.0 * theme::SPACE_SM / 3.0,
+            "plot gap",
+        );
         close(EQ_KNOB_GAP, theme::SPACE_TIGHT, "knob-row gap");
         close(
             EQ_GAPS_TOTAL,
-            2.0 * theme::SPACE_SM + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP,
+            EQ_PLOT_TOP_GAP + theme::SPACE_SM + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP,
             "gaps total",
         );
         // The whole panel budget: header top + header row + six
@@ -2250,7 +2289,7 @@ mod tests {
                 + EQ_HEADER_H
                 + EQ_GAPS_TOTAL
                 + EQ_TYPE_ROW_H
-                + 4.0 * EQ_KNOB_BOX
+                + 4.0 * EQ_KNOB_BOX_H
                 + crate::widgets::eq_plot::PLOT_H
                 + theme::FLYOUT_PAD,
             STRIP_H,
