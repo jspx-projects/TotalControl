@@ -345,11 +345,7 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                     }
                 }
                 0x0007 => {
-                    if ch % 2 == 1 {
-                        c.phase_r = on(v);
-                    } else {
-                        c.phase = on(v);
-                    }
+                    c.phase = on(v);
                 }
                 0x0008 => c.ms_proc = on(v),
                 0x0009 => c.width = v,

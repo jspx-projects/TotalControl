@@ -1382,7 +1382,8 @@ and the comparison counts it separately.
 
 The selector 4/5/6 link passes compare playback pairs in the output display
 domain. A monitor output pair keeps its link on the selector 4 split pass.
-Selectors 5 and 6 skip a Talk or Listen input pair on the join pass.
+Selector 5 skips a Talk or Listen input pair on its join pass.
+Selector 6 splits every input pair.
 
 The field pass writes the individual defaults to the device. The model adopts
 the individual mutes from the device before the settings pass. The settings
@@ -2154,9 +2155,9 @@ served as the requested target. A scene apply keeps the applied prefix; it does
 not roll back the device.
 
 A refused Monitor-pair split is reported as a load failure. It is not a
-silent success. A Talk/Listen input pair joins on a direct link write like
-every other pair; only the reset link pass leaves the two monitor input
-pairs untouched.
+silent success. A direct join of the input pair holding the Talk or Listen
+source is refused; a split proceeds. The selector-5 reset join pass skips
+the same pairs.
 
 The server cell store is the authority for `write_full_mixer`. The action
 replays the complete source × destination matrix through the same cell rows

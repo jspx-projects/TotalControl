@@ -1180,6 +1180,15 @@ pub struct Fireface {
     state_words: HashMap<u16, u16>,
     /// Pre-connect snapshot once the startup dump completes.
     pre_connect_words: HashMap<u16, u16>,
+    /// Last matrix word sent per cell this session, keyed by register
+    /// (UCX) or mixer index with the top bit set (UC).  TotalMix
+    /// flushes routing cells dirty-flagged: a cell is sent only when
+    /// its computed word changed, and the first send in a session
+    /// always emits (`decode-pair-matrix-flush-law.c`).  Pair writers
+    /// expand width/MS to the full 2x2 and rely on this cache to
+    /// suppress unchanged cells, so a transition to silence still
+    /// emits its zero words once instead of being skipped wholesale.
+    sent_matrix_words: Mutex<HashMap<u32, u16>>,
     /// The decoded startup dump: the intermediate between the raw
     /// received stream and the populated data model.
     startup_dump_decoded: Option<super::dump::DecodedDump>,
@@ -1705,6 +1714,7 @@ impl Fireface {
             device_output_volume: HashMap::new(),
             state_words: HashMap::new(),
             pre_connect_words: HashMap::new(),
+            sent_matrix_words: Mutex::new(HashMap::new()),
             startup_dump_decoded: None,
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
@@ -2305,6 +2315,9 @@ impl Fireface {
         let (mut value, index) = uc::matrix_word(linear, address);
         if linear > 0.0 && self.uc_output_phase(block) {
             value = !value;
+        }
+        if !self.matrix_word_changed(index as u32 | 0x8000_0000, value) {
+            return Ok(());
         }
         self.vendor_out(protocol::req::MIXER, value, index)
     }
@@ -2953,9 +2966,6 @@ impl Fireface {
             return Err(Error::InvalidChannel(format!("input pair {base}/{pair}")));
         }
         let (gl, gr) = self.uc_input_pair_gains(base, pair);
-        if gl <= 0.0 && gr <= 0.0 {
-            return Ok(());
-        }
         let [ll, lr, rl, rr] =
             width_ms_coefficients(gl, gr, self.inputs[base].width, self.inputs[base].ms_proc);
         self.record_routing(base, pair, ll.max(rl));
@@ -2975,9 +2985,6 @@ impl Fireface {
             )));
         }
         let (gl, gr) = self.uc_playback_pair_gains(base, pair);
-        if gl <= 0.0 && gr <= 0.0 {
-            return Ok(());
-        }
         let [ll, lr, rl, rr] = width_ms_coefficients(
             gl,
             gr,
@@ -3027,15 +3034,20 @@ impl Fireface {
         let gr = right * (1.0 + balance.min(0.0));
         self.record_routing(base, pair, gl);
         self.record_routing(other, pair, gr);
+        // The full 2x2 is written: a diagonal-only write leaves any
+        // cross terms a previous width/MS state put on the unit.
         self.uc_write_matrix(pair * 2, base, gl)?;
-        self.uc_write_matrix(pair * 2 + 1, other, gr)
+        self.uc_write_matrix(pair * 2 + 1, other, gr)?;
+        self.uc_write_matrix(pair * 2, other, 0.0)?;
+        self.uc_write_matrix(pair * 2 + 1, base, 0.0)
     }
 
     fn uc_write_playback(&mut self, idx: usize, pair: usize, volume: f32) -> Result<(), Error> {
         let base = idx & !1;
-        if self.playback_linked(base / 2)
-            && (self.playbacks[base].width != 1.0 || self.playbacks[base].ms_proc)
-        {
+        // A linked pair routes only through the pair writer (full 2x2):
+        // at replay the odd member's cell record is hidden, so a
+        // per-member write would never reach the partner's row.
+        if self.playback_linked(base / 2) {
             return self.uc_write_playback_pair(base, pair);
         }
         let dev = self.playbacks[idx].id;
@@ -3046,7 +3058,8 @@ impl Fireface {
         let gain = if dev % 2 == 0 { left } else { right };
         self.record_routing(18 + dev, pair, gain);
         // `pair` is the display column; the raw UC block order is the same.
-        self.uc_write_matrix(block, 18 + dev, gain)
+        self.uc_write_matrix(block, 18 + dev, gain)?;
+        Ok(())
     }
 
     fn uc_write_output_volume(&self, idx: usize, volume: f32) -> Result<(), Error> {
@@ -3242,6 +3255,17 @@ impl Fireface {
 
     // ── UCX write paths ───────────────────────────────────────────────
 
+    /// Record one matrix word as sent; false when the cell already
+    /// holds this word in the unit (TMFX dirty-flag flush: unchanged
+    /// cells send nothing, the first send of a session always emits).
+    fn matrix_word_changed(&self, key: u32, word: u16) -> bool {
+        let mut sent = self.sent_matrix_words.lock().unwrap();
+        match sent.insert(key, word) {
+            None => true,
+            Some(prev) => prev != word,
+        }
+    }
+
     fn ucx_write_matrix(&self, dsp_output: u8, source: Source, linear: f64) -> Result<(), Error> {
         let channel = match source {
             Source::Input(index) => ChannelId::Input(index),
@@ -3254,6 +3278,9 @@ impl Fireface {
         };
         let reg = ucx::matrix_reg(dsp_output, source);
         let value = ucx::matrix_gain(linear);
+        if !self.matrix_word_changed(reg as u32, value) {
+            return Ok(());
+        }
         self.write_word(reg, value)?;
         // One coefficient, one cell. The address six output blocks later
         // (reg + 0x180) is another output's own matrix cell — e.g.
@@ -3306,16 +3333,14 @@ impl Fireface {
     }
 
     /// Rewrite one routing's 2x2 matrix for an input pair, applying the
-    /// pair's width.  Silent routings are left alone, matching the unit
-    /// (a full width sweep with every send at -inf writes nothing).
+    /// pair's width.  Unchanged cells send nothing (sent-word cache);
+    /// a silent routing still emits on its first write and on any
+    /// transition.
     fn ucx_write_input_pair(&self, base: usize, pair: usize) -> Result<(), Error> {
         let dsp = ucx::output_pair_dsp(pair)
             .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
         let other = base ^ 1;
         let (gl, gr) = self.ucx_input_pair_gains(base, pair);
-        if gl <= 0.0 && gr <= 0.0 {
-            return Ok(());
-        }
         let [ll, lr, rl, rr] =
             width_ms_coefficients(gl, gr, self.inputs[base].width, self.inputs[base].ms_proc);
         self.ucx_write_matrix(dsp as u8, Source::Input(base), ll as f64)?;
@@ -3364,8 +3389,12 @@ impl Fireface {
         if self.inputs[base].width != 1.0 || self.inputs[base].ms_proc {
             self.ucx_write_input_pair(base, pair)?;
         } else {
+            // The full 2x2 is written: a diagonal-only write leaves any
+            // cross terms a previous width/MS state put on the unit.
             self.ucx_write_matrix(dsp as u8, Source::Input(base), gl as f64)?;
             self.ucx_write_matrix(dsp as u8 + 1, Source::Input(other), gr as f64)?;
+            self.ucx_write_matrix(dsp as u8, Source::Input(other), 0.0)?;
+            self.ucx_write_matrix(dsp as u8 + 1, Source::Input(base), 0.0)?;
         }
         // The fader records carry the stored levels (the unit mirrors
         // them into the stand-alone record); only the matrix above
@@ -3423,9 +3452,6 @@ impl Fireface {
             / 100.0;
         let gl = gl * (1.0 - balance.max(0.0));
         let gr = gr * (1.0 + balance.min(0.0));
-        if gl <= 0.0 && gr <= 0.0 {
-            return Ok(());
-        }
         let dev_l = self.playbacks[base].id;
         let dev_r = self.playbacks[other].id;
         let [ll, lr, rl, rr] = width_ms_coefficients(
@@ -3444,17 +3470,17 @@ impl Fireface {
         let dev = self.playbacks[idx].id;
         let dsp = ucx::output_pair_dsp(pair)
             .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
-        if self.playbacks[idx & !1].width != 1.0 || self.playbacks[idx & !1].ms_proc {
+        // A linked pair routes only through the pair writer: it writes
+        // the full 2x2 (both members, both rows, width/MS coefficients,
+        // balance at write time). A per-member write would leave the
+        // partner's row at whatever the unit already held — at replay
+        // the odd member's cell record is hidden, so its row is never
+        // written by any other call.
+        if self.playback_linked(idx / 2) {
             return self.ucx_write_playback_pair(idx & !1, pair);
         }
         // Mono: pan splits this channel's own level across both sides,
-        // like the UC path and the UCX mono input. A linked pair member
-        // writes only its own side; the partner call writes the other.
-        if self.playback_linked(idx / 2) {
-            let side = dev % 2;
-            let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
-            return self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64);
-        }
+        // like the UC path and the UCX mono input.
         let pan = self.playbacks[idx].pans.get(pair).copied().unwrap_or(0);
         let (l, r) = pan_split_equal_power(volume, pan);
         let l = l * self.dest_trim(ChannelId::Playback(idx), pair * 2);
@@ -8118,6 +8144,75 @@ impl RmeDevice for Fireface {
         let gain = gain.clamp(0.0, 2.0);
         let source = Self::matrix_source_index(channel)
             .ok_or_else(|| Error::InvalidChannel("output is not a matrix source".into()))?;
+        // A linked source pair into a linked destination pair owns the
+        // full 2x2 routing (the pair writers' law): one pair coefficient
+        // expands through the pair width/MS law.  Writing the same gain
+        // to all four cells would sum both members into both ears.
+        let dest_pair = (0..PAIRS).find(|&pair| self.matrix_blocks_for_pair(pair).contains(&block));
+        let linked_pair = match channel {
+            ChannelId::Input(i) => Some((i & !1, self.input_pair_linked(i / 2))),
+            ChannelId::Playback(i) => Some((i & !1, self.playback_linked(i / 2))),
+            ChannelId::Output(_) => None,
+        };
+        let expand_pair = match linked_pair {
+            Some((base, true)) => match dest_pair {
+                Some(pair) if self.output_linked(pair) => Some((base, pair)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((base, pair)) = expand_pair {
+            let other = base ^ 1;
+            let blocks = self.matrix_blocks_for_pair(pair);
+            if !self.is_uc() {
+                let (width, ms_proc, gl, gr) = match channel {
+                    ChannelId::Input(_) => (
+                        self.inputs[base].width,
+                        self.inputs[base].ms_proc,
+                        gain * self.dest_trim(ChannelId::Input(base), pair * 2),
+                        gain * self.dest_trim(ChannelId::Input(other), pair * 2 + 1),
+                    ),
+                    _ => (
+                        self.playbacks[base].width,
+                        self.playbacks[base].ms_proc,
+                        gain * self.dest_trim(ChannelId::Playback(base), pair * 2),
+                        gain * self.dest_trim(ChannelId::Playback(other), pair * 2 + 1),
+                    ),
+                };
+                let [ll, lr, rl, rr] = width_ms_coefficients(gl, gr, width, ms_proc);
+                let src = |idx: usize| match channel {
+                    ChannelId::Input(_) => Source::Input(idx),
+                    _ => Source::Playback(self.playbacks[idx].id),
+                };
+                self.ucx_write_matrix(blocks[0] as u8, src(base), ll as f64)?;
+                self.ucx_write_matrix(blocks[0] as u8, src(other), lr as f64)?;
+                self.ucx_write_matrix(blocks[1] as u8, src(base), rl as f64)?;
+                return self.ucx_write_matrix(blocks[1] as u8, src(other), rr as f64);
+            }
+            let (width, ms_proc, gl, gr) = match channel {
+                ChannelId::Input(_) => (
+                    self.inputs[base].width,
+                    self.inputs[base].ms_proc,
+                    gain * self.trim_gain(ChannelId::Input(base)),
+                    gain * self.trim_gain(ChannelId::Input(other)),
+                ),
+                _ => (
+                    self.playbacks[base].width,
+                    self.playbacks[base].ms_proc,
+                    gain * self.trim_gain(ChannelId::Playback(base)),
+                    gain * self.trim_gain(ChannelId::Playback(other)),
+                ),
+            };
+            let [ll, lr, rl, rr] = width_ms_coefficients(gl, gr, width, ms_proc);
+            let src = |idx: usize| Self::matrix_source_index(match channel {
+                ChannelId::Input(_) => ChannelId::Input(idx),
+                _ => ChannelId::Playback(idx),
+            }).unwrap_or(0);
+            self.uc_write_matrix(blocks[0], src(base), ll)?;
+            self.uc_write_matrix(blocks[0], src(other), lr)?;
+            self.uc_write_matrix(blocks[1], src(base), rl)?;
+            return self.uc_write_matrix(blocks[1], src(other), rr);
+        }
         if !self.is_uc() {
             let source_kind = match channel {
                 ChannelId::Input(i) => Source::Input(i),
@@ -9676,10 +9771,18 @@ impl RmeDevice for Fireface {
         if self.is_uc() {
             self.uc_write_phase(idx, invert)?;
             self.inputs[idx].phase = invert;
+            // The odd member's phase is the even member's `phase_r`
+            // readout; keep the pair fields in step.
+            if idx % 2 == 1 {
+                self.inputs[idx - 1].phase_r = invert;
+            }
             return Ok(());
         }
         self.ucx_write_input_phase(idx, invert)?;
         self.inputs[idx].phase = invert;
+        if idx % 2 == 1 {
+            self.inputs[idx - 1].phase_r = invert;
+        }
         Ok(())
     }
 
@@ -9697,6 +9800,13 @@ impl RmeDevice for Fireface {
             invert as u16,
         )?;
         self.inputs[idx].phase_r = invert;
+        // The register written is the odd member's own phase register;
+        // its channel field carries the same value.
+        if idx % 2 == 0 {
+            if let Some(partner) = self.inputs.get_mut(idx + 1) {
+                partner.phase = invert;
+            }
+        }
         Ok(())
     }
 
@@ -12232,7 +12342,8 @@ mod tests {
         dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
         dev.set_volume(ChannelId::Input(1), 1, 0.5).unwrap();
         dev.set_pan(ChannelId::Input(0), 1, -50).unwrap();
-        writes.lock().unwrap().clear();
+        // No clear: the pan and volume writes already sent these
+        // words; the dirty flush suppresses unchanged cells.
         dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
         let w = written_words(&writes);
         assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
@@ -12240,10 +12351,45 @@ mod tests {
             ucx::matrix_reg(1, Source::Input(1)),
             ucx::matrix_gain(0.25)
         )));
-        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(0, Source::Input(1))));
-        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
+        // The cross terms are written at zero gain: the full 2x2 is
+        // owned by this write, so no stale cross term survives it.
+        assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(1)), ucx::matrix_gain(0.0))));
+        assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), ucx::matrix_gain(0.0))));
         assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
         assert_eq!(dev.matrix_cell(ChannelId::Input(1), 1), Some(0.25));
+    }
+
+    /// A Main pair coefficient into a linked destination expands to
+    /// the full 2x2: diagonal at the coefficient, cross terms at zero.
+    /// Writing the coefficient to all four cells sums both members
+    /// into both ears (mono, louder) at every state load.
+    #[test]
+    fn a_linked_pair_coefficient_expands_to_the_full_matrix() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_linked(0, true).unwrap();
+        writes.lock().unwrap().clear();
+        let blocks = dev.matrix_blocks_for_pair(0);
+        dev.set_matrix_coefficient(ChannelId::Playback(0), blocks[0], 0.5)
+            .unwrap();
+        let w = written_words(&writes);
+        let g = ucx::matrix_gain(0.5);
+        let zero = ucx::matrix_gain(0.0);
+        assert!(
+            w.contains(&(ucx::matrix_reg(blocks[0] as u8, Source::Playback(0)), g)),
+            "left diagonal carries the coefficient: {w:04x?}"
+        );
+        assert!(
+            w.contains(&(ucx::matrix_reg(blocks[1] as u8, Source::Playback(1)), g)),
+            "right diagonal carries the coefficient: {w:04x?}"
+        );
+        assert!(
+            w.contains(&(ucx::matrix_reg(blocks[0] as u8, Source::Playback(1)), zero)),
+            "left cross term is zero: {w:04x?}"
+        );
+        assert!(
+            w.contains(&(ucx::matrix_reg(blocks[1] as u8, Source::Playback(0)), zero)),
+            "right cross term is zero: {w:04x?}"
+        );
     }
 
     #[test]
@@ -12256,7 +12402,8 @@ mod tests {
         // at the matrix, but its stored fader record — mirrored by the
         // unit into the stand-alone input-mix record — must not move.
         dev.set_solo_at(ChannelId::Input(2), 0, true).unwrap();
-        writes.lock().unwrap().clear();
+        // No clear: solo-at already sent the zero matrix word; the
+        // dirty flush suppresses it on this repeat write.
         dev.set_volume(ChannelId::Input(1), 0, 0.5).unwrap();
         let w = written_words(&writes);
         let right_dsp = ucx::output_pair_dsp(0).unwrap() + 1;
@@ -12324,6 +12471,41 @@ mod tests {
             Write::Words(words) => assert!(!words.is_empty()),
             other => panic!("expected IF1 words, got {other:?}"),
         }
+    }
+
+    /// A linked pair's straight cell write zeroes the cross terms: a
+    /// diagonal-only write leaves the cross terms a previous width/MS
+    /// state put on the unit (audible as mono into a stereo destination
+    /// after a restart, until a width/MS touch rewrites the full pair).
+    #[test]
+    fn a_linked_pair_cell_write_zeroes_the_cross_terms() {
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Playback(0), 1, 1.0).unwrap();
+        let w = written_words(&writes);
+        let dsp = ucx::output_pair_dsp(1).unwrap() as u8;
+        let zero = ucx::matrix_gain(0.0);
+        assert!(
+            w.iter()
+                .any(|&(r, v)| r == ucx::matrix_reg(dsp, Source::Playback(1)) && v == zero),
+            "playback partner cross term on the left row is zeroed: {w:04x?}"
+        );
+        assert!(
+            w.iter().any(|&(r, _)| r == ucx::matrix_reg(dsp + 1, Source::Playback(1))),
+            "playback partner row is written by the even member's write: {w:04x?}"
+        );
+        dev.set_input_pair_linked(0, true).unwrap();
+        // No clear: the link transition already sent the zero cross
+        // terms, and the dirty flush sends nothing for cells that
+        // already hold the computed word (see the cross terms above).
+        dev.set_volume(ChannelId::Input(0), 1, 1.0).unwrap();
+        let w = written_words(&writes);
+        assert!(
+            w.iter().any(|&(r, v)| r == ucx::matrix_reg(dsp, Source::Input(1)) && v == zero)
+                && w.iter()
+                    .any(|&(r, v)| r == ucx::matrix_reg(dsp + 1, Source::Input(0)) && v == zero),
+            "input cross terms are zeroed: {w:04x?}"
+        );
     }
 
     #[test]
@@ -15180,7 +15362,8 @@ mod tests {
         let (mut dev, writes) = open(Model::Uc);
         dev.set_volume(ChannelId::Playback(0), 2, 1.0).unwrap();
         dev.set_volume(ChannelId::Playback(1), 2, 1.0).unwrap();
-        writes.lock().unwrap().clear();
+        // No clear: the right cell already holds 1.0 from the volume
+        // writes, and the dirty flush suppresses unchanged cells.
         dev.set_pan(ChannelId::Playback(0), 2, 50).unwrap();
 
         let (left_value, left_index) = uc::matrix_word(0.5, 4 * 36 + 18);

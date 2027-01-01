@@ -619,6 +619,12 @@ impl DecodedDump {
             }
             scene.settings.input_pair_link[pair] = linked;
         }
+        // The even member's `phase_r` readout mirrors the odd member's
+        // own phase field, which the records above seeded per channel.
+        for pair in 0..scene.inputs.len() / 2 {
+            let right_phase = scene.inputs[pair * 2 + 1].phase;
+            scene.inputs[pair * 2].phase_r = right_phase;
+        }
         for (pair, linked) in output_links {
             if pair >= scene.settings.output_link.len() {
                 scene.settings.output_link.resize(pair + 1, true);
@@ -1782,6 +1788,13 @@ impl UcxDump {
                 }
 
             }
+        }
+
+        // The even member's `phase_r` readout mirrors the odd member's
+        // own phase field seeded above.
+        for pair in 0..scene.inputs.len() / 2 {
+            let right_phase = scene.inputs[pair * 2 + 1].phase;
+            scene.inputs[pair * 2].phase_r = right_phase;
         }
 
         // Input reference group 5-8 (`0x0407`..`0x0707`).  One code drives

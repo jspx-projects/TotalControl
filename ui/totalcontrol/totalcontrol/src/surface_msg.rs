@@ -704,7 +704,7 @@ fn translate_toggle(
         }
         RmeToggle::PhaseRight(cid) => {
             if let ChannelId::Input(i) = cid {
-                let cur = scene.inputs.get(i).is_some_and(|c| c.phase_r);
+                let cur = scene.inputs.get(i ^ 1).is_some_and(|c| c.phase);
                 let _ = rec.set_input_phase_right(i, !cur);
             }
         }

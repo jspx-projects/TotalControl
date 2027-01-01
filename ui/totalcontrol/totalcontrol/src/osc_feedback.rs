@@ -478,8 +478,8 @@ fn rme_channel_phase(ctx: &FbCtx, cid: ChannelId, right: bool) -> Option<bool> {
             ctx
                 .scene
                 .inputs
-                .get(i)
-                .map(|c| if right { c.phase_r } else { c.phase })
+                .get(if right { i ^ 1 } else { i })
+                .map(|c| c.phase)
         }
         ChannelId::Output(i) => {
             ctx
