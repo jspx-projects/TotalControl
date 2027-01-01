@@ -3697,6 +3697,12 @@ pub struct TotalControl {
     /// The sixteen Dynamics preset slot names the Rename list shows
     /// (block-5 base `0x0090` in TC-client mode, local otherwise).
     pub dyn_preset_names: [String; 16],
+    /// The preset a preset menu last selected, per family, list
+    /// (`Factory` or `Recall`) and channel: the index the menu
+    /// card highlights when the list reopens. Session state of
+    /// this client only — the device stores no "current preset"
+    /// name — and a menu Reset clears the channel's entries.
+    pub preset_selected: std::collections::HashMap<(PresetMenuFamily, EqMenuSub, ChannelId), usize>,
     /// The Dynamics preset slot currently being renamed; see
     /// `eq_rename_edit`.
     pub dyn_rename_edit: Option<(ChannelId, usize)>,
@@ -4905,6 +4911,7 @@ fn new_with_device_handle(
         eq_preset_names: std::array::from_fn(|i| crate::tc_client::default_eq_preset_name(i)),
         dyn_menu: None,
         dyn_preset_names: std::array::from_fn(|i| crate::tc_client::default_dyn_preset_name(i)),
+        preset_selected: Default::default(),
         dyn_rename_edit: None,
         dyn_rename_buf: String::new(),
         eq_rename_edit: None,
@@ -15720,6 +15727,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 ChannelId::Output(idx) => (2, idx),
                 ChannelId::Playback(_) => return Task::none(),
             };
+            PresetMenuFamily::Eq.select_preset(state, sub, cid, slot);
             // Family 0 is the EQ preset family. Recall and store take
             // the zero-based slot; factory takes the one-based slot
             // (the server's static factory table order).
@@ -15743,6 +15751,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::EqMenuReset(cid) => {
             state.eq_menu = None;
+            PresetMenuFamily::Eq.clear_selected_presets(state, cid);
             reset_eq_for(state, cid);
         }
         Message::EqMenuExport(cid) => {
@@ -16055,6 +16064,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 ChannelId::Output(idx) => (2, idx),
                 ChannelId::Playback(_) => return Task::none(),
             };
+            PresetMenuFamily::Dynamics.select_preset(state, sub, cid, slot);
             // Family 1 is the Dynamics preset family; recall and
             // store take the zero-based slot, factory the one-based.
             let (op, slot) = match sub {
@@ -16076,6 +16086,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::DynMenuReset(cid) => {
             state.dyn_menu = None;
+            PresetMenuFamily::Dynamics.clear_selected_presets(state, cid);
             let _ = update(state, Message::DynamicsChanged(cid, factory_dynamics_state()));
         }
         Message::DynMenuExport(cid) => {
@@ -21892,24 +21903,29 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
     let workspace_parent_index = items.len();
     items.push(
         MenuItem::new("Workspace ▸", Message::OptionsWorkspace)
-        .on_hover(Message::OptionsWorkspaceHover(true))
-        .active(state.options_menu == OptionsMenu::Workspace),
+            .on_hover(Message::OptionsWorkspaceHover(true)),
     );
     items.push(
         MenuItem::new("Reset Mix ▸", Message::OptionsReset)
-            .on_hover(Message::OptionsHover(true))
-            .active(state.options_menu == OptionsMenu::Reset),
+            .on_hover(Message::OptionsHover(true)),
     );
     let parent_index = items.len() - 1;
+    // The open submenu's parent is the card's selected item: the
+    // widget renders its selected face, as for every menu.
+    let selected = match state.options_menu {
+        OptionsMenu::Workspace => Some(workspace_parent_index),
+        OptionsMenu::Reset => Some(parent_index),
+        _ => None,
+    };
     let (main, _) =
-        crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+        crate::widgets::menu::menu_card(items, text_size, font_scale, selected, None);
     let sub = if state.options_menu == OptionsMenu::Reset {
         let sub_items: Vec<MenuItem> = RESET_MIX
             .iter()
             .map(|(name, kind)| MenuItem::new(name.to_string(), Message::ResetMix(*kind)))
             .collect();
         let (sub, _) =
-            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
+            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None, None);
         let dy = crate::widgets::menu::card_padding(font_scale)
             + parent_index as f32 * crate::widgets::menu::item_height(text_size, font_scale);
         Some((sub, dy))
@@ -21932,7 +21948,7 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                 }),
         );
         let (sub, _) =
-            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None);
+            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, None, None);
         let dy = crate::widgets::menu::card_padding(font_scale)
             + workspace_parent_index as f32
                 * crate::widgets::menu::item_height(text_size, font_scale);
@@ -21970,7 +21986,7 @@ fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
         .filter(|(idx, _)| !(served && *idx == 0))
         .map(|(_, target)| MenuItem::new(target.menu_label(), Message::SelectDevice(target)))
         .collect();
-    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None, None);
     // The picker's left edge: the bar spans the mixer content
     // width (the window less the sidebar); the picker hugs the
     // bar's right padding, so its left edge is that width less
@@ -28236,7 +28252,7 @@ fn trim_popover(
 /// preset lists. Names come from the TotalMix FX string tables
 /// (`Recall`/`Import`/`Export`/`Reset`/`Rename`, the `EQ Preset %i`
 /// slot format, and the factory name table).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EqMenuSub {
     Recall,
     Save,
@@ -28432,7 +28448,7 @@ fn eq_preset_avail(scale: f32, layout: &crate::widgets::layout::GuiLayoutConfig)
 /// The FX menu (next) joins as further variants: a family adds
 /// its prefix, server family, open state, saved names and
 /// messages here, and the builder body needs no change.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PresetMenuFamily {
     Eq,
     Dynamics,
@@ -28485,6 +28501,41 @@ impl PresetMenuFamily {
         match self {
             PresetMenuFamily::Eq => &state.eq_preset_names,
             PresetMenuFamily::Dynamics => &state.dyn_preset_names,
+        }
+    }
+
+    /// The index this client's preset menu last selected in one
+    /// value list (`Factory` or `Recall`) for one channel: the
+    /// item the reopened list highlights. `Save` and `Rename` are
+    /// actions, not values, and carry no selection.
+    fn selected_preset(
+        self,
+        state: &TotalControl,
+        sub: EqMenuSub,
+        cid: ChannelId,
+    ) -> Option<usize> {
+        state.preset_selected.get(&(self, sub, cid)).copied()
+    }
+
+    /// Remember a pick in a value list, so the reopened list
+    /// highlights it. Other lists leave the memory untouched.
+    fn select_preset(
+        self,
+        state: &mut TotalControl,
+        sub: EqMenuSub,
+        cid: ChannelId,
+        slot: usize,
+    ) {
+        if matches!(sub, EqMenuSub::Factory | EqMenuSub::Recall) {
+            state.preset_selected.insert((self, sub, cid), slot);
+        }
+    }
+
+    /// Forget a channel's selections in this family (a menu
+    /// Reset restores the factory state, which no preset names).
+    fn clear_selected_presets(self, state: &mut TotalControl, cid: ChannelId) {
+        for sub in [EqMenuSub::Factory, EqMenuSub::Recall] {
+            state.preset_selected.remove(&(self, sub, cid));
         }
     }
 
@@ -28660,8 +28711,7 @@ fn preset_menu_cards(
         }
         main_items.push(
             MenuItem::new(label.to_string(), family.sub_msg(cid, sub))
-                .on_hover(family.hover_msg(cid, Some(sub)))
-                .active(open_sub == Some(sub)),
+                .on_hover(family.hover_msg(cid, Some(sub))),
         );
     };
     if slot_count > 0 {
@@ -28686,8 +28736,12 @@ fn preset_menu_cards(
     if slot_count > 0 {
         push_expandable(&mut main_items, &mut parent_index, "Rename ▸", EqMenuSub::Rename);
     }
+    // The open submenu's parent is the main card's selected item.
+    let main_selected = parent_index
+        .filter(|(s, _)| Some(*s) == open_sub)
+        .map(|(_, i)| i);
     let (main, main_outer_w) =
-        crate::widgets::menu::menu_card(main_items, text_size, font_scale, None);
+        crate::widgets::menu::menu_card(main_items, text_size, font_scale, main_selected, None);
 
     let sub = open_sub.and_then(|sub| {
         let parent_idx = parent_index.filter(|(s, _)| *s == sub).map(|(_, i)| i)?;
@@ -28730,8 +28784,17 @@ fn preset_menu_cards(
                     + 2.0 * card_pad
             }
         };
-        let (elem, outer_w) =
-            crate::widgets::menu::menu_card(sub_items, text_size, font_scale, height);
+        // The value lists highlight the preset this client last
+        // selected for this channel (see `selected_preset`); the
+        // action lists (Save, Rename) have no selection.
+        let selected = family.selected_preset(state, sub, cid);
+        let (elem, outer_w) = crate::widgets::menu::menu_card(
+            sub_items,
+            text_size,
+            font_scale,
+            selected,
+            height,
+        );
         Some((elem, outer_w, dy, outer_h))
     });
 
@@ -29359,7 +29422,7 @@ fn eq_popover(
                 })
                 .collect();
             let (styled, drop_w) =
-                crate::widgets::menu::menu_card(items, menu_text, font_scale, None);
+                crate::widgets::menu::menu_card(items, menu_text, font_scale, None, None);
             let drop_top = top_pad
                 + header_h
                 + plot_top_gap
@@ -30606,41 +30669,43 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
             let order = state.device.output_display_order();
             let current = state.assign.get(dest).copied().flatten();
             let mut items: Vec<MenuItem> = Vec::new();
+            let mut selected: Option<usize> = None;
             // Main Out cannot be unassigned (TotalMix), so it has no `None`.
             if dest != 0 {
-                items.push(
-                    MenuItem::new("None", Message::AssignOutput(dest, None))
-                        .active(current.is_none()),
-                );
+                if current.is_none() {
+                    selected = Some(items.len());
+                }
+                items.push(MenuItem::new("None", Message::AssignOutput(dest, None)));
             }
             for (display, label) in labels.iter().enumerate() {
                 let internal = order.get(display).copied().unwrap_or(display);
-                items.push(
-                    MenuItem::new(
-                        label.clone(),
-                        Message::AssignOutput(dest, Some(internal)),
-                    )
-                    .active(current == Some(internal)),
-                );
+                if current == Some(internal) {
+                    selected = Some(items.len());
+                }
+                items.push(MenuItem::new(
+                    label.clone(),
+                    Message::AssignOutput(dest, Some(internal)),
+                ));
             }
             let (card, _) =
-                crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+                crate::widgets::menu::menu_card(items, text_size, font_scale, selected, None);
             cards = cards.push(opaque(card));
         }
         AssignMenu::CueTargets => {
             let current = state.cue_target();
-            let items: Vec<MenuItem> = cue_targets_for(&state.device.capabilities())
+            let targets = cue_targets_for(&state.device.capabilities());
+            let selected = targets.iter().position(|target| *target == current);
+            let items: Vec<MenuItem> = targets
                 .iter()
                 .map(|target| {
                     MenuItem::new(
                         ASSIGN_DESTS[*target],
                         Message::AssignCueTarget(*target),
                     )
-                    .active(current == *target)
                 })
                 .collect();
             let (card, _) =
-                crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+                crate::widgets::menu::menu_card(items, text_size, font_scale, selected, None);
             cards = cards.push(opaque(card));
         }
         _ => {}
@@ -30669,7 +30734,7 @@ fn assign_menu_layer(state: &TotalControl, cr_right_inset: f32) -> Element<'_, M
             }
         })
         .collect();
-    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None);
+    let (card, _) = crate::widgets::menu::menu_card(items, text_size, font_scale, None, None);
     cards = cards.push(opaque(card));
 
     // The cards open immediately left of the assign button, which sits at
@@ -36783,6 +36848,47 @@ mod tests {
         assert_eq!(state.dyn_menu, Some((cid, Some(EqMenuSub::Save))));
         let _ = update(&mut state, Message::ToggleDynMenu(cid));
         assert_eq!(state.dyn_menu, None);
+    }
+
+    #[test]
+    fn preset_menu_remembers_the_last_factory_and_recall_pick() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        // Picking a factory preset (the Dynamics "Music
+        // Compressor" slot) records it for its channel, so the
+        // reopened Factory list highlights it.
+        let _ = update(
+            &mut state,
+            Message::DynPresetAction(cid, EqMenuSub::Factory, 9),
+        );
+        assert_eq!(
+            super::PresetMenuFamily::Dynamics.selected_preset(&state, EqMenuSub::Factory, cid),
+            Some(9)
+        );
+        // A Save pick is an action, not a value: no selection.
+        let _ = update(
+            &mut state,
+            Message::DynPresetAction(cid, EqMenuSub::Save, 3),
+        );
+        assert_eq!(
+            super::PresetMenuFamily::Dynamics.selected_preset(&state, EqMenuSub::Save, cid),
+            None
+        );
+        // Another channel's pick does not read as this channel's.
+        assert_eq!(
+            super::PresetMenuFamily::Dynamics.selected_preset(
+                &state,
+                EqMenuSub::Factory,
+                ChannelId::Input(1)
+            ),
+            None
+        );
+        // Reset clears the channel's selections.
+        let _ = update(&mut state, Message::DynMenuReset(cid));
+        assert_eq!(
+            super::PresetMenuFamily::Dynamics.selected_preset(&state, EqMenuSub::Factory, cid),
+            None
+        );
     }
 
     #[test]

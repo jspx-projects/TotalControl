@@ -349,7 +349,14 @@ submenu's parent, or the current value in a single-level list — takes
 a desaturated accent face: light, greyed toward the surface, so the
 selection is marked without shouting over the hover. The selected
 face shows only while the item is not hovered: a hovered selected
-item takes the hover face. A submenu sits beside its main card in one row,
+item takes the hover face. Selection is the menu widget's own law:
+a host passes the selected item's index to the one card builder
+once, and the widget renders that item's face; no host marks items
+one by one. A list with no current value — an action list, or a
+list that does not offer the current value again because the
+control's face already shows it — passes no selection. The preset
+menus' `Factory` and `Recall` lists highlight the preset this
+client last picked for that channel; a preset Reset clears it. A submenu sits beside its main card in one row,
 aligned with its parent item, through the widget's one composition
 (`widgets::menu::with_submenu`); it is never nested inside a stack
 whose base layer is the main card, because a stack lays every layer
@@ -1508,7 +1515,10 @@ knob face.  Drag vertically to turn, scroll over the knob to nudge, hold
 Shift for fine movement and double-click to reset.  A linked input pair's
 gain knob prints the left value above the right value; it remains one
 control, so dragging or scrolling changes the left value and moves the right
-value by the same delta.
+value by the same delta.  Face values print at two point sizes before the
+knob's font scale: 15 pt for a label of four characters or fewer, and one
+uniform 13 pt for every longer label, one line or two, so values of
+different lengths read at one size.
 
 #### 2.8.9 Collapsed strip
 

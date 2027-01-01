@@ -3,10 +3,10 @@
 //! submenus, the EQ type dropdown and the Control Room Assign
 //! menu's two levels. It is
 //! configurable enough for those menus without new variants:
-//! items carry their own message, hover message, disabled and
-//! active states and optional text colour, the caller picks the
-//! text size and an optional scrolling height, and the width
-//! always derives from the widest item.
+//! items carry their own message, hover message, disabled state
+//! and optional text colour, the caller picks the text size, the
+//! selected item's index and an optional scrolling height, and
+//! the width always derives from the widest item.
 //!
 //! Menu text does not scale with the GUI. Every caller passes the
 //! one font setting (`dialog_text_size`) as the text size and its
@@ -43,12 +43,15 @@ use crate::theme;
 use super::dialog::text_width;
 
 /// One menu item: a label, the message its press sends, and the
-/// standard decorations. A disabled item sends nothing.
+/// standard decorations. A disabled item sends nothing. Whether an
+/// item is the selected one is not an item property: the caller
+/// passes the selected index to `menu_card` once, and the widget
+/// renders that item with the selected face (`theme::menu_item_button`,
+/// the one hover and selected law every menu shares).
 pub struct MenuItem {
     label: String,
     message: Option<Message>,
     hover_message: Option<Message>,
-    active: bool,
     color: Option<Color>,
     compact: bool,
 }
@@ -59,7 +62,6 @@ impl MenuItem {
             label: label.into(),
             message: Some(message),
             hover_message: None,
-            active: false,
             color: None,
             compact: false,
         }
@@ -71,15 +73,6 @@ impl MenuItem {
     /// preset slot lists. The glyph size is unchanged.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
-        self
-    }
-
-    /// Mark the item selected: the open submenu's parent, or the
-    /// current value in a single-level list (a type dropdown, the
-    /// device menu, an assignment list). Renders with the
-    /// desaturated selected face (`theme::menu_item_button`).
-    pub fn active(mut self, active: bool) -> Self {
-        self.active = active;
         self
     }
 
@@ -144,17 +137,31 @@ fn measured_width(label: &str, text_size: f32) -> f32 {
     }
 }
 
+/// Whether the item at `index` carries the selected face: the
+/// card's one selected index, and no other item property. A host
+/// passes the open submenu's parent index, or the current value's
+/// index in a single-level list, or `None` when the list has no
+/// current value (an action list, or a list that does not offer
+/// the current value again because its face already shows it).
+fn is_selected(selected: Option<usize>, index: usize) -> bool {
+    selected == Some(index)
+}
+
 /// Build the menu card for `items` at `text_size` glyphs with
 /// padding at `scale` (the font setting's own scale — see the
-/// module doc). Returns the card element and its outer width
-/// (content plus card padding), so a caller placing a submenu
-/// beside the card can anchor from it. With `height`, the item
-/// list scrolls inside the card at that height (the EQ submenu's
-/// panel-height bound).
+/// module doc). `selected` is the index of the item carrying the
+/// selected face (see `is_selected`); every other item renders in
+/// the resting face and takes the hover face under the pointer.
+/// Returns the card element and its outer width (content plus
+/// card padding), so a caller placing a submenu beside the card
+/// can anchor from it. With `height`, the item list scrolls
+/// inside the card at that height (the EQ submenu's panel-height
+/// bound).
 pub fn menu_card<'a>(
     items: Vec<MenuItem>,
     text_size: f32,
     scale: f32,
+    selected: Option<usize>,
     height: Option<f32>,
 ) -> (Element<'a, Message>, f32) {
     let card_pad = card_padding(scale);
@@ -167,7 +174,7 @@ pub fn menu_card<'a>(
     let content_w = widest + 3.0 * theme::SPACE_MD * scale;
 
     let mut col = column![].spacing(0.0).width(Length::Fixed(content_w));
-    for item in items {
+    for (index, item) in items.into_iter().enumerate() {
         // Plain text at the default line height (`1.3 ×` size, the
         // `item_height` law), never wrapping: the measured width
         // above fits it on one line, and a label that still runs
@@ -192,9 +199,10 @@ pub fn menu_card<'a>(
         let btn = button(label)
             .padding([vertical_pad, theme::SPACE_MD * scale])
             .width(Length::Fill);
-        // One face law for every item (`theme::menu_item_button`):
-        // a slightly brighter hover, a desaturated selected face.
-        let btn = btn.style(theme::menu_item_button(item.active));
+        // One face law for every item (`theme::menu_item_button`,
+        // the Control Room Assign menu's faces): a brighter hover,
+        // the selected face on the card's selected index.
+        let btn = btn.style(theme::menu_item_button(is_selected(selected, index)));
         let btn = match item.message {
             Some(message) => btn.on_press(message),
             None => btn,
@@ -383,12 +391,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_selected_index_is_selected() {
+        assert!(is_selected(Some(2), 2));
+        assert!(!is_selected(Some(2), 1));
+        assert!(!is_selected(Some(2), 3));
+        assert!(!is_selected(None, 0));
+        // An index past the list selects nothing.
+        assert!(!is_selected(Some(9), 0));
+    }
+
+    #[test]
     fn card_is_only_as_wide_as_its_widest_item() {
         let items = vec![
             MenuItem::new("Ab", Message::Tick),
             MenuItem::new("Longer Item", Message::Tick),
         ];
-        let (_, outer) = menu_card(items, 12.0, 1.0, None);
+        let (_, outer) = menu_card(items, 12.0, 1.0, None, None);
         let expect = text_width("Longer Item", 12.0)
             + 3.0 * theme::SPACE_MD
             + 2.0 * theme::SPACE_SM;
@@ -440,6 +458,7 @@ mod tests {
             vec![MenuItem::new("Recall ▸", Message::Tick)],
             12.0,
             1.0,
+            None,
             None,
         );
         let expect = text_width("Recall", 12.0)

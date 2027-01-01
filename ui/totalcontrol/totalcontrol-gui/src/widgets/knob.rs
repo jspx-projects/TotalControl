@@ -227,24 +227,18 @@ impl<Message> Knob<Message> {
         }
     }
 
-    fn label_font_size(lines: usize, chars: usize) -> f32 {
-        // The smallest tiers stand 1 pt over the previous floor
-        // (11.0/11.5): a first step toward the reference's uniform
-        // knob-face size, seen against the smallest printed values.
-        if lines > 1 {
-            if chars <= 4 {
-                15.0
-            } else if chars <= 6 {
-                13.0
-            } else {
-                12.0
-            }
-        } else if chars <= 4 {
+    fn label_font_size(chars: usize) -> f32 {
+        // Two sizes only: short labels (four characters or fewer)
+        // print larger, at 15.  Every longer label prints at the
+        // one uniform 13 pt size, one line or two — the reference
+        // prints one size for every face value, and the long-label
+        // tiers were raised onto that single size (11.0/11.5 first
+        // to 12.0/12.5, then to 13.0) so longer values read at the
+        // same size as shorter ones.
+        if chars <= 4 {
             15.0
-        } else if chars <= 6 {
-            12.0
         } else {
-            12.5
+            13.0
         }
     }
 
@@ -284,7 +278,7 @@ impl<Message> Knob<Message> {
             .chars()
             .count()
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
-        let font_size = Self::label_font_size(lines, chars) * self.font_scale;
+        let font_size = Self::label_font_size(chars) * self.font_scale;
         let line_height = font_size * 1.18;
         let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
@@ -1190,6 +1184,17 @@ mod tests {
     fn angle_clamps_out_of_range_t() {
         assert_eq!(angle_of(-1.0).0, angle_of(0.0).0);
         assert_eq!(angle_of(2.0).0, angle_of(1.0).0);
+    }
+
+    #[test]
+    fn long_labels_print_at_one_uniform_size() {
+        // Short labels larger; every longer label one size, so a
+        // value like "-12.4" reads at the same face size as a
+        // two-line or longer one.
+        assert_eq!(Knob::<&str>::label_font_size(4), 15.0);
+        assert_eq!(Knob::<&str>::label_font_size(5), 13.0);
+        assert_eq!(Knob::<&str>::label_font_size(6), 13.0);
+        assert_eq!(Knob::<&str>::label_font_size(9), 13.0);
     }
 
     #[test]
