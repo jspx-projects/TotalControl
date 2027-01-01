@@ -971,13 +971,16 @@ fn eq_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, eq: &In
         push(EqControl::BandGain { band: band_no, db: band.gain_db });
         push(EqControl::BandFreq { band: band_no, hz: band.freq_hz as f32 });
         push(EqControl::BandQ { band: band_no, q: band.q });
-        let kind = match (i, band.band_type) {
-            (0, EqBandType::LowShelf) => 1,
-            (2, EqBandType::HighShelf) => 1,
-            (2, EqBandType::LowPass) => 2,
-            _ => 0,
-        };
-        push(EqControl::BandType { band: band_no, kind });
+        // Only bands 1 and 3 have a type field; band 2 is always Bell.
+        if i != 1 {
+            let kind = match (i, band.band_type) {
+                (0, EqBandType::LowShelf) => 1,
+                (2, EqBandType::HighShelf) => 1,
+                (2, EqBandType::LowPass) => 2,
+                _ => 0,
+            };
+            push(EqControl::BandType { band: band_no, kind });
+        }
     }
 }
 
@@ -2310,6 +2313,23 @@ mod tests {
         assert!(has_pfl(&scene, GBus::Input, 0));
         assert!(has_pfl(&scene, GBus::Playback, 0));
         assert!(!has_pfl(&scene, GBus::Output, 0));
+    }
+
+    #[test]
+    fn global_eq_feedback_has_no_band2_type() {
+        let mut scene = split_pan_scene();
+        if let Some(input) = scene.inputs.first_mut() {
+            input.eq = Some(InputEq::default());
+        }
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let band_type = |band: usize| {
+            cmds.iter().any(|c| matches!(c,
+                GlobalCommand::Channel { control: ChannelControl::Eq(EqControl::BandType { band: b, .. }), .. }
+                if *b == band))
+        };
+        assert!(band_type(1));
+        assert!(band_type(3));
+        assert!(!band_type(2));
     }
 
     #[test]
