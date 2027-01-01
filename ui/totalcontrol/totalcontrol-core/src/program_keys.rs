@@ -373,8 +373,8 @@ impl ProgramKeys {
             }
             36 => {
                 let settings = device.settings();
-                let on = !settings.external_input;
-                if rising {
+                let current = settings.external_input;
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(
                         device.set_external_input(
                             on,
@@ -921,6 +921,26 @@ mod tests {
         assert_eq!(device.settings().output_mute_enable, !on);
         keys.apply_pc_mask(&mut device, 0x0001);
         assert_eq!(device.settings().output_mute_enable, on);
+    }
+
+    #[test]
+    fn external_input_resolves_under_its_key_mode() {
+        // Push mode: press writes on, release writes off. The
+        // rising-only toggle this replaced ignored the mode.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(36, MODE_PUSH);
+        let mut device = ucx2();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.settings().external_input);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.settings().external_input);
+        // Toggle mode still flips on the rising edge only.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(36, MODE_TOGGLE);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.settings().external_input);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(device.settings().external_input);
     }
 
     #[test]
