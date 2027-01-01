@@ -7926,6 +7926,31 @@ fn finish_params<'a>(
             }
         }
     }
+    // Generated Control Room source names (decoded TMFX law,
+    // `FUN_140023630`): the input channel assigned as Talk or Listen
+    // shows "Talk"/"Listen", overriding any user label, while the
+    // stored user label is never changed — unassigning restores it
+    // exactly.  A linked pair cannot hold a Talk/Listen source (the
+    // join is refused), so this names a single strip; the partner
+    // check covers a legacy linked state.
+    if let ChannelId::Input(i) = p.cid {
+        let partner = if p.stereo_linked { i ^ 1 } else { i };
+        let generated = if state.control_room.talkback_input == Some(i)
+            || (partner != i && state.control_room.talkback_input == Some(partner))
+        {
+            Some("Talk")
+        } else if state.control_room.listenback_input == Some(i)
+            || (partner != i && state.control_room.listenback_input == Some(partner))
+        {
+            Some("Listen")
+        } else {
+            None
+        };
+        if let Some(generated) = generated {
+            p.name = generated.to_string();
+            p.name_custom = false;
+        }
+    }
     // Group faces follow the host: a channel can belong to several
     // groups of a kind.  The circle shows for membership in at least
     // one; it is bright when any containing group is engaged.  While
@@ -9647,8 +9672,8 @@ fn channel_phase(state: &TotalControl, cid: ChannelId, right: bool) -> bool {
             state
                 .device
                 .inputs()
-                .get(i)
-                .is_some_and(|c| if right { c.phase_r } else { c.phase })
+                .get(if right { i ^ 1 } else { i })
+                .is_some_and(|c| c.phase)
         }
         ChannelId::Output(i) => {
             state
@@ -10952,8 +10977,8 @@ fn rme_channel_phase(state: &TotalControl, cid: ChannelId, right: bool) -> Optio
             state
                 .device
                 .inputs()
-                .get(i)
-                .map(|c| if right { c.phase_r } else { c.phase })
+                .get(if right { i ^ 1 } else { i })
+                .map(|c| c.phase)
         }
         ChannelId::Output(i) => {
             state
@@ -17898,13 +17923,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::RenameCommit => {
             if let Some(cid) = state.renaming.take() {
                 let label = state.rename_buf.trim().to_string();
-                if label.is_empty() {
+                // Canonicalisation (decoded TMFX setter law): typing the
+                // factory name, or a generated Talk/Listen source name on
+                // an input, stores empty — never a user label.
+                let canonical_empty = label.is_empty()
+                    || state.device.factory_channel_name(cid).as_deref() == Some(label.as_str())
+                    || (matches!(cid, ChannelId::Input(_))
+                        && (label == "Talk" || label == "Listen"));
+                if canonical_empty {
                     state.labels.remove(&cid);
-                    let factory = state
-                        .device
-                        .factory_channel_name(cid)
-                        .unwrap_or_default();
-                    if let Err(e) = state.device.set_channel_name(cid, &factory) {
+                    if let Err(e) = state.device.set_channel_name(cid, "") {
                         fail(state, "rename", &e);
                     }
                 } else {
@@ -35580,6 +35608,33 @@ mod tests {
         state.show_original_names = true;
         let orig = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
         assert_eq!(orig, "OUT SPDIF", "orig. mode shows the factory pair name");
+    }
+
+    #[test]
+    fn listen_talk_source_names_override_the_user_label() {
+        // Generated Control Room source names (decoded TMFX law): the
+        // Talk/Listen source channel shows the generated name over any
+        // user label; the stored label is untouched and reappears
+        // exactly when the assignment is removed.
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(3);
+        state.labels.insert(cid, "Vox".into());
+        let shown = |state: &TotalControl| {
+            super::finish_params(state, strip_params(state, cid, 0)).name
+        };
+        assert_eq!(shown(&state), "Vox");
+        state.control_room.listenback_input = Some(3);
+        assert_eq!(shown(&state), "Listen", "Listen assignment overrides");
+        assert_eq!(
+            state.labels.get(&cid).map(String::as_str),
+            Some("Vox"),
+            "stored user label unchanged"
+        );
+        state.control_room.listenback_input = None;
+        state.control_room.talkback_input = Some(3);
+        assert_eq!(shown(&state), "Talk", "Talk assignment overrides");
+        state.control_room.talkback_input = None;
+        assert_eq!(shown(&state), "Vox", "user label restored on unassign");
     }
 
     #[test]
