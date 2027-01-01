@@ -416,8 +416,9 @@ Recorder paths:
 
 ## 9. Page 4 — Room EQ
 
-Selecting page 4 selects the output bus. `/4/track+` and `/4/track-` move the
-selected output channel; page 2 then edits that output. Room EQ is a host
+Selecting page 4 selects the output bus. Any `/4/...` message also forces
+the host bus to output. `/4/track+` and `/4/track-` move the selected
+output channel; page 2 then edits that output. Room EQ is a host
 application feature; it has no UCX register mapping.
 
 | Path | Function | Scale |
@@ -425,16 +426,30 @@ application feature; it has no UCX register mapping.
 | `/4/leftChannel` | Select left channel | `Toggle` |
 | `/4/rightChannel` | Select right channel | `Toggle` |
 | `/4/reqEnable` | Room EQ enable | `Toggle` |
-| `/4/reqDelay` | Delay | `Lin01` |
+| `/4/reqDelay` | Delay | `Lin01`; receive maps 0..1 to 0..42.5 ms |
 | `/4/reqVolumeCorr` | Volume correction | `Lin01` |
-| `/4/reqTypeN` | Band N type | `Lin01` |
-| `/4/reqGainN` | Band N gain | `Lin01` |
-| `/4/reqFreqN` | Band N frequency | `Freq` |
-| `/4/reqQN` | Band N Q | `Lin01` |
+| `/4/reqTypeN` | Band N type | `Lin01`; code 0..3 over the full range |
+| `/4/reqGainN` | Band N gain | `Lin01`; receive maps 0..1 to −20..20 dB |
+| `/4/reqFreqN` | Band N frequency | `Freq`; 20..20000 Hz |
+| `/4/reqQN` | Band N Q | `Lin01`; receive maps 0..1 to 0.4..9.9 |
 | `/4/trackname` | Channel name | `String` |
 
-`N` is 1 through 9. When both `leftChannel` and `rightChannel` are active the
-left channel's values are displayed and sent to both sides.
+`N` is 1 through 9. Band 1 and band 8/9 types name the codes Bell, Shelf,
+High Pass and Low Pass (band 1 orders its last two Low Pass, High Pass).
+Band gains step by 0.1 dB, frequencies to the nearest Hz and Q values by
+0.1 on receive. Each value path carries a `Val` companion: delay in ms,
+frequency in Hz, Q bare, gain and volume correction in dB, type by name.
+
+| Term | Definition |
+|---|---|
+| display channel | the output whose values page 4 shows: the left channel, unless only the right channel is active, then the right channel of the pair |
+| calibration range | volume correction spans −24..3 dB on an output that carries a Room EQ block, and the plain 0..65 channel-gain range on any other output |
+
+At least one of `leftChannel` and `rightChannel` is active at all times.
+A right-channel-only selection displays the right channel. When both are
+active the left channel's values are displayed, and a received value
+applies to both sides of the pair. `reqVolumeCorr` carries the output
+gain value in the calibration range.
 
 ## 10. Feedback
 

@@ -1086,6 +1086,27 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_output_eq(idx, eq))
     }
+    fn set_room_eq(
+        &mut self,
+        idx: usize,
+        room: &totalcontrol_core::channel::RoomEq,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_room_eq(idx, room))
+    }
+    fn set_output_delay_ms(
+        &mut self,
+        idx: usize,
+        ms: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_output_delay_ms(idx, ms))
+    }
+    fn set_output_gain_value(
+        &mut self,
+        idx: usize,
+        v: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_output_gain_value(idx, v))
+    }
     fn capture_scene(&self) -> Scene {
         delegate!(self, capture_scene)
     }
@@ -2913,6 +2934,15 @@ pub enum Message {
     /// A TotalMix FX page-3 parameter applied to the current Reverb/Echo.
     OscRmeFx {
         echo: bool,
+        field: &'static str,
+        value: f32,
+    },
+    /// One classic page-4 RoomEQ edit in model units.  `field` is
+    /// one of `delay`, `volume_corr`, `gain`, `freq`, `q`, `type`;
+    /// `band` is 0-based and used by the band fields.
+    RoomEqField {
+        output: usize,
+        band: usize,
         field: &'static str,
         value: f32,
     },
@@ -9734,6 +9764,20 @@ fn rme_toggle_message(state: &TotalControl, target: crate::osc_rme::RmeToggle) -
                 1.0
             },
         },
+        T::RoomEqEnable(i) => {
+            let cur = state
+                .device
+                .outputs()
+                .get(i)
+                .and_then(|o| o.roomeq)
+                .is_some_and(|r| r.enabled);
+            Message::RoomEqField {
+                output: i,
+                band: 0,
+                field: "enable",
+                value: if cur { 0.0 } else { 1.0 },
+            }
+        }
     })
 }
 
@@ -11385,11 +11429,88 @@ fn notify_rme_page3(state: &mut TotalControl) {
     }
 }
 
+fn rme_room_eq_type_name(band: usize, code: i32) -> &'static str {
+    let names: [&str; 4] = match band {
+        0 => ["Bell", "Shelf", "High Pass", "Low Pass"],
+        _ => ["Bell", "Shelf", "Low Pass", "High Pass"],
+    };
+    names[code.clamp(0, 3) as usize]
+}
+
+/// Classic page 4: the selected output's RoomEQ block over the
+/// strip-template ranges.  Mirror of the server feedback builder.
+fn notify_rme_page4(state: &mut TotalControl) {
+    use crate::osc_rme::{page4_display_output, range_lin01};
+
+    let idx = page4_display_output(&state.rme);
+    let out = state.device.outputs().get(idx).cloned();
+    let room = out
+        .as_ref()
+        .and_then(|o| o.roomeq)
+        .unwrap_or_default();
+    let calibration = out.as_ref().is_some_and(|o| o.roomeq.is_some());
+
+    rme_bool(state, "/4/leftChannel".into(), state.rme.left_active);
+    rme_bool(state, "/4/rightChannel".into(), state.rme.right_active);
+    let delay = out.as_ref().map(|o| o.delay_ms).unwrap_or(0.0);
+    rme_value(state, "/4/reqDelay".into(), range_lin01(delay, 0.0, 42.5));
+    rme_string(state, "/4/reqDelayVal".into(), format!("{delay:.2} ms"));
+    let gain_value = out.as_ref().map(|o| o.gain_value).unwrap_or(0.0);
+    let corr = if calibration {
+        range_lin01(gain_value, -24.0, 3.0)
+    } else {
+        range_lin01(gain_value, 0.0, 65.0)
+    };
+    rme_value(state, "/4/reqVolumeCorr".into(), corr);
+    rme_string(
+        state,
+        "/4/reqVolumeCorrVal".into(),
+        format!("{gain_value:.1} dB"),
+    );
+    rme_bool(state, "/4/reqEnable".into(), room.enabled);
+    for (band_no, band_idx) in [(1usize, 0usize), (8, 7), (9, 8)] {
+        let code = room.bands[band_idx].type_code.unwrap_or(0).clamp(0, 3);
+        rme_value(
+            state,
+            format!("/4/reqType{band_no}"),
+            code as f32 / 3.0,
+        );
+        rme_string(
+            state,
+            format!("/4/reqType{band_no}Val"),
+            rme_room_eq_type_name(band_idx, code).into(),
+        );
+    }
+    for (i, band) in room.bands.iter().enumerate() {
+        let n = i + 1;
+        rme_value(
+            state,
+            format!("/4/reqGain{n}"),
+            range_lin01(band.gain_db, -20.0, 20.0),
+        );
+        rme_string(state, format!("/4/reqGain{n}Val"), format!("{:.1} dB", band.gain_db));
+        rme_value(
+            state,
+            format!("/4/reqFreq{n}"),
+            crate::osc_rme::hz_freq(band.freq_hz as f32, 20.0, 20_000.0),
+        );
+        rme_string(state, format!("/4/reqFreq{n}Val"), format!("{} Hz", band.freq_hz));
+        rme_value(state, format!("/4/reqQ{n}"), range_lin01(band.q, 0.4, 9.9));
+        rme_string(state, format!("/4/reqQ{n}Val"), format!("{:.1}", band.q));
+    }
+    rme_string(
+        state,
+        "/4/trackname".into(),
+        out.as_ref().map(|o| o.name.clone()).unwrap_or_default(),
+    );
+}
+
 fn notify_rme_page(state: &mut TotalControl, page: u8) {
     match page {
         1 => notify_rme_page1(state),
         2 => notify_rme_page2(state),
         3 => notify_rme_page3(state),
+        4 => notify_rme_page4(state),
         _ => {}
     }
 }
@@ -13709,6 +13830,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.device.playbacks().len().min(crate::osc_rme::CHANNELS),
             state.device.outputs().len().min(crate::osc_rme::CHANNELS),
         ];
+        state.rme.room_eq_volume_corr = state
+            .device
+            .outputs()
+            .get(state.rme.channel)
+            .is_some_and(|o| o.roomeq.is_some());
         let parsed = crate::osc_rme::parse(addr, args, &mut state.rme);
         let page = state.rme.page;
         let changed = state.rme.nav() != before;
@@ -16086,6 +16212,33 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             notify_rme_page3(state);
+        }
+        Message::RoomEqField { output, band, field, value } => {
+            let result = match field {
+                "delay" => state.device.set_output_delay_ms(output, value),
+                "volume_corr" => state.device.set_output_gain_value(output, value),
+                _ => {
+                    let mut room = state
+                        .device
+                        .outputs()
+                        .get(output)
+                        .and_then(|o| o.roomeq)
+                        .unwrap_or_default();
+                    let band = band.min(8);
+                    match field {
+                        "enable" => room.enabled = value >= 0.5,
+                        "gain" => room.bands[band].gain_db = value,
+                        "freq" => room.bands[band].freq_hz = value.round().max(0.0) as u16,
+                        "q" => room.bands[band].q = value,
+                        "type" => room.bands[band].type_code = Some(value.round() as i32),
+                        _ => {}
+                    }
+                    state.device.set_room_eq(output, &room)
+                }
+            };
+            if let Err(e) = result {
+                fail(state, "set_room_eq_field", &e);
+            }
         }
         Message::ReverbChanged(r) => {
             if let Err(e) = state.device.set_reverb(&r) {

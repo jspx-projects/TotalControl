@@ -258,6 +258,25 @@ impl Recorder {
         });
     }
 
+    fn emit_room_eq(&mut self, idx: usize, room: &totalcontrol_core::channel::RoomEq) {
+        // Output-block properties reuse the output-DSP field
+        // numbers: `0x35` enable, bands `0x37..=0x51` as
+        // freq/Q/gain triples, types `0x52`/`0x53`/`0x54` on bands
+        // 1, 8 and 9.  Values are model units.
+        self.chan_on(2, idx, 0x0035, room.enabled);
+        for (i, band) in room.bands.iter().enumerate() {
+            let base = 0x0037u16 + (i as u16) * 3;
+            self.chan(2, idx, base, band.freq_hz as f32);
+            self.chan(2, idx, base + 1, band.q);
+            self.chan(2, idx, base + 2, band.gain_db);
+        }
+        for (band, prop) in [(0usize, 0x0052u16), (7, 0x0053), (8, 0x0054)] {
+            if let Some(code) = room.bands[band].type_code {
+                self.chan(2, idx, prop, code as f32);
+            }
+        }
+    }
+
     fn emit_dynamics(&mut self, block: u8, idx: usize, d: &totalcontrol_core::Dynamics) {
         self.chan_on(block, idx, 0x0025, d.on);
         self.chan_on(block, idx, 0x0024, d.auto_level);
@@ -1007,6 +1026,37 @@ impl RmeDevice for Recorder {
     fn set_output_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
         self.emit_eq(2, idx, eq);
         self.inner.set_output_eq(idx, eq)
+    }
+    fn set_room_eq(
+        &mut self,
+        idx: usize,
+        room: &totalcontrol_core::channel::RoomEq,
+    ) -> Result<(), Error> {
+        self.emit_room_eq(idx, room);
+        if let Some(out) = self.inner.outputs_mut().get_mut(idx) {
+            out.roomeq = Some(*room);
+            Ok(())
+        } else {
+            Err(Error::InvalidChannel(format!("output {idx}")))
+        }
+    }
+    fn set_output_delay_ms(&mut self, idx: usize, ms: f32) -> Result<(), Error> {
+        self.chan(2, idx, 0x0036, ms.max(0.0));
+        if let Some(out) = self.inner.outputs_mut().get_mut(idx) {
+            out.delay_ms = ms.max(0.0);
+            Ok(())
+        } else {
+            Err(Error::InvalidChannel(format!("output {idx}")))
+        }
+    }
+    fn set_output_gain_value(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        self.chan(2, idx, 0x0005, v);
+        if let Some(out) = self.inner.outputs_mut().get_mut(idx) {
+            out.gain_value = v;
+            Ok(())
+        } else {
+            Err(Error::InvalidChannel(format!("output {idx}")))
+        }
     }
     fn set_sensitivity(&mut self, idx: usize, sensitivity: Sensitivity) -> Result<(), Error> {
         self.chan(0, idx, 0x0004, match sensitivity { Sensitivity::Minus10dBV => 0.0, Sensitivity::Plus4dBu => 1.0 });

@@ -1,7 +1,7 @@
 use crate::capabilities::DeviceCapabilities;
 use crate::channel::{
     ChannelId, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel, OutputChannel,
-    PlaybackChannel, Reverb, Sensitivity,
+    PlaybackChannel, Reverb, RoomEq, Sensitivity,
 };
 use crate::error::Error;
 use crate::scene::Scene;
@@ -2713,6 +2713,39 @@ pub trait RmeDevice {
         let _ = (idx, eq);
         Err(Error::InvalidChannel(
             "output EQ is not supported on this backend".into(),
+        ))
+    }
+
+    /// Apply a complete RoomEQ state to one hardware output (the
+    /// packed-class output-DSP block, fields `0x35`..`0x54`).
+    /// Backends without that block leave this unsupported; the
+    /// link recorder translates it to output records instead.
+    fn set_room_eq(&mut self, idx: usize, room: &RoomEq) -> Result<(), Error> {
+        let _ = (idx, room);
+        Err(Error::InvalidChannel(
+            "Room EQ is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set one output's delay in milliseconds (output-DSP field
+    /// `0x36`).  Backends without that block leave this unsupported;
+    /// the link recorder translates it to an output record instead.
+    fn set_output_delay_ms(&mut self, idx: usize, ms: f32) -> Result<(), Error> {
+        let _ = (idx, ms);
+        Err(Error::InvalidChannel(
+            "output delay is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set one output's channel-gain slot (field `0x0005`): the
+    /// RoomEQ volume calibration in dB on a RoomEQ output, the
+    /// plain channel gain elsewhere.  Backends without the slot
+    /// leave this unsupported; the link recorder translates it to
+    /// an output record instead.
+    fn set_output_gain_value(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        let _ = (idx, v);
+        Err(Error::InvalidChannel(
+            "output gain value is not supported on this backend".into(),
         ))
     }
 

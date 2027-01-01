@@ -3285,7 +3285,10 @@ classic surface is not supported. `RME Global` is the absolute-channel RME
 2.1+ surface: channels are addressed by their 0-based position and continuous
 values use native units instead of the RME 1.96 normalized scale. The selected
 mode is saved with the other settings. Global feedback sends each
-strip field only on channels that carry the field.
+strip field only on channels that carry the field. On the classic surface,
+page 4 carries the Room EQ controls (enable, delay, band type, gain,
+frequency and Q, and volume correction) for the selected output, with the
+left/right channel selection deciding which side is shown and edited.
 
 The command line remains a development override:
 

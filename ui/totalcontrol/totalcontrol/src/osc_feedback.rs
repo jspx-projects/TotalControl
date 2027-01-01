@@ -329,8 +329,85 @@ pub fn page(ctx: &mut FbCtx, page: u8, groups: &[(bool, bool, bool); 4], active_
         1 => page1(ctx),
         2 => page2(ctx),
         3 => page3(ctx, groups, active_snapshot),
+        4 => page4(ctx),
         _ => {}
     }
+}
+
+/// Classic page 4: the selected output's RoomEQ block.  Ranges
+/// are the strip-template ranges (delay 0..42.5 ms, band gain
+/// -20..20 dB, band frequency 20..20000 Hz log, band Q 0.4..9.9,
+/// band type codes 0..3).  The volume correction reads the
+/// -24..+3 dB calibration range on an output carrying a RoomEQ
+/// block and the plain 0..65 channel-gain range elsewhere.  An
+/// output with no RoomEQ block sends zero defaults, as the
+/// host getter does.
+pub fn page4(ctx: &mut FbCtx) {
+    use crate::osc_rme::{page4_display_output, range_lin01};
+
+    let idx = page4_display_output(ctx.rme);
+    let out = ctx.scene.outputs.get(idx).cloned();
+    let room = out
+        .as_ref()
+        .and_then(|o| o.roomeq)
+        .unwrap_or_default();
+    let calibration = out.as_ref().is_some_and(|o| o.roomeq.is_some());
+
+    ctx.boolean("/4/leftChannel".into(), ctx.rme.left_active);
+    ctx.boolean("/4/rightChannel".into(), ctx.rme.right_active);
+    let delay = out.as_ref().map(|o| o.delay_ms).unwrap_or(0.0);
+    ctx.value("/4/reqDelay".into(), range_lin01(delay, 0.0, 42.5));
+    ctx.string("/4/reqDelayVal".into(), format!("{:.2} ms", delay));
+    let gain_value = out.as_ref().map(|o| o.gain_value).unwrap_or(0.0);
+    let (corr, corr_val) = if calibration {
+        (
+            range_lin01(gain_value, -24.0, 3.0),
+            format!("{gain_value:.1} dB"),
+        )
+    } else {
+        (range_lin01(gain_value, 0.0, 65.0), format!("{gain_value:.1} dB"))
+    };
+    ctx.value("/4/reqVolumeCorr".into(), corr);
+    ctx.string("/4/reqVolumeCorrVal".into(), corr_val);
+    ctx.boolean("/4/reqEnable".into(), room.enabled);
+    for (band_no, band_idx) in [(1usize, 0usize), (8, 7), (9, 8)] {
+        let code = room.bands[band_idx].type_code.unwrap_or(0).clamp(0, 3);
+        ctx.value(
+            format!("/4/reqType{band_no}"),
+            code as f32 / 3.0,
+        );
+        ctx.string(
+            format!("/4/reqType{band_no}Val"),
+            room_eq_type_name(band_idx, code).into(),
+        );
+    }
+    for (i, band) in room.bands.iter().enumerate() {
+        let n = i + 1;
+        ctx.value(
+            format!("/4/reqGain{n}"),
+            range_lin01(band.gain_db, -20.0, 20.0),
+        );
+        ctx.string(format!("/4/reqGain{n}Val"), format!("{:.1} dB", band.gain_db));
+        ctx.value(
+            format!("/4/reqFreq{n}"),
+            hz_freq(band.freq_hz as f32, 20.0, 20_000.0),
+        );
+        ctx.string(format!("/4/reqFreq{n}Val"), format!("{} Hz", band.freq_hz));
+        ctx.value(format!("/4/reqQ{n}"), range_lin01(band.q, 0.4, 9.9));
+        ctx.string(format!("/4/reqQ{n}Val"), format!("{:.1}", band.q));
+    }
+    ctx.string(
+        "/4/trackname".into(),
+        out.as_ref().map(|o| o.name.clone()).unwrap_or_default(),
+    );
+}
+
+fn room_eq_type_name(band: usize, code: i32) -> &'static str {
+    let names: [&str; 4] = match band {
+        0 => ["Bell", "Shelf", "High Pass", "Low Pass"],
+        _ => ["Bell", "Shelf", "Low Pass", "High Pass"],
+    };
+    names[code.clamp(0, 3) as usize]
 }
 
 /// Whether classic feedback suppresses this channel: the odd
@@ -850,6 +927,87 @@ mod tests {
             _ => false,
         });
         assert!(found, "crossFeed feedback sent");
+    }
+
+    #[test]
+    fn page4_sends_room_eq_over_template_ranges() {
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        let out = &mut scene.outputs[0];
+        out.name = "Main".into();
+        out.delay_ms = 21.25;
+        out.gain_value = -24.0;
+        out.roomeq = Some(totalcontrol_core::channel::RoomEq {
+            enabled: true,
+            bands: [
+                totalcontrol_core::channel::RoomEqBand {
+                    gain_db: 20.0,
+                    freq_hz: 20000,
+                    q: 9.9,
+                    type_code: Some(2),
+                },
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+            ],
+        });
+        let rme = RmeState::default();
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page4(&mut ctx);
+        let get = |addr: &str| {
+            ctx.out.iter().find_map(|p| match p {
+                OscPacket::Message(m) if m.addr == addr => m.args.first().cloned(),
+                _ => None,
+            })
+        };
+        assert_eq!(get("/4/reqEnable"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqDelay"), Some(OscType::Float(0.5)));
+        assert!(matches!(get("/4/reqDelayVal"), Some(OscType::String(s)) if s == "21.25 ms"));
+        // Calibration range: -24 dB is the bottom.
+        assert_eq!(get("/4/reqVolumeCorr"), Some(OscType::Float(0.0)));
+        assert_eq!(get("/4/reqGain1"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqFreq1"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqQ1"), Some(OscType::Float(1.0)));
+        assert!(matches!(get("/4/reqType1Val"), Some(OscType::String(s)) if s == "High Pass"));
+        assert!(matches!(get("/4/trackname"), Some(OscType::String(s)) if s == "Main"));
+        assert_eq!(get("/4/leftChannel"), Some(OscType::Float(1.0)));
+        // Right-only shows the odd partner.
+        let rme_right = RmeState {
+            right_active: true,
+            left_active: false,
+            ..RmeState::default()
+        };
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme_right,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page4(&mut ctx);
+        let gain1 = ctx.out.iter().find_map(|p| match p {
+            OscPacket::Message(m) if m.addr == "/4/reqGain1" => m.args.first().cloned(),
+            _ => None,
+        });
+        // Output 1 carries no RoomEQ block: zero defaults.
+        assert_eq!(gain1, Some(OscType::Float(0.5)));
     }
 
     #[test]

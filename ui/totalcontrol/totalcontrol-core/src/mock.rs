@@ -2225,6 +2225,33 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_room_eq(&mut self, idx: usize, room: &RoomEq) -> Result<(), Error> {
+        let out = self
+            .outputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
+        out.roomeq = Some(*room);
+        Ok(())
+    }
+
+    fn set_output_delay_ms(&mut self, idx: usize, ms: f32) -> Result<(), Error> {
+        let out = self
+            .outputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
+        out.delay_ms = ms.max(0.0);
+        Ok(())
+    }
+
+    fn set_output_gain_value(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        let out = self
+            .outputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
+        out.gain_value = v;
+        Ok(())
+    }
+
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));

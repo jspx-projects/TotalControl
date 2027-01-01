@@ -49,6 +49,10 @@ pub enum Message {
     ReverbChanged(Reverb),
     EchoChanged(Echo),
     OscRmeFx { echo: bool, field: &'static str, value: f32 },
+    /// One classic page-4 RoomEQ edit in model units.  `field` is
+    /// one of `delay`, `volume_corr`, `gain`, `freq`, `q`, `type`;
+    /// `band` is 0-based and used by the band fields.
+    RoomEqField { output: usize, band: usize, field: &'static str, value: f32 },
     FxReturnChanged(usize, f32),
     FxSendChanged(ChannelId, f32),
     LoopbackChanged(usize, bool),
@@ -120,6 +124,45 @@ fn scene_eq(scene: &Scene, cid: ChannelId) -> InputEq {
         ChannelId::Playback(_) => None,
     };
     eq.unwrap_or_default()
+}
+
+/// Apply one classic page-4 RoomEQ edit: read the output's
+/// current block from the scene, change the one field, and write
+/// the block (or the single delay / gain-value record).
+fn apply_room_eq_field(
+    rec: &mut Recorder,
+    scene: &Scene,
+    output: usize,
+    band: usize,
+    field: &str,
+    value: f32,
+) {
+    use totalcontrol_core::RmeDevice as _;
+    match field {
+        "delay" => {
+            let _ = rec.set_output_delay_ms(output, value);
+        }
+        "volume_corr" => {
+            let _ = rec.set_output_gain_value(output, value);
+        }
+        _ => {
+            let mut room = scene
+                .outputs
+                .get(output)
+                .and_then(|c| c.roomeq)
+                .unwrap_or_default();
+            let band = band.min(8);
+            match field {
+                "enable" => room.enabled = value >= 0.5,
+                "gain" => room.bands[band].gain_db = value,
+                "freq" => room.bands[band].freq_hz = value.round().max(0.0) as u16,
+                "q" => room.bands[band].q = value,
+                "type" => room.bands[band].type_code = Some(value.round() as i32),
+                _ => return,
+            }
+            let _ = rec.set_room_eq(output, &room);
+        }
+    }
 }
 
 fn scene_dynamics(scene: &Scene, cid: ChannelId) -> Dynamics {
@@ -378,6 +421,9 @@ pub fn translate(
                 }
                 let _ = rec.set_reverb(&r);
             }
+        }
+        Message::RoomEqField { output, band, field, value } => {
+            apply_room_eq_field(rec, scene, *output, *band, field, *value);
         }
         Message::FxReturnChanged(out, db) => {
             let _ = rec.set_fx_return(*out, *db);
@@ -807,6 +853,14 @@ fn translate_toggle(
             let mut e = scene.settings.echo.clone().unwrap_or_default();
             e.on = !e.on;
             let _ = rec.set_echo(&e);
+        }
+        RmeToggle::RoomEqEnable(idx) => {
+            let cur = scene
+                .outputs
+                .get(idx)
+                .and_then(|c| c.roomeq)
+                .is_some_and(|r| r.enabled);
+            apply_room_eq_field(rec, scene, idx, 0, "enable", if cur { 0.0 } else { 1.0 });
         }
     }
     let _ = actions;

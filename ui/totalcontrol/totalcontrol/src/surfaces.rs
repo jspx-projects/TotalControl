@@ -438,7 +438,48 @@ fn global_channel_records(
             crate::osc_global::AutoLevelControl::RiseTime(v) => rec1(rec, 0x0028, *v),
             crate::osc_global::AutoLevelControl::LoadPreset => {}
         },
-        ChannelControl::RoomEq(_) => {}
+        ChannelControl::RoomEq(eq) => {
+            if bus == GBus::Output {
+                roomeq_records(rec, ch, eq);
+            }
+        }
+    }
+}
+
+/// Global RoomEQ inbound: the output-block properties reuse the
+/// output-DSP field numbers (`0x35` enable, bands `0x37..=0x51`
+/// as freq/Q/gain triples, types `0x52`/`0x53`/`0x54` on bands
+/// 1, 8 and 9), in model units.  Wire band numbers are 1..9.
+fn roomeq_records(rec: &mut Recorder, ch: u8, eq: &EqControl) {
+    let push = |rec: &mut Recorder, prop: u16, v: f32| {
+        rec.records.push(channel_record(2, ch, prop, v));
+    };
+    match eq {
+        EqControl::Enable(on) => push(rec, 0x0035, if *on { 1.0 } else { 0.0 }),
+        EqControl::BandGain { band, db } => {
+            let i = band.saturating_sub(1).min(8) as u16;
+            push(rec, 0x0039 + i * 3, *db);
+        }
+        EqControl::BandFreq { band, hz } => {
+            let i = band.saturating_sub(1).min(8) as u16;
+            push(rec, 0x0037 + i * 3, *hz);
+        }
+        EqControl::BandQ { band, q } => {
+            let i = band.saturating_sub(1).min(8) as u16;
+            push(rec, 0x0038 + i * 3, *q);
+        }
+        EqControl::BandType { band, kind } => {
+            let p = match band {
+                1 => Some(0x0052),
+                8 => Some(0x0053),
+                9 => Some(0x0054),
+                _ => None,
+            };
+            if let Some(p) = p {
+                push(rec, p, *kind as f32);
+            }
+        }
+        EqControl::LoadPreset => {}
     }
 }
 
@@ -1598,7 +1639,7 @@ struct OscWorker {
     rx: mpsc::Receiver<rosc::OscMessage>,
     rme: RmeState,
     surf: SurfaceState,
-    last_nav: (RBus, usize, usize, usize, u8),
+    last_nav: (RBus, usize, usize, usize, u8, bool, bool),
     last_seq: u64,
     force_feedback: bool,
     global_submix: usize,
@@ -1778,6 +1819,10 @@ pub fn spawn(
                         OscDialect::Classic => {
                             let mut messages = Vec::new();
                             for msg in &batch {
+                                w.rme.room_eq_volume_corr = scene
+                                    .outputs
+                                    .get(w.rme.channel)
+                                    .is_some_and(|o| o.roomeq.is_some());
                                 if let Some(msgs) =
                                     crate::osc_rme::parse(&msg.addr, &msg.args, &mut w.rme)
                                 {

@@ -425,6 +425,9 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 | 0x002c | 0x002d | 0x002e | 0x002f => {
                     apply_dynamics(&mut c.dynamics, property, v);
                 }
+                0x0035..=0x0054 => {
+                    apply_room_eq(c, property, v);
+                }
                 _ => {
                     if is_eq_property(property) {
                         apply_eq(&mut c.eq, property, v);
@@ -491,6 +494,34 @@ fn apply_eq(eq: &mut Option<InputEq>, property: u16, v: f32) {
             }
         }
         _ => {}
+    }
+}
+
+/// Output-block RoomEQ properties reuse the output-DSP field
+/// numbers (`0x35` enable, `0x36` delay, bands `0x37..=0x51` as
+/// freq/Q/gain triples, types `0x52`/`0x53`/`0x54` on bands 1, 8
+/// and 9), in model units.  The delay lands on the output itself;
+/// every other property creates the RoomEQ block when absent.
+fn apply_room_eq(c: &mut totalcontrol_core::OutputChannel, property: u16, v: f32) {
+    if property == 0x0036 {
+        c.delay_ms = v.max(0.0);
+        return;
+    }
+    let room = c.roomeq.get_or_insert_with(totalcontrol_core::channel::RoomEq::default);
+    match property {
+        0x0035 => room.enabled = on(v),
+        0x0052 => room.bands[0].type_code = Some(v.round() as i32),
+        0x0053 => room.bands[7].type_code = Some(v.round() as i32),
+        0x0054 => room.bands[8].type_code = Some(v.round() as i32),
+        _ => {
+            let offset = property - 0x0037;
+            let band = &mut room.bands[(offset / 3) as usize];
+            match offset % 3 {
+                0 => band.freq_hz = v.round().max(0.0) as u16,
+                1 => band.q = v,
+                _ => band.gain_db = v,
+            }
+        }
     }
 }
 
