@@ -257,16 +257,19 @@ pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 /// so the wider plot gap is paid for here.
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
+/// Gap below the EQ panel's type row, before the gain row, at
+/// scale 1: wider than the standard row gap, so the type row
+/// stands clear of the panel bottom and its dropdown opens with
+/// room under it. The EQ plot absorbs the difference.
+pub(crate) const EQ_TYPE_GAP: f32 = totalcontrol_layout::SLIDEOUTS.type_gap;
+
 /// The EQ panel's six inter-row gaps at scale 1, in row order:
-/// header→plot at `EQ_PLOT_TOP_GAP`, type→gain at the standard
-/// gap, plot→type at `EQ_PLOT_GAP`, and the three knob-row gaps
+/// header→plot at `EQ_PLOT_TOP_GAP`, type→gain at `EQ_TYPE_GAP`,
+/// plot→type at `EQ_PLOT_GAP`, and the three knob-row gaps
 /// at `EQ_KNOB_GAP`.
 /// Budgeted in `eq_plot::PLOT_H` and in the panel-budget test, so
 /// the grid fits its fixed height exactly.
-pub(crate) const EQ_GAPS_TOTAL: f32 = EQ_PLOT_TOP_GAP
-    + totalcontrol_layout::SLIDEOUTS.row_gap
-    + EQ_PLOT_GAP
-    + 3.0 * EQ_KNOB_GAP;
+pub(crate) const EQ_GAPS_TOTAL: f32 = EQ_PLOT_TOP_GAP + EQ_TYPE_GAP + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP;
 
 /// The channel title's geometry, measured from the strip card's top
 /// (`CONTENT_Y` in the layout metrics — the y every strip's name rect
@@ -2275,9 +2278,12 @@ mod tests {
             "plot gap",
         );
         close(EQ_KNOB_GAP, theme::SPACE_TIGHT, "knob-row gap");
+        // The type→gain gap stands wider than the standard row
+        // gap, so the type row clears the panel bottom.
+        assert!(EQ_TYPE_GAP > theme::SPACE_SM, "type gap {EQ_TYPE_GAP}");
         close(
             EQ_GAPS_TOTAL,
-            EQ_PLOT_TOP_GAP + theme::SPACE_SM + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP,
+            EQ_PLOT_TOP_GAP + EQ_TYPE_GAP + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP,
             "gaps total",
         );
         // The whole panel budget: header top + header row + six

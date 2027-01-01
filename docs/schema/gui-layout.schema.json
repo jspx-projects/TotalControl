@@ -555,6 +555,12 @@
           "default": 4.0,
           "description": "Standard gap between rows."
         },
+        "type_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12.0,
+          "description": "Gap below the EQ panel's type row, before the gain row. Wider than the standard row gap, so the type row stands clear of the panel bottom and its dropdown opens with room under it; the EQ plot absorbs the difference."
+        },
         "knob_label_h": {
           "type": "number",
           "exclusiveMinimum": 0,

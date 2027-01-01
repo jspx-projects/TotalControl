@@ -2323,12 +2323,10 @@ vertically inside the panel height without scrolling. The list
 shifts up from its level position only as far as the bound that
 paints it requires (the panel's bottom guard in a panel-bounded
 host, the window's bottom edge for the mixer-row overlay), and
-scrolls only when the list alone is taller than that bound (§1.1). Recall and Save list the
-slots of the connected device profile's EQ name table (`EQ Preset N`,
-sixteen slots on every current profile). Factory lists the factory preset names from the
-TotalMix FX factory name table. Rename lists the served
-preset names — the default `EQ Preset N` label where a slot has
-none — and selecting one opens a small rename dialog (one text
+scrolls only when the list alone is taller than that bound (§1.1). Recall, Save and Rename list the
+served preset names — the default `EQ Preset N` label where a slot has
+none — sixteen slots on every current profile. Factory lists the fourteen factory preset names from the
+TotalMix FX factory name table, in table order, on every profile. Selecting a Rename entry opens a small rename dialog (one text
 field, OK and Cancel): the trimmed name, empty restoring the
 slot's default label, is written to the server's EQ preset name
 table, so every client renames together. The slot list scrolls
@@ -2458,8 +2456,10 @@ the first row under it) are their own grid constants, both
 tighter than the standard row gap, in the Dynamics panel exactly
 as in the EQ panel (one rule, §6). The three gaps between the
 knob rows (gain, freq, Q, low cut) are half the standard row gap
-(`SPACE_TIGHT`). The type-to-gain gap is the standard row gap
-(`SPACE_SM`).
+(`SPACE_TIGHT`). The type-to-gain gap is its own grid constant
+(`type_gap`), wider than the standard row gap, so the type row
+stands clear of the panel bottom and its dropdown opens with
+room under it; the plot absorbs the difference.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2590,11 +2590,11 @@ labels under them.
 The header's hamburger button opens the same standard preset menu as
 the EQ slideout (§4.2), for the Dynamics preset family (server family
 1): Recall, Save, Import, Export, Factory, Reset, Rename, in that
-order. Recall and Save list the slots of the connected device
-profile's Dynamics name table (`Dynamics Preset N`, sixteen slots on
-every current profile); Rename lists the served Dynamics preset
-names. Factory lists the sixteen server factory slots under their
-slot labels.
+order. Recall, Save and Rename list the served Dynamics preset
+names — the default `Dynamics Preset N` label where a slot has
+none — sixteen slots on every current profile. Factory lists the
+fifteen factory preset names from the TotalMix FX factory name
+table, in table order, on every profile.
 Reset writes the factory Dynamics state as one complete block.
 Import and Export use the shared effect-preset file format with the
 `.tcdyn` extension (§4.2). The menu cards draw in place over the

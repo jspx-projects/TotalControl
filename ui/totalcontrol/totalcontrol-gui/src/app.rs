@@ -28032,6 +28032,26 @@ const EQ_FACTORY_NAMES: [&str; 14] = [
     "High Frequency Cut",
 ];
 
+/// Factory Dynamics preset names, from the TotalMix FX factory name
+/// table (fixed-stride entries): fifteen names, in table order.
+const DYN_FACTORY_NAMES: [&str; 15] = [
+    "Auto Level Fast (A)",
+    "Auto Level Slow (A)",
+    "Compactor (C)",
+    "Compactor II (C+A)",
+    "Hard Noise Gate (C)",
+    "Kick (C)",
+    "Mix Compressor (C)",
+    "Mix Expander (C)",
+    "Mix Limiter (C)",
+    "Music Compressor (C)",
+    "Music Expander (C)",
+    "Output Protector (A)",
+    "Smooth Noise Gate (C)",
+    "Snare (C)",
+    "Squeeze (C+A)",
+];
+
 /// The short type label a band button shows: number and side, as in
 /// `1 Low`, `2 Bell`, `3 High`. `Off` is only the host model's legacy
 /// alias for a Bell band at 0 dB; no selector offers it (see
@@ -28115,10 +28135,10 @@ fn eq_menu_top(scale: f32, layout: &crate::widgets::layout::GuiLayoutConfig) -> 
 /// central menu cards (`widgets::menu`) at the font setting's size —
 /// the Options menu's construction. Hovering an expandable item
 /// opens its submenu; hovering a plain item closes it. The submenu card, when
-/// one is open, carries its parent item's slot list: the sixteen
-/// preset slots for Recall and Save, the binary's factory names
-/// for Factory, and the sixteen served preset names for Rename
-/// (picking one opens the rename dialog). The caller places the
+/// one is open, carries its parent item's slot list: the served
+/// preset names for Recall, Save and Rename (picking a Rename entry
+/// opens the rename dialog), and the family's decoded factory names
+/// for Factory. The caller places the
 /// submenu directly right
 /// of the main card, aligned with its parent item (`dy` is that
 /// offset, from the main card's top), with the main card always
@@ -28205,16 +28225,28 @@ impl PresetMenuFamily {
         }
     }
 
-    /// The factory slot count the server table defines for this
-    /// family (the length of one factory value row), or 0 when the
-    /// server has no such family.
-    fn factory_slots(self) -> usize {
-        totalcontrol_core::presets::PRESET_FAMILIES
-            .iter()
-            .find(|entry| entry.family == self.server_family())
-            .and_then(|entry| entry.factory.first())
-            .map(|row| row.len())
-            .unwrap_or(0)
+    /// The decoded factory preset names of this family, in table
+    /// order. The lists are host-side per effect family, the same
+    /// on every device profile; a factory pick sends the one-based
+    /// table index, the server's static factory table order.
+    fn factory_names(self) -> &'static [&'static str] {
+        match self {
+            PresetMenuFamily::Eq => &EQ_FACTORY_NAMES,
+            PresetMenuFamily::Dynamics => &DYN_FACTORY_NAMES,
+        }
+    }
+
+    /// The served slot labels of this family: the served preset
+    /// name where a slot has one, else the family's default label.
+    /// One law for Recall, Save and Rename alike.
+    fn served_labels(self, state: &TotalControl, slot_count: usize) -> Vec<String> {
+        let names = self.saved_names(state);
+        (0..slot_count)
+            .map(|slot| match names.get(slot) {
+                Some(name) if !name.is_empty() => name.clone(),
+                _ => self.default_name(slot),
+            })
+            .collect()
     }
 
     /// The served slot names of this family.
@@ -28290,32 +28322,24 @@ impl PresetMenuFamily {
         }
     }
 
-    /// The factory submenu labels. EQ uses the decoded factory
-    /// name table; Dynamics factory names are not decoded, so its
-    /// slots take the slot labels the profile table defines.
+    /// The factory submenu labels: the family's decoded factory
+    /// name table. An empty table entry (a table slot the host
+    /// leaves unnamed) falls back to the profile table's slot
+    /// label, else the family's numbered default.
     fn factory_labels(self, table: Option<totalcontrol_core::presets::Block5Table>) -> Vec<String> {
-        match self {
-            PresetMenuFamily::Eq => EQ_FACTORY_NAMES
-                .iter()
-                .enumerate()
-                .map(|(slot, name)| {
-                    if name.is_empty() {
-                        table
-                            .map(|t| t.label(slot as u16))
-                            .unwrap_or_else(|| format!("EQ Preset {}", slot + 1))
-                    } else {
-                        (*name).to_string()
-                    }
-                })
-                .collect(),
-            PresetMenuFamily::Dynamics => (0..self.factory_slots())
-                .map(|slot| {
+        self.factory_names()
+            .iter()
+            .enumerate()
+            .map(|(slot, name)| {
+                if name.is_empty() {
                     table
                         .map(|t| t.label(slot as u16))
-                        .unwrap_or_else(|| format!("Dynamics Preset {}", slot + 1))
-                })
-                .collect(),
-        }
+                        .unwrap_or_else(|| self.default_name(slot))
+                } else {
+                    (*name).to_string()
+                }
+            })
+            .collect()
     }
 }
 
@@ -28430,23 +28454,10 @@ fn preset_menu_cards(
         let parent_idx = parent_index.filter(|(s, _)| *s == sub).map(|(_, i)| i)?;
         let slots: Vec<String> = match sub {
             EqMenuSub::Factory => factory_labels.clone(),
-            EqMenuSub::Recall | EqMenuSub::Save => (0..slot_count)
-                .map(|slot| {
-                    table
-                        .map(|t| t.label(slot as u16))
-                        .unwrap_or_else(|| family.default_name(slot))
-                })
-                .collect(),
-            // The standard list Rename shows: the served preset
-            // names, the default label where a slot has none.
-            EqMenuSub::Rename => {
-                let names = family.saved_names(state);
-                (0..slot_count)
-                    .map(|slot| match names.get(slot) {
-                        Some(name) if !name.is_empty() => name.clone(),
-                        _ => family.default_name(slot),
-                    })
-                    .collect()
+            // Recall, Save and Rename list the served preset names,
+            // the family's default label where a slot has none.
+            EqMenuSub::Recall | EqMenuSub::Save | EqMenuSub::Rename => {
+                family.served_labels(state, slot_count)
             }
         };
         let sub_items: Vec<MenuItem> = slots
@@ -28582,6 +28593,7 @@ fn eq_popover(
     let plot_top_gap = so.plot_top_gap * scale;
     let plot_gap = so.plot_gap * scale;
     let knob_gap = so.knob_gap * scale;
+    let type_gap = so.type_gap * scale;
     let btn_h = so.section_row_h * scale;
     // Row 1's geometry: the header row is the nameplate text at
     // its default line height (`strip::EQ_HEADER_H` = 1.3 ×
@@ -28757,7 +28769,7 @@ fn eq_popover(
         type_row = type_row.push(container(btn).width(Length::Fixed(knob_w)));
     }
     col = col.push(eq_guard_row(type_row.into(), pad));
-    col = col.push(gap_row(row_gap));
+    col = col.push(gap_row(type_gap));
 
     // Row 4: gain (two-line label) + the three gain knobs, arcs in
     // the stack colours.
@@ -29098,7 +29110,7 @@ fn eq_popover(
                 + plot_h * scale
                 + plot_gap
                 + btn_h
-                + row_gap;
+                + type_gap;
             let mut drop_left =
                 pad + label_cell_w + guard + band as f32 * (knob_w + guard);
             // A wide option list flips left at the panel's right
@@ -36611,6 +36623,22 @@ mod tests {
         assert_eq!(super::EQ_FACTORY_NAMES.len(), 14);
         assert_eq!(super::EQ_FACTORY_NAMES[9], "Wah");
         assert_eq!(super::EQ_FACTORY_NAMES[13], "High Frequency Cut");
+    }
+
+    #[test]
+    fn factory_dyn_names_are_the_fifteen_table_names() {
+        assert_eq!(super::DYN_FACTORY_NAMES.len(), 15);
+        assert_eq!(super::DYN_FACTORY_NAMES[0], "Auto Level Fast (A)");
+        assert_eq!(super::DYN_FACTORY_NAMES[14], "Squeeze (C+A)");
+        // The Factory submenu of each family lists its decoded
+        // table, in order, whatever the profile.
+        let eq = super::PresetMenuFamily::Eq.factory_labels(None);
+        assert_eq!(eq.len(), 14);
+        assert_eq!(eq[0], "Modern Bass Treble");
+        let dyn_labels = super::PresetMenuFamily::Dynamics.factory_labels(None);
+        assert_eq!(dyn_labels.len(), 15);
+        assert_eq!(dyn_labels[0], "Auto Level Fast (A)");
+        assert_eq!(dyn_labels[14], "Squeeze (C+A)");
     }
 
     #[test]

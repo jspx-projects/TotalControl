@@ -1331,6 +1331,11 @@ pub struct Slideouts {
     pub knob_gap: f32,
     /// Standard gap between rows.
     pub row_gap: f32,
+    /// Gap below the EQ panel's type row, before the gain row.
+    /// Wider than the standard row gap, so the type row stands
+    /// clear of the panel bottom and its dropdown opens with
+    /// room under it; the EQ plot absorbs the difference.
+    pub type_gap: f32,
     /// Height reserved under a knob for its standard label, the
     /// gap to the label included.
     pub knob_label_h: f32,
@@ -1400,7 +1405,7 @@ impl Slideouts {
             SlideoutPanel::Eq => {
                 geometry.strip_h
                     - fixed
-                    - (self.plot_top_gap + self.row_gap + self.plot_gap + 3.0 * self.knob_gap)
+                    - (self.plot_top_gap + self.type_gap + self.plot_gap + 3.0 * self.knob_gap)
                     - 4.0 * knob
             }
             // Header, six gaps, the shared and Auto Level labeled
@@ -1432,6 +1437,7 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     plot_gap: 8.0 / 3.0,
     knob_gap: 2.0,
     row_gap: 4.0,
+    type_gap: 12.0,
     knob_label_h: 15.0,
 };
 
@@ -2307,6 +2313,7 @@ impl GuiLayoutConfig {
             ("plot_gap", s.plot_gap),
             ("knob_gap", s.knob_gap),
             ("row_gap", s.row_gap),
+            ("type_gap", s.type_gap),
         ];
         for (name, value) in slideout_gaps {
             if !value.is_finite() || value < 0.0 {
