@@ -3153,9 +3153,16 @@ impl PackedFireface<HwdepPackedTransport> {
             // Queued mode inputs come from the register-0x11 info
             // block the kernel fills for packed units: second
             // dword (mode nibble) and fourth dword (Df mode and
-            // renumber status bit). The zero-flag word source is
-            // unpinned, so the renumber gate stays off.
-            device.set_info_words(info.info_reg11[1], info.info_reg11[4], false);
+            // renumber status bit). The zero-flag word reads
+            // zero on product 0x27, the only product whose gate
+            // can set, so the caller supplies it per product
+            // instead of a constant false.
+            let zero_flag_is_zero = profile_id.tmfx_product() == 0x27;
+            device.set_info_words(
+                info.info_reg11[1],
+                info.info_reg11[4],
+                zero_flag_is_zero,
+            );
             return Ok(device);
         }
         Err(Error::DeviceNotFound {
