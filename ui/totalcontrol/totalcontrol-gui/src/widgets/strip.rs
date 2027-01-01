@@ -1611,6 +1611,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         log_scale: false,
         modifiers: p.modifiers,
         scale,
+        font_scale: scale,
         on_change: if balance_available {
             Box::new(move |v| Message::PanChanged(cid, out, v.round() as i8))
         } else {

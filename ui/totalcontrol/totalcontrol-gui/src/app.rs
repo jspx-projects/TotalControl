@@ -27006,9 +27006,12 @@ fn settings_popover(
     // Settings knobs are the full strip knob (the pan knob's size), not
     // the smaller EQ/Dynamics slideout knob scale: measured on the RME
     // settings panel, its knobs match the strip pan knob and stand
-    // larger than the EQ panel's knobs beside them. `knob_h` is the
-    // full truncated box height; knob rows step by one box.
+    // larger than the EQ panel's knobs beside them. Their face values
+    // print at the EQ knobs' point sizes (`ds`), so disc and font
+    // scales part here. `knob_h` is the full truncated box height;
+    // knob rows step by one box.
     let knob_h = crate::widgets::knob::TRUNCATED_BOX_SIZE * scale;
+    let ds = scale * so.knob_scale;
     // The send FX knob's disc centre stands on the EQ tab slot. The
     // disc centre sits half the full box below the canvas top.
     let send_knob_top = slots.eq_centre * scale
@@ -27059,6 +27062,7 @@ fn settings_popover(
             log_scale: false,
             modifiers,
             scale,
+            font_scale: ds,
             on_change: Box::new(move |v| Message::FxSendChanged(cid, v)),
             on_reset: Box::new(move || Message::FxSendChanged(cid, -65.0)),
         })
@@ -27265,6 +27269,7 @@ fn settings_popover(
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
+                    font_scale: ds,
                     on_change: Box::new(move |v| {
                         let raw = (v.round() as u32).min(gain_max);
                         if linked_left {
@@ -27314,6 +27319,7 @@ fn settings_popover(
                     log_scale: false,
                     modifiers,
                     scale,
+                    font_scale: ds,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27415,6 +27421,7 @@ fn settings_popover(
                     log_scale: false,
                     modifiers,
                     scale,
+                    font_scale: ds,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27539,6 +27546,7 @@ fn settings_popover(
                 log_scale: false,
                 modifiers,
                 scale,
+                font_scale: ds,
                 on_change: Box::new(move |v| Message::FxReturnChanged(out, v)),
                 on_reset: Box::new(move || Message::FxReturnChanged(out, -65.0)),
             })
@@ -27769,6 +27777,7 @@ fn dynamics_popover(
                 log_scale: false,
                 modifiers,
                 scale: ds,
+                font_scale: ds,
                 on_change: Box::new(move |v| {
                     let mut next = d;
                     mutate(&mut next, v);
@@ -28166,6 +28175,7 @@ fn trim_popover(
             log_scale: false,
             modifiers,
             scale,
+            font_scale: scale,
             on_change: Box::new(move |v| Message::TrimChanged(cid, v)),
             on_reset: Box::new(move || Message::TrimReset(cid)),
         }))
@@ -28982,6 +28992,7 @@ fn eq_popover(
             log_scale: false,
             modifiers,
             scale: eq_scale,
+            font_scale: eq_scale,
             on_change: Box::new(move |v| Message::EqBandGain(cid, band, v.clamp(-20.0, 20.0))),
             on_reset: Box::new(move || Message::EqBandGain(cid, band, 0.0)),
         }), knob_w));
@@ -29015,6 +29026,7 @@ fn eq_popover(
             log_scale: true,
             modifiers,
             scale: eq_scale,
+            font_scale: eq_scale,
             on_change: Box::new(move |v| {
                 Message::EqBandFreq(cid, band, v.round().clamp(20.0, 20_000.0) as u16)
             }),
@@ -29048,6 +29060,7 @@ fn eq_popover(
             log_scale: false,
             modifiers,
             scale: eq_scale,
+            font_scale: eq_scale,
             on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(q_limits.0, q_limits.1))),
             on_reset: Box::new(move || Message::EqBandQ(cid, band, q_limits.0)),
         }), knob_w));
@@ -29161,6 +29174,7 @@ fn eq_popover(
             log_scale: true,
             modifiers,
             scale: eq_scale,
+            font_scale: eq_scale,
             on_change: Box::new(move |v| {
                 Message::EqLowCutFreq(cid, v.round().clamp(20.0, 500.0) as u16)
             }),
@@ -29762,6 +29776,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         log_scale: log,
         modifiers,
         scale: FX_KNOB * scale,
+        font_scale: FX_KNOB * scale,
         on_change: Box::new(move |v| {
             let mut next = base;
             mutate(&mut next, v);

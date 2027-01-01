@@ -132,6 +132,12 @@ pub struct Knob<Message> {
     pub log_scale: bool,
     pub modifiers: Modifiers,
     pub scale: f32,
+    /// Scale for the face's printed point sizes.  Ordinarily the
+    /// knob's own `scale`, so face text grows with the disc.  The
+    /// settings slideout stands its knobs at the full strip knob
+    /// size but prints their values at the EQ knobs' point sizes
+    /// (`scale * knob_scale`), so there the two scales part.
+    pub font_scale: f32,
     /// Whole-knob changes: drag, click, double-click and wheel input outside
     /// a readout.  The callback receives the knob position, which is the
     /// primary value or the higher value when a secondary value is present.
@@ -275,7 +281,7 @@ impl<Message> Knob<Message> {
             .chars()
             .count()
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
-        let font_size = Self::label_font_size(lines, chars) * self.scale;
+        let font_size = Self::label_font_size(lines, chars) * self.font_scale;
         let line_height = font_size * 1.18;
         let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
@@ -614,6 +620,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             self.secondary_value.map(f32::to_bits).hash(&mut h);
             self.label.hash(&mut h);
             self.scale.to_bits().hash(&mut h);
+            self.font_scale.to_bits().hash(&mut h);
             (
                 state.dragging,
                 self.interactive,
@@ -945,6 +952,7 @@ mod tests {
             log_scale,
             modifiers: Modifiers::default(),
             scale: 1.0,
+            font_scale: 1.0,
             on_change: Box::new(|_| ()),
             on_reset: Box::new(|| ()),
         }
@@ -969,6 +977,7 @@ mod tests {
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
+            font_scale: 1.0,
             on_change: Box::new(|_| "whole"),
             on_reset: Box::new(|| "reset"),
         }
@@ -1051,6 +1060,7 @@ mod tests {
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
+            font_scale: 1.0,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };
@@ -1082,6 +1092,7 @@ mod tests {
             log_scale: false,
             modifiers,
             scale: 1.0,
+            font_scale: 1.0,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };

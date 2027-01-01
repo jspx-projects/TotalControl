@@ -1639,7 +1639,9 @@ The `stereo` button stands at the slideout header height
 centred on the strip's title row, as on the other slideouts. Every
 other button and dropdown is one control height (24 px at scale 1).
 Knobs take the full strip knob size (the pan knob's box, truncated
-as in §4.4), not the smaller EQ/Dynamics slideout knob scale. Knob
+as in §4.4), not the smaller EQ/Dynamics slideout knob scale.
+Their face values print at the EQ knobs' point sizes (the slideout
+knob scale), not at the full disc's. Knob
 rows step by one truncated box: the send FX knob's disc centre
 stands on the EQ tab slot, the width knob one box above it, and the
 gain knob two boxes above it, so adjacent knob boxes touch and the
