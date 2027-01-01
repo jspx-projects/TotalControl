@@ -745,7 +745,11 @@ fn global_state_commands(
         if !odd_linked {
             push(ChannelControl::Width(c.width));
             push(ChannelControl::MsProc(c.ms_proc));
-            push(ChannelControl::Pfl(c.pfl));
+            // The pfl field is sent only while PFL replaces Solo
+            // (Live Mode) is on, on input and playback channels.
+            if scene.settings.pfl_mode {
+                push(ChannelControl::Pfl(c.pfl));
+            }
             push(ChannelControl::FxSend(c.fx_send_db));
         }
         if !odd_linked {
@@ -771,7 +775,11 @@ fn global_state_commands(
             push(ChannelControl::Name(c.name.clone()));
             push(ChannelControl::Width(c.width));
             push(ChannelControl::MsProc(c.ms_proc));
-            push(ChannelControl::Pfl(c.pfl));
+            // The pfl field is sent only while PFL replaces Solo
+            // (Live Mode) is on, on input and playback channels.
+            if scene.settings.pfl_mode {
+                push(ChannelControl::Pfl(c.pfl));
+            }
             push(ChannelControl::FxSend(c.fx_send_db));
         }
         push(ChannelControl::Phase(c.phase));
@@ -2281,6 +2289,27 @@ mod tests {
             assert!(has(GBus::Output, 2, &|ctl| matches!(ctl,
                 ChannelControl::RoomEq(EqControl::Enable(_)))));
         }
+    }
+
+    #[test]
+    fn global_pfl_feedback_only_while_pfl_replaces_solo() {
+        let mut scene = split_pan_scene();
+        let has_pfl = |scene: &Scene, bus: GBus, channel: usize| {
+            global_state_commands(scene, "Fireface UCX", &[(false, false, false); 4])
+                .iter()
+                .any(|c| matches!(c,
+                    GlobalCommand::Channel { bus: b, channel: ch, control: ChannelControl::Pfl(_) }
+                    if *b == bus && *ch == channel))
+        };
+        // Live Mode off: no pfl feedback on any channel.
+        scene.settings.pfl_mode = false;
+        assert!(!has_pfl(&scene, GBus::Input, 0));
+        assert!(!has_pfl(&scene, GBus::Playback, 0));
+        // Live Mode on: pfl feedback on input and playback, never output.
+        scene.settings.pfl_mode = true;
+        assert!(has_pfl(&scene, GBus::Input, 0));
+        assert!(has_pfl(&scene, GBus::Playback, 0));
+        assert!(!has_pfl(&scene, GBus::Output, 0));
     }
 
     #[test]
