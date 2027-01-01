@@ -26986,7 +26986,10 @@ fn settings_popover(
     // Babyface preamps do not — those keep reference levels in the
     // device sheet's options word). The line-in 5–8 group register and
     // the output pairs' per-pair reference groups ride the same
-    // capability: today only the UCX has any of them.
+    // capability: today only the UCX has any of them. The grouped
+    // 5-8 dropdown rides its own capability instead: `input_level`
+    // only says some preamp carries a level (Babyface Pro carries
+    // one on 3/4 and has no 5-8 group register).
     let has_refs = caps.input_level;
 
     // Slot geometry (GUI-SPEC §4): the channel-control slideout's rows
@@ -27077,7 +27080,7 @@ fn settings_popover(
         // edge, for centring the `ref.` label over the dropdown alone.
         let level_options = state.device.input_level_options(idx);
         let has_dropdown =
-            !level_options.is_empty() || (has_refs && (4..=7).contains(&idx));
+            !level_options.is_empty() || (caps.line_in_ref_group58 && (4..=7).contains(&idx));
         let button_width = if has_dropdown {
             Length::Shrink
         } else {
@@ -27148,7 +27151,7 @@ fn settings_popover(
                 move |code| Message::LevelCodeChanged(idx, code),
             ));
             pre_ctrl = true;
-        } else if has_refs && (4..=7).contains(&idx) {
+        } else if caps.line_in_ref_group58 && (4..=7).contains(&idx) {
             if n_pre > 0 {
                 dropdown_x = pre_w + SETTINGS_CTRL_GAP * scale;
             }

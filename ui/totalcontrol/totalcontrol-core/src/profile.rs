@@ -1792,6 +1792,11 @@ impl DeviceProfile {
             input_pad: self.preamps.iter().any(|p| p.pad),
             input_level: self.preamps.iter().any(|p| p.level),
             input_autoset: self.preamps.iter().any(|p| p.autoset),
+            // The grouped line-in reference stands on the UCX word
+            // pair only (`0x0407`-`0x0707`); every other profile
+            // either carries per-input lists on 3-8 or no reference
+            // control there.
+            line_in_ref_group58: matches!(self.id, ProfileId::UcxIf0 | ProfileId::UcxIf5),
             dynamics: has_input(Operation::Dynamics) || has_output(Operation::Dynamics),
             fx: has_input(Operation::FxSend)
                 && has_playback(Operation::FxSend)

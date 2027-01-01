@@ -854,6 +854,7 @@ pub trait RmeDevice {
             input_pad: true,
             input_level: false,
             input_autoset: false,
+            line_in_ref_group58: false,
             dynamics: false,
             fx: false,
             pitch: true,
