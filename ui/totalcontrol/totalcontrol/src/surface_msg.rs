@@ -147,6 +147,21 @@ fn soloed(scene: &Scene, cid: ChannelId) -> bool {
     }
 }
 
+fn pfl_value(scene: &Scene, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).is_some_and(|c| c.pfl),
+        ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.pfl),
+        ChannelId::Output(_) => false,
+    }
+}
+
+/// Whether a classic solo write targets the Pfl cell: PFL
+/// mode on an input/playback channel. The output bus keeps
+/// Solo (its PFL-mode source is not decoded).
+fn solo_is_pfl(scene: &Scene, cid: ChannelId) -> bool {
+    scene.settings.pfl_mode && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+}
+
 /// Translate one surface message.  Sensor reads come from `scene`;
 /// records accumulate in `rec`; returned actions are (name, params)
 /// for the link action dispatch.
@@ -185,7 +200,9 @@ pub fn translate(
             let _ = rec.set_mute(*cid, *on);
         }
         Message::Solo(cid, on) => {
-            if matches!(cid, ChannelId::Output(_)) {
+            if solo_is_pfl(scene, *cid) {
+                let _ = rec.set_pfl(*cid, *on);
+            } else if matches!(cid, ChannelId::Output(_)) {
                 let _ = rec.set_solo(*cid, *on);
             } else {
                 // The surface submix is a display pair; the
@@ -618,11 +635,16 @@ fn translate_toggle(
             let _ = rec.set_mute(cid, on);
         }
         RmeToggle::Solo(cid) => {
-            let on = !soloed(scene, cid);
-            if matches!(cid, ChannelId::Output(_)) {
-                let _ = rec.set_solo(cid, on);
+            if solo_is_pfl(scene, cid) {
+                let on = !pfl_value(scene, cid);
+                let _ = rec.set_pfl(cid, on);
             } else {
-                let _ = rec.set_solo_at_display(cid, submix, on);
+                let on = !soloed(scene, cid);
+                if matches!(cid, ChannelId::Output(_)) {
+                    let _ = rec.set_solo(cid, on);
+                } else {
+                    let _ = rec.set_solo_at_display(cid, submix, on);
+                }
             }
         }
         RmeToggle::Phase(cid) => {

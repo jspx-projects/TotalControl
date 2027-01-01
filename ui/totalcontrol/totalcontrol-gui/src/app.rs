@@ -8528,6 +8528,17 @@ fn channel_is_soloed(state: &TotalControl, cid: ChannelId) -> bool {
     }
 }
 
+/// Classic solo value source: under PFL mode the solo stem
+/// carries the Pfl cell on input/playback. Output keeps Solo.
+fn channel_solo_or_pfl(state: &TotalControl, cid: ChannelId) -> bool {
+    if state.device.settings().pfl_mode
+        && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
+        return channel_is_pfl(state, cid);
+    }
+    channel_is_soloed(state, cid)
+}
+
 /// Whether one input or playback PFL control is active.  PFL is independent
 /// of Solo; only the presented control changes with PFL Mode.
 fn channel_is_pfl(state: &TotalControl, cid: ChannelId) -> bool {
@@ -10853,7 +10864,7 @@ fn rme_page1_channel(state: &mut TotalControl, cid: ChannelId, n: usize) {
     let (gain, _) = rme_channel_volume(state, cid);
     let pan = rme_channel_pan(state, cid);
     let muted = channel_is_muted(state, cid);
-    let soloed = channel_is_soloed(state, cid);
+    let soloed = channel_solo_or_pfl(state, cid);
     let fader = crate::osc_rme::gain_to_fader(gain);
     rme_value(state, format!("/1/volume{n}"), fader);
     rme_string(state, format!("/1/volume{n}Val"), rme_db_string(gain));
@@ -10868,11 +10879,17 @@ fn rme_page1_channel(state: &mut TotalControl, cid: ChannelId, n: usize) {
     match cid {
         ChannelId::Input(i) => {
             if let Some(ch) = state.device.inputs().get(i).cloned() {
-                if let Some(raw) = ch.gain {
-                    let norm = rme_gain_norm(state, i, raw);
-                    let db = rme_gain_db(state, i, raw);
-                    rme_value(state, format!("/1/micgain{n}"), norm);
-                    rme_string(state, format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                // The odd channel of a linked pair is absent
+                // from the present list; its mic gain does not
+                // send on its own bank slot.
+                let odd_linked = i % 2 == 1 && pair_linked(state, cid);
+                if !odd_linked {
+                    if let Some(raw) = ch.gain {
+                        let norm = rme_gain_norm(state, i, raw);
+                        let db = rme_gain_db(state, i, raw);
+                        rme_value(state, format!("/1/micgain{n}"), norm);
+                        rme_string(state, format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                    }
                 }
                 rme_bool(state, format!("/1/phantom/1/{n}"), ch.phantom);
             }
@@ -10961,10 +10978,12 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     let (gain, _) = rme_channel_volume(state, cid);
     let pan = rme_channel_pan(state, cid);
     let muted = channel_is_muted(state, cid);
-    let soloed = channel_is_soloed(state, cid);
+    let soloed = channel_solo_or_pfl(state, cid);
     let phase = rme_channel_phase(state, cid, false);
     let phase_right = rme_channel_phase(state, cid, true);
     let linked = pair_linked(state, cid);
+    let odd_linked = matches!(cid, ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) if i % 2 == 1)
+        && linked;
 
     rme_value(
         state,
@@ -10976,8 +10995,10 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     rme_string(state, "/2/panVal".into(), rme_pan_string(pan));
     rme_bool(state, "/2/mute".into(), muted);
     rme_bool(state, "/2/solo".into(), soloed);
-    if let Some(phase) = phase {
-        rme_bool(state, "/2/phase".into(), phase);
+    if !odd_linked {
+        if let Some(phase) = phase {
+            rme_bool(state, "/2/phase".into(), phase);
+        }
     }
     if let Some(phase_right) = phase_right {
         rme_bool(state, "/2/phaseRight".into(), phase_right);
@@ -11004,7 +11025,9 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
         rme_bool(state, "/2/phantom".into(), ch.phantom);
         rme_bool(state, "/2/instrument".into(), ch.instrument);
         rme_bool(state, "/2/pad".into(), ch.pad);
-        rme_bool(state, "/2/autoset".into(), ch.autoset);
+        if !odd_linked {
+            rme_bool(state, "/2/autoset".into(), ch.autoset);
+        }
         let level = ch
             .level
             .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
@@ -11041,6 +11064,7 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
         rme_bool(state, "/2/talkbackSel".into(), ch.talkback);
         rme_bool(state, "/2/noTrim".into(), ch.no_trim);
         rme_bool(state, "/2/loopback".into(), ch.loopback);
+        rme_value(state, "/2/crossFeed".into(), ch.crossfeed as f32 / 5.0);
     }
 
     let low_cut = rme_channel_low_cut(state, cid);
@@ -11238,6 +11262,7 @@ fn notify_rme_page1(state: &mut TotalControl) {
     rme_bool(state, "/1/speakerBLinked".into(), speaker_b_linked);
     rme_bool(state, "/1/mainMuteFx".into(), s.mute_fx);
     rme_bool(state, "/1/mainMono".into(), s.mono);
+    rme_bool(state, "/1/mainExtIn".into(), s.external_input);
     rme_bool(state, "/1/mainTalkback".into(), talkback);
     rme_bool(state, "/1/globalMute".into(), global_mute);
     rme_bool(state, "/1/globalSolo".into(), global_solo);

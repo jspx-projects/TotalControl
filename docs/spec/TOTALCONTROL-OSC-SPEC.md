@@ -297,6 +297,7 @@ scales.
 | `/2/talkbackSel` | Include in talkback | `Toggle` | outputs |
 | `/2/noTrim` | Exclude from trim | `Toggle` | outputs |
 | `/2/loopback` | Loopback | `Toggle` | outputs |
+| `/2/crossFeed` | Crossfeed strength | `Lin01` (code ÷ 5) | outputs |
 | `/2/recordEnable` | Record enable | `Toggle` | all |
 | `/2/playChannel` | Playback track | `Direct` | playback |
 | `/2/lowcutEnable` | Low cut enable | `Toggle` | inputs, outputs |
@@ -790,9 +791,16 @@ State feedback suppresses the non-exempt strip fields of the odd
 channel of a linked pair.
 Gain, phase, autoset and the Room EQ band fields are exempt.
 The Room EQ enable field is not exempt.
-Classic feedback applies the same suppression on its page
-channels: the odd channel of a linked pair sends only its
-exempt gain, phase and autoset properties.
+Classic feedback suppression is structural, not the Global
+exempt set: the odd channel of a linked pair is absent from
+the present list, so it sends no left-side property on its
+own entry — no page-1 mic gain, no page-2 left phase, no
+page-2 autoset. The right-side descriptors (`phaseRight`,
+`gainRight`) reach the odd partner from the even partner's
+entry. Classic solo stems carry the Pfl cell while PFL
+replaces Solo is on, on input and playback channels; on
+outputs they carry Solo. A received classic solo write under
+PFL mode sets the Pfl cell on input and playback channels.
 A playback pair is linked when its even partner is not split.
 
 ### 13.4 Matrix fields
