@@ -1433,8 +1433,8 @@ Channel Layout state is not part of the mixer undo stack; undo restores the
 mixer, not the channel layout.
 
 The remote-controls mask is ten bits.
-Bits 0..3 are MIDI Controller 1..4.
-Bits 4..7 are OSC Controller 1..4.
+Even bits 0, 2, 4, 6 are MIDI Controller 1..4.
+Odd bits 1, 3, 5, 7 are OSC Controller 1..4.
 Bit n set means the channel is visible to controller slot n.
 The dialog tests one byte of the mask, bits 0..7.
 Bits 8 and 9 carry no dialog column.
