@@ -410,12 +410,13 @@ fn room_eq_type_name(band: usize, code: i32) -> &'static str {
     names[code.clamp(0, 3) as usize]
 }
 
-/// Whether classic feedback suppresses this channel: the odd
-/// channel of a linked pair. Classic suppression is
-/// structural (the odd channel is absent from the present
-/// list), not the Global required-mask exempt set; only the
+/// Whether `cid` is the odd channel of a linked pair. The
+/// proven classic differences for such a channel are narrow
+/// (TOTALCONTROL-OSC-SPEC section 13.3): no page-1 mic gain on
+/// its own slot, and no page-2 left phase or autoset; the
 /// right-side descriptors (`phaseRight`, `gainRight`) reach
-/// the odd partner. Laws: TOTALCONTROL-OSC-SPEC section 13.3.
+/// the odd partner. Every other classic property still sends.
+/// The GUI classic builder follows this same law.
 fn linked_odd_suppressed(scene: &Scene, cid: ChannelId) -> bool {
     let index = match cid {
         ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
@@ -424,27 +425,24 @@ fn linked_odd_suppressed(scene: &Scene, cid: ChannelId) -> bool {
 }
 
 fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
-    let suppressed = linked_odd_suppressed(ctx.scene, cid);
+    let odd_linked = linked_odd_suppressed(ctx.scene, cid);
     let (gain, _) = channel_volume(ctx, cid);
     let pan = channel_pan(ctx, cid);
     let muted = muted(ctx.scene, cid);
     let soloed = solo_or_pfl(ctx.scene, cid);
     let fader = crate::osc_rme::gain_to_fader(gain);
-    if !suppressed {
-        ctx.value(format!("/1/volume{n}"), fader);
-        ctx.string(format!("/1/volume{n}Val"), rme_db_string(gain));
-        ctx.value(format!("/1/pan{n}"), crate::osc_rme::pan_norm(pan));
-        ctx.boolean(format!("/1/mute/1/{n}"), muted);
-        ctx.boolean(format!("/1/solo/1/{n}"), soloed);
-        ctx.boolean(format!("/1/select/1/{n}"), false);
-    }
+    ctx.value(format!("/1/volume{n}"), fader);
+    ctx.string(format!("/1/volume{n}Val"), rme_db_string(gain));
+    ctx.value(format!("/1/pan{n}"), crate::osc_rme::pan_norm(pan));
+    ctx.boolean(format!("/1/mute/1/{n}"), muted);
+    ctx.boolean(format!("/1/solo/1/{n}"), soloed);
+    ctx.boolean(format!("/1/select/1/{n}"), false);
     match cid {
         ChannelId::Input(i) => {
             if let Some(ch) = ctx.scene.inputs.get(i).cloned() {
-                // The odd channel of a linked pair is absent
-                // from the present list; its mic gain does not
-                // send on its own bank slot.
-                if !suppressed {
+                // The odd channel of a linked pair: its mic
+                // gain does not send on its own bank slot.
+                if !odd_linked {
                     if let Some(raw) = ch.gain {
                         let norm = gain_norm(ctx, i, raw);
                         let db = gain_db(i, raw);
@@ -452,24 +450,18 @@ fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
                         ctx.string(format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
                     }
                 }
-                if !suppressed {
-                    ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
-                }
+                ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
             }
         }
         ChannelId::Output(i) => {
-            if !suppressed {
-                if let Some(ch) = ctx.scene.outputs.get(i).cloned() {
-                    ctx.boolean(format!("/1/cue/1/{n}"), ch.cue);
-                }
+            if let Some(ch) = ctx.scene.outputs.get(i).cloned() {
+                ctx.boolean(format!("/1/cue/1/{n}"), ch.cue);
             }
         }
         ChannelId::Playback(_) => {}
     }
-    if !suppressed {
-        let name = scene_name(ctx.scene, cid);
-        ctx.string(format!("/1/trackname{n}"), name);
-    }
+    let name = scene_name(ctx.scene, cid);
+    ctx.string(format!("/1/trackname{n}"), name);
 }
 
 fn rme_channel_phase(ctx: &FbCtx, cid: ChannelId, right: bool) -> Option<bool> {
@@ -549,21 +541,18 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     let phase = rme_channel_phase(ctx, cid, false);
     let phase_right = rme_channel_phase(ctx, cid, true);
     let linked = pair_linked(ctx.scene, cid);
-    // The odd channel of a linked pair is absent from the
-    // present list: left-side properties stay silent. Only
-    // the right-side descriptors (phaseRight, gainRight)
-    // reach the odd partner, from the even partner's entry.
-    let suppressed = linked_odd_suppressed(ctx.scene, cid);
+    // The odd channel of a linked pair: its left phase and
+    // autoset stay silent (the right-side phaseRight still
+    // sends); every other property sends as usual.
+    let odd_linked = linked_odd_suppressed(ctx.scene, cid);
 
-    if !suppressed {
-        ctx.value("/2/volume".into(), crate::osc_rme::gain_to_fader(gain));
-        ctx.string("/2/volumeVal".into(), rme_db_string(gain));
-        ctx.value("/2/pan".into(), crate::osc_rme::pan_norm(pan));
-        ctx.string("/2/panVal".into(), rme_pan_string(pan));
-        ctx.boolean("/2/mute".into(), muted);
-        ctx.boolean("/2/solo".into(), soloed);
-    }
-    if !suppressed {
+    ctx.value("/2/volume".into(), crate::osc_rme::gain_to_fader(gain));
+    ctx.string("/2/volumeVal".into(), rme_db_string(gain));
+    ctx.value("/2/pan".into(), crate::osc_rme::pan_norm(pan));
+    ctx.string("/2/panVal".into(), rme_pan_string(pan));
+    ctx.boolean("/2/mute".into(), muted);
+    ctx.boolean("/2/solo".into(), soloed);
+    if !odd_linked {
         if let Some(phase) = phase {
             ctx.boolean("/2/phase".into(), phase);
         }
@@ -571,9 +560,7 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     if let Some(phase_right) = phase_right {
         ctx.boolean("/2/phaseRight".into(), phase_right);
     }
-    if !suppressed {
-        ctx.boolean("/2/stereo".into(), linked);
-    }
+    ctx.boolean("/2/stereo".into(), linked);
 
     let input = match cid {
         ChannelId::Input(i) => ctx.scene.inputs.get(i).cloned(),
@@ -592,65 +579,55 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ctx.value("/2/gainRight".into(), norm);
             ctx.string("/2/gainRightVal".into(), format!("{db:.1} dB"));
         }
-        if !suppressed {
-            ctx.boolean("/2/phantom".into(), ch.phantom);
-            ctx.boolean("/2/instrument".into(), ch.instrument);
-            ctx.boolean("/2/pad".into(), ch.pad);
-        }
-        if !suppressed {
+        ctx.boolean("/2/phantom".into(), ch.phantom);
+        ctx.boolean("/2/instrument".into(), ch.instrument);
+        ctx.boolean("/2/pad".into(), ch.pad);
+        if !odd_linked {
             ctx.boolean("/2/autoset".into(), ch.autoset);
         }
-        if !suppressed {
-            let level = ch
-                .level
-                .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
-            if let Some(level) = level {
-                ctx.send(
-                    "/2/refLevel".into(),
-                    vec![OscType::Int(level.code() as i32)],
-                );
-            }
-            ctx.boolean("/2/msProc".into(), ch.ms_proc);
-            ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
-            let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
-            ctx.value("/2/reverbSend".into(), send);
+        let level = ch
+            .level
+            .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
+        if let Some(level) = level {
+            ctx.send(
+                "/2/refLevel".into(),
+                vec![OscType::Int(level.code() as i32)],
+            );
         }
+        ctx.boolean("/2/msProc".into(), ch.ms_proc);
+        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbSend".into(), send);
     }
 
-    if !suppressed {
-        if let Some(ch) = match cid {
-            ChannelId::Playback(i) => ctx.scene.playbacks.get(i).cloned(),
-            _ => None,
-        } {
-            ctx.boolean("/2/msProc".into(), ch.ms_proc);
-            ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
-            let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
-            ctx.value("/2/reverbSend".into(), send);
-        }
-
-        if let Some(ch) = match cid {
-            ChannelId::Output(i) => ctx.scene.outputs.get(i).cloned(),
-            _ => None,
-        } {
-            let ret = (1.0 + ch.fx_return_db / 65.0).clamp(0.0, 1.0);
-            ctx.value("/2/reverbReturn".into(), ret);
-            ctx.boolean("/2/cue".into(), ch.cue);
-            ctx.boolean("/2/talkbackSel".into(), ch.talkback);
-            ctx.boolean("/2/noTrim".into(), ch.no_trim);
-            ctx.boolean("/2/loopback".into(), ch.loopback);
-            ctx.value("/2/crossFeed".into(), ch.crossfeed as f32 / 5.0);
-        }
-
-        let low_cut = rme_channel_low_cut(ctx, cid);
-        if let Some(on) = low_cut {
-            ctx.boolean("/2/lowcutEnable".into(), on);
-        }
+    if let Some(ch) = match cid {
+        ChannelId::Playback(i) => ctx.scene.playbacks.get(i).cloned(),
+        _ => None,
+    } {
+        ctx.boolean("/2/msProc".into(), ch.ms_proc);
+        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbSend".into(), send);
     }
-    let eq = if suppressed {
-        None
-    } else {
-        rme_channel_eq(ctx, cid)
-    };
+
+    if let Some(ch) = match cid {
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).cloned(),
+        _ => None,
+    } {
+        let ret = (1.0 + ch.fx_return_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbReturn".into(), ret);
+        ctx.boolean("/2/cue".into(), ch.cue);
+        ctx.boolean("/2/talkbackSel".into(), ch.talkback);
+        ctx.boolean("/2/noTrim".into(), ch.no_trim);
+        ctx.boolean("/2/loopback".into(), ch.loopback);
+        ctx.value("/2/crossFeed".into(), ch.crossfeed as f32 / 5.0);
+    }
+
+    let low_cut = rme_channel_low_cut(ctx, cid);
+    if let Some(on) = low_cut {
+        ctx.boolean("/2/lowcutEnable".into(), on);
+    }
+    let eq = rme_channel_eq(ctx, cid);
     if let Some(eq) = eq {
         ctx.boolean("/2/lowcutEnable".into(), eq.low_cut_enabled);
         ctx.value(
@@ -702,14 +679,10 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
         }
     }
 
-    let dynamics = if suppressed {
-        None
-    } else {
-        match cid {
-            ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.dynamics),
-            ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.dynamics),
-            ChannelId::Playback(_) => None,
-        }
+    let dynamics = match cid {
+        ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.dynamics),
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.dynamics),
+        ChannelId::Playback(_) => None,
     };
     if let Some(d) = dynamics {
         ctx.boolean("/2/compexpEnable".into(), d.on);
@@ -749,10 +722,8 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ((d.auto_rise_s - 0.1) / 9.8).clamp(0.0, 1.0),
         );
     }
-    if !suppressed {
-        let name = scene_name(ctx.scene, cid);
-        ctx.string("/2/trackname".into(), name);
-    }
+    let name = scene_name(ctx.scene, cid);
+    ctx.string("/2/trackname".into(), name);
 }
 
 #[cfg(test)]
@@ -811,19 +782,20 @@ mod tests {
     }
 
     #[test]
-    fn page1_suppresses_fields_on_the_linked_odd_channel() {
-        // Input 1 is the odd side of a linked pair: it is absent
-        // from the present list, so volume, pan, mute, solo,
-        // mic gain, phantom and trackname all stay silent.
+    fn page1_suppresses_only_micgain_on_the_linked_odd_channel() {
+        // Input 1 is the odd side of a linked pair: mic gain
+        // alone stays silent on its own slot; volume, phantom
+        // and trackname still send (the narrow classic law,
+        // TOTALCONTROL-OSC-SPEC section 13.3).
         let mut scene =
             totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
         scene.inputs[1].gain = Some(10);
         let rme = RmeState::default();
         let addrs = ctx_page1(&scene, &rme, ChannelId::Input(1), 2);
         assert!(!addrs.iter().any(|a| a == "/1/micgain2"), "{addrs:?}");
-        assert!(!addrs.iter().any(|a| a == "/1/volume2"), "{addrs:?}");
-        assert!(!addrs.iter().any(|a| a == "/1/trackname2"), "{addrs:?}");
-        assert!(!addrs.iter().any(|a| a == "/1/phantom/1/2"), "{addrs:?}");
+        assert!(addrs.iter().any(|a| a == "/1/volume2"), "{addrs:?}");
+        assert!(addrs.iter().any(|a| a == "/1/trackname2"), "{addrs:?}");
+        assert!(addrs.iter().any(|a| a == "/1/phantom/1/2"), "{addrs:?}");
         // The even side sends the full set.
         let addrs = ctx_page1(&scene, &rme, ChannelId::Input(0), 1);
         assert!(addrs.iter().any(|a| a == "/1/volume1"), "{addrs:?}");
@@ -848,10 +820,10 @@ mod tests {
         assert!(has("/2/gain"), "{out:?}");
         assert!(!has("/2/phase"), "{out:?}");
         assert!(!has("/2/autoset"), "{out:?}");
-        assert!(!has("/2/volume"), "{out:?}");
-        assert!(!has("/2/phantom"), "{out:?}");
-        assert!(!has("/2/stereo"), "{out:?}");
-        assert!(!has("/2/trackname"), "{out:?}");
+        assert!(has("/2/volume"), "{out:?}");
+        assert!(has("/2/phantom"), "{out:?}");
+        assert!(has("/2/stereo"), "{out:?}");
+        assert!(has("/2/trackname"), "{out:?}");
     }
 
     #[test]

@@ -623,6 +623,12 @@ literal dB value. The authoritative RME OSC table is
 | `/2/recordEnable` | all | none | host-side |
 | `/2/stereo` | playback | none | host-side |
 
+These rows are the classic receive plane.
+Global `playchan` and `record` feedback is section 13.3.
+TMFX classic descriptors exist for `recordEnable` and
+`playChannel` feedback; TC does not send them because their
+send conditions are undecided (open item).
+
 ### 12.2 Page 1 global and monitoring controls
 
 | OSC path | UCX target | Value |
@@ -819,13 +825,13 @@ State feedback suppresses the non-exempt strip fields of the odd
 channel of a linked pair.
 Gain, phase, autoset and the Room EQ band fields are exempt.
 The Room EQ enable field is not exempt.
-Classic feedback suppression is structural, not the Global
-exempt set: the odd channel of a linked pair is absent from
-the present list, so it sends no left-side property on its
-own entry — no page-1 mic gain, no page-2 left phase, no
-page-2 autoset. The right-side descriptors (`phaseRight`,
-`gainRight`) reach the odd partner from the even partner's
-entry. Classic solo stems carry the Pfl cell while PFL
+Classic feedback on the odd channel of a linked pair is
+narrow, not the Global exempt set: it sends no page-1 mic
+gain on its own slot, no page-2 left phase and no page-2
+autoset; every other classic property still sends. The
+right-side descriptors (`phaseRight`, `gainRight`) reach
+the odd partner from the even partner's entry. Both classic
+builders (server and GUI) follow this law. Classic solo stems carry the Pfl cell while PFL
 replaces Solo is on, on input and playback channels; on
 outputs they carry Solo. A received classic solo write under
 PFL mode sets the Pfl cell on input and playback channels.
