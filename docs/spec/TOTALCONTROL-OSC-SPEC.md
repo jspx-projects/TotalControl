@@ -747,12 +747,12 @@ current device and channel type support.
 | `stereo` | Boolean | all |
 | `record` | Boolean | input, output |
 | `name` | String | all |
-| `playchan` | Index | playback |
+| `playchan` | Index | input, output |
 | `msproc` | Boolean | all |
 | `phase` | Boolean | all |
 | `width` | Number | input, playback |
 | `pfl` | Boolean | input, playback |
-| `gain` | dB | input |
+| `gain` | dB | input, output |
 | `reflevel` | Index | input, output |
 | `48v` | Boolean | input |
 | `instrument` | Boolean | input |
@@ -781,7 +781,20 @@ expose those paths.
 State feedback sends `record` only on input and output channels of
 the products UFX, UFX+, UFX II, UFX III and UCX II.
 State feedback never sends `record` on a playback channel.
-State feedback sends `autoset` only on input channels of those products.
+State feedback sends `playchan` on input and output channels of
+those products.
+State feedback sends `48v`, `instrument`, `pad` and `autoset` on
+input channels whose capability mask carries bits 3, 4, 5 and 21.
+State feedback sends `fxsend` where the capability mask carries
+bit 7 (input and playback).
+State feedback sends output `reflevel` where the capability mask
+carries any of bits 6, 16, 17, 20, 22 and 26.
+State feedback sends output `fxreturn` and `loopback` where the
+capability mask carries bits 18 and 19.
+State feedback sends output `gain` where the capability mask
+carries bit 28.
+`playchan`, `autoset` and output `gain` send on the odd channel
+of a linked pair.
 State feedback sends `pfl` only on input and playback channels, and only
 while PFL replaces Solo (Live Mode) is on.
 State feedback sends an EQ band type only for bands 1 and 3; band 2 is

@@ -515,9 +515,319 @@ impl ProfileId {
         }
     }
 
+    /// The reference host's pure capability mask for one
+    /// channel (host `14005d3d0`, ported). `group` is 0 for
+    /// input, 1 for playback and
+    /// 2 for output, and `channel` is the zero-based channel
+    /// index within the group. `version` is the firmware
+    /// version word; an unreported version resolves as the
+    /// reference host's constructor default 1000, above every
+    /// threshold in the table. Channels above `0x101` and
+    /// other groups return 0. Each Global OSC strip field
+    /// sends when its required bit is set in this mask (the
+    /// sending gate additionally ORs group and bulk bits; the
+    /// assignment-table OR is a separate, unmodelled term).
+    pub fn capability_mask(self, group: u8, channel: usize, version: Option<u32>) -> u32 {
+        let product = self.tmfx_product();
+        if channel > 0x101 {
+            return 0;
+        }
+        let v = version.unwrap_or(1000);
+        let ch = channel;
+        match group {
+            0 => match product {
+                3 => {
+                    if (2..4).contains(&ch) {
+                        if v == 0 {
+                            0x31
+                        } else {
+                            0x51
+                        }
+                    } else if ch < 2 {
+                        0xc
+                    } else {
+                        0
+                    }
+                }
+                4 => {
+                    if (8..12).contains(&ch) {
+                        0x20039c
+                    } else if ch >= 8 {
+                        0x380
+                    } else {
+                        0x3c0
+                    }
+                }
+                5 => {
+                    if ch == 0 {
+                        0x18a
+                    } else if ch == 1 {
+                        0x19a
+                    } else {
+                        0x180
+                    }
+                }
+                6 => {
+                    if ch < 2 {
+                        0x20038c
+                    } else if ch < 4 {
+                        0x2007d0
+                    } else if ch < 8 {
+                        0x3c0
+                    } else {
+                        0x380
+                    }
+                }
+                7 => 0x380,
+                8 => {
+                    if ch < 2 {
+                        if v > 0x34 {
+                            0x8200388
+                        } else {
+                            0x20038a
+                        }
+                    } else {
+                        0x380
+                    }
+                }
+                10 => {
+                    if (8..12).contains(&ch) {
+                        0x398
+                    } else if ch >= 8 {
+                        0x380
+                    } else {
+                        0x4000780
+                    }
+                }
+                0xb | 0xc | 0xd | 0xe | 0xf | 0x10 | 0x11 | 0x12 | 0x14 => 0x800000,
+                0x1b | 0x1d => {
+                    if ch < 2 {
+                        if product == 0x1b && v >= 0x7f {
+                            0x20009a8
+                        } else {
+                            0x20001a8
+                        }
+                    } else if ch >= 4 {
+                        0x180
+                    } else if product == 0x1b && v > 0xca {
+                        0x10001d0
+                    } else {
+                        0x1400190
+                    }
+                }
+                0x1c | 0x1f | 0x28 => {
+                    if (8..12).contains(&ch) {
+                        0x208398
+                    } else if ch >= 8 {
+                        0x380
+                    } else {
+                        0x4000780
+                    }
+                }
+                0x22 | 0x23 => {
+                    if ch < 8 {
+                        0x4000500
+                    } else {
+                        0x100
+                    }
+                }
+                0x24 | 0x25 => {
+                    let mut mask: u32 = if ch > 1 { 0x100 } else { 0x8200108 };
+                    if product == 0x25 {
+                        mask |= 0x380;
+                    }
+                    if ch > 1 {
+                        if ch < 4 {
+                            mask |= 0x600010;
+                        } else if ch < 8 {
+                            mask |= 0x4000000;
+                        }
+                    }
+                    if (2..8).contains(&ch) {
+                        mask | if v < 0x19 { 0x400 } else { 0x1000 }
+                    } else {
+                        mask
+                    }
+                }
+                0x26 => {
+                    if (4..6).contains(&ch) {
+                        0x8200928
+                    } else {
+                        0x100
+                    }
+                }
+                0x2b => {
+                    let base: u32 = if ch > 3 { 0x380 } else { 0x200380 };
+                    if ch < 2 {
+                        base | 0x8000828
+                    } else if ch < 4 {
+                        base | 0x401010
+                    } else {
+                        base
+                    }
+                }
+                _ => 0,
+            },
+            1 => match product {
+                4 | 5 | 6 | 7 | 8 | 10 | 0x1b | 0x1c | 0x1d | 0x1f | 0x25 | 0x28 | 0x2b => 0x80,
+                0xb | 0xc | 0xd | 0xe | 0xf | 0x10 | 0x11 | 0x12 | 0x14 => 0x800000,
+                _ => 0,
+            },
+            2 => {
+                let bit28: u32 = 0x1000_0000;
+                match product {
+                    3 | 0x29 => 0x80000,
+                    4 => {
+                        let mut m: u32 = if ch < 2 { 0x60300 } else { 0x40300 };
+                        if (2..8).contains(&ch) {
+                            m |= 0x10000;
+                        } else if (8..12).contains(&ch) {
+                            m |= 0x100000;
+                        }
+                        m | 0x80000
+                    }
+                    5 => {
+                        if (2..4).contains(&ch) {
+                            0x40100
+                        } else {
+                            0xc0100
+                        }
+                    }
+                    6 => (if ch < 7 { 0x50300 } else { 0x40300 }) | 0x80000,
+                    7 => {
+                        let base: u32 = if (2..4).contains(&ch) { 0x40300 } else { 0xc0300 };
+                        if v >= 0x20 {
+                            base | bit28
+                        } else {
+                            base
+                        }
+                    }
+                    8 => {
+                        let base: u32 = if (4..6).contains(&ch) { 0x40300 } else { 0xc0300 };
+                        if v < 0x35 {
+                            base
+                        } else {
+                            let add: u32 = if ch <= 1 { 0x10020000 } else { bit28 };
+                            if ch == 4 {
+                                base | add | 0x100000
+                            } else {
+                                base | add
+                            }
+                        }
+                    }
+                    9 | 0x1e | 0x21 | 0x27 | 0x2c => {
+                        if ch > 0x7f {
+                            0
+                        } else {
+                            0x80000
+                        }
+                    }
+                    10 => {
+                        let base: u32 = if ch < 8 { 0x50300 } else { 0x40300 };
+                        base | if v >= 0x1c { 0x10080000 } else { 0x80000 }
+                    }
+                    0xb => {
+                        if ch < 0x1a {
+                            0x880000
+                        } else {
+                            0x800000
+                        }
+                    }
+                    0xc => {
+                        if ch < 0x12 {
+                            0x880000
+                        } else {
+                            0x800000
+                        }
+                    }
+                    0xd | 0xf | 0x10 | 0x11 | 0x12 => 0x880000,
+                    0xe | 0x14 => 0x800000,
+                    0x1b | 0x1d => 0xc0100,
+                    0x1c | 0x1f | 0x28 => {
+                        let mut acc: u32 = 0;
+                        if product == 0x28 && v > 9 {
+                            acc |= bit28;
+                        }
+                        if product != 0x1c && v > 0xe {
+                            acc |= bit28;
+                        }
+                        let mut m: u32 = acc | bit28;
+                        if v < 0x2f {
+                            m = acc;
+                        }
+                        m |= if ch > 1 { 0x40300 } else { 0x60300 };
+                        if (2..8).contains(&ch) {
+                            m |= 0x10000;
+                        } else if ch == 8 || ch == 10 {
+                            m |= 0x100000;
+                        }
+                        m | 0x80000
+                    }
+                    0x20 => {
+                        if ch > 0x1f {
+                            0
+                        } else {
+                            0x80000
+                        }
+                    }
+                    0x22 => {
+                        let base: u32 = if ch < 0x18 { 0x80100 } else { 0x100 };
+                        let mut m: u32 = if ch <= 7 { base | 0x10000 } else { base };
+                        if ch == 0x18 {
+                            m |= 0x100000;
+                        }
+                        m
+                    }
+                    0x23 => {
+                        let base: u32 = if ch < 0x28 { 0x80100 } else { 0x100 };
+                        let mut m: u32 = if ch <= 7 { base | 0x10000 } else { base };
+                        if ch == 0x28 {
+                            m |= 0x100000;
+                        }
+                        m
+                    }
+                    0x24 | 0x25 => {
+                        let hi: u32 = if product == 0x25 {
+                            if v > 0x1b {
+                                0x10040300
+                            } else {
+                                0x40300
+                            }
+                        } else {
+                            0
+                        };
+                        let lo: u32 = if ch > 5 { 0x80100 } else { 0x90100 };
+                        let mut m = hi | lo;
+                        if ch == 6 {
+                            m |= 0x100000;
+                        }
+                        m
+                    }
+                    0x26 => {
+                        let mut m: u32 = if (6..8).contains(&ch) { 0x100 } else { 0x80100 };
+                        if (4..6).contains(&ch) {
+                            m |= 0x10000;
+                        }
+                        if ch == 6 {
+                            m |= 0x100000;
+                        }
+                        m
+                    }
+                    0x2b => {
+                        let base: u32 = if ch < 3 { 0x10100200 } else { 0x10000200 };
+                        base | 0xc0100
+                    }
+                    _ => 0x80000,
+                }
+            }
+            _ => 0,
+        }
+    }
+
     /// The input-gain floor in dB: the dead-zone edge below the
     /// first usable gain step. The capability mask bit for the
     /// channel sets it — bit 2 gives 10 dB, bit 1 gives 9 dB,
+
     /// bit 15 gives 8 dB, and bit 27 gives 8 dB while the
     /// instrument input is active. MADIface XT carries bit 1
     /// below version 0x35 and bit 27 at and above it. Zero means
@@ -1686,6 +1996,54 @@ mod dsp_load_tests {
             echo_on: echo,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn capability_mask_matches_the_host_table() {
+        // Host 14005d3d0 rows, verbatim from the master.
+        let m = |id: ProfileId, group: u8, ch: usize, v: Option<u32>| {
+            id.capability_mask(group, ch, v)
+        };
+        // Input rows.
+        assert_eq!(m(ProfileId::UcxIf0, 0, 0, None), 0x20038c);
+        assert_eq!(m(ProfileId::UcxIf0, 0, 2, None), 0x2007d0);
+        assert_eq!(m(ProfileId::UcxIf0, 0, 4, None), 0x3c0);
+        assert_eq!(m(ProfileId::UcxIf0, 0, 8, None), 0x380);
+        assert_eq!(m(ProfileId::UcPc, 0, 0, None), 0xc);
+        assert_eq!(m(ProfileId::UcPc, 0, 2, Some(0)), 0x31);
+        assert_eq!(m(ProfileId::UcPc, 0, 2, Some(5)), 0x51);
+        assert_eq!(m(ProfileId::UcPc, 0, 2, None), 0x51);
+        assert_eq!(m(ProfileId::UcPc, 0, 4, None), 0);
+        assert_eq!(m(ProfileId::BabyfaceClassic, 0, 1, None), 0x19a);
+        assert_eq!(m(ProfileId::Fireface802, 0, 8, None), 0x398);
+        assert_eq!(m(ProfileId::Fireface802, 0, 12, None), 0x380);
+        assert_eq!(m(ProfileId::Ufx, 0, 12, None), 0x380);
+        assert_eq!(m(ProfileId::UcxIi, 0, 0, None), 0x8200388);
+        assert_eq!(m(ProfileId::UcIi, 0, 2, Some(0x18)), 0x600510);
+        assert_eq!(m(ProfileId::UcIi, 0, 2, Some(0x19)), 0x601110);
+        // Playback rows: fxsend bit only on the listed products.
+        assert_eq!(m(ProfileId::UcxIf0, 1, 0, None), 0x80);
+        assert_eq!(m(ProfileId::UcPc, 1, 0, None), 0);
+        assert_eq!(m(ProfileId::UcIi, 1, 0, None), 0);
+        // Output rows.
+        assert_eq!(m(ProfileId::Ufx, 2, 0, None), 0xe0300);
+        assert_eq!(m(ProfileId::Ufx, 2, 2, None), 0xd0300);
+        assert_eq!(m(ProfileId::Ufx, 2, 8, None), 0x1c0300);
+        assert_eq!(m(ProfileId::Ufx, 2, 12, None), 0xc0300);
+        assert_eq!(m(ProfileId::BabyfaceClassic, 2, 2, None), 0x40100);
+        assert_eq!(m(ProfileId::DigifaceUsb, 2, 0, None), 0x80000);
+        assert_eq!(m(ProfileId::RmeUsbIo, 2, 0, None), 0x80000);
+        assert_eq!(m(ProfileId::RmeUsbIo, 0, 0, None), 0);
+        // Output bit 28 is version-gated per product.
+        assert_eq!(m(ProfileId::UcxIi, 2, 0, Some(0x1b)) & 0x1000_0000, 0);
+        assert_eq!(m(ProfileId::UcxIi, 2, 0, Some(0x1c)) & 0x1000_0000, 0x1000_0000);
+        assert_eq!(m(ProfileId::UfxIi, 2, 0, Some(0xe)) & 0x1000_0000, 0);
+        assert_eq!(m(ProfileId::UfxIi, 2, 0, Some(0xf)) & 0x1000_0000, 0x1000_0000);
+        assert_eq!(m(ProfileId::UfxPlus, 2, 0, Some(0x2e)) & 0x1000_0000, 0);
+        assert_eq!(m(ProfileId::UfxPlus, 2, 0, Some(0x2f)) & 0x1000_0000, 0x1000_0000);
+        // Guard and unknown group.
+        assert_eq!(m(ProfileId::UcxIf0, 0, 0x102, None), 0);
+        assert_eq!(m(ProfileId::UcxIf0, 3, 0, None), 0);
     }
 
     #[test]

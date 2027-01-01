@@ -128,9 +128,14 @@ fn read_arc_cfg(settings: &TcsSettings) -> ArcCfg {
 }
 
 /// Project the served state to the typed model plus meter words and
-/// the state sequence, under one backend lock.
-fn project_scene(backend: &SharedBackend) -> (Scene, [u32; meter::SLOTS], u64, String) {
+/// the state sequence, under one backend lock. The last element is
+/// the served unit's firmware version word (`None` wraps the lock
+/// guard's default backend), read for the Global capability mask.
+fn project_scene(
+    backend: &SharedBackend,
+) -> (Scene, [u32; meter::SLOTS], u64, String, Option<u32>) {
     let guard = backend.lock().unwrap();
+    let version = guard.firmware_version();
     let blob = guard.blob();
     let records = totalcontrol_link::record::decode_records(&blob);
     let mut seq = 0u64;
@@ -148,7 +153,7 @@ fn project_scene(backend: &SharedBackend) -> (Scene, [u32; meter::SLOTS], u64, S
     let mut guard = guard;
     let words = guard.meters();
     drop(guard);
-    (scene, words, seq, model)
+    (scene, words, seq, model, version)
 }
 
 fn meter_levels(scene: &Scene, words: &[u32; meter::SLOTS]) -> ([f32; 18], [f32; 18], [f32; 18]) {
@@ -701,15 +706,29 @@ fn db_of_lin(lin: f32) -> f32 {
 fn global_state_commands(
     scene: &Scene,
     model: &str,
+    version: Option<u32>,
     group_flags: &[(bool, bool, bool); 4],
 ) -> Vec<GlobalCommand> {
     let mut cmds = Vec::new();
     let linked_in = |pair: usize| scene.settings.input_pair_link.get(pair).copied().unwrap_or(true);
     let linked_out = |pair: usize| scene.settings.output_link.get(pair).copied().unwrap_or(true);
-    // The devtype gate for record and autoset: the extended
-    // capability mask carries its bit only on these products.
+    // The served profile, resolved by canonical model name
+    // (the `model` string is a display name), with the slug
+    // lookup as fallback. `None` leaves every capability bit
+    // clear, so only the ungated fields send.
+    let profile = totalcontrol_core::profiles::by_model_name(model)
+        .map(|p| p.id)
+        .or_else(|| ProfileId::from_label(model));
+    let mask = |group: u8, channel: usize| -> u32 {
+        profile
+            .map(|p| p.capability_mask(group, channel, version))
+            .unwrap_or(0)
+    };
+    // The devtype gate for record and playchan: the host gate
+    // sets its extended-mask bit only on these products, for
+    // input and output groups (never playback).
     let devtype_gated_fields = matches!(
-        ProfileId::from_label(model).map(|p| p.tmfx_product()),
+        profile.map(|p| p.tmfx_product()),
         Some(0x04 | 0x1c | 0x1f | 0x25 | 0x28)
     );
     for (i, c) in scene.inputs.iter().enumerate() {
@@ -723,18 +742,30 @@ fn global_state_commands(
             if devtype_gated_fields {
                 push(ChannelControl::Record(c.record));
             }
-            push(ChannelControl::Phantom(c.phantom));
-            push(ChannelControl::Instrument(c.instrument));
-            push(ChannelControl::Pad(c.pad));
+            let in_mask = mask(0, i);
+            if in_mask & (1 << 3) != 0 {
+                push(ChannelControl::Phantom(c.phantom));
+            }
+            if in_mask & (1 << 4) != 0 {
+                push(ChannelControl::Instrument(c.instrument));
+            }
+            if in_mask & (1 << 5) != 0 {
+                push(ChannelControl::Pad(c.pad));
+            }
         }
         if let Some(gain) = c.gain {
             let db = if i < 2 { gain as f32 } else { gain as f32 * 0.5 };
             push(ChannelControl::Gain(db));
         }
-        // Autoset is exempt from linked-odd suppression but
-        // carries the devtype gate.
-        if devtype_gated_fields {
+        // Autoset and playchan are exempt from linked-odd
+        // suppression. Autoset carries capability bit 21 (not
+        // the record/playchan devtype set); playchan carries
+        // the devtype gate on input and output.
+        if mask(0, i) & (1 << 21) != 0 {
             push(ChannelControl::Autoset(c.autoset));
+        }
+        if devtype_gated_fields {
+            push(ChannelControl::PlayChannel(c.play_channel.max(0) as usize));
         }
         if !odd_linked {
             if let Some(level) = c.level {
@@ -750,7 +781,9 @@ fn global_state_commands(
             if scene.settings.pfl_mode {
                 push(ChannelControl::Pfl(c.pfl));
             }
-            push(ChannelControl::FxSend(c.fx_send_db));
+            if mask(0, i) & (1 << 7) != 0 {
+                push(ChannelControl::FxSend(c.fx_send_db));
+            }
         }
         if !odd_linked {
             if let Some(eq) = &c.eq {
@@ -780,7 +813,11 @@ fn global_state_commands(
             if scene.settings.pfl_mode {
                 push(ChannelControl::Pfl(c.pfl));
             }
-            push(ChannelControl::FxSend(c.fx_send_db));
+            // Playback fxsend carries the playback mask's bit 7:
+            // the listed products keep `0x80`, all others never.
+            if mask(1, i) & (1 << 7) != 0 {
+                push(ChannelControl::FxSend(c.fx_send_db));
+            }
         }
         push(ChannelControl::Phase(c.phase));
     }
@@ -799,12 +836,30 @@ fn global_state_commands(
             push(ChannelControl::VolumeLin(c.volume));
             // Wire balpan is -1..+1 (TMFX decode); the model balance is i8.
             push(ChannelControl::Balance(c.balance as f32 / 100.0));
-            push(ChannelControl::RefLevel(c.ref_level as usize));
-            push(ChannelControl::FxReturn(c.fx_return_db));
-            push(ChannelControl::Loopback(c.loopback));
+            let out_mask = mask(2, i);
+            const REFLEVEL_BITS: u32 =
+                (1 << 6) | (1 << 16) | (1 << 17) | (1 << 20) | (1 << 22) | (1 << 26);
+            if out_mask & REFLEVEL_BITS != 0 {
+                push(ChannelControl::RefLevel(c.ref_level as usize));
+            }
+            if out_mask & (1 << 18) != 0 {
+                push(ChannelControl::FxReturn(c.fx_return_db));
+            }
+            if out_mask & (1 << 19) != 0 {
+                push(ChannelControl::Loopback(c.loopback));
+            }
             push(ChannelControl::TalkbackSel(c.talkback));
         }
         push(ChannelControl::Phase(c.phase_l));
+        // Playchan and output gain are exempt from linked-odd
+        // suppression. Playchan carries the record devtype
+        // gate; output gain carries capability bit 28.
+        if devtype_gated_fields {
+            push(ChannelControl::PlayChannel(c.play_channel.max(0) as usize));
+        }
+        if mask(2, i) & (1 << 28) != 0 {
+            push(ChannelControl::Gain(c.gain_value));
+        }
         if !odd_linked {
             if let Some(eq) = &c.eq {
                 cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
@@ -1377,7 +1432,7 @@ fn midi_instance_loop(
         if !chunk.is_empty() {
             let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
             log.push(format!("IN {hex}", hex = hex.join(" ")));
-            let (scene, _words, _seq, _model) = project_scene(&backend);
+            let (scene, _words, _seq, _model, _version) = project_scene(&backend);
             let before = state.nav.nav();
             let mut loopback = false;
             for &b in &chunk {
@@ -1441,7 +1496,7 @@ fn midi_instance_loop(
             }
             nav_changed = state.nav.nav() != before;
             if !messages.is_empty() {
-                let (scene2, _w, _s, model) = project_scene(&backend);
+                let (scene2, _w, _s, model, _version) = project_scene(&backend);
                 apply_translated(
                     &backend, &remote, OriginTag::Midi, &engine, &scene2, &model,
                     messages, &mut surf, state.nav.submix,
@@ -1450,7 +1505,7 @@ fn midi_instance_loop(
         }
         // Feedback refresh on navigation change or new messages.
         if nav_changed || !chunk.is_empty() {
-            let (scene, words, _seq, _model) = project_scene(&backend);
+            let (scene, words, _seq, _model, _version) = project_scene(&backend);
             let (mi, mp, mo) = meter_levels(&scene, &words);
             let _ = (mi, mp, mo);
             let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"));
@@ -1464,7 +1519,7 @@ fn midi_instance_loop(
         if last_meter.elapsed() >= Duration::from_millis(40) {
             last_meter = std::time::Instant::now();
             if state.nav.online && map.behaviour_on(&values, "send_level_messages") {
-                let (scene, words, _seq, _model) = project_scene(&backend);
+                let (scene, words, _seq, _model, _version) = project_scene(&backend);
                 let (mi, mp, mo) = meter_levels(&scene, &words);
                 let mut ctx = build_feedback_ctx(
                     &scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on,
@@ -1656,7 +1711,7 @@ pub fn spawn(
                     };
                     if let Some(handle) = spawned {
                         let mut rme = RmeState::default();
-                        let (scene, _w, _s, model) = project_scene(&backend);
+                        let (scene, _w, _s, model, _version) = project_scene(&backend);
                         rme.counts = [
                             scene.inputs.len().min(crate::osc_rme::CHANNELS),
                             scene.playbacks.len().min(crate::osc_rme::CHANNELS),
@@ -1716,7 +1771,7 @@ pub fn spawn(
                 }
                 if !batch.is_empty() {
                     w.force_feedback = true;
-                    let (scene, _words, _seq, model) = project_scene(&backend);
+                    let (scene, _words, _seq, model, _version) = project_scene(&backend);
                     let mut rec = Recorder::new(&model);
                     let mut actions: Vec<(String, serde_json::Value)> = Vec::new();
                     match w.cfg.dialect {
@@ -1773,7 +1828,7 @@ pub fn spawn(
                     }
                 }
                 // Feedback.
-                let (scene, words, seq, model) = project_scene(&backend);
+                let (scene, words, seq, model, version) = project_scene(&backend);
                 let group_flags = backend.lock().unwrap().group_flags();
                 let active_snapshot = backend.lock().unwrap().active_snapshot();
                 let reverb_fifteen = backend.lock().unwrap().reverb_fifteen_name();
@@ -1825,7 +1880,7 @@ pub fn spawn(
                         if w.force_global || seq != w.last_seq {
                             w.force_global = false;
                             w.last_seq = seq;
-                            for cmd in global_state_commands(&scene, &model, &group_flags) {
+                            for cmd in global_state_commands(&scene, &model, version, &group_flags) {
                                 w.handle.send(crate::osc_global::encode(&cmd));
                             }
                         }
@@ -2123,7 +2178,7 @@ mod tests {
         let (scene, _words, _seq, model) = {
             let backend: SharedBackend =
                 Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
-            let (s, w, q, m) = project_scene(&backend);
+            let (s, w, q, m, _version) = project_scene(&backend);
             (s, w, q, m)
         };
         let _ = &scene;
@@ -2168,7 +2223,7 @@ mod tests {
 
     fn split_pan_scene() -> Scene {
         let backend: SharedBackend = Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
-        let (mut scene, _, _, _) = project_scene(&backend);
+        let (mut scene, _, _, _, _) = project_scene(&backend);
         // Internal pair 0 (Phones on the UCX, display pair 3, display
         // blocks 6/7) is split; input pair 0 stays linked.
         if scene.settings.output_link.len() <= 0 {
@@ -2219,7 +2274,7 @@ mod tests {
     #[test]
     fn global_mix_feedback_gates_odd_channels_by_split_pairs() {
         let scene = split_pan_scene();
-        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &[(false, false, false); 4]);
         let mix: Vec<_> = cmds
             .iter()
             .filter_map(|c| match c {
@@ -2260,7 +2315,7 @@ mod tests {
         if let Some(out) = scene.outputs.get_mut(3) {
             out.roomeq = Some(RoomEq::default());
         }
-        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &[(false, false, false); 4]);
         let has = |bus: GBus, channel: usize, pred: &dyn Fn(&ChannelControl) -> bool| {
             cmds.iter().any(|c| {
                 matches!(c, GlobalCommand::Channel { bus: b, channel: ch, control }
@@ -2270,15 +2325,21 @@ mod tests {
         // Width is input and playback only.
         assert!(!cmds.iter().any(|c| matches!(c,
             GlobalCommand::Channel { bus: GBus::Output, control: ChannelControl::Width(_), .. })));
-        // The UCX product carries no record or autoset feedback,
-        // and record feedback never appears on a playback channel.
+        // The UCX product carries no record feedback, and record
+        // feedback never appears on a playback channel. Autoset
+        // carries capability bit 21 instead of the record
+        // devtype set: UCX inputs 0 to 3 send it, input 4 does
+        // not.
         for bus in [GBus::Input, GBus::Playback, GBus::Output] {
             assert!(!cmds.iter().any(|c| matches!(c,
                 GlobalCommand::Channel { bus: b, control: ChannelControl::Record(_), .. } if *b == bus)),
                 "record feedback on {bus:?}");
         }
-        assert!(!cmds.iter().any(|c| matches!(c,
-            GlobalCommand::Channel { control: ChannelControl::Autoset(_), .. })));
+        for ch in 0..4 {
+            assert!(has(GBus::Input, ch, &|ctl| matches!(ctl, ChannelControl::Autoset(_))),
+                "autoset on UCX input {ch}");
+        }
+        assert!(!has(GBus::Input, 4, &|ctl| matches!(ctl, ChannelControl::Autoset(_))));
         // Input pair 0 is linked: the odd channel keeps only the
         // exempt phase feedback.
         assert!(has(GBus::Input, 1, &|ctl| matches!(ctl, ChannelControl::Phase(_))));
@@ -2297,10 +2358,81 @@ mod tests {
     }
 
     #[test]
+    fn global_feedback_gates_follow_the_capability_mask() {
+        fn has(
+            cmds: &[GlobalCommand],
+            bus: GBus,
+            channel: usize,
+            pred: &dyn Fn(&ChannelControl) -> bool,
+        ) -> bool {
+            cmds.iter().any(|c| {
+                matches!(c, GlobalCommand::Channel { bus: b, channel: ch, control }
+                    if *b == bus && *ch == channel && pred(control))
+            })
+        }
+        let mut scene = split_pan_scene();
+        scene.inputs[1].play_channel = 2;
+        scene.outputs[1].play_channel = 4;
+        let flags = [(false, false, false); 4];
+
+        // UCX input rows: phantom bit 3 lives on channels 0-1,
+        // instrument bit 4 on channels 2-3; the UCX mask has
+        // no pad bit on either row.
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &flags);
+        assert!(has(&cmds, GBus::Input, 0, &|c| matches!(c, ChannelControl::Phantom(_))));
+        assert!(!has(&cmds, GBus::Input, 2, &|c| matches!(c, ChannelControl::Phantom(_))));
+        assert!(has(&cmds, GBus::Input, 2, &|c| matches!(c, ChannelControl::Instrument(_))));
+        assert!(!has(&cmds, GBus::Input, 0, &|c| matches!(c, ChannelControl::Instrument(_))));
+        assert!(!has(&cmds, GBus::Input, 2, &|c| matches!(c, ChannelControl::Pad(_))));
+        assert!(!has(&cmds, GBus::Input, 0, &|c| matches!(c, ChannelControl::Pad(_))));
+        // FxSend: UCX input and playback carry bit 7.
+        assert!(has(&cmds, GBus::Input, 0, &|c| matches!(c, ChannelControl::FxSend(_))));
+        assert!(has(&cmds, GBus::Playback, 0, &|c| matches!(c, ChannelControl::FxSend(_))));
+        // Playchan never sends on the UCX (devtype gate).
+        assert!(!has(&cmds, GBus::Input, 1, &|c| matches!(c, ChannelControl::PlayChannel(_))));
+
+        // UC pad on channels 2-3 exists only at version word 0.
+        let cmds = global_state_commands(&scene, "Fireface UC", Some(0), &flags);
+        assert!(has(&cmds, GBus::Input, 2, &|c| matches!(c, ChannelControl::Pad(_))));
+        assert!(!has(&cmds, GBus::Input, 0, &|c| matches!(c, ChannelControl::Pad(_))));
+        let cmds = global_state_commands(&scene, "Fireface UC", Some(5), &flags);
+        assert!(!has(&cmds, GBus::Input, 2, &|c| matches!(c, ChannelControl::Pad(_))));
+        // UC playback carries no fxsend bit.
+        assert!(!has(&cmds, GBus::Playback, 0, &|c| matches!(c, ChannelControl::FxSend(_))));
+
+        // UFX playchan sends on input and output, odd-exempt,
+        // with the raw code as the value.
+        let cmds = global_state_commands(&scene, "Fireface UFX", None, &flags);
+        assert!(has(&cmds, GBus::Input, 1, &|c| matches!(c, ChannelControl::PlayChannel(2))));
+        assert!(has(&cmds, GBus::Output, 1, &|c| matches!(c, ChannelControl::PlayChannel(4))));
+
+        // Digiface USB outputs carry only the loopback bit of
+        // the three gated output fields.
+        let cmds = global_state_commands(&scene, "Digiface USB", None, &flags);
+        assert!(has(&cmds, GBus::Output, 0, &|c| matches!(c, ChannelControl::Loopback(_))));
+        assert!(!has(&cmds, GBus::Output, 0, &|c| matches!(c, ChannelControl::RefLevel(_))));
+        assert!(!has(&cmds, GBus::Output, 0, &|c| matches!(c, ChannelControl::FxReturn(_))));
+
+        // Babyface-classic output 2 carries fxreturn bit 18 of
+        // its `0x40100` mask, and neither reflevel nor loopback.
+        let cmds = global_state_commands(&scene, "Babyface-classic", None, &flags);
+        assert!(has(&cmds, GBus::Output, 2, &|c| matches!(c, ChannelControl::FxReturn(_))));
+        assert!(!has(&cmds, GBus::Output, 2, &|c| matches!(c, ChannelControl::RefLevel(_))));
+        assert!(!has(&cmds, GBus::Output, 2, &|c| matches!(c, ChannelControl::Loopback(_))));
+
+        // Output gain carries bit 28, version-gated on UCX II
+        // at words above `0x1b`.
+        let cmds = global_state_commands(&scene, "Fireface UCX II", Some(0x1b), &flags);
+        assert!(!has(&cmds, GBus::Output, 0, &|c| matches!(c, ChannelControl::Gain(_))));
+        let cmds = global_state_commands(&scene, "Fireface UCX II", Some(0x1c), &flags);
+        assert!(has(&cmds, GBus::Output, 0, &|c| matches!(c, ChannelControl::Gain(_))));
+    }
+
+    #[test]
     fn global_pfl_feedback_only_while_pfl_replaces_solo() {
         let mut scene = split_pan_scene();
         let has_pfl = |scene: &Scene, bus: GBus, channel: usize| {
-            global_state_commands(scene, "Fireface UCX", &[(false, false, false); 4])
+            global_state_commands(scene, "Fireface UCX", None, &[(false, false, false); 4])
                 .iter()
                 .any(|c| matches!(c,
                     GlobalCommand::Channel { bus: b, channel: ch, control: ChannelControl::Pfl(_) }
@@ -2323,7 +2455,7 @@ mod tests {
         if let Some(input) = scene.inputs.first_mut() {
             input.eq = Some(InputEq::default());
         }
-        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &[(false, false, false); 4]);
         let band_type = |band: usize| {
             cmds.iter().any(|c| matches!(c,
                 GlobalCommand::Channel { control: ChannelControl::Eq(EqControl::BandType { band: b, .. }), .. }
@@ -2341,7 +2473,7 @@ mod tests {
             high_cut: 3,
             ..Default::default()
         });
-        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &[(false, false, false); 4]);
         assert!(cmds.iter().any(|c| matches!(c,
             GlobalCommand::Echo(FxControl::HighCut(v)) if (*v - 3.0).abs() < 0.001)));
     }
@@ -2350,7 +2482,7 @@ mod tests {
     fn global_controlroom_feedback_sends_talkback() {
         let mut scene = split_pan_scene();
         scene.settings.talkback_active = true;
-        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let cmds = global_state_commands(&scene, "Fireface UCX", None, &[(false, false, false); 4]);
         assert!(cmds.iter().any(|c| matches!(c,
             GlobalCommand::ControlRoom(ControlRoomControl::Talkback(true)))));
     }

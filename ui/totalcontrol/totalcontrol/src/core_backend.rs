@@ -9448,6 +9448,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         totalcontrol_core::presets::reverb_fifteen_name_generation(key.product, key.version)
     }
 
+    fn firmware_version(&self) -> Option<u32> {
+        self.device.as_device().firmware_version()
+    }
+
     fn surround_51(&self) -> bool {
         self.surround_51
     }

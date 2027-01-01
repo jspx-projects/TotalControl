@@ -3284,7 +3284,8 @@ is greyed out until OSC is enabled and closes when OSC is switched off.
 classic surface is not supported. `RME Global` is the absolute-channel RME
 2.1+ surface: channels are addressed by their 0-based position and continuous
 values use native units instead of the RME 1.96 normalized scale. The selected
-mode is saved with the other settings.
+mode is saved with the other settings. Global feedback sends each
+strip field only on channels that carry the field.
 
 The command line remains a development override:
 
