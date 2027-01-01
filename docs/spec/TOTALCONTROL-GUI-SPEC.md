@@ -927,6 +927,8 @@ button. A slideout choice button (a slope, a band type) takes the same dark
 face with its own section or band colour as the outline and label while
 chosen. No slideout on/off or choice button takes a filled face.
 
+No channel strip control and no slideout control carries a tooltip.
+
 ### 2.3 Labels and alignment
 
 - Related controls and values share a row or column. A control under another
@@ -3764,8 +3766,7 @@ policy also covers it. The startup settings set both groups' policies.
 - Trim is a pre-fader gain that attenuates every send of a channel. It adds
   no device register; the value is applied when each send is written. `T` is
   the first icon in the strip's column on hardware inputs and software
-  playbacks; it lights while trim is below 0 dB, and its tooltip states the
-  applied value.
+  playbacks; it lights while trim is below 0 dB.
 - The fader displays the post-trim level: `displayed = send × trim`. With
   the send limited to +6 dB, the fader's maximum is +6 dB plus the trim
   value, and moving trim moves the fader cap with it. The send written to

@@ -32,7 +32,7 @@ use crate::widgets::dynamics_plot::dynamics_plot;
 use crate::widgets::eq_plot::{eq_plot, EqPlotActions};
 use crate::widgets::fader;
 use crate::widgets::knob::{knob, Knob};
-use crate::widgets::strip::{self, hint};
+use crate::widgets::strip::{self};
 use crate::gui_config::{GuiConfig, GuiView};
 use crate::workspaces::{self, Workspace, WorkspaceSnapshot};
 use totalcontrol_core::audio_path::{self, ClockFacts, RateCaps};
@@ -8105,16 +8105,6 @@ fn channel_trim(state: &TotalControl, cid: ChannelId) -> f32 {
             .map(|c| c.trim)
             .unwrap_or(0.0),
         ChannelId::Output(_) => 0.0,
-    }
-}
-
-/// Hover text for the T button: 0 dB invites opening the panel, an
-/// applied trim states its value.
-fn trim_tip(db: f32) -> String {
-    if db < 0.0 {
-        format!("Trim {db:.1} dB")
-    } else {
-        "Show trim".to_string()
     }
 }
 
@@ -25792,7 +25782,6 @@ fn strip_params<'a>(
         eq_enabled: false,
         has_trim: false,
         trim: 0.0,
-        trim_tip: String::new(),
         has_phase: false,
         phase: false,
         loopback: false,
@@ -25961,7 +25950,6 @@ fn strip_params<'a>(
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_trim: true,
                 trim: ch.trim,
-                trim_tip: trim_tip(ch.trim),
                 // The UC now stores phase as the sign of every routed
                 // matrix cell; it has no EQ, so the old UCX EQ test hid it.
                 has_phase: caps.phase && (ch.eq.is_some() || caps.phase_without_eq),
@@ -26025,7 +26013,6 @@ fn strip_params<'a>(
                 mono_placeholder: !linked && bound_output_is_mono(state, output_idx),
                 has_trim: true,
                 trim: ch.trim,
-                trim_tip: trim_tip(ch.trim),
                 meter: state
                     .playback_meters
                     .get(i)
@@ -26985,34 +26972,15 @@ fn settings_popover(
     // outline rather than the disabled dimming).
     let cr = is_control_room_cid(state, cid);
     let can_toggle = !cr && (!matches!(cid, ChannelId::Playback(_)) || p.stereo_split_supported);
-    let tip = if cr {
-        "Control Room channels are always stereo"
-    } else {
-        match (cid, can_toggle) {
-            (ChannelId::Playback(_), false) if state.device.class_compliant() => {
-                "Splitting a playback pair needs the RME protocol (not in Class Compliant mode)"
-            }
-            (ChannelId::Playback(_), false) => {
-                "Splitting a playback pair is not supported by this backend"
-            }
-            (ChannelId::Playback(_), true) => {
-                "Stereo: one strip for the pair. Off: two mono strips, split L/R into AN1/2"
-            }
-            _ => "Stereo: one strip for the pair. Off: the two channels as separate strips",
-        }
-    };
-    let stereo = hint(
-        button(strip::centered_label("STEREO", theme::TEXT_SM * scale))
+    let stereo = button(strip::centered_label("STEREO", theme::TEXT_SM * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
             .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
             .style(theme::stereo_button_state(p.stereo_linked || cr, cr))
             .on_press_maybe(
                 can_toggle.then_some(Message::StereoLinkChanged(cid, !p.stereo_linked)),
-            ),
-        tip,
-        scale,
-    );
+            )
+            .into();
 
     let send_knob = |send: f32| -> Element<'_, Message> {
         let modifiers = state.modifiers;
@@ -27145,16 +27113,12 @@ fn settings_popover(
             .width(Length::Fill);
         let mut auto_ctrl = false;
         if p.has_autoset {
-            auto = auto.push(hint(
-                button(strip::centered_label("AUTOSET", theme::TEXT_SM * scale))
+            auto = auto.push(button(strip::centered_label("AUTOSET", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                     .style(theme::stereo_button(p.autoset))
-                    .on_press(Message::Autoset(idx, !p.autoset)),
-                "AutoSet — automatic gain reduction to prevent overloads",
-                scale,
-            ));
+                    .on_press(Message::Autoset(idx, !p.autoset)));
             auto_ctrl = true;
         }
         if p.has_sensitivity && state.device.has_sensitivity_control() {
@@ -27304,16 +27268,13 @@ fn settings_popover(
         // Row 8 — MS proc.  A mono input pair cannot process M/S.
         let ms_on = state.device.inputs()[idx].ms_proc;
         let ms = (caps.ms_proc && is_stereo).then(|| {
-            hint(
-                button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
+            button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                     .style(theme::stereo_button(ms_on))
-                    .on_press(Message::InputMsProcChanged(idx, !ms_on)),
-                "Mid/side processing on the stereo pair",
-                scale,
-            )
+                    .on_press(Message::InputMsProcChanged(idx, !ms_on))
+                    .into()
         });
         col = col.push(settings_slot(ms, SETTINGS_ROW_CTRL, scale));
 
@@ -27321,16 +27282,13 @@ fn settings_popover(
         let phase = p.has_phase.then(|| {
             let phase_button =
                 |label: &'static str, channel: usize, on: bool| -> Element<'_, Message> {
-                    hint(
-                        button(strip::centered_label(label, theme::TEXT_SM * scale))
+                    button(strip::centered_label(label, theme::TEXT_SM * scale))
                             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                             .width(Length::Fill)
                             .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                             .style(theme::phase_button(on))
-                            .on_press(Message::PhaseChanged(ChannelId::Input(channel), !on)),
-                        if on { "Phase inverted" } else { "Phase normal" },
-                        scale,
-                    )
+                            .on_press(Message::PhaseChanged(ChannelId::Input(channel), !on))
+                            .into()
                 };
             if p.stereo_linked {
                 let left = idx & !1;
@@ -27421,16 +27379,13 @@ fn settings_popover(
         // Row 8 — MS proc.  The transform is per stereo pair.
         let ms_on = state.device.playbacks()[i].ms_proc;
         let ms = (caps.ms_proc && p.stereo_linked).then(|| {
-            hint(
-                button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
+            button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                     .style(theme::stereo_button(ms_on))
-                    .on_press(Message::PlaybackMsProcChanged(i, !ms_on)),
-                "Mid/side processing on the stereo pair",
-                scale,
-            )
+                    .on_press(Message::PlaybackMsProcChanged(i, !ms_on))
+                    .into()
         });
         col = col.push(settings_slot(ms, SETTINGS_ROW_CTRL, scale));
         // Row 9 — playback has no phase.
@@ -27535,16 +27490,13 @@ fn settings_popover(
     // Row 5 — output phase pair.
     let phase = caps.output_phase.then(|| {
         let phase_button = |label: &'static str, idx: usize, on: bool| -> Element<'_, Message> {
-            hint(
-                button(strip::centered_label(label, theme::TEXT_SM * scale))
+            button(strip::centered_label(label, theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
                     .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                     .style(theme::phase_button(on))
-                    .on_press(Message::OutputPhaseChanged(idx, !on)),
-                if on { "Phase inverted" } else { "Phase normal" },
-                scale,
-            )
+                    .on_press(Message::OutputPhaseChanged(idx, !on))
+                    .into()
         };
         if p.stereo_linked || cr {
             let left = out & !1;
@@ -27578,16 +27530,13 @@ fn settings_popover(
         state.device.outputs().get(out).is_some_and(|o| o.no_trim)
     };
     let no_trim = caps.no_trim.then(|| {
-        hint(
-            button(strip::centered_label("no trim", theme::TEXT_SM * scale))
+        button(strip::centered_label("no trim", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                 .style(theme::stereo_button(no_trim_on))
-                .on_press(Message::NoTrimChanged(out, !no_trim_on)),
-            "Excludes this output from Trim Gain changes",
-            scale,
-        )
+                .on_press(Message::NoTrimChanged(out, !no_trim_on))
+                .into()
     });
     col = col.push(settings_slot(no_trim, SETTINGS_ROW_CTRL, scale));
 
@@ -27608,31 +27557,25 @@ fn settings_popover(
     let is_control_room =
         state.assign.iter().flatten().any(|pair| *pair == out / 2);
     let talkback = (caps.talkback && !is_control_room).then(|| {
-        hint(
-            button(strip::centered_label("talkback", theme::TEXT_SM * scale))
+        button(strip::centered_label("talkback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                 .style(theme::stereo_button(talkback_on))
-                .on_press(Message::TalkbackReceiveChanged(out, !talkback_on)),
-            "Receives the Talkback source while Talkback is active",
-            scale,
-        )
+                .on_press(Message::TalkbackReceiveChanged(out, !talkback_on))
+                .into()
     });
     col = col.push(settings_slot(talkback, SETTINGS_ROW_CTRL, scale));
 
     // Row 9 — loopback.
     let loopback = p.loopback_supported.then(|| {
-        hint(
-            button(strip::centered_label("loopback", theme::TEXT_SM * scale))
+        button(strip::centered_label("loopback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
                 .style(theme::stereo_button(p.loopback))
-                .on_press(Message::LoopbackChanged(out, !p.loopback)),
-            "Records this output on the same-numbered input channel",
-            scale,
-        )
+                .on_press(Message::LoopbackChanged(out, !p.loopback))
+                .into()
     });
     col = col.push(settings_slot(loopback, SETTINGS_ROW_CTRL, scale));
 
