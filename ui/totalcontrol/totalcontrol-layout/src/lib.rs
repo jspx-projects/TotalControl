@@ -200,6 +200,98 @@ impl Default for LayoutMetrics {
     }
 }
 
+/// The vertical slots of a channel strip, in card coordinates at
+/// scale 1: the centres the channel-control slideout aligns its
+/// rows to, and the top of the fader section. Derived by the same
+/// formulas as the strip grid (`Grid::resolve`), so a slideout row
+/// centred on a slot stands centred on the strip element that
+/// defines the slot at every geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelSlots {
+    /// Centre of the mute/solo button row.
+    pub buttons_centre: f32,
+    /// Top of the fader section (the fader and FX fader tops).
+    pub middle_top: f32,
+    /// Centre of the FX fader.
+    pub fx_centre: f32,
+    /// Centre of the Trim tab.
+    pub trim_centre: f32,
+    /// Centre of the Settings (gear) tab.
+    pub gear_centre: f32,
+    /// Centre of the EQ tab.
+    pub eq_centre: f32,
+    /// Centre of the Dynamics tab.
+    pub dyn_centre: f32,
+    /// Centre of the level readout / collapse button row.
+    pub level_centre: f32,
+    /// Centre of the submix selector row.
+    pub submix_centre: f32,
+}
+
+/// The channel slots of `m`, by the strip grid's formulas.
+pub const fn channel_slots(m: &LayoutMetrics) -> ChannelSlots {
+    let pan_y = m.content_y + m.name_h + m.row_gap;
+    let buttons_y = pan_y + m.pan_h + m.row_gap;
+    let readouts_y = buttons_y + m.button_h + m.row_gap;
+    let middle_y = readouts_y + m.readout_h + m.row_gap;
+    let tab_y = middle_y + m.tab_top_with_fx;
+    ChannelSlots {
+        buttons_centre: buttons_y + m.button_h / 2.0,
+        middle_top: middle_y,
+        fx_centre: middle_y + m.fx_h / 2.0,
+        trim_centre: tab_y + m.tab_h / 2.0,
+        gear_centre: tab_y + m.tab_h + m.tab_gap + m.gear_h / 2.0,
+        eq_centre: tab_y + m.tab_h + m.gear_h + 2.0 * m.tab_gap + m.tab_h / 2.0,
+        dyn_centre: tab_y + 2.0 * m.tab_h + m.gear_h + 3.0 * m.tab_gap + m.tab_h / 2.0,
+        level_centre: middle_y + m.middle_h + m.row_gap + m.db_readout_h / 2.0,
+        submix_centre: m.strip_h - m.submix_h / 2.0,
+    }
+}
+
+/// The built-in metrics, as a compile-time value: the constants the
+/// example layout document is test-locked against.
+pub const BUILTIN_METRICS: LayoutMetrics = LayoutMetrics {
+    strip_w: STRIP_W,
+    strip_h: STRIP_H,
+    strip_gap: STRIP_GAP,
+    content_x: CONTENT_X,
+    content_w: CONTENT_W,
+    content_y: CONTENT_Y,
+    row_gap: ROW_GAP,
+    name_h: NAME_H,
+    pan_x: PAN_X,
+    pan_w: PAN_W,
+    pan_h: PAN_H,
+    button_w: BUTTON_W,
+    button_gap: BUTTON_GAP,
+    button_h: BUTTON_H,
+    readout_h: READOUT_H,
+    middle_h: MIDDLE_H,
+    db_x: DB_X,
+    db_w: DB_W,
+    db_readout_h: DB_READOUT_H,
+    submix_h: SUBMIX_H,
+    vu_x: VU_X,
+    vu_w: VU_W,
+    track_x: TRACK_X,
+    track_w: TRACK_W,
+    fader_canvas_w: FADER_CANVAS_W,
+    tab_x: TAB_X,
+    tab_w: TAB_W,
+    fx_w: FX_W,
+    fx_h: FX_H,
+    tab_top_with_fx: TAB_TOP_WITH_FX,
+    tab_h: TAB_H,
+    gear_h: GEAR_H,
+    tab_gap: TAB_GAP,
+    collapse_x: COLLAPSE_X,
+    collapse_w: COLLAPSE_W,
+};
+
+/// The channel slots of the built-in geometry, generated at
+/// compile time from the built-in constants.
+pub const BUILTIN_CHANNEL_SLOTS: ChannelSlots = channel_slots(&BUILTIN_METRICS);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelKind {
     Input,
@@ -2499,6 +2591,29 @@ impl GuiLayoutConfig {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn builtin_channel_slots_match_the_strip_grid() {
+        assert_eq!(BUILTIN_METRICS, LayoutMetrics::default());
+        let layout = StripLayout::for_kind(ChannelKind::Input, 1.0, Features::all());
+        let slots = BUILTIN_CHANNEL_SLOTS;
+        let centre = |placement: ElementPlacement| {
+            let rect = layout.rect(placement).expect("placement resolves");
+            rect.y + rect.height / 2.0
+        };
+        let close = |a: f32, b: f32, what: &str| {
+            assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}");
+        };
+        close(slots.buttons_centre, centre(ElementPlacement::ButtonLeft), "buttons");
+        close(slots.middle_top, layout.rect(ElementPlacement::Fader).unwrap().y, "middle top");
+        close(slots.fx_centre, centre(ElementPlacement::Fx), "fx");
+        close(slots.trim_centre, centre(ElementPlacement::Stack(Panel::Trim)), "trim");
+        close(slots.gear_centre, centre(ElementPlacement::Stack(Panel::Settings)), "gear");
+        close(slots.eq_centre, centre(ElementPlacement::Stack(Panel::Eq)), "eq");
+        close(slots.dyn_centre, centre(ElementPlacement::Stack(Panel::Dynamics)), "dyn");
+        close(slots.level_centre, centre(ElementPlacement::Level), "level");
+        close(slots.submix_centre, centre(ElementPlacement::Submix), "submix");
+    }
 
     #[test]
     fn the_example_config_is_valid_and_matches_the_built_in_defaults() {
