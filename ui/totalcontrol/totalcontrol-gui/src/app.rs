@@ -27127,7 +27127,11 @@ fn settings_popover(
     };
     let knob_pitch = knob_h + so.knob_gap / so.knob_scale * scale;
     let ms_top = slots.dyn_centre * scale - geo.tab_h * scale / 2.0;
-    let send_top = ms_top - so.row_gap * scale - knob_h;
+    // The send FX knob is a unit knob: it draws the full disc, so
+    // its chain link takes the full knob box height and the
+    // standard row gap above MS proc stands under the disc.
+    let send_h = crate::widgets::knob::BOX_SIZE * scale;
+    let send_top = ms_top - so.row_gap * scale - send_h;
     let width_top = send_top - knob_pitch;
     let gain_top = width_top - knob_pitch;
     let header_h = so.header_h * scale;
@@ -27164,6 +27168,8 @@ fn settings_popover(
             value: send,
             range: (-65.0, 0.0),
             label: knob_db_label(send),
+            // The send FX knob is a unit knob: full disc, `dB`
+            // just inside the bottom of the circle.
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
@@ -27178,6 +27184,7 @@ fn settings_popover(
             scale,
             font_scale: ds,
             label_pt_delta: 0.0,
+            unit: Some("dB".to_string()),
             on_change: Box::new(move |v| Message::FxSendChanged(cid, v)),
             on_reset: Box::new(move || Message::FxSendChanged(cid, -65.0)),
         })
@@ -27385,6 +27392,7 @@ fn settings_popover(
                     scale,
                     font_scale: ds,
                     label_pt_delta: 0.0,
+                    unit: None,
                     on_change: Box::new(move |v| {
                         let raw = (v.round() as u32).min(gain_max);
                         if linked_left {
@@ -27436,6 +27444,7 @@ fn settings_popover(
                     scale,
                     font_scale: ds,
                     label_pt_delta: 0.0,
+                    unit: None,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27540,6 +27549,7 @@ fn settings_popover(
                     scale,
                     font_scale: ds,
                     label_pt_delta: 0.0,
+                    unit: None,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27667,6 +27677,7 @@ fn settings_popover(
                 scale,
                 font_scale: ds,
                 label_pt_delta: 0.0,
+                unit: None,
                 on_change: Box::new(move |v| Message::FxReturnChanged(out, v)),
                 on_reset: Box::new(move || Message::FxReturnChanged(out, -65.0)),
             })
@@ -27872,6 +27883,7 @@ fn dynamics_popover(
     // `knob_label_h`, so labeled rows budget exactly).
     #[allow(clippy::too_many_arguments)]
     let cell = |label: Option<&'static str>,
+                unit: Option<&'static str>,
                 colour: Color,
                 arc_from_center: bool,
                 value: f32,
@@ -27899,6 +27911,7 @@ fn dynamics_popover(
                 scale: ds,
                 font_scale: ds,
                 label_pt_delta: 0.0,
+                unit: unit.map(str::to_string),
                 on_change: Box::new(move |v| {
                     let mut next = d;
                     mutate(&mut next, v);
@@ -27987,6 +28000,7 @@ fn dynamics_popover(
         blank_cell(),
         cell(
             Some("gain"),
+            Some("dB"),
             shared_color,
             true,
             d.gain_db,
@@ -27997,6 +28011,7 @@ fn dynamics_popover(
         ),
         cell(
             Some("attack"),
+            Some("ms"),
             shared_color,
             false,
             d.attack_ms as f32,
@@ -28007,6 +28022,7 @@ fn dynamics_popover(
         ),
         cell(
             Some("release"),
+            Some("ms"),
             shared_color,
             false,
             d.release_ms as f32,
@@ -28045,6 +28061,7 @@ fn dynamics_popover(
         blank_knob(),
         cell(
             None,
+            None,
             theme::dyn_comp_color(d.on),
             false,
             d.comp_threshold_db,
@@ -28054,6 +28071,7 @@ fn dynamics_popover(
             |d, v| d.comp_threshold_db = v,
         ),
         cell(
+            None,
             None,
             theme::dyn_exp_color(d.on),
             false,
@@ -28075,6 +28093,7 @@ fn dynamics_popover(
         blank_knob(),
         cell(
             None,
+            None,
             theme::dyn_comp_color(d.on),
             false,
             d.comp_ratio,
@@ -28084,6 +28103,7 @@ fn dynamics_popover(
             |d, v| d.comp_ratio = v,
         ),
         cell(
+            None,
             None,
             theme::dyn_exp_color(d.on),
             false,
@@ -28141,6 +28161,7 @@ fn dynamics_popover(
             .align_y(iced::Alignment::Center),
         cell(
             Some("max gain"),
+            None,
             auto_color,
             false,
             d.auto_max_gain_db,
@@ -28151,6 +28172,7 @@ fn dynamics_popover(
         ),
         cell(
             Some("headroom"),
+            None,
             auto_color,
             false,
             d.auto_headroom_db,
@@ -28161,6 +28183,7 @@ fn dynamics_popover(
         ),
         cell(
             Some("rise"),
+            None,
             auto_color,
             false,
             d.auto_rise_s,
@@ -28172,7 +28195,14 @@ fn dynamics_popover(
     ]
     .spacing(guard)
     .align_y(iced::Alignment::Start);
-    col = col.push(eq_guard_row(auto_row.into(), pad));
+    // The Auto Level row is its own section: it stands on the
+    // lighter section band edge to edge, the panel surface behind
+    // the Dynamics section's rows (GUI-SPEC §4.5).
+    col = col.push(
+        container(eq_guard_row(auto_row.into(), pad))
+            .width(Length::Fill)
+            .style(theme::section_band),
+    );
 
     // No scrollable: the grid fits the panel's fixed height
     // exactly (the plot is solved from the remainder), so there
@@ -28298,6 +28328,7 @@ fn trim_popover(
             scale,
             font_scale: scale,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(move |v| Message::TrimChanged(cid, v)),
             on_reset: Box::new(move || Message::TrimReset(cid)),
         }))
@@ -29164,6 +29195,7 @@ fn eq_popover(
             scale: eq_scale,
             font_scale: eq_scale,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(move |v| Message::EqBandGain(cid, band, v.clamp(-20.0, 20.0))),
             on_reset: Box::new(move || Message::EqBandGain(cid, band, 0.0)),
         }), knob_w));
@@ -29199,6 +29231,7 @@ fn eq_popover(
             scale: eq_scale,
             font_scale: eq_scale,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(move |v| {
                 Message::EqBandFreq(cid, band, v.round().clamp(20.0, 20_000.0) as u16)
             }),
@@ -29234,6 +29267,7 @@ fn eq_popover(
             scale: eq_scale,
             font_scale: eq_scale,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(q_limits.0, q_limits.1))),
             on_reset: Box::new(move || Message::EqBandQ(cid, band, q_limits.0)),
         }), knob_w));
@@ -29349,6 +29383,7 @@ fn eq_popover(
             scale: eq_scale,
             font_scale: eq_scale,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(move |v| {
                 Message::EqLowCutFreq(cid, v.round().clamp(20.0, 500.0) as u16)
             }),
@@ -29375,7 +29410,14 @@ fn eq_popover(
     ]
     .spacing(guard)
     .align_y(iced::Alignment::Start);
-    col = col.push(eq_guard_row(low_cut_row.into(), pad));
+    // The low-cut row is its own section: it stands on the lighter
+    // section band edge to edge, the panel surface behind the EQ
+    // section's rows (GUI-SPEC §4.5).
+    col = col.push(
+        container(eq_guard_row(low_cut_row.into(), pad))
+            .width(Length::Fill)
+            .style(theme::section_band),
+    );
 
     // No scrollable: the grid fits the panel's fixed height
     // exactly (`PLOT_H` is solved from the remainder, over the
@@ -29952,6 +29994,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         scale: FX_KNOB * scale,
         font_scale: FX_KNOB * scale,
         label_pt_delta: 0.0,
+        unit: None,
         on_change: Box::new(move |v| {
             let mut next = base;
             mutate(&mut next, v);

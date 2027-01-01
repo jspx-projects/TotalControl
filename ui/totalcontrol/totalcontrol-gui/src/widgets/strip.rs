@@ -611,9 +611,9 @@ pub struct StripParams<'a> {
     /// in the remote tint, like TotalMix's brown name field.
     pub mackie_remote: bool,
     /// The strip colour assigned in the Channel Layout dialog: the whole
-    /// card takes it as a background tint and the name takes it. The
-    /// assigned colour wins over the Mackie remote tint for the name:
-    /// it is the user's standing choice, the tint a transient mark.
+    /// card takes it as a background tint. The name never takes it: the
+    /// name shows in the remote tint under Mackie control and in the
+    /// standard name colour otherwise.
     /// `None` is the default appearance.
     pub assigned_colour: Option<Color>,
 }
@@ -1351,9 +1351,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             },
             theme::TEXT_STRIP_BUTTON * scale,
             scale,
-            if let Some(c) = p.assigned_colour {
-                c
-            } else if p.mackie_remote {
+            if p.mackie_remote {
                 theme::MACKIE_NAME
             } else if p.hovered {
                 theme::text_primary()
@@ -1494,9 +1492,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         cid,
         &p.name,
         p.name_custom,
-        if let Some(c) = p.assigned_colour {
-            c
-        } else if p.mackie_remote {
+        if p.mackie_remote {
             theme::MACKIE_NAME
         } else if p.hovered {
             theme::text_primary()
@@ -1617,6 +1613,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         font_scale: scale,
         // The pan/balance readout prints one point below its tier.
         label_pt_delta: -1.0,
+        unit: None,
         on_change: if balance_available {
             Box::new(move |v| Message::PanChanged(cid, out, v.round() as i8))
         } else {

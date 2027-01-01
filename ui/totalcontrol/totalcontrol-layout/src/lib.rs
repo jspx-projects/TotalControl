@@ -1530,13 +1530,25 @@ impl Slideouts {
             }
             // Header, six gaps, the shared and Auto Level labeled
             // knob rows, the section row and the threshold and
-            // ratio knob rows.
+            // ratio knob rows. The shared row's knobs are unit
+            // knobs (full discs, GUI-SPEC §6): when the slideout
+            // knob is truncated, their row stands one truncated
+            // segment taller than a truncated knob box, funded
+            // here from the plot.
             SlideoutPanel::Dynamics => {
+                let unit_segment = if self.knob_truncated {
+                    (visual.knob_diameter / 2.0)
+                        * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+                        * self.knob_scale
+                } else {
+                    0.0
+                };
                 geometry.strip_h
                     - fixed
                     - (self.plot_top_gap + 2.0 * self.row_gap + self.plot_gap + 2.0 * self.knob_gap)
                     - 4.0 * knob
                     - 2.0 * self.knob_label_h
+                    - unit_segment
             }
         }
     }

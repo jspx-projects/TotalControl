@@ -672,8 +672,8 @@ The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
 `green`, `yellow` and `pink`.
 A strip with an assigned colour renders in that colour end to end:
-the card takes the colour as its background tint and the channel name
-takes the colour.
+the card takes the colour as its background tint. The channel name
+never takes the assigned colour.
 `white (default)` renders the strip in the default appearance.
 The assigned colour is presentation state of the GUI that paints the
 strip. It is stored per channel and family in that GUI's workspace
@@ -685,10 +685,9 @@ dynamic marking. The GUI paints the name field of every channel in the
 active surface window in the remote tint while the surface controls it.
 The marking is computed from the window membership. It is not stored,
 not served and not the assigned colour.
-The assigned colour takes the name in preference to the remote tint:
-a channel with an assigned colour keeps that colour in the surface
-window. The remote tint shows only on a channel with no assigned
-colour (the default `white`).
+The assigned colour takes no part in the name field. A channel with
+an assigned colour shows the remote tint in the surface window like
+every other channel there.
 
 In TotalControl the dialog opens from the Options menu as `Channel Layout`,
 below `Remote`. It is one dialog with the three family tabs. The

@@ -718,14 +718,13 @@ The model, the columns and the storage laws are in
 Edits apply at once to the selected channel.
 Closing the settings window keeps the edits.
 The assigned colour renders the whole strip in that colour: the card
-takes the colour as its background tint and the channel name (T1, §2.8.2)
-takes the colour.
+takes the colour as its background tint. The channel name (T1, §2.8.2)
+never takes the assigned colour.
 The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
 nowhere.
 A channel in the active surface window shows its name in the remote tint
-while the surface controls it, unless the channel carries an assigned
-colour, which takes the name in preference (§2.8.2).
+while the surface controls it (§2.8.2).
 
 #### 1.4.3 Remote settings page
 
@@ -884,6 +883,10 @@ cell drag is in progress.
   segment, `r·(1 − sin45°)`, and the saved height goes to the plot
   (§4.4). Strip knobs and FX column knobs always draw the full
   disc.
+- A **unit knob** is the second slideout knob type: it always draws
+  the full dark disc, truncated or not, and its unit prints in the
+  label style just inside the bottom of the circle, under the
+  value. Its row takes the full knob box (§2.8.8).
 - Every interactive knob draws a faint full-range track and a value arc from
   the range minimum, or from top centre for pan and balance. The faint track
   and every value arc use one width, and the value arc is centred on the knob
@@ -1362,9 +1365,9 @@ card radius.  A hardware-output strip has no B2 and leaves that row and its
 gap empty, so B1 keeps the same height on every channel kind.
 
 A channel in the active MIDI remote's window shows its name (T1) in the
-remote tint, a brown tone, in both the expanded and the collapsed layout,
-unless the channel carries an assigned colour (§1.4.2), which takes the
-name in preference to the remote tint.
+remote tint, a brown tone, in both the expanded and the collapsed layout.
+An assigned colour (§1.4.2) tints the card only. It never colours the
+name, in or out of a remote window.
 The tint marks the channels the surface currently controls, like the host application;
 it is not a selection and does not change on hover. The window and the
 remote are defined in
@@ -1525,7 +1528,12 @@ value by the same delta.  Face values print at two point sizes before the
 knob's font scale: 15 pt for a label of four characters or fewer, and one
 uniform 13 pt for every longer label, one line or two, so values of
 different lengths read at one size. The strip pan/balance knob prints
-its readout one point below its tier.
+its readout one point below its tier. A unit knob (§2.1) prints its
+unit in the label style just inside the bottom of its full disc,
+under the value; the value block stands high of the disc centre to
+leave it room. The unit knobs are the Dynamics shared gain, attack
+and release knobs (`dB`, `ms`, `ms`, §6) and the settings send FX
+knob (`dB`, §4). No other knob carries a unit.
 
 #### 2.8.9 Collapsed strip
 
@@ -1667,7 +1675,10 @@ The `stereo` button stands at the slideout header height
 centred on the strip's title row, as on the other slideouts. Every
 other button and dropdown is one control height (24 px at scale 1).
 Knobs take the full strip knob size (the pan knob's box, truncated
-as in §4.4), not the smaller EQ/Dynamics slideout knob scale.
+as in §4.4), not the smaller EQ/Dynamics slideout knob scale. The
+send FX knob is a unit knob (§2.8.8): full disc with `dB` just
+inside the bottom of the circle; its chain link takes the full knob
+box height, so the row gap above `MS proc` stands under the disc.
 Their face values print at the EQ knobs' point sizes (the slideout
 knob scale), not at the full disc's. The
 knobs above `MS proc` are laid out from the `MS proc` button
@@ -2576,6 +2587,11 @@ The laws, for every slideout:
   row belonging to another section (the low-cut row under the EQ
   section) keeps its knobs in the section's knob stacks, so every
   knob in every row shares the same column edges.
+- **A secondary section stands on its own band.** The low-cut row
+  and the Auto Level row each stand edge to edge on the section
+  band: the panel surface lifted one step, the lighter tone the
+  Reverb panel's tail band takes against its controls band. The
+  band changes no row height or position.
 - **Dropdowns list the selectable set.** A type or mode dropdown
   lists every member the control can take, each member once. The EQ
   type dropdown omits the member the button already shows (§4.2);
@@ -2596,7 +2612,7 @@ strips have no Dynamics.
 |---|---|
 | Header | `DYN` enable button at the left (hugging its label, like `EQ`), hamburger menu button in the fourth stack |
 | Plot | The amplitude graph, full panel width |
-| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob |
+| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle |
 | Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour) |
 | Threshold | Compressor −60..0 dB (red arc), expander −99..−20 dB (green arc); row label `threshold` over `dB` in the label stack |
 | Ratio | Compressor 1..10 (red arc), expander 1..10 (green arc); row label `ratio` in the label stack |

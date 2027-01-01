@@ -142,6 +142,13 @@ pub struct Knob<Message> {
     /// `font_scale`.  The strip pan/balance knob prints one point
     /// below its tier; every other knob leaves it at zero.
     pub label_pt_delta: f32,
+    /// A unit indicator (`dB`, `ms`): the knob is a unit knob. It
+    /// draws the full dark disc even when `truncated_bottom` is
+    /// set, and the unit prints in the label style just inside the
+    /// bottom of the circle, under the value. The Dynamics shared
+    /// gain/attack/release knobs and the settings send FX knob
+    /// carry units; every other knob leaves this `None`.
+    pub unit: Option<String>,
     /// Whole-knob changes: drag, click, double-click and wheel input outside
     /// a readout.  The callback receives the knob position, which is the
     /// primary value or the higher value when a secondary value is present.
@@ -265,7 +272,7 @@ impl<Message> Knob<Message> {
     /// segment below the chord is gone.
     fn knob_center(&self, bounds: Rectangle) -> iced::Point {
         let center = bounds.center();
-        if self.truncated_bottom {
+        if self.truncated_bottom && self.unit.is_none() {
             iced::Point::new(
                 center.x,
                 bounds.y + (MARGIN + DIAMETER / 2.0) * self.scale,
@@ -284,13 +291,20 @@ impl<Message> Knob<Message> {
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
         let font_size = (Self::label_font_size(chars) + self.label_pt_delta) * self.font_scale;
         let line_height = font_size * 1.18;
+        // A unit knob's value block stands a little high, leaving
+        // the bottom of the disc to the unit printed under it.
+        let unit_shift = if self.unit.is_some() {
+            theme::TEXT_XS * self.font_scale * 0.55
+        } else {
+            0.0
+        };
         let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
         let min_width = 8.0 * self.scale;
         let cell = |line: &str, index: usize| {
             let width = (line.chars().count() as f32 * font_size * 0.62)
                 .clamp(min_width, max_width);
-            let y = center.y
+            let y = center.y - unit_shift
                 + (index as f32 - (lines as f32 - 1.0) / 2.0) * line_height;
             Rectangle {
                 x: center.x - width / 2.0,
@@ -620,6 +634,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             position_display.to_bits().hash(&mut h);
             self.secondary_value.map(f32::to_bits).hash(&mut h);
             self.label.hash(&mut h);
+            self.unit.hash(&mut h);
             self.scale.to_bits().hash(&mut h);
             self.font_scale.to_bits().hash(&mut h);
             (
@@ -678,7 +693,11 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // the arc between them (through the top) is its rim.
             let rim_start = angle_of(0.0).0;
             let rim_end = angle_of(1.0).0;
-            if self.truncated_bottom {
+            // A unit knob always draws the full disc: its unit
+            // stands just inside the bottom of the circle, where a
+            // truncated knob has no face.
+            let truncated = self.truncated_bottom && self.unit.is_none();
+            if truncated {
                 let start_point = iced::Point::new(
                     center.x + rim_start.cos() * radius,
                     center.y + rim_start.sin() * radius,
@@ -707,7 +726,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
-            if self.truncated_bottom {
+            if truncated {
                 frame.stroke(
                     &Path::new(|b| {
                         b.arc(canvas::path::Arc {
@@ -885,6 +904,26 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 draw_line(line, cell, true);
             }
 
+            // The unit indicator: the label style (secondary text
+            // at the small label size) just inside the bottom of
+            // the full disc.
+            if let Some(unit) = &self.unit {
+                let unit_size = theme::TEXT_XS * self.font_scale;
+                let base = self.label_color.unwrap_or_else(theme::text_sec);
+                frame.fill_text(canvas::Text {
+                    content: unit.clone(),
+                    position: iced::Point::new(
+                        center.x,
+                        center.y + radius - unit_size * 0.95,
+                    ),
+                    color: Color { a: dim * base.a, ..base },
+                    size: unit_size.into(),
+                    align_x: text::Alignment::Center,
+                    align_y: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
+
         });
         vec![geometry]
     }
@@ -921,7 +960,7 @@ where
     Message: Clone,
 {
     let size = BOX_SIZE * knob.scale;
-    let height = if knob.truncated_bottom {
+    let height = if knob.truncated_bottom && knob.unit.is_none() {
         TRUNCATED_BOX_SIZE * knob.scale
     } else {
         size
@@ -955,6 +994,7 @@ mod tests {
             scale: 1.0,
             font_scale: 1.0,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(|_| ()),
             on_reset: Box::new(|| ()),
         }
@@ -981,6 +1021,7 @@ mod tests {
             scale: 1.0,
             font_scale: 1.0,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(|_| "whole"),
             on_reset: Box::new(|| "reset"),
         }
@@ -1065,6 +1106,7 @@ mod tests {
             scale: 1.0,
             font_scale: 1.0,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };
@@ -1098,6 +1140,7 @@ mod tests {
             scale: 1.0,
             font_scale: 1.0,
             label_pt_delta: 0.0,
+            unit: None,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };
@@ -1218,6 +1261,26 @@ mod tests {
         assert_eq!(k.label_layout(bounds).font_size, 15.0);
         k.label_pt_delta = -1.0;
         assert_eq!(k.label_layout(bounds).font_size, 14.0);
+    }
+
+    #[test]
+    fn a_unit_knob_lifts_its_value_off_the_disc_centre() {
+        // A unit knob prints its unit just inside the bottom of
+        // the full disc, so the value block stands high of centre;
+        // a plain knob's value stays centred.
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: BOX_SIZE,
+            height: BOX_SIZE,
+        };
+        let mut k = test_knob((0.0, 10.0), false);
+        k.label = "0.0".into();
+        let plain_y = k.label_layout(bounds).primary.center().y;
+        assert!((plain_y - BOX_SIZE / 2.0).abs() < 1e-3);
+        k.unit = Some("dB".to_string());
+        let unit_y = k.label_layout(bounds).primary.center().y;
+        assert!(unit_y < plain_y - 1.0, "unit value must stand high, got {unit_y}");
     }
 
     #[test]

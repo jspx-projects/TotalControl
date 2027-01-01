@@ -1657,7 +1657,8 @@ opens a small dialog where you can type a new name for that slot
 name is kept on the server, so every connected TotalControl sees it.
 
 The low-cut row holds the low-cut on/off button, its frequency knob and the
-slope buttons (6/12/18/24 dB per octave). The low cut is orange:
+slope buttons (6/12/18/24 dB per octave), standing on a lighter band
+across the panel so the row reads as its own section. The low cut is orange:
 its button lights with an orange outline and orange label, like the
 stereo button, while enabled, and while it is on the part of the
 plotted response below its frequency is orange. While it is off, no
@@ -1686,11 +1687,13 @@ The panel has:
 
 - a `DYN` switch at the top left and a menu button at the top right;
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
-  by both compressor and expander;
+  by both compressor and expander — these three knobs carry their unit
+  (`dB`, `ms`, `ms`) just inside the bottom of the knob's circle;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
 - an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green);
 - an **auto level** row: an `auto`/`level` button, maximum gain 0–18 dB,
-  headroom 3–12 dB and rise time 0.1–9.9 s.
+  headroom 3–12 dB and rise time 0.1–9.9 s, standing on a lighter band
+  across the panel so the row reads as its own section.
 
 The `DYN` button is orange while dynamics is on. While dynamics is off,
 the plot and the shared, compressor and expander knobs are muted. Auto
@@ -3233,14 +3236,13 @@ collapses and it leaves the remote's channel list, and a Mackie surface
 skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
 colours the selected channel's strip: white (the default), grey, orange,
 red, blue, green, yellow or pink. The strip renders in its colour end to
-end — the card takes the colour as its background and the name takes the
-colour. That colour belongs to the window you set it in. Close keeps
+end — the card takes the colour as its background. The channel name
+keeps its own colour always: an assigned colour never colours the
+name. That colour belongs to the window you set it in. Close keeps
 the edits, and Escape closes the dialog keeping them too.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
-through the channels. A channel with an assigned colour keeps that
-colour for its name even inside the surface's window; the brown shows
-only where no colour is assigned.
+through the channels.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets
