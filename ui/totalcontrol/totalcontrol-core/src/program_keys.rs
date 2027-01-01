@@ -101,8 +101,9 @@ const ENC_NONE: i16 = -84;
 
 /// Stored assignment configuration for both banks, as the ARC
 /// settings page persists it. The device bank carries twelve rows
-/// (Prog, A..F, F4..F8); the executor consumes the first seven,
-/// which is what the device-bank wire word can deliver.
+/// (Prog, A..F, F4..F8). The device-bank wire word delivers the
+/// first seven (Prog, A..F); F4..F8 name host keyboard function
+/// keys and arrive through no wire word.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramKeysConfig {
     pub device: Vec<KeyAssignment>,
@@ -395,9 +396,26 @@ impl ProgramKeys {
                 self.execute_bottom_switch(device, code, mode, rising);
             }
             -45 => {
-                log::debug!(
-                    "ProgramKeys Room EQ code has no device-level executor in the shared executor"
-                );
+                // Room EQ on the main output: resolve the mode
+                // against the main pair's Room EQ enable and write
+                // the resolved state back to that output. Outputs
+                // without a Room EQ block carry no such state.
+                let left = main_pair(device).map(|pair| pair * 2);
+                let current = left
+                    .and_then(|left| device.outputs().get(left))
+                    .and_then(|output| output.roomeq.as_ref())
+                    .map(|room| room.enabled);
+                if let (Some(left), Some(current)) = (left, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        if let Some(room) = device
+                            .outputs_mut()
+                            .get_mut(left)
+                            .and_then(|output| output.roomeq.as_mut())
+                        {
+                            room.enabled = on;
+                        }
+                    }
+                }
             }
             2..=14 => {
                 log::debug!(
@@ -732,10 +750,10 @@ fn key_state_value(device: &dyn RmeDevice, code: i16, encoder_fn: i16) -> bool {
         -30 => main_left(device).is_some_and(|left| {
             device.outputs().get(left).is_some_and(|output| output.mute)
         }),
-        -45 => main_left(device).is_some_and(|left| {
+        -45 => main_pair(device).is_some_and(|pair| {
             device
                 .outputs()
-                .get(left)
+                .get(pair * 2)
                 .and_then(|output| output.roomeq.as_ref())
                 .is_some_and(|room| room.enabled)
         }),
@@ -776,6 +794,17 @@ fn key_state_value(device: &dyn RmeDevice, code: i16, encoder_fn: i16) -> bool {
 /// Left output index of the Main pair.
 fn main_left(device: &dyn RmeDevice) -> Option<usize> {
     device.settings().main_out.map(|pair| pair * 2)
+}
+
+/// The active main output pair: the Speaker B pair while Speaker B
+/// is on (falling back to Main Out), otherwise Main Out.
+fn main_pair(device: &dyn RmeDevice) -> Option<usize> {
+    let settings = device.settings();
+    if settings.speaker_b {
+        settings.main_b_out.or(settings.main_out)
+    } else {
+        settings.main_out
+    }
 }
 
 #[cfg(test)]
@@ -841,6 +870,22 @@ mod tests {
         assert_eq!(device.settings().output_mute_enable, !on);
         keys.apply_pc_mask(&mut device, 0x0001);
         assert_eq!(device.settings().output_mute_enable, on);
+    }
+
+    #[test]
+    fn room_eq_code_toggles_the_main_output_room_eq() {
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-45, MODE_TOGGLE);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        let left = device.settings().main_out.unwrap() * 2;
+        device.outputs_mut()[left].roomeq = Some(crate::channel::RoomEq::default());
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[left].roomeq.unwrap().enabled);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(device.outputs()[left].roomeq.unwrap().enabled);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(!device.outputs()[left].roomeq.unwrap().enabled);
     }
 
     #[test]

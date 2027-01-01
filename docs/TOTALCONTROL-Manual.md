@@ -3143,10 +3143,11 @@ REMOTE jack on UCX, UFX, 802 and MADIface XT) is also supported. Its
 encoder turns the active Main volume, Prog switches Speaker B, A is
 Talkback (momentary while held), B is Mono, C mutes Main Out, D and E
 select the Phones 1 and Phones 2 cue targets, and F switches External
-Input. A unit with a REMOTE jack forwards an ARC USB plugged into its
-own USB socket the same way while TotalControl is connected. An ARC USB
-plugged into a host USB port follows the `ARC USB Settings` assignments
-too, including its usage setting.
+Input. A unit whose own USB socket takes an ARC USB forwards it the
+same way while TotalControl is connected. An ARC USB plugged into a
+host USB port follows the `ARC USB Settings` assignments too,
+including its usage setting. The `F4` to `F8` rows of the device bank
+name the host keyboard's function keys.
 
 `Options > ARC` opens the ARC tab in the
 settings window. The tab carries its own second row of tabs directly under

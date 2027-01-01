@@ -1766,7 +1766,9 @@ Hold counts are session state.
 Applying an assignment configuration clears the hold counts.
 Encoder-target assignments in the range -99..-80 select the
 bank encoder function.
-Assignments for the mute, solo and fader groups, Room EQ,
+The Room EQ assignment resolves against the main output's
+Room EQ enable and writes the resolved state to that output.
+Assignments for the mute, solo and fader groups,
 snapshots and layout presets have no device-level execution
 in the shared executor: group enables are server-owned
 state, and snapshot and layout codes name host state.
