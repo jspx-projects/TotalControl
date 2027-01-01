@@ -1641,7 +1641,9 @@ Where the response runs past the top or bottom of the plot it is cut
 off at the edge rather than flattened along it.
 
 The menu button at the top right of the panel opens the preset menu.
-Hovering **Recall**, **Save** or **Factory** opens its list beside the
+The menu floats above the mixer: opening it moves no strip, and
+near the right edge it flips to open to the left instead of running
+off the window. Hovering **Recall**, **Save** or **Factory** opens its list beside the
 menu: the sixteen EQ preset slots for Recall and Save, the factory
 presets for Factory. **Reset** flattens the gains and bypasses EQ.
 **Export** saves the channel's EQ settings to an EQ preset file

@@ -359,7 +359,12 @@ card's width would have no room to appear.
 A menu opens above everything else and never interacts with the
 content beneath it: it is the topmost layer, it is never transparent,
 and opening it moves or covers nothing by shifting it — content
-underneath stays where it is. A child menu's first item stands level
+underneath stays where it is. The menu widget owns this as one
+composition: a press catcher over the host's whole area with the
+cards painted above it. A host stacks that layer over its content
+and changes no allocation for the menu. Widening a host's
+allocation to fit the menu pair is not a placement mode: every
+host flips the pair inside its visible bound instead. A child menu's first item stands level
 with its parent item, beside the main card. The child shifts only
 when its level position would leave the visible area: up by the
 least amount that keeps it inside, and it scrolls only when the list
@@ -2301,17 +2306,18 @@ are the TotalMix FX preset menu in order: Recall, Save, Import,
 Export, Factory, Reset, Rename. A press outside the cards closes the
 menu.
 
-In the mixer rows and the Quick view the cards float as overlays
-anchored at the hamburger (the same mechanism as the Route
-flyout): no row moves and no slideout row moves, and the EQ
-slideout with its menu is the same in both views. In the Control
-Room there is no overlay host (the section is pinned to the
-window's right edge); the cards draw in place over the panel,
-under row 1. Every host places the cards by the one menu law:
-the main card's left edge at the hamburger's left edge, expanding
-right, the submenu beside it; a host bounded on the right flips
-the pair left at that bound, and a host that can grow rightward
-widens its allocation by the pair's overflow instead.
+In the mixer rows the cards float as a window-level overlay
+anchored at the hamburger; in the Quick view they float as a
+block-level overlay. No row moves, no slideout row moves, and the
+EQ slideout with its menu is the same in both views. In the
+Control Room there is no overlay host (the section is pinned to
+the window's right edge); the cards draw as layers over the panel
+inside its own allocation, under row 1. Every host places the
+cards by the one menu law: the main card's left edge at the
+hamburger's left edge, expanding right, the submenu beside it;
+at its visible right bound — the window's, the block's or the
+panel's — the pair flips left. No host widens its allocation
+for the menu (§1.1).
 
 A submenu flies out to the right of the main card, its first item
 level with its parent item, which stays highlighted; the main menu
@@ -2597,12 +2603,16 @@ fifteen factory preset names from the TotalMix FX factory name
 table, in table order, on every profile.
 Reset writes the factory Dynamics state as one complete block.
 Import and Export use the shared effect-preset file format with the
-`.tcdyn` extension (§4.2). The menu cards draw in place over the
-panel in every host, placed by the one menu law (§4.2): the main
-card's left edge at the hamburger's left edge, expanding right;
-the submenu stands right of the main card, aligned with its
-parent item, and widens the panel's allocation only by what the
-pair needs past the panel's right edge.
+`.tcdyn` extension (§4.2). In the mixer rows and the Quick view
+the cards float as overlays anchored at the hamburger, exactly
+as the EQ menu does (§4.2); in the Control Room they draw as
+layers over the panel inside its own allocation. Every host
+places them by the one menu law (§1.1): the main card's left
+edge at the hamburger's left edge, expanding right, the submenu
+right of the main card aligned with its parent item, the pair
+flipping left at the host's visible right bound. No host widens
+its allocation for the menu, so no strip ever moves when the
+Dynamics menu opens.
 
 Each knob writes the complete dynamics block for its channel.
 
