@@ -1622,7 +1622,7 @@ Three bands, each with gain, frequency and width:
 |---|---|
 | Gain | ±20 dB |
 | Frequency | 20 Hz – 20 kHz |
-| Width (Q) | 0.7–5.0 |
+| Width (Q) | 0.7–5.0 (0.4–9.9 on units whose generation admits the wide range) |
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
   3 can instead be a low pass.

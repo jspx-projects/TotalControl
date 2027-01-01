@@ -242,12 +242,26 @@ pub fn reverb_product_id(model_name: &str) -> u32 {
 /// reply arrives (the TMFX host constructor preset), which
 /// selects the current generation on every product.
 /// The admitted EQ band Q range for one generation key.
-/// Every generation admits 0.7..=5.0 today. Callers clamp
-/// through this law so a generation-dependent range lands in
-/// one place.
+/// TMFX host `14005bc90` classifies the (product, version)
+/// pair; class >= 2 widens the panel range to 0.4..=9.9.
+/// The >= 2 arms are listed products at or above their
+/// version thresholds; every other product (and any product
+/// below its threshold) admits 0.7..=5.0. The device write
+/// path encodes Q x 10 with no range test, so values the
+/// panel admits reach the wire verbatim. Callers clamp
+/// through this law so the range lands in one place.
 pub fn eq_q_range(key: crate::device::GenerationKey) -> (f32, f32) {
-    let _ = key;
-    (0.7, 5.0)
+    let wide = match key.product {
+        7 => key.version >= 0x20,
+        8 => key.version >= 0x35,
+        10 | 0x25 => key.version >= 0x1c,
+        0x1c => key.version >= 0x37,
+        0x1f => key.version >= 0x17,
+        0x28 => key.version >= 0x12,
+        0x2b => true,
+        _ => false,
+    };
+    if wide { (0.4, 9.9) } else { (0.7, 5.0) }
 }
 
 pub fn reverb_fifteen_name_generation(product: u32, version: u16) -> bool {
@@ -468,13 +482,35 @@ mod tests {
         assert!(reverb_fifteen_name_generation(0, 0));
         // The pre-info default word (1000) selects current everywhere.
         assert!(reverb_fifteen_name_generation(6, 1000));
-        // Every generation admits the same EQ band Q range today.
+        // The EQ Q range widens only on the TMFX classifier's
+        // listed >= 2 arms; unlisted products (6, 0, 4) never
+        // widen at any version, listed products widen only at
+        // or above their threshold.
         for key in [
             crate::device::GenerationKey { product: 6, version: 25 },
-            crate::device::GenerationKey { product: 7, version: 24 },
-            crate::device::GenerationKey { product: 8, version: 36 },
+            crate::device::GenerationKey { product: 6, version: 1000 },
+            crate::device::GenerationKey { product: 0, version: 1000 },
+            crate::device::GenerationKey { product: 4, version: 1000 },
+            crate::device::GenerationKey { product: 7, version: 0x1f },
+            crate::device::GenerationKey { product: 8, version: 0x34 },
+            crate::device::GenerationKey { product: 10, version: 0x1b },
+            crate::device::GenerationKey { product: 0x1c, version: 0x36 },
+            crate::device::GenerationKey { product: 0x1f, version: 0x16 },
+            crate::device::GenerationKey { product: 0x28, version: 0x11 },
         ] {
-            assert_eq!(eq_q_range(key), (0.7, 5.0));
+            assert_eq!(eq_q_range(key), (0.7, 5.0), "{key:?}");
+        }
+        for key in [
+            crate::device::GenerationKey { product: 7, version: 0x20 },
+            crate::device::GenerationKey { product: 8, version: 0x35 },
+            crate::device::GenerationKey { product: 10, version: 0x1c },
+            crate::device::GenerationKey { product: 0x25, version: 0x1c },
+            crate::device::GenerationKey { product: 0x1c, version: 0x37 },
+            crate::device::GenerationKey { product: 0x1f, version: 0x17 },
+            crate::device::GenerationKey { product: 0x28, version: 0x12 },
+            crate::device::GenerationKey { product: 0x2b, version: 0 },
+        ] {
+            assert_eq!(eq_q_range(key), (0.4, 9.9), "{key:?}");
         }
     }
 

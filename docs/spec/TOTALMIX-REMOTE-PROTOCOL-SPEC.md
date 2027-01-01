@@ -395,13 +395,13 @@ output distinct properties.
 | `0x0017` | 0, 2 | Low cut slope | 0..3 = 6/12/18/24 dB per octave |
 | `0x0018` | 0, 2 | Low cut frequency | Hz, 20..500 |
 | `0x0019` | 0, 2 | EQ band 1 frequency | Hz |
-| `0x001a` | 0, 2 | EQ band 1 Q | 0.7..5 |
+| `0x001a` | 0, 2 | EQ band 1 Q | 0.7..5 (0.4..9.9 on wide-generation units) |
 | `0x001b` | 0, 2 | EQ band 1 gain | dB |
 | `0x001c` | 0, 2 | EQ band 2 frequency | Hz |
-| `0x001d` | 0, 2 | EQ band 2 Q | 0.7..5 |
+| `0x001d` | 0, 2 | EQ band 2 Q | 0.7..5 (0.4..9.9 on wide-generation units) |
 | `0x001e` | 0, 2 | EQ band 2 gain | dB |
 | `0x001f` | 0, 2 | EQ band 3 frequency | Hz |
-| `0x0020` | 0, 2 | EQ band 3 Q | 0.7..5 |
+| `0x0020` | 0, 2 | EQ band 3 Q | 0.7..5 (0.4..9.9 on wide-generation units) |
 | `0x0021` | 0, 2 | EQ band 3 gain | dB |
 | `0x0022` | 0, 2 | EQ band 1 type | 0 = bell, 1 = low shelf |
 | `0x0023` | 0, 2 | EQ band 3 type | 0 = bell, 1 = high shelf, 2 = low pass |

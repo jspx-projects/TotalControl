@@ -2258,7 +2258,7 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 |---|---|
 | Gain | ±20 dB |
 | Frequency | 20 Hz..20 kHz |
-| Q | 0.7..5.0 |
+| Q | 0.7..5.0; 0.4..9.9 on wide-generation units (listed products at or above their version thresholds, `presets.rs::eq_q_range`) |
 
 Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High
 Shelf or Low Pass. These are the band's register types
