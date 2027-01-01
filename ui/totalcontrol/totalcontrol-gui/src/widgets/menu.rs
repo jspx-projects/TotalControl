@@ -24,6 +24,15 @@
 //! against the rendered font still fits on one line instead of
 //! wrapping. Callers place the card; a submenu flies out beside
 //! its parent item and never covers the main card.
+//!
+//! A menu is an overlay, never a layout participant. The one
+//! composition is `overlay_layer`: a press catcher over the
+//! host's whole area with the cards painted above it. A host
+//! stacks that layer over its content and changes no allocation
+//! for the menu — opening a menu moves nothing beneath it, in
+//! any host. `place_cards` flips the pair inside the host's
+//! visible bound; widening an allocation to fit the pair is not
+//! a placement mode this widget offers.
 
 use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable};
 use iced::{Color, Element, Length};
@@ -224,10 +233,10 @@ pub fn menu_card<'a>(
 /// right; when the pair would pass `right_bound`, the pair flips —
 /// the main card right-aligned with the anchor's right edge
 /// (`anchor_r`), the submenu to its left. Neither card's left edge
-/// passes `left_bound`. A host that can grow its allocation to the
-/// right passes an unbounded `right_bound` and the pair never
-/// flips; a host pinned inside a fixed area (a window, a block)
-/// passes that area's right edge.
+/// passes `left_bound`. `right_bound` is the host's visible right
+/// edge (the window's, a block's, a panel's): flipping inside it
+/// is the only response to overflow. A menu never widens a host's
+/// allocation, so there is no unbounded mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuPlacement {
     /// Left edge of the main card, in the host's coordinates.
@@ -236,19 +245,6 @@ pub struct MenuPlacement {
     pub sub_left: Option<f32>,
     /// Whether the pair flipped to the anchor's left side.
     pub flipped: bool,
-}
-
-impl MenuPlacement {
-    /// The pair's right edge in the host's coordinates: the wider
-    /// reach of the two cards. A host growing its allocation to the
-    /// right widens by the excess of this edge over its base width.
-    pub fn right_edge(&self, main_w: f32, sub_w: Option<f32>) -> f32 {
-        let main_right = self.main_left + main_w;
-        match (self.sub_left, sub_w) {
-            (Some(left), Some(w)) => main_right.max(left + w),
-            _ => main_right,
-        }
-    }
 }
 
 /// Place a main card (outer width `main_w`) and its open submenu
@@ -337,6 +333,51 @@ pub fn pair_row<'a>(
     }
 }
 
+/// The one overlay composition for a menu pair: a press catcher
+/// filling the host's area below, the cards (in `place_cards`
+/// order, via `pair_row`) painted above it at `top` and the
+/// placement's left edge. A host stacks this layer over its
+/// content at the host's own size (`Length::Fill`); the layer
+/// occupies no layout space of its own and moves nothing beneath
+/// it. Pressing outside the cards sends `on_close`.
+pub fn overlay_layer<'a>(
+    main: Element<'a, Message>,
+    sub: Option<(Element<'a, Message>, f32)>,
+    gap: f32,
+    placement: MenuPlacement,
+    top: f32,
+    on_close: Message,
+) -> Element<'a, Message> {
+    let row_left = placement
+        .sub_left
+        .filter(|_| placement.flipped)
+        .unwrap_or(placement.main_left);
+    let row_cards = pair_row(main, sub, gap, placement.flipped);
+    let catcher = mouse_area(
+        iced::widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(on_close);
+    let card_layer = container(opaque(row_cards))
+        .align_x(iced::Alignment::Start)
+        .align_y(iced::Alignment::Start)
+        .padding(iced::Padding {
+            left: row_left,
+            top,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    iced::widget::Stack::new()
+        .push(catcher)
+        .push(card_layer)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,17 +414,15 @@ mod tests {
         assert_eq!(p.main_left, 100.0);
         assert_eq!(p.sub_left, Some(192.0));
         assert!(!p.flipped);
-        assert_eq!(p.right_edge(90.0, Some(120.0)), 312.0);
         // The pair passes the bound: the main card right-aligned
         // with the anchor's right edge, the submenu to its left.
         let p = place_cards(300.0, 324.0, 90.0, Some(120.0), 2.0, 0.0, 400.0);
         assert_eq!(p.main_left, 234.0);
         assert_eq!(p.sub_left, Some(112.0));
         assert!(p.flipped);
-        // An unbounded bound (a host growing its allocation) never
-        // flips, however far right the anchor stands.
-        let p = place_cards(300.0, 324.0, 90.0, Some(120.0), 2.0, 0.0, f32::INFINITY);
-        assert!(!p.flipped);
+        // The bound is the host's visible edge: a pair anchored
+        // past it flips instead of widening anything (there is no
+        // growth mode to widen with).
         // No submenu: the main card alone flips at the bound.
         let p = place_cards(350.0, 374.0, 90.0, None, 2.0, 0.0, 400.0);
         assert_eq!(p.main_left, 284.0);

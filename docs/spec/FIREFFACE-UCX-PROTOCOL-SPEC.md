@@ -1773,6 +1773,13 @@ gain by 0.5 dB per detent, clamped to -30..+30 dB.
 The code offset names inputs 1..4.
 A profile whose capability mask carries bit 18 or bit 26
 names inputs 9..12 instead.
+A Mic Gain or Instrument Gain assignment steps the named
+input's preamp gain by one raw step per detent, clamped to
+zero through the input's reported gain maximum.
+The code offset names inputs 1..4 on the low arm and inputs
+9..12 on the high arm, as for Dynamics Gain.
+The paired Mic Gain 1+2 and Instrument Gain 3+4 assignments
+step both inputs of the pair per detent.
 Assignments for the mute, solo and fader groups,
 snapshots and layout presets have no device-level execution
 in the shared executor: group enables are server-owned

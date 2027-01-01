@@ -927,8 +927,13 @@ pub struct PackedFireface<T: PackedTransport> {
     /// laws read (second and fourth dwords).
     info_second: u32,
     info_fourth: u32,
-    /// The zero-flag word input of the renumbering gate.
-    zero_flag_is_zero: bool,
+    /// The status bit 20 value cached at the last renumbering
+    /// refresh. The gate refreshes only when bit 20 changes;
+    /// the cache seeds clear, so a unit that starts with bit 20
+    /// clear does not renumber until a 1-to-0 transition.
+    renumber_bit20_cached: bool,
+    /// The renumbering gate as of the last bit-20 refresh.
+    renumber_gate_cached: bool,
     /// Whether the Df one-shot send has succeeded this session.
     one_shot_sent: bool,
     /// Per-address device queue-slot bindings of the queued
@@ -1030,7 +1035,8 @@ impl<T: PackedTransport> PackedFireface<T> {
             cell_queue: HmCellQueue::with_capacity(hm_queue_params(product, 0).capacity),
             info_second: 0,
             info_fourth: 0,
-            zero_flag_is_zero: false,
+            renumber_bit20_cached: false,
+            renumber_gate_cached: false,
             one_shot_sent: false,
             queued_bindings: QueuedSlotBindings::new(queued_init_slot_count(product)),
             queued_sweep_done: false,
@@ -1085,7 +1091,15 @@ impl<T: PackedTransport> PackedFireface<T> {
     pub fn set_info_words(&mut self, info_second: u32, info_fourth: u32, zero_flag_is_zero: bool) {
         self.info_second = info_second;
         self.info_fourth = info_fourth;
-        self.zero_flag_is_zero = zero_flag_is_zero;
+        // The renumbering gate refreshes only on a bit-20
+        // change: it then reads set exactly when bit 20 is
+        // clear and the zero-flag word reads zero.
+        let bit20_set = (info_fourth >> 20) & 1 == 1;
+        if bit20_set != self.renumber_bit20_cached {
+            self.renumber_bit20_cached = bit20_set;
+            self.renumber_gate_cached =
+                queued_renumber_gate(self.product, bit20_set, zero_flag_is_zero);
+        }
         let rate_code = (info_second >> 24) & 0xf;
         self.cell_queue = HmCellQueue::with_capacity(hm_queue_params(self.product, rate_code).capacity);
     }
@@ -1095,11 +1109,7 @@ impl<T: PackedTransport> PackedFireface<T> {
     }
 
     fn queued_renumber(&self) -> bool {
-        queued_renumber_gate(
-            self.product,
-            (self.info_fourth >> 20) & 1 == 1,
-            self.zero_flag_is_zero,
-        )
+        self.renumber_gate_cached
     }
 
     /// Submit one Hm FX-send value through the queued cell law:
@@ -3143,9 +3153,16 @@ impl PackedFireface<HwdepPackedTransport> {
             // Queued mode inputs come from the register-0x11 info
             // block the kernel fills for packed units: second
             // dword (mode nibble) and fourth dword (Df mode and
-            // renumber status bit). The zero-flag word source is
-            // unpinned, so the renumber gate stays off.
-            device.set_info_words(info.info_reg11[1], info.info_reg11[4], false);
+            // renumber status bit). The zero-flag word reads
+            // zero on product 0x27, the only product whose gate
+            // can set, so the caller supplies it per product
+            // instead of a constant false.
+            let zero_flag_is_zero = profile_id.tmfx_product() == 0x27;
+            device.set_info_words(
+                info.info_reg11[1],
+                info.info_reg11[4],
+                zero_flag_is_zero,
+            );
             return Ok(device);
         }
         Err(Error::DeviceNotFound {
@@ -3768,6 +3785,30 @@ mod tests {
         device.transport.output_levels.clear();
         device.transport.one_shots = 0;
         device
+    }
+
+    #[test]
+    fn the_renumber_gate_refreshes_only_on_a_bit20_change() {
+        // Product 0x27 with the zero-flag word zero: a unit that
+        // starts with bit 20 clear never renumbers. A 1-to-0
+        // transition sets the gate; the next 0-to-1 clears it.
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::DigifaceRavenna,
+            0x27,
+            0x20,
+        )
+        .unwrap();
+        device.set_info_words(0, 0, true);
+        assert!(!device.queued_renumber());
+        device.set_info_words(0, 1 << 20, true);
+        assert!(!device.queued_renumber());
+        device.set_info_words(0, 0, true);
+        assert!(device.queued_renumber());
+        device.set_info_words(0, 0, true);
+        assert!(device.queued_renumber());
+        device.set_info_words(0, 1 << 20, true);
+        assert!(!device.queued_renumber());
     }
 
     #[test]

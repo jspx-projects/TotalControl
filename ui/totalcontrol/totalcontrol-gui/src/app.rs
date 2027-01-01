@@ -19388,17 +19388,18 @@ pub fn view(state: &TotalControl, window: window::Id) -> Element<'_, Message> {
         return settings_window_view(state);
     }
     let started = Instant::now();
-    let (element, eq_anchor) = view_inner(state, window);
+    let (element, preset_anchor) = view_inner(state, window);
     if profiling() {
         profile_view_build(state, started.elapsed().as_secs_f32() * 1000.0);
     }
-    // The EQ hamburger menu rides above everything (GUI-SPEC
-    // §1.1): a window-level overlay anchored at its hamburger.
-    match eq_anchor {
-        Some((cid, ham_x, y_top))
-            if matches!(state.eq_menu, Some((c, _)) if c == cid) =>
+    // A slideout hamburger menu (EQ or Dynamics) rides above
+    // everything (GUI-SPEC §1.1): a window-level overlay anchored
+    // at its hamburger, composed by the one menu overlay layer.
+    match preset_anchor {
+        Some((family, cid, ham_x, y_top))
+            if matches!(family.open(state), Some((c, _)) if c == cid) =>
         {
-            match eq_menu_overlay_layer(state, cid, ham_x, y_top) {
+            match preset_menu_overlay_layer(state, family, cid, ham_x, y_top) {
                 Some(overlay) => stack(vec![element, overlay])
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -19410,19 +19411,23 @@ pub fn view(state: &TotalControl, window: window::Id) -> Element<'_, Message> {
     }
 }
 
-/// The EQ hamburger menu as a window-level overlay (GUI-SPEC
-/// §1.1: a menu opens above everything else and never interacts
-/// with the content beneath it — it moves nothing, covers what
-/// it paints over, and is covered by nothing). Anchored at the
-/// hamburger (`ham_x` its left edge, `y_top` the main card's
-/// top, both window coordinates from `mixer_view`): the main
-/// card's left edge at the hamburger's, expanding right, the
-/// submenu beside it level with its parent item; near the
-/// window's right edge the pair flips — main card right-aligned
-/// with the hamburger's right edge, submenu to its left. The
-/// submenu shifts up only when it would leave the window.
-fn eq_menu_overlay_layer<'a>(
+/// A slideout hamburger menu (EQ or Dynamics) as a window-level
+/// overlay (GUI-SPEC §1.1: a menu opens above everything else and
+/// never interacts with the content beneath it — it moves
+/// nothing, covers what it paints over, and is covered by
+/// nothing). Anchored at the hamburger (`ham_x` its left edge,
+/// `y_top` the main card's top, both window coordinates from
+/// `mixer_view`): the main card's left edge at the hamburger's,
+/// expanding right, the submenu beside it level with its parent
+/// item; near the window's right edge the pair flips — main card
+/// right-aligned with the hamburger's right edge, submenu to its
+/// left. The submenu shifts up only when it would leave the
+/// window. Composition and placement are the menu widget's
+/// (`overlay_layer` over `place_cards` bounded by the window);
+/// this host supplies only the anchor and the card bound.
+fn preset_menu_overlay_layer<'a>(
     state: &'a TotalControl,
+    family: PresetMenuFamily,
     cid: ChannelId,
     ham_x: f32,
     y_top: f32,
@@ -19432,13 +19437,10 @@ fn eq_menu_overlay_layer<'a>(
         .window_size
         .unwrap_or((state.window_width, state.window_width * 0.75));
     let avail = (win_h - y_top).max(0.0);
-    let cards = eq_menu_cards(state, cid, scale, Some(avail))?;
+    let cards = preset_menu_cards(state, cid, scale, Some(avail), family)?;
     let font_scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
     let gap = theme::SPACE_TIGHT * font_scale;
     let sub_w = cards.sub.as_ref().map(|(_, w, _, _)| *w);
-    // The one placement law (`widgets::menu::place_cards`): the
-    // main card at the hamburger's left edge expanding right, the
-    // pair flipping left at the window's right edge.
     let placement = crate::widgets::menu::place_cards(
         ham_x,
         ham_x + state.layout.slideouts.ham_w * scale,
@@ -19448,44 +19450,14 @@ fn eq_menu_overlay_layer<'a>(
         0.0,
         win_w,
     );
-    let row_left = placement
-        .sub_left
-        .filter(|_| placement.flipped)
-        .unwrap_or(placement.main_left);
-    let row_cards = crate::widgets::menu::pair_row(
+    Some(crate::widgets::menu::overlay_layer(
         cards.main,
         cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
         gap,
-        placement.flipped,
-    );
-    // Sibling layers, the top-bar menus' pattern: the catcher
-    // below takes every press outside the cards; the card layer
-    // is opaque at its own bounds.
-    let catcher = mouse_area(
-        iced::widget::Space::new()
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(Message::ToggleEqMenu(cid));
-    let card_layer = container(opaque(row_cards))
-        .align_x(iced::Alignment::Start)
-        .align_y(iced::Alignment::Start)
-        .padding(iced::Padding {
-            left: row_left,
-            top: y_top,
-            right: 0.0,
-            bottom: 0.0,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
-    Some(
-        iced::widget::Stack::new()
-            .push(catcher)
-            .push(card_layer)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-    )
+        placement,
+        y_top,
+        family.toggle_msg(cid),
+    ))
 }
 
 fn view_inner(
@@ -19493,17 +19465,17 @@ fn view_inner(
     _window: window::Id,
 ) -> (
     Element<'_, Message>,
-    Option<(ChannelId, f32, f32)>,
+    Option<(PresetMenuFamily, ChannelId, f32, f32)>,
 ) {
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_cr_block, eq_anchor) = match state.view {
+    let (content, fx_cr_block, preset_anchor) = match state.view {
         View::Quick => quick_view(state, fx_width),
         View::Mixer => mixer_view(state, fx_width),
         View::Matrix => (matrix_view(state), None, None),
     };
-    // The EQ hamburger anchor in window coordinates: the view
+    // The hamburger anchor in window coordinates: the view
     // reports Y relative to the page container's top; the top bar
     // (and the disconnected banner, when shown) sit above it.
     let banner_h = if state.connected {
@@ -19512,8 +19484,9 @@ fn view_inner(
         2.0 * theme::SPACE_SM * state.ui_scale
             + 1.3 * theme::TEXT_SM * state.ui_scale
     };
-    let eq_anchor = eq_anchor.map(|(cid, x, y)| {
+    let preset_anchor = preset_anchor.map(|(family, cid, x, y)| {
         (
+            family,
             cid,
             x,
             y + top_bar_height(state.dialog_text_size) + banner_h,
@@ -19675,7 +19648,7 @@ fn view_inner(
             None,
         )
     } else {
-        (base, eq_anchor)
+        (base, preset_anchor)
     }
 }
 
@@ -27485,17 +27458,19 @@ fn settings_popover(
 /// knob arcs carry the section colours, through the one
 /// desaturation law (`theme::section_color`): compressor and
 /// expander follow `Dynamics.on`, the Auto Level knobs follow the
-/// independent `Dynamics.auto_level`. The hamburger menu draws
-/// in place over the panel (the EQ Control Room construction),
-/// placed by the one menu law (`widgets::menu::place_cards`):
-/// the main card at the hamburger's left edge expanding right,
-/// the submenu right of it, widening the allocation only by the
-/// pair's overflow past the panel.
+/// independent `Dynamics.auto_level`. The hamburger menu is an
+/// overlay, never part of this panel's allocation: in the mixer
+/// rows and the Quick view `draw_menu` is false and the cards
+/// ride the host's overlay layer at the hamburger; only the
+/// Control Room (pinned to the window's right edge, with no
+/// overlay host) draws them here, bounded by the panel and
+/// flipping inside it — still moving nothing.
 fn dynamics_popover(
     state: &TotalControl,
     cid: ChannelId,
     width: f32,
     scale: f32,
+    draw_menu: bool,
 ) -> Element<'_, Message> {
     let d = dynamics_for(state, cid);
     let modifiers = state.modifiers;
@@ -27878,22 +27853,22 @@ fn dynamics_popover(
     .style(theme::panel)
     .clip(true);
 
-    // The menu cards draw in place over the panel. A `Stack`
-    // lays every layer out within its base layer's size, so the
-    // base is a transparent spacer of the full allocation (panel
-    // plus the submenu's overflow past it); with the panel as
-    // base, the submenu would be squeezed into the sliver past
-    // the main card (see `widgets::menu::with_submenu`).
-    let cards = dyn_menu_cards(state, cid, scale, Some(eq_preset_avail(scale, &state.layout)));
+    // The menu cards, where this host draws them at all, draw as
+    // layers over the panel inside its own allocation — the pair
+    // flips at the panel's right edge and never widens it. A
+    // `Stack` lays every layer out within its base layer's size,
+    // so the base is a transparent spacer of exactly the panel
+    // (see `widgets::menu::with_submenu`).
+    let cards = if draw_menu {
+        dyn_menu_cards(state, cid, scale, Some(eq_preset_avail(scale, &state.layout)))
+    } else {
+        None
+    };
     let menu_top = eq_menu_top(scale, &state.layout);
     let gap = theme::SPACE_TIGHT * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
     // The one placement law (`widgets::menu::place_cards`), as in
     // every host: the main card at the hamburger's left edge,
-    // expanding right. This host grows its allocation rightward by
-    // the pair's overflow past the panel — the row pushes its
-    // following strips over, and a right-pinned host shifts the
-    // panel left by the same amount — so the right bound is
-    // unbounded here and the pair never flips.
+    // expanding right, flipping inside the panel's right edge.
     let placement = cards.as_ref().map(|cards| {
         crate::widgets::menu::place_cards(
             (width - pad - so.ham_w * scale).max(0.0),
@@ -27902,22 +27877,13 @@ fn dynamics_popover(
             cards.sub.as_ref().map(|(_, w, _, _)| *w),
             gap,
             0.0,
-            f32::INFINITY,
+            width,
         )
     });
-    let menu_extra_w = match (&cards, &placement) {
-        (Some(cards), Some(placement)) => {
-            (placement
-                .right_edge(cards.main_outer_w, cards.sub.as_ref().map(|(_, w, _, _)| *w))
-                - width)
-            .max(0.0)
-        }
-        _ => 0.0,
-    };
     let mut stack = iced::widget::Stack::new()
         .push(
             iced::widget::Space::new()
-                .width(Length::Fixed(width + menu_extra_w))
+                .width(Length::Fixed(width))
                 .height(Length::Fixed(panel_h)),
         )
         .push(body);
@@ -27939,7 +27905,7 @@ fn dynamics_popover(
     }
 
     container(stack)
-        .width(Length::Fixed(width + menu_extra_w))
+        .width(Length::Fixed(width))
         .height(Length::Fixed(panel_h))
         .clip(true)
         .into()
@@ -28185,8 +28151,8 @@ fn eq_preset_submenu_layout(
 /// The room below the EQ hamburger menu's main card top inside
 /// the slideout panel: from the menu top to the panel's bottom
 /// guard. The bound for hosts whose area ends at the panel
-/// (Quick view, Control Room in place); the mixer rows host
-/// grows instead and passes no bound.
+/// (Quick view, Control Room); the mixer rows host passes the
+/// window room instead. No host widens for a menu.
 fn eq_preset_avail(scale: f32, layout: &crate::widgets::layout::GuiLayoutConfig) -> f32 {
     (layout.geometry.strip_h * scale
         - eq_menu_top(scale, layout)
@@ -28270,6 +28236,14 @@ impl PresetMenuFamily {
         match self {
             PresetMenuFamily::Eq => state.eq_menu,
             PresetMenuFamily::Dynamics => state.dyn_menu,
+        }
+    }
+
+    /// The press that closes this family's menu from outside it.
+    fn toggle_msg(self, cid: ChannelId) -> Message {
+        match self {
+            PresetMenuFamily::Eq => Message::ToggleEqMenu(cid),
+            PresetMenuFamily::Dynamics => Message::ToggleDynMenu(cid),
         }
     }
 
@@ -29011,11 +28985,12 @@ fn eq_popover(
     // here: the slideout, menu included, is the same in those
     // views. In the Control Room view there is no overlay host
     // (the section is pinned to the window's right edge), so the
-    // cards draw in place, placed by the one menu law
+    // cards draw as layers over the panel inside its own
+    // allocation, placed by the one menu law
     // (`widgets::menu::place_cards`): the main card at the
     // hamburger's left edge expanding right, the submenu directly
-    // right of it aligned with its parent item, widening the row
-    // allocation only by what the pair needs beyond the panel.
+    // right of it aligned with its parent item, the pair flipping
+    // inside the panel's right edge — the panel never widens.
     let cards = if draw_menu {
         eq_menu_cards(state, cid, scale, Some(eq_preset_avail(scale, &state.layout)))
     } else {
@@ -29025,10 +29000,8 @@ fn eq_popover(
     let menu_gap = theme::SPACE_TIGHT
         * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
     // The one placement law, as in every host: the main card at
-    // the hamburger's left edge expanding right. This host grows
-    // its allocation rightward by the pair's overflow past the
-    // panel, so the right bound is unbounded and the pair never
-    // flips.
+    // the hamburger's left edge expanding right, flipping inside
+    // the panel's right edge.
     let placement = cards.as_ref().map(|cards| {
         crate::widgets::menu::place_cards(
             (width - pad - so.ham_w * scale).max(0.0),
@@ -29037,27 +29010,18 @@ fn eq_popover(
             cards.sub.as_ref().map(|(_, w, _, _)| *w),
             menu_gap,
             0.0,
-            f32::INFINITY,
+            width,
         )
     });
-    let menu_extra_w = match (&cards, &placement) {
-        (Some(cards), Some(placement)) => {
-            (placement
-                .right_edge(cards.main_outer_w, cards.sub.as_ref().map(|(_, w, _, _)| *w))
-                - width)
-            .max(0.0)
-        }
-        _ => 0.0,
-    };
     // A `Stack` lays every layer out within its base layer's size,
-    // so the base is a transparent spacer of the full allocation
-    // (panel plus the in-place submenu's overflow past it); with
-    // the panel as base, the submenu would be squeezed into the
-    // sliver past the main card (`widgets::menu::with_submenu`).
+    // so the base is a transparent spacer of exactly the panel;
+    // with the panel as base, a layer past the main card would be
+    // squeezed into the sliver past its right edge
+    // (`widgets::menu::with_submenu`).
     let mut stack = iced::widget::Stack::new()
         .push(
             iced::widget::Space::new()
-                .width(Length::Fixed(width + menu_extra_w))
+                .width(Length::Fixed(width))
                 .height(Length::Fixed(panel_h)),
         )
         .push(body);
@@ -29130,9 +29094,9 @@ fn eq_popover(
     }
 
     // The panel background stays on the body (`width`); the outer
-    // container only allocates the submenu's flyout width beyond it.
+    // container allocates exactly the panel.
     container(stack)
-        .width(Length::Fixed(width + menu_extra_w))
+        .width(Length::Fixed(width))
         .height(Length::Fixed(panel_h))
         .clip(true)
         .into()
@@ -30808,7 +30772,7 @@ fn control_room_panel(
             let panel = match kind {
                 strip::FlyoutKind::Settings => settings_popover(state, cid, panel_w, scale),
                 strip::FlyoutKind::Eq => eq_popover(state, cid, panel_w, scale, true),
-                strip::FlyoutKind::Dynamics => dynamics_popover(state, cid, panel_w, scale),
+                strip::FlyoutKind::Dynamics => dynamics_popover(state, cid, panel_w, scale, true),
                 _ => continue,
             };
             item = row![item, panel].spacing(0.0).into();
@@ -31316,7 +31280,7 @@ fn mixer_view(
 ) -> (
     Element<'_, Message>,
     Option<Element<'_, Message>>,
-    Option<(ChannelId, f32, f32)>,
+    Option<(PresetMenuFamily, ChannelId, f32, f32)>,
 ) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
@@ -31338,7 +31302,7 @@ fn mixer_view(
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
     let mut input_open_x: Option<(ChannelId, f32)> = None;
-    let mut input_eq_menu_x: Option<(ChannelId, f32)> = None;
+    let mut input_menu_x: Option<(PresetMenuFamily, ChannelId, f32)> = None;
     let n_input_pairs = state.device.inputs().len() / 2;
     for pair in 0..n_input_pairs {
         let l = pair * 2;
@@ -31382,7 +31346,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
-            let mut eq_panel_here = false;
+            let mut menu_panel: Option<PresetMenuFamily> = None;
             // Settings/EQ push the row instead of overlaying it — done
             // here, by widening this loop iteration's own item, since
             // ordinary `row!` layout already pushes every later sibling
@@ -31422,7 +31386,7 @@ fn mixer_view(
                     .spacing(0.0),
                 );
                 item_width += panel_w;
-                eq_panel_here = true;
+                menu_panel = Some(PresetMenuFamily::Eq);
             } else if let Some(panel_w) = flyout_slot(
                 state,
                 cid,
@@ -31433,11 +31397,12 @@ fn mixer_view(
                 input_strips = input_strips.push(
                     row![
                         strip_widget,
-                        dynamics_popover(state, cid, panel_w, state.ui_scale)
+                        dynamics_popover(state, cid, panel_w, state.ui_scale, false)
                     ]
                     .spacing(0.0),
                 );
                 item_width += panel_w;
+                menu_panel = Some(PresetMenuFamily::Dynamics);
             } else if let Some(panel_w) = flyout_slot(
                 state,
                 cid,
@@ -31458,12 +31423,15 @@ fn mixer_view(
             }
             input_width += item_width;
             input_item_count += 1;
-            if eq_panel_here && matches!(state.eq_menu, Some((c, _)) if c == cid) {
+            if let Some(family) = menu_panel.filter(|f| {
+                matches!(f.open(state), Some((c, _)) if c == cid)
+            }) {
                 // The hamburger's left edge in row content
                 // coordinates: the panel's right edge (the same
                 // accumulation the Route anchor uses) less the
                 // panel guard and the hamburger's own stack.
-                input_eq_menu_x = Some((
+                input_menu_x = Some((
+                    family,
                     cid,
                     input_width
                         + (input_item_count - 1) as f32 * strip_gap
@@ -31580,7 +31548,7 @@ fn mixer_view(
     let mut out_strips = row![].spacing(strip_gap);
     let mut out_width = 0.0f32;
     let mut out_item_count = 0usize;
-    let mut out_eq_menu_x: Option<(ChannelId, f32)> = None;
+    let mut out_menu_x: Option<(PresetMenuFamily, ChannelId, f32)> = None;
     for pair in state.device.output_display_order() {
         // Add/clear: the moving pair leaves a gap in this row that shrinks or
         // grows at the existing 1 px/ms speed. The moving strip itself is in
@@ -31652,7 +31620,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
-            let mut eq_panel_here = false;
+            let mut menu_panel: Option<PresetMenuFamily> = None;
             if right_anim {
                 out_strips = out_strips.push(strip_widget);
             } else if let Some(panel_w) = flyout_slot(
@@ -31685,7 +31653,7 @@ fn mixer_view(
                     .spacing(0.0),
                 );
                 item_width += panel_w;
-                eq_panel_here = true;
+                menu_panel = Some(PresetMenuFamily::Eq);
             } else if let Some(panel_w) = flyout_slot(
                 state,
                 cid,
@@ -31696,18 +31664,22 @@ fn mixer_view(
                 out_strips = out_strips.push(
                     row![
                         strip_widget,
-                        dynamics_popover(state, cid, panel_w, state.ui_scale)
+                        dynamics_popover(state, cid, panel_w, state.ui_scale, false)
                     ]
                     .spacing(0.0),
                 );
                 item_width += panel_w;
+                menu_panel = Some(PresetMenuFamily::Dynamics);
             } else {
                 out_strips = out_strips.push(strip_widget);
             }
             out_width += item_width;
             out_item_count += 1;
-            if eq_panel_here && matches!(state.eq_menu, Some((c, _)) if c == cid) {
-                out_eq_menu_x = Some((
+            if let Some(family) = menu_panel.filter(|f| {
+                matches!(f.open(state), Some((c, _)) if c == cid)
+            }) {
+                out_menu_x = Some((
+                    family,
                     cid,
                     out_width
                         + (out_item_count - 1) as f32 * strip_gap
@@ -31951,7 +31923,7 @@ fn mixer_view(
         None
     };
 
-    // The EQ hamburger menu's window anchor (GUI-SPEC §1.1: a menu
+    // The hamburger menu's window anchor (GUI-SPEC §1.1: a menu
     // opens above everything and never moves content, so the cards
     // ride a window-level overlay, not the row band). X is already
     // window-relative (page left padding, row scroll and page
@@ -31966,14 +31938,16 @@ fn mixer_view(
     };
     let y_in_block =
         SECTION_HEADER_H * scale + theme::SPACE_LG + eq_menu_top(scale, &state.layout);
-    let eq_anchor = match (input_eq_menu_x, out_eq_menu_x) {
-        (Some((cid, ham_x)), _) => Some((
+    let preset_anchor = match (input_menu_x, out_menu_x) {
+        (Some((family, cid, ham_x)), _) => Some((
+            family,
             cid,
             theme::SPACE_XL + ham_x - state.row_scroll[MixerRow::Inputs.index()].x
                 - state.workspace_scroll.0,
             PAGE_TOP_PAD - state.workspace_scroll.1 + y_in_block,
         )),
-        (_, Some((cid, ham_x))) => Some((
+        (_, Some((family, cid, ham_x))) => Some((
+            family,
             cid,
             theme::SPACE_XL + ham_x - state.row_scroll[MixerRow::Outputs.index()].x
                 - state.workspace_scroll.0,
@@ -31982,7 +31956,7 @@ fn mixer_view(
         (None, None) => None,
     };
 
-    (page(page_body, right_pad), fx_cr_block, eq_anchor)
+    (page(page_body, right_pad), fx_cr_block, preset_anchor)
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -32220,7 +32194,7 @@ fn quick_block<'a>(
 ) -> Element<'a, Message> {
     use strip::FlyoutKind::{Dynamics, Eq, Route, Settings, Trim};
     let now = Instant::now();
-    let mut panel: Option<(Element<'a, Message>, f32, bool)> = None;
+    let mut panel: Option<(Element<'a, Message>, f32, Option<PresetMenuFamily>)> = None;
     let candidates = [
         (Settings, strip_w),
         (Eq, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * big_scale),
@@ -32241,15 +32215,20 @@ fn quick_block<'a>(
         let panel_w = full_view * ratio;
         let content = match kind {
             Settings => settings_popover(state, cid, panel_w, big_scale),
-            // The exact same EQ slideout as in the mixer rows,
+            // The exact same slideouts as in the mixer rows,
             // menu included: no in-place menu here, the cards
             // float over the panel (see the body stack below).
             Eq => eq_popover(state, cid, panel_w, big_scale, false),
-            Dynamics => dynamics_popover(state, cid, panel_w, big_scale),
+            Dynamics => dynamics_popover(state, cid, panel_w, big_scale, false),
             Trim => trim_popover(state, cid, panel_w, big_scale),
             Route => route_popover(state, cid, panel_w, big_scale),
         };
-        panel = Some((content, panel_w, kind == Eq));
+        let menu_family = match kind {
+            Eq => Some(PresetMenuFamily::Eq),
+            Dynamics => Some(PresetMenuFamily::Dynamics),
+            _ => None,
+        };
+        panel = Some((content, panel_w, menu_family));
         break;
     }
     let gap = theme::SPACE_MD * state.ui_scale;
@@ -32260,7 +32239,7 @@ fn quick_block<'a>(
         // A stack, not a row: the strip alone sets the height, and the
         // panel's layer fills it (a `Fill` panel in a row would take all
         // the room the page offers).
-        Some((panel, panel_w, is_eq)) => {
+        Some((panel, panel_w, menu_family)) => {
             let mut layers: Vec<Element<'a, Message>> = vec![
                 row![
                     strip_widget,
@@ -32277,22 +32256,14 @@ fn quick_block<'a>(
             // with the hamburger's left edge and expands right,
             // flipping left at the panel's right edge; a press
             // outside the cards closes the menu (the catcher).
-            if is_eq {
-                if let Some(cards) = eq_menu_cards(
+            if let Some(family) = menu_family {
+                if let Some(cards) = preset_menu_cards(
                     state,
                     cid,
                     big_scale,
                     Some(eq_preset_avail(big_scale, &state.layout)),
+                    family,
                 ) {
-                    layers.push(
-                        mouse_area(
-                            iced::widget::Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fill),
-                        )
-                        .on_press(Message::ToggleEqMenu(cid))
-                        .into(),
-                    );
                     // The hamburger sits at the panel's right stack:
                     // its left edge is the guard plus one knob box
                     // from the panel's right edge.
@@ -32304,7 +32275,9 @@ fn quick_block<'a>(
                     let menu_gap = theme::SPACE_TIGHT
                         * (state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT);
                     // The one placement law, bounded by the block's
-                    // right edge: the pair flips left past it.
+                    // right edge: the pair flips left past it. The
+                    // one overlay layer carries the catcher and the
+                    // cards; the block's allocation never changes.
                     let placement = crate::widgets::menu::place_cards(
                         ham_left,
                         ham_left + state.layout.slideouts.ham_w * big_scale,
@@ -32314,36 +32287,14 @@ fn quick_block<'a>(
                         0.0,
                         strip_w + gap + panel_w,
                     );
-                    let main_left = placement.main_left;
-                    let sub_left = placement
-                        .sub_left
-                        .unwrap_or(main_left + cards.main_outer_w + menu_gap);
-                    layers.push(
-                        container(opaque(cards.main))
-                            .padding(iced::Padding {
-                                left: main_left,
-                                top: y_top,
-                                right: 0.0,
-                                bottom: 0.0,
-                            })
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .into(),
-                    );
-                    if let Some((sub, _, dy, _)) = cards.sub {
-                        layers.push(
-                            container(opaque(sub))
-                                .padding(iced::Padding {
-                                    left: sub_left,
-                                    top: y_top + dy,
-                                    right: 0.0,
-                                    bottom: 0.0,
-                                })
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .into(),
-                        );
-                    }
+                    layers.push(crate::widgets::menu::overlay_layer(
+                        cards.main,
+                        cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+                        menu_gap,
+                        placement,
+                        y_top,
+                        family.toggle_msg(cid),
+                    ));
                 }
             }
             iced::widget::Stack::with_children(layers).into()
@@ -32359,7 +32310,7 @@ fn quick_view(
 ) -> (
     Element<'_, Message>,
     Option<Element<'_, Message>>,
-    Option<(ChannelId, f32, f32)>,
+    Option<(PresetMenuFamily, ChannelId, f32, f32)>,
 ) {
     let scale = state.ui_scale;
     let options = quick_channel_options(state);
@@ -32554,8 +32505,9 @@ fn quick_view(
         .on_press(Message::ClearSelection)
         .into(),
         fx_block,
-        // The Quick view's hamburger cards draw in place in
-        // `quick_block` (bounded by the panel); no window anchor.
+        // The Quick view's hamburger cards ride the block-level
+        // overlay layer in `quick_block` (bounded by the block);
+        // no window anchor.
         None,
     )
 }
@@ -36487,6 +36439,30 @@ mod tests {
         assert_eq!(state.eq_menu, Some((cid, Some(EqMenuSub::Save))));
         let _ = update(&mut state, Message::ToggleEqMenu(cid));
         assert_eq!(state.eq_menu, None);
+    }
+
+    #[test]
+    fn dyn_hamburger_submenu_opens_on_hover_and_press() {
+        let mut state = new(true, None, None);
+        let cid = ChannelId::Input(0);
+        let _ = update(&mut state, Message::ToggleDynMenu(cid));
+        assert_eq!(state.dyn_menu, Some((cid, None)));
+        // Hover opens the hovered item's submenu.
+        let _ = update(&mut state, Message::DynMenuHover(cid, Some(EqMenuSub::Recall)));
+        assert_eq!(state.dyn_menu, Some((cid, Some(EqMenuSub::Recall))));
+        let _ = update(&mut state, Message::DynMenuHover(cid, Some(EqMenuSub::Save)));
+        assert_eq!(state.dyn_menu, Some((cid, Some(EqMenuSub::Save))));
+        // Hovering a plain item closes the submenu again.
+        let _ = update(&mut state, Message::DynMenuHover(cid, None));
+        assert_eq!(state.dyn_menu, Some((cid, None)));
+        // Pressing an expandable item opens its submenu and never
+        // toggles it shut under the pointer.
+        let _ = update(&mut state, Message::DynMenuSub(cid, EqMenuSub::Save));
+        assert_eq!(state.dyn_menu, Some((cid, Some(EqMenuSub::Save))));
+        let _ = update(&mut state, Message::DynMenuSub(cid, EqMenuSub::Save));
+        assert_eq!(state.dyn_menu, Some((cid, Some(EqMenuSub::Save))));
+        let _ = update(&mut state, Message::ToggleDynMenu(cid));
+        assert_eq!(state.dyn_menu, None);
     }
 
     #[test]

@@ -373,8 +373,8 @@ impl ProgramKeys {
             }
             36 => {
                 let settings = device.settings();
-                let on = !settings.external_input;
-                if rising {
+                let current = settings.external_input;
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(
                         device.set_external_input(
                             on,
@@ -392,27 +392,54 @@ impl ProgramKeys {
                 }
             }
             -30 => {
-                if rising {
-                    self.toggle_main_mute(device);
+                let current = device
+                    .settings()
+                    .main_out
+                    .and_then(|pair| device.outputs().get(pair * 2))
+                    .map(|output| output.mute);
+                if let Some(current) = current {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        if let Some(pair) = device.settings().main_out {
+                            self.set_pair_mute(device, pair, on);
+                        }
+                    }
                 }
             }
             -14 => {
-                if rising {
+                // Cue Main Out: the resolved on state selects the
+                // Main pair as the cue target. The resolved off
+                // state names no other pair, so it writes nothing.
+                let settings = device.settings();
+                let current = settings.cue_target_pair.is_none()
+                    || settings.cue_target_pair == settings.main_out;
+                if let Some(true) = self.resolve_bool(code, mode, rising, current) {
                     let main = device.settings().main_out;
                     log_result(device.set_cue_target(main), "Cue Main Out");
                 }
             }
             -18..=-15 => {
-                if rising {
-                    let slot = (-code - 14) as usize;
-                    if let Some(pair) = phones_pair(device, slot) {
-                        self.toggle_pair_mute(device, pair);
+                let slot = (-code - 14) as usize;
+                if let Some(pair) = phones_pair(device, slot) {
+                    let current = device.outputs().get(pair * 2).map(|output| output.mute);
+                    if let Some(current) = current {
+                        if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                            self.set_pair_mute(device, pair, on);
+                        }
                     }
                 }
             }
             -13..=-10 => {
-                if rising {
-                    self.toggle_cue_phones(device, (-code - 10) as usize + 1);
+                let slot = (-code - 10) as usize + 1;
+                if let Some(pair) = phones_pair(device, slot) {
+                    let current = device.settings().cue_target_pair == Some(pair);
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        let target = if on {
+                            Some(pair)
+                        } else {
+                            device.settings().main_out
+                        };
+                        log_result(device.set_cue_target(target), "Cue Phones");
+                    }
                 }
             }
             -79..=-70 | -44..=-40 => {
@@ -475,22 +502,12 @@ impl ProgramKeys {
         }
     }
 
-    /// Mute Main Out: flip the mute of both channels of the Main pair.
-    fn toggle_main_mute(&self, device: &mut dyn RmeDevice) {
-        let Some(pair) = device.settings().main_out else {
-            return;
-        };
-        self.toggle_pair_mute(device, pair);
-    }
-
-    /// Flip the mute of both channels of one output pair.
-    fn toggle_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize) {
+    /// Set the mute of both channels of one output pair.
+    fn set_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize, muted: bool) {
         let left = pair * 2;
-        let outputs = device.outputs();
-        if left + 1 >= outputs.len() {
+        if left + 1 >= device.outputs().len() {
             return;
         }
-        let muted = !outputs[left].mute;
         for idx in [left, left + 1] {
             log_result(
                 device.set_mute(ChannelId::Output(idx), muted),
@@ -576,20 +593,6 @@ impl ProgramKeys {
         packed
     }
 
-    /// Cue Phones slot (1..4): select its pair as the cue target, or
-    /// return to the Main pair when already selected.
-    fn toggle_cue_phones(&self, device: &mut dyn RmeDevice, slot: usize) {
-        let Some(pair) = phones_pair(device, slot) else {
-            return;
-        };
-        let target = if device.settings().cue_target_pair == Some(pair) {
-            device.settings().main_out
-        } else {
-            Some(pair)
-        };
-        log_result(device.set_cue_target(target), "Cue Phones");
-    }
-
     /// Apply signed encoder steps to the bank's current target (the
     /// bank default when no function is selected).
     fn execute_encoder(&mut self, device: &mut dyn RmeDevice, bank: Bank, steps: i32) {
@@ -642,6 +645,27 @@ impl ProgramKeys {
                 device.set_dynamics(ChannelId::Input(index), &next),
                 "encoder dynamics gain",
             );
+            return;
+        }
+        // Mic/Inst gain targets (-90..-93): each detent steps the
+        // named input's preamp gain by one raw step (1 dB on
+        // inputs 1/2, 0.5 dB on inputs 3/4), clamped to the
+        // input's reported gain maximum. Code offsets name
+        // inputs 1..4; the high arm (capability bit 18 or 26)
+        // names inputs 9..12, as for Dynamics Gain.
+        if (-93..=-90).contains(&target) {
+            let high = encoder_high_arm(device);
+            let index = (-target - 90) as usize + if high { 8 } else { 0 };
+            step_input_gain(device, index, steps, target);
+            return;
+        }
+        // Paired targets (-94 Mic Gain 1+2, -95 Inst. Gain 3+4):
+        // each detent steps both inputs of the pair.
+        if target == -94 || target == -95 {
+            let high = encoder_high_arm(device);
+            let base = if target == -94 { 0 } else { 2 } + if high { 8 } else { 0 };
+            step_input_gain(device, base, steps, target);
+            step_input_gain(device, base + 1, steps, target);
             return;
         }
         let Some(pair) = encoder_pair(device, target) else {
@@ -743,6 +767,31 @@ fn phones_pair(device: &dyn RmeDevice, slot: usize) -> Option<usize> {
     }?;
     let order = device.output_display_order();
     Some(order.get(channel / 2).copied().unwrap_or(channel / 2))
+}
+
+/// Whether encoder targets name the high input arm (inputs
+/// 9..12): the profile capability mask carries bit 18 or bit 26.
+fn encoder_high_arm(device: &dyn RmeDevice) -> bool {
+    device.profile_id().is_some_and(|profile| {
+        crate::menu::arc_command_mask(profile, device.arc_generation()) & 0x0404_0000 != 0
+    })
+}
+
+/// Step one input's preamp gain by `steps` raw units, clamped to
+/// zero through the input's reported gain maximum. A channel
+/// without a gain control keeps the logged no-op path.
+fn step_input_gain(device: &mut dyn RmeDevice, index: usize, steps: i32, target: i16) {
+    let Some(input) = device.inputs().get(index) else {
+        log::debug!("ProgramKeys encoder target {target} not executed");
+        return;
+    };
+    let Some(gain) = input.gain else {
+        log::debug!("ProgramKeys encoder target {target} not executed");
+        return;
+    };
+    let max = input.gain_max.unwrap_or(u32::MAX);
+    let next = (gain as i64 + steps as i64).clamp(0, max as i64) as u32;
+    log_result(device.set_input_gain(index, next), "encoder mic gain");
 }
 
 /// Output pair an encoder-target code moves.
@@ -921,6 +970,115 @@ mod tests {
         assert_eq!(device.settings().output_mute_enable, !on);
         keys.apply_pc_mask(&mut device, 0x0001);
         assert_eq!(device.settings().output_mute_enable, on);
+    }
+
+    #[test]
+    fn external_input_resolves_under_its_key_mode() {
+        // Push mode: press writes on, release writes off. The
+        // rising-only toggle this replaced ignored the mode.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(36, MODE_PUSH);
+        let mut device = ucx2();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.settings().external_input);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.settings().external_input);
+        // Toggle mode still flips on the rising edge only.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(36, MODE_TOGGLE);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.settings().external_input);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(device.settings().external_input);
+    }
+
+    #[test]
+    fn mute_main_resolves_under_its_key_mode() {
+        // Push mode mutes while pressed and unmutes on release;
+        // the rising-edge toggle this replaced ignored the mode.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-30, MODE_PUSH);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[0].mute);
+        assert!(device.outputs()[1].mute);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.outputs()[0].mute);
+        assert!(!device.outputs()[1].mute);
+    }
+
+    #[test]
+    fn mute_phones_resolves_under_its_key_mode() {
+        // Mute Phones 1 (code -15) in Push mode mutes the pair
+        // while pressed and unmutes on release.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-15, MODE_PUSH);
+        let mut device = ucx2();
+        device.settings_mut().phones_out = Some(2);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[2].mute);
+        assert!(device.outputs()[3].mute);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.outputs()[2].mute);
+        assert!(!device.outputs()[3].mute);
+    }
+
+    #[test]
+    fn cue_phones_and_cue_main_resolve_under_their_key_modes() {
+        // Cue Phones 1 (code -10) in Push mode cues its pair while
+        // pressed and returns the cue to Main on release. Cue
+        // Main Out (code -14) in Enable mode selects Main on the
+        // rising edge.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-10, MODE_PUSH);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        device.settings_mut().phones_out = Some(2);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().cue_target_pair, Some(1));
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert_eq!(device.settings().cue_target_pair, Some(0));
+
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-14, MODE_ENABLE);
+        device.set_cue_target(Some(1)).unwrap();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().cue_target_pair, Some(0));
+    }
+
+    #[test]
+    fn mic_gain_detent_steps_the_named_input_by_one_raw_step() {
+        // UCX II (product 0x25) takes the low arm: code -91 is
+        // Mic Gain 2, input index 1. Two detents step the raw
+        // gain by two, clamped at the reported maximum.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -91;
+        let mut device = ucx2();
+        device.inputs_mut()[1].gain = Some(10);
+        device.inputs_mut()[1].gain_max = Some(65);
+        keys.apply_forwarded_encoder(&mut device, 2);
+        assert_eq!(device.inputs()[1].gain, Some(12));
+        keys.apply_forwarded_encoder(&mut device, 100);
+        assert_eq!(device.inputs()[1].gain, Some(65));
+        keys.apply_forwarded_encoder(&mut device, -100);
+        assert_eq!(device.inputs()[1].gain, Some(0));
+    }
+
+    #[test]
+    fn mic_gain_pair_detent_steps_both_inputs() {
+        // Code -94 is Mic Gain 1+2 on the low arm: one detent
+        // steps inputs 0 and 1 together.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -94;
+        let mut device = ucx2();
+        device.inputs_mut()[0].gain = Some(10);
+        device.inputs_mut()[0].gain_max = Some(65);
+        device.inputs_mut()[1].gain = Some(20);
+        device.inputs_mut()[1].gain_max = Some(65);
+        keys.apply_forwarded_encoder(&mut device, 1);
+        assert_eq!(device.inputs()[0].gain, Some(11));
+        assert_eq!(device.inputs()[1].gain, Some(21));
     }
 
     #[test]

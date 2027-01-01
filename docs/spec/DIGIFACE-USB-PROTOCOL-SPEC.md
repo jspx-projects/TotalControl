@@ -171,8 +171,12 @@ above 2, a source or destination field in `0x40..0x80` loses
 `0x20`, and at mode 6 and above loses a further `0x10`.
 The gate is set only on product `0x27`, only while its status
 word bit 20 is clear and its setup word reads zero.
-The setup word reads zero on one of the two product `0x27`
-transport variants.
+The setup word reads zero on product `0x27`.
+The gate refreshes only when status bit 20 changes: at a
+refresh it reads set exactly when bit 20 is clear and the
+setup word reads zero.
+The cached bit 20 seeds clear, so a unit that starts with
+bit 20 clear does not renumber until a 1-to-0 transition.
 The value keeps 15 bits while the scaled level lies in
 -16384..16383; outside that range it shifts right by 3
 (arithmetic) and carries bit 15 set.
