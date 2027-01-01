@@ -64,6 +64,21 @@ fn soloed(scene: &Scene, cid: ChannelId) -> bool {
     }
 }
 
+/// Classic solo value source. The solo stem is shared: under
+/// PFL mode the classic sender reads the Pfl cell (field
+/// `0x0a`) for input and playback instead of Solo. The output
+/// bus keeps Solo; its source under PFL mode is not decoded.
+fn solo_or_pfl(scene: &Scene, cid: ChannelId) -> bool {
+    if scene.settings.pfl_mode {
+        match cid {
+            ChannelId::Input(i) => return scene.inputs.get(i).is_some_and(|c| c.pfl),
+            ChannelId::Playback(i) => return scene.playbacks.get(i).is_some_and(|c| c.pfl),
+            ChannelId::Output(_) => {}
+        }
+    }
+    soloed(scene, cid)
+}
+
 fn pair_linked(scene: &Scene, cid: ChannelId) -> bool {
     let pair = match cid {
         ChannelId::Input(i) => return scene.settings.input_pair_link.get(i / 2).copied().unwrap_or(true),
@@ -219,6 +234,7 @@ pub fn page1(ctx: &mut FbCtx) {
     ctx.boolean("/1/speakerBLinked".into(), s.speaker_b_linked);
     ctx.boolean("/1/mainMuteFx".into(), s.mute_fx);
     ctx.boolean("/1/mainMono".into(), s.mono);
+    ctx.boolean("/1/mainExtIn".into(), s.external_input);
     ctx.boolean("/1/mainTalkback".into(), ctx.talkback_on);
     ctx.boolean("/1/globalMute".into(), any_muted(ctx.scene));
     ctx.boolean("/1/globalSolo".into(), any_soloed(ctx.scene));
@@ -313,15 +329,93 @@ pub fn page(ctx: &mut FbCtx, page: u8, groups: &[(bool, bool, bool); 4], active_
         1 => page1(ctx),
         2 => page2(ctx),
         3 => page3(ctx, groups, active_snapshot),
+        4 => page4(ctx),
         _ => {}
     }
 }
 
+/// Classic page 4: the selected output's RoomEQ block.  Ranges
+/// are the strip-template ranges (delay 0..42.5 ms, band gain
+/// -20..20 dB, band frequency 20..20000 Hz log, band Q 0.4..9.9,
+/// band type codes 0..3).  The volume correction reads the
+/// -24..+3 dB calibration range on an output carrying a RoomEQ
+/// block and the plain 0..65 channel-gain range elsewhere.  An
+/// output with no RoomEQ block sends zero defaults, as the
+/// host getter does.
+pub fn page4(ctx: &mut FbCtx) {
+    use crate::osc_rme::{page4_display_output, range_lin01};
+
+    let idx = page4_display_output(ctx.rme);
+    let out = ctx.scene.outputs.get(idx).cloned();
+    let room = out
+        .as_ref()
+        .and_then(|o| o.roomeq)
+        .unwrap_or_default();
+    let calibration = out.as_ref().is_some_and(|o| o.roomeq.is_some());
+
+    ctx.boolean("/4/leftChannel".into(), ctx.rme.left_active);
+    ctx.boolean("/4/rightChannel".into(), ctx.rme.right_active);
+    let delay = out.as_ref().map(|o| o.delay_ms).unwrap_or(0.0);
+    ctx.value("/4/reqDelay".into(), range_lin01(delay, 0.0, 42.5));
+    ctx.string("/4/reqDelayVal".into(), format!("{:.2} ms", delay));
+    let gain_value = out.as_ref().map(|o| o.gain_value).unwrap_or(0.0);
+    let (corr, corr_val) = if calibration {
+        (
+            range_lin01(gain_value, -24.0, 3.0),
+            format!("{gain_value:.1} dB"),
+        )
+    } else {
+        (range_lin01(gain_value, 0.0, 65.0), format!("{gain_value:.1} dB"))
+    };
+    ctx.value("/4/reqVolumeCorr".into(), corr);
+    ctx.string("/4/reqVolumeCorrVal".into(), corr_val);
+    ctx.boolean("/4/reqEnable".into(), room.enabled);
+    for (band_no, band_idx) in [(1usize, 0usize), (8, 7), (9, 8)] {
+        let code = room.bands[band_idx].type_code.unwrap_or(0).clamp(0, 3);
+        ctx.value(
+            format!("/4/reqType{band_no}"),
+            code as f32 / 3.0,
+        );
+        ctx.string(
+            format!("/4/reqType{band_no}Val"),
+            room_eq_type_name(band_idx, code).into(),
+        );
+    }
+    for (i, band) in room.bands.iter().enumerate() {
+        let n = i + 1;
+        ctx.value(
+            format!("/4/reqGain{n}"),
+            range_lin01(band.gain_db, -20.0, 20.0),
+        );
+        ctx.string(format!("/4/reqGain{n}Val"), format!("{:.1} dB", band.gain_db));
+        ctx.value(
+            format!("/4/reqFreq{n}"),
+            hz_freq(band.freq_hz as f32, 20.0, 20_000.0),
+        );
+        ctx.string(format!("/4/reqFreq{n}Val"), format!("{} Hz", band.freq_hz));
+        ctx.value(format!("/4/reqQ{n}"), range_lin01(band.q, 0.4, 9.9));
+        ctx.string(format!("/4/reqQ{n}Val"), format!("{:.1}", band.q));
+    }
+    ctx.string(
+        "/4/trackname".into(),
+        out.as_ref().map(|o| o.name.clone()).unwrap_or_default(),
+    );
+}
+
+fn room_eq_type_name(band: usize, code: i32) -> &'static str {
+    let names: [&str; 4] = match band {
+        0 => ["Bell", "Shelf", "High Pass", "Low Pass"],
+        _ => ["Bell", "Shelf", "Low Pass", "High Pass"],
+    };
+    names[code.clamp(0, 3) as usize]
+}
+
 /// Whether classic feedback suppresses this channel: the odd
-/// channel of a linked pair sends no non-exempt property.
-/// Gain (field `0x05`), phase (`0x07`), AutoSet (`0x10`) and
-/// the Room EQ band fields (`0x36..`) stay exempt. Laws:
-/// TOTALCONTROL-OSC-SPEC section 13.3.
+/// channel of a linked pair. Classic suppression is
+/// structural (the odd channel is absent from the present
+/// list), not the Global required-mask exempt set; only the
+/// right-side descriptors (`phaseRight`, `gainRight`) reach
+/// the odd partner. Laws: TOTALCONTROL-OSC-SPEC section 13.3.
 fn linked_odd_suppressed(scene: &Scene, cid: ChannelId) -> bool {
     let index = match cid {
         ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
@@ -334,7 +428,7 @@ fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
     let (gain, _) = channel_volume(ctx, cid);
     let pan = channel_pan(ctx, cid);
     let muted = muted(ctx.scene, cid);
-    let soloed = soloed(ctx.scene, cid);
+    let soloed = solo_or_pfl(ctx.scene, cid);
     let fader = crate::osc_rme::gain_to_fader(gain);
     if !suppressed {
         ctx.value(format!("/1/volume{n}"), fader);
@@ -347,13 +441,16 @@ fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
     match cid {
         ChannelId::Input(i) => {
             if let Some(ch) = ctx.scene.inputs.get(i).cloned() {
-                // Mic gain is the exempt gain field: it sends on
-                // the odd channel of a linked pair too.
-                if let Some(raw) = ch.gain {
-                    let norm = gain_norm(ctx, i, raw);
-                    let db = gain_db(i, raw);
-                    ctx.value(format!("/1/micgain{n}"), norm);
-                    ctx.string(format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                // The odd channel of a linked pair is absent
+                // from the present list; its mic gain does not
+                // send on its own bank slot.
+                if !suppressed {
+                    if let Some(raw) = ch.gain {
+                        let norm = gain_norm(ctx, i, raw);
+                        let db = gain_db(i, raw);
+                        ctx.value(format!("/1/micgain{n}"), norm);
+                        ctx.string(format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                    }
                 }
                 if !suppressed {
                     ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
@@ -448,13 +545,14 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
     let (gain, _) = channel_volume(ctx, cid);
     let pan = channel_pan(ctx, cid);
     let muted = muted(ctx.scene, cid);
-    let soloed = soloed(ctx.scene, cid);
+    let soloed = solo_or_pfl(ctx.scene, cid);
     let phase = rme_channel_phase(ctx, cid, false);
     let phase_right = rme_channel_phase(ctx, cid, true);
     let linked = pair_linked(ctx.scene, cid);
-    // The odd channel of a linked pair sends only its exempt
-    // properties (gain, phase, autoset); everything else on
-    // this page stays silent, as on page 1.
+    // The odd channel of a linked pair is absent from the
+    // present list: left-side properties stay silent. Only
+    // the right-side descriptors (phaseRight, gainRight)
+    // reach the odd partner, from the even partner's entry.
     let suppressed = linked_odd_suppressed(ctx.scene, cid);
 
     if !suppressed {
@@ -465,8 +563,10 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
         ctx.boolean("/2/mute".into(), muted);
         ctx.boolean("/2/solo".into(), soloed);
     }
-    if let Some(phase) = phase {
-        ctx.boolean("/2/phase".into(), phase);
+    if !suppressed {
+        if let Some(phase) = phase {
+            ctx.boolean("/2/phase".into(), phase);
+        }
     }
     if let Some(phase_right) = phase_right {
         ctx.boolean("/2/phaseRight".into(), phase_right);
@@ -497,7 +597,9 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ctx.boolean("/2/instrument".into(), ch.instrument);
             ctx.boolean("/2/pad".into(), ch.pad);
         }
-        ctx.boolean("/2/autoset".into(), ch.autoset);
+        if !suppressed {
+            ctx.boolean("/2/autoset".into(), ch.autoset);
+        }
         if !suppressed {
             let level = ch
                 .level
@@ -536,6 +638,7 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             ctx.boolean("/2/talkbackSel".into(), ch.talkback);
             ctx.boolean("/2/noTrim".into(), ch.no_trim);
             ctx.boolean("/2/loopback".into(), ch.loopback);
+            ctx.value("/2/crossFeed".into(), ch.crossfeed as f32 / 5.0);
         }
 
         let low_cut = rme_channel_low_cut(ctx, cid);
@@ -576,7 +679,7 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             );
             ctx.value(
                 format!("/2/eqGain{}", band + 1),
-                (b.gain_db + 24.0) / 48.0,
+                crate::osc_rme::range_lin01(b.gain_db, -20.0, 20.0),
             );
             ctx.string(
                 format!("/2/eqGain{}Val", band + 1),
@@ -590,11 +693,11 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
                 format!("/2/eqFreq{}Val", band + 1),
                 format!("{} Hz", b.freq_hz),
             );
-            let q = ((b.q.max(0.05).log10() + 1.0) / 2.0).clamp(0.0, 1.0);
+            let q = crate::osc_rme::range_lin01(b.q, 0.7, 5.0);
             ctx.value(format!("/2/eqQ{}", band + 1), q);
             ctx.string(
                 format!("/2/eqQ{}Val", band + 1),
-                format!("{:.2}", b.q),
+                format!("{:.1}", b.q),
             );
         }
     }
@@ -708,16 +811,16 @@ mod tests {
     }
 
     #[test]
-    fn page1_suppresses_non_exempt_fields_on_the_linked_odd_channel() {
-        // Input 1 is the odd side of a linked pair: volume, pan,
-        // mute, solo, phantom and trackname stay silent, while
-        // the exempt mic gain still sends.
+    fn page1_suppresses_fields_on_the_linked_odd_channel() {
+        // Input 1 is the odd side of a linked pair: it is absent
+        // from the present list, so volume, pan, mute, solo,
+        // mic gain, phantom and trackname all stay silent.
         let mut scene =
             totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
         scene.inputs[1].gain = Some(10);
         let rme = RmeState::default();
         let addrs = ctx_page1(&scene, &rme, ChannelId::Input(1), 2);
-        assert!(addrs.iter().any(|a| a == "/1/micgain2"), "{addrs:?}");
+        assert!(!addrs.iter().any(|a| a == "/1/micgain2"), "{addrs:?}");
         assert!(!addrs.iter().any(|a| a == "/1/volume2"), "{addrs:?}");
         assert!(!addrs.iter().any(|a| a == "/1/trackname2"), "{addrs:?}");
         assert!(!addrs.iter().any(|a| a == "/1/phantom/1/2"), "{addrs:?}");
@@ -728,9 +831,10 @@ mod tests {
     }
 
     #[test]
-    fn page2_suppresses_non_exempt_fields_on_the_linked_odd_channel() {
-        // Input 1 is the odd side of a linked pair: only the
-        // exempt gain, phase and autoset properties send.
+    fn page2_suppresses_left_properties_on_the_linked_odd_channel() {
+        // Input 1 is the odd side of a linked pair: left phase
+        // and autoset stay silent; the right-side gain still
+        // sends from the pair entry.
         let mut scene =
             totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
         scene.inputs[1].gain = Some(10);
@@ -742,12 +846,168 @@ mod tests {
         let out = ctx_out(&scene, &rme);
         let has = |addr: &str| out.iter().any(|(a, _)| a == addr);
         assert!(has("/2/gain"), "{out:?}");
-        assert!(has("/2/phase"), "{out:?}");
-        assert!(has("/2/autoset"), "{out:?}");
+        assert!(!has("/2/phase"), "{out:?}");
+        assert!(!has("/2/autoset"), "{out:?}");
         assert!(!has("/2/volume"), "{out:?}");
         assert!(!has("/2/phantom"), "{out:?}");
         assert!(!has("/2/stereo"), "{out:?}");
         assert!(!has("/2/trackname"), "{out:?}");
+    }
+
+    #[test]
+    fn solo_stem_carries_pfl_under_pfl_mode_on_input() {
+        // Under PFL mode the classic solo stem reads the Pfl
+        // cell on input/playback; with PFL mode off it reads
+        // Solo.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.inputs[0].pfl = true;
+        scene.inputs[0].solo = false;
+        let rme = RmeState::default();
+        let solo_value = |scene: &Scene| {
+            let out = ctx_out(scene, &rme);
+            out.iter()
+                .find(|(a, _)| a == "/2/solo")
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(solo_value(&scene), Some(OscType::Float(0.0)));
+        scene.settings.pfl_mode = true;
+        assert_eq!(solo_value(&scene), Some(OscType::Float(1.0)));
+    }
+
+    #[test]
+    fn page1_sends_main_ext_in() {
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.settings.external_input = true;
+        let rme = RmeState::default();
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page1(&mut ctx);
+        let found = ctx.out.iter().any(|p| match p {
+            OscPacket::Message(m) => {
+                m.addr == "/1/mainExtIn" && m.args.first() == Some(&OscType::Float(1.0))
+            }
+            _ => false,
+        });
+        assert!(found, "mainExtIn feedback sent");
+    }
+
+    #[test]
+    fn page2_sends_crossfeed_normalized_by_five() {
+        // Classic descriptor scale 7 over the 0..5 crossfeed
+        // range: wire value is code / 5.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.outputs[0].crossfeed = 5;
+        let rme = RmeState::default();
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page2_channel(&mut ctx, ChannelId::Output(0));
+        let found = ctx.out.iter().any(|p| match p {
+            OscPacket::Message(m) => {
+                m.addr == "/2/crossFeed" && m.args.first() == Some(&OscType::Float(1.0))
+            }
+            _ => false,
+        });
+        assert!(found, "crossFeed feedback sent");
+    }
+
+    #[test]
+    fn page4_sends_room_eq_over_template_ranges() {
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        let out = &mut scene.outputs[0];
+        out.name = "Main".into();
+        out.delay_ms = 21.25;
+        out.gain_value = -24.0;
+        out.roomeq = Some(totalcontrol_core::channel::RoomEq {
+            enabled: true,
+            bands: [
+                totalcontrol_core::channel::RoomEqBand {
+                    gain_db: 20.0,
+                    freq_hz: 20000,
+                    q: 9.9,
+                    type_code: Some(2),
+                },
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+                totalcontrol_core::channel::RoomEqBand::default(),
+            ],
+        });
+        let rme = RmeState::default();
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page4(&mut ctx);
+        let get = |addr: &str| {
+            ctx.out.iter().find_map(|p| match p {
+                OscPacket::Message(m) if m.addr == addr => m.args.first().cloned(),
+                _ => None,
+            })
+        };
+        assert_eq!(get("/4/reqEnable"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqDelay"), Some(OscType::Float(0.5)));
+        assert!(matches!(get("/4/reqDelayVal"), Some(OscType::String(s)) if s == "21.25 ms"));
+        // Calibration range: -24 dB is the bottom.
+        assert_eq!(get("/4/reqVolumeCorr"), Some(OscType::Float(0.0)));
+        assert_eq!(get("/4/reqGain1"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqFreq1"), Some(OscType::Float(1.0)));
+        assert_eq!(get("/4/reqQ1"), Some(OscType::Float(1.0)));
+        assert!(matches!(get("/4/reqType1Val"), Some(OscType::String(s)) if s == "High Pass"));
+        assert!(matches!(get("/4/trackname"), Some(OscType::String(s)) if s == "Main"));
+        assert_eq!(get("/4/leftChannel"), Some(OscType::Float(1.0)));
+        // Right-only shows the odd partner.
+        let rme_right = RmeState {
+            right_active: true,
+            left_active: false,
+            ..RmeState::default()
+        };
+        let mut ctx = FbCtx {
+            scene: &scene,
+            rme: &rme_right,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page4(&mut ctx);
+        let gain1 = ctx.out.iter().find_map(|p| match p {
+            OscPacket::Message(m) if m.addr == "/4/reqGain1" => m.args.first().cloned(),
+            _ => None,
+        });
+        // Output 1 carries no RoomEQ block: zero defaults.
+        assert_eq!(gain1, Some(OscType::Float(0.5)));
     }
 
     #[test]

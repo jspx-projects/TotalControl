@@ -170,7 +170,10 @@ enum Bank {
 /// a backend owns it and feeds it decoded edges.
 #[derive(Debug, Clone)]
 pub struct ProgramKeys {
-    pub device_assignments: [KeyAssignment; 7],
+    /// All twelve device-bank rows: the seven wire-delivered
+    /// rows plus F4..F8, which arrive as host keyboard edges
+    /// through [`ProgramKeys::apply_host_key`].
+    pub device_assignments: [KeyAssignment; 12],
     pub pc_assignments: [KeyAssignment; 16],
     /// Previous device-bank key mask (bits 0..6 = Prog/A..F).
     device_mask: u8,
@@ -195,8 +198,11 @@ pub struct ProgramKeys {
 
 impl Default for ProgramKeys {
     fn default() -> Self {
+        let mut device_assignments = [DEVICE_DEFAULTS[0]; 12];
+        device_assignments[..7].copy_from_slice(&DEVICE_DEFAULTS);
+        device_assignments[7..].copy_from_slice(&DEVICE_EXTRA_DEFAULTS);
         Self {
-            device_assignments: DEVICE_DEFAULTS,
+            device_assignments,
             pc_assignments: PC_DEFAULTS,
             device_mask: 0,
             pc_mask: 0,
@@ -211,8 +217,8 @@ impl Default for ProgramKeys {
 }
 
 impl ProgramKeys {
-    /// Install a stored assignment configuration. Rows beyond the
-    /// wire-delivered lengths are kept by the caller, not here.
+    /// Install a stored assignment configuration. Rows beyond
+    /// either bank's length are kept by the caller, not here.
     pub fn apply_config(&mut self, config: &ProgramKeysConfig) {
         // A row whose old code was an encoder function carries the
         // bank's current encoder function: when the row changes, the
@@ -300,6 +306,20 @@ impl ProgramKeys {
                 let assignment = self.pc_assignments[index as usize];
                 self.execute_key(device, Bank::Pc, assignment, mask & bit != 0);
             }
+        }
+    }
+
+    /// Apply one host keyboard F4..F8 press: device-bank rows
+    /// 7..=11, press only. No wire word delivers these rows;
+    /// the GUI focused-window keyboard path is the edge
+    /// source, and snapshot codes on these rows execute
+    /// through the GUI/server snapshot plumbing rather than
+    /// this executor (their codes log-and-skip here, as PC-bank
+    /// snapshot codes do).
+    pub fn apply_host_key(&mut self, device: &mut dyn RmeDevice, row: usize) {
+        if (7..=11).contains(&row) {
+            let assignment = self.device_assignments[row];
+            self.execute_key(device, Bank::Device, assignment, true);
         }
     }
 
@@ -1183,6 +1203,48 @@ mod tests {
             before - 1.0
         );
         assert_eq!(device.inputs()[1].dynamics.unwrap().gain_db, 0.0);
+    }
+
+    #[test]
+    fn host_key_rows_default_to_snapshots_one_through_five() {
+        // Rows 7..=11 (F4..F8) hold DEVICE_EXTRA_DEFAULTS in the
+        // executor, not just in the stored configuration.
+        let keys = ProgramKeys::default();
+        for (offset, assignment) in DEVICE_EXTRA_DEFAULTS.iter().enumerate() {
+            assert_eq!(keys.device_assignments[7 + offset], *assignment);
+        }
+    }
+
+    #[test]
+    fn config_change_applies_encoder_follow_on_a_host_key_row() {
+        // Row 7 carried the selected encoder function; changing
+        // its assignment moves the device-bank encoder function
+        // exactly as on rows 0..=6.
+        let mut keys = ProgramKeys::default();
+        keys.device_assignments[7] = key(-89, MODE_TOGGLE);
+        keys.device_encoder_fn = -89;
+        let mut config = ProgramKeysConfig::default();
+        config.device[7] = key(23, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.device_encoder_fn, 0);
+        assert_eq!(keys.device_assignments[7], key(23, MODE_TOGGLE));
+    }
+
+    #[test]
+    fn host_key_press_executes_a_non_snapshot_code() {
+        // F4 assigned to Mono (34): one press toggles it.
+        let mut keys = ProgramKeys::default();
+        let mut config = ProgramKeysConfig::default();
+        config.device[7] = key(34, MODE_TOGGLE);
+        keys.apply_config(&config);
+        let mut device = ucx2();
+        let before = device.settings().mono;
+        keys.apply_host_key(&mut device, 7);
+        assert_eq!(device.settings().mono, !before);
+        // Rows outside 7..=11 are not host keys: row 0 keeps
+        // its wire-word path and does not execute here.
+        keys.apply_host_key(&mut device, 0);
+        assert_eq!(device.settings().mono, !before);
     }
 
     #[test]

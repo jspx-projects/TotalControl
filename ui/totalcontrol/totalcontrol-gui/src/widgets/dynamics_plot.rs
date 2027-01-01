@@ -36,7 +36,7 @@ fn transfer(db: f32, d: &Dynamics) -> f32 {
     if d.exp_ratio > 1.0 && db < d.exp_threshold_db {
         y = d.exp_threshold_db + (db - d.exp_threshold_db) * d.exp_ratio;
     }
-    (y + d.gain_db).clamp(OUT_MIN, OUT_MAX)
+    y + d.gain_db
 }
 
 /// The two threshold ordinates on the plot axis, ordered: the
@@ -143,22 +143,72 @@ impl<Message> canvas::Program<Message> for DynamicsPlot {
             if to - from < 0.01 {
                 return;
             }
+            // The curve is cut off at the plot's ±boundaries with
+            // interpolated crossing points (GUI-SPEC §4.1, §6):
+            // out-of-range runs are not drawn, never drawn flat
+            // along the boundary. `transfer` is monotonic, so each
+            // sampled stretch clips to one in-range interval.
             let steps = 60;
-            let mut points = Vec::with_capacity(steps + 1);
+            let mut samples = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
                 let db = from + (to - from) * (i as f32 / steps as f32);
-                points.push(Point::new(
-                    x_of(db, plot),
-                    y_of(transfer(db, &self.dynamics), plot),
-                ));
+                samples.push((db, transfer(db, &self.dynamics)));
             }
-            let path = Path::new(|p| {
-                p.move_to(points[0]);
-                for point in &points[1..] {
-                    p.line_to(*point);
+            let stroke_run = |frame: &mut Frame, run: &[Point]| {
+                if run.len() < 2 {
+                    return;
                 }
-            });
-            frame.stroke(&path, Stroke::default().with_color(colour).with_width(width));
+                let path = Path::new(|p| {
+                    p.move_to(run[0]);
+                    for point in &run[1..] {
+                        p.line_to(*point);
+                    }
+                });
+                frame.stroke(&path, Stroke::default().with_color(colour).with_width(width));
+            };
+            let mut run: Vec<Point> = Vec::new();
+            for pair in samples.windows(2) {
+                let (db0, y0) = pair[0];
+                let (db1, y1) = pair[1];
+                if (y1 - y0).abs() < f32::EPSILON {
+                    continue;
+                }
+                let t_lo = ((OUT_MIN - y0) / (y1 - y0)).clamp(0.0, 1.0);
+                let t_hi = ((OUT_MAX - y0) / (y1 - y0)).clamp(0.0, 1.0);
+                let (ta, tb) = if t_lo <= t_hi { (t_lo, t_hi) } else { (t_hi, t_lo) };
+                let ya = y0 + (y1 - y0) * ta;
+                let yb = y0 + (y1 - y0) * tb;
+                if ta >= tb || ya < OUT_MIN || yb > OUT_MAX {
+                    // No in-range stretch in this pair (ta == tb is
+                    // a single boundary touch): close any open run.
+                    if !run.is_empty() {
+                        stroke_run(&mut frame, &run);
+                        run.clear();
+                    }
+                    continue;
+                }
+                let at = |t: f32| {
+                    Point::new(
+                        x_of(db0 + (db1 - db0) * t, plot),
+                        y_of(y0 + (y1 - y0) * t, plot),
+                    )
+                };
+                let (pa, pb) = (at(ta), at(tb));
+                match run.last() {
+                    Some(last) if (*last - pa).x.abs() < 0.01 && (*last - pa).y.abs() < 0.01 => {
+                        run.push(pb);
+                    }
+                    _ => {
+                        if !run.is_empty() {
+                            stroke_run(&mut frame, &run);
+                        }
+                        run = vec![pa, pb];
+                    }
+                }
+            }
+            if !run.is_empty() {
+                stroke_run(&mut frame, &run);
+            }
         };
 
         segment(IN_MIN, low, green);
@@ -190,15 +240,25 @@ impl<Message> canvas::Program<Message> for DynamicsPlot {
                 advanced_text::Alignment::Left,
                 iced::alignment::Vertical::Top,
             );
-            // The 0 dB output reading stands over its gridline
-            // like the EQ plot's, unless the plot is too short
-            // for it to clear the +24 reading above it: two
-            // readings never overlap.
-            let zero_y = y_of(0.0, plot);
-            if zero_y - plot.y > (2.0 * style.label_size + 2.0) * scale {
+            // The output readings stand at the left inside over
+            // their gridlines (GUI-SPEC §6): every labelled
+            // output gridline carries its value there. The 0 dB
+            // reading yields when the plot is too short for it to
+            // clear the +24 reading above it: two readings never
+            // overlap.
+            for db in [-60.0, -40.0, -20.0, 0.0] {
+                if db == 0.0 {
+                    let zero_y = y_of(0.0, plot);
+                    if zero_y - plot.y <= (2.0 * style.label_size + 2.0) * scale {
+                        continue;
+                    }
+                }
                 label(
-                    "0".into(),
-                    Point::new(plot.x + 3.0 * scale, zero_y - 2.0 * scale),
+                    format!("{db:.0}"),
+                    Point::new(
+                        plot.x + 3.0 * scale,
+                        y_of(db, plot) - 2.0 * scale,
+                    ),
                     advanced_text::Alignment::Left,
                     iced::alignment::Vertical::Bottom,
                 );

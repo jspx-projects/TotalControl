@@ -140,6 +140,21 @@ fn output_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder
     if let Some(d) = &c.dynamics {
         dynamics_records(out, 2, i, d);
     }
+    if let Some(room) = &c.roomeq {
+        out.push(channel_record(2, i as u8, 0x0035, on(room.enabled)));
+        out.push(channel_record(2, i as u8, 0x0036, c.delay_ms.max(0.0)));
+        for (j, band) in room.bands.iter().enumerate() {
+            let base = 0x0037u16 + (j as u16) * 3;
+            out.push(channel_record(2, i as u8, base, band.freq_hz as f32));
+            out.push(channel_record(2, i as u8, base + 1, band.q));
+            out.push(channel_record(2, i as u8, base + 2, band.gain_db));
+        }
+        for (band, prop) in [(0usize, 0x0052u16), (7, 0x0053), (8, 0x0054)] {
+            if let Some(code) = room.bands[band].type_code {
+                out.push(channel_record(2, i as u8, prop, code as f32));
+            }
+        }
+    }
 }
 
 /// Channel-global solo flag of one internal source channel (18+ = playback).

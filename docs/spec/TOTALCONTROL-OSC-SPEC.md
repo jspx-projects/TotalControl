@@ -297,6 +297,7 @@ scales.
 | `/2/talkbackSel` | Include in talkback | `Toggle` | outputs |
 | `/2/noTrim` | Exclude from trim | `Toggle` | outputs |
 | `/2/loopback` | Loopback | `Toggle` | outputs |
+| `/2/crossFeed` | Crossfeed strength | `Lin01` (code ÷ 5) | outputs |
 | `/2/recordEnable` | Record enable | `Toggle` | all |
 | `/2/playChannel` | Playback track | `Direct` | playback |
 | `/2/lowcutEnable` | Low cut enable | `Toggle` | inputs, outputs |
@@ -304,16 +305,16 @@ scales.
 | `/2/lowcutGrade` | Low cut slope | `Lin01` | inputs, outputs |
 | `/2/eqEnable` | Parametric EQ enable | `Toggle` | inputs, outputs |
 | `/2/eqType1` | Band 1 type | `Lin01` | inputs, outputs |
-| `/2/eqGain1` | Band 1 gain | `Lin01` | inputs, outputs |
+| `/2/eqGain1` | Band 1 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq1` | Band 1 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ1` | Band 1 Q | `Lin01` | inputs, outputs |
-| `/2/eqGain2` | Band 2 gain | `Lin01` | inputs, outputs |
+| `/2/eqQ1` | Band 1 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
+| `/2/eqGain2` | Band 2 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq2` | Band 2 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ2` | Band 2 Q | `Lin01` | inputs, outputs |
+| `/2/eqQ2` | Band 2 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
 | `/2/eqType3` | Band 3 type | `Lin01` | inputs, outputs |
-| `/2/eqGain3` | Band 3 gain | `Lin01` | inputs, outputs |
+| `/2/eqGain3` | Band 3 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq3` | Band 3 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ3` | Band 3 Q | `Lin01` | inputs, outputs |
+| `/2/eqQ3` | Band 3 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
 | `/2/compexpEnable` | Compressor/Expander enable | `Toggle` | inputs, outputs |
 | `/2/compexpGain` | Make-up gain | `Lin01` | inputs, outputs |
 | `/2/compexpAttack` | Attack | `Lin01` | inputs, outputs |
@@ -415,8 +416,9 @@ Recorder paths:
 
 ## 9. Page 4 — Room EQ
 
-Selecting page 4 selects the output bus. `/4/track+` and `/4/track-` move the
-selected output channel; page 2 then edits that output. Room EQ is a host
+Selecting page 4 selects the output bus. Any `/4/...` message also forces
+the host bus to output. `/4/track+` and `/4/track-` move the selected
+output channel; page 2 then edits that output. Room EQ is a host
 application feature; it has no UCX register mapping.
 
 | Path | Function | Scale |
@@ -424,16 +426,30 @@ application feature; it has no UCX register mapping.
 | `/4/leftChannel` | Select left channel | `Toggle` |
 | `/4/rightChannel` | Select right channel | `Toggle` |
 | `/4/reqEnable` | Room EQ enable | `Toggle` |
-| `/4/reqDelay` | Delay | `Lin01` |
+| `/4/reqDelay` | Delay | `Lin01`; receive maps 0..1 to 0..42.5 ms |
 | `/4/reqVolumeCorr` | Volume correction | `Lin01` |
-| `/4/reqTypeN` | Band N type | `Lin01` |
-| `/4/reqGainN` | Band N gain | `Lin01` |
-| `/4/reqFreqN` | Band N frequency | `Freq` |
-| `/4/reqQN` | Band N Q | `Lin01` |
+| `/4/reqTypeN` | Band N type | `Lin01`; code 0..3 over the full range |
+| `/4/reqGainN` | Band N gain | `Lin01`; receive maps 0..1 to −20..20 dB |
+| `/4/reqFreqN` | Band N frequency | `Freq`; 20..20000 Hz |
+| `/4/reqQN` | Band N Q | `Lin01`; receive maps 0..1 to 0.4..9.9 |
 | `/4/trackname` | Channel name | `String` |
 
-`N` is 1 through 9. When both `leftChannel` and `rightChannel` are active the
-left channel's values are displayed and sent to both sides.
+`N` is 1 through 9. Band 1 and band 8/9 types name the codes Bell, Shelf,
+High Pass and Low Pass (band 1 orders its last two Low Pass, High Pass).
+Band gains step by 0.1 dB, frequencies to the nearest Hz and Q values by
+0.1 on receive. Each value path carries a `Val` companion: delay in ms,
+frequency in Hz, Q bare, gain and volume correction in dB, type by name.
+
+| Term | Definition |
+|---|---|
+| display channel | the output whose values page 4 shows: the left channel, unless only the right channel is active, then the right channel of the pair |
+| calibration range | volume correction spans −24..3 dB on an output that carries a Room EQ block, and the plain 0..65 channel-gain range on any other output |
+
+At least one of `leftChannel` and `rightChannel` is active at all times.
+A right-channel-only selection displays the right channel. When both are
+active the left channel's values are displayed, and a received value
+applies to both sides of the pair. `reqVolumeCorr` carries the output
+gain value in the calibration range.
 
 ## 10. Feedback
 
@@ -746,12 +762,12 @@ current device and channel type support.
 | `stereo` | Boolean | all |
 | `record` | Boolean | input, output |
 | `name` | String | all |
-| `playchan` | Index | playback |
+| `playchan` | Index | input, output |
 | `msproc` | Boolean | all |
 | `phase` | Boolean | all |
 | `width` | Number | input, playback |
 | `pfl` | Boolean | input, playback |
-| `gain` | dB | input |
+| `gain` | dB | input, output |
 | `reflevel` | Index | input, output |
 | `48v` | Boolean | input |
 | `instrument` | Boolean | input |
@@ -780,7 +796,20 @@ expose those paths.
 State feedback sends `record` only on input and output channels of
 the products UFX, UFX+, UFX II, UFX III and UCX II.
 State feedback never sends `record` on a playback channel.
-State feedback sends `autoset` only on input channels of those products.
+State feedback sends `playchan` on input and output channels of
+those products.
+State feedback sends `48v`, `instrument`, `pad` and `autoset` on
+input channels whose capability mask carries bits 3, 4, 5 and 21.
+State feedback sends `fxsend` where the capability mask carries
+bit 7 (input and playback).
+State feedback sends output `reflevel` where the capability mask
+carries any of bits 6, 16, 17, 20, 22 and 26.
+State feedback sends output `fxreturn` and `loopback` where the
+capability mask carries bits 18 and 19.
+State feedback sends output `gain` where the capability mask
+carries bit 28.
+`playchan`, `autoset` and output `gain` send on the odd channel
+of a linked pair.
 State feedback sends `pfl` only on input and playback channels, and only
 while PFL replaces Solo (Live Mode) is on.
 State feedback sends an EQ band type only for bands 1 and 3; band 2 is
@@ -790,9 +819,16 @@ State feedback suppresses the non-exempt strip fields of the odd
 channel of a linked pair.
 Gain, phase, autoset and the Room EQ band fields are exempt.
 The Room EQ enable field is not exempt.
-Classic feedback applies the same suppression on its page
-channels: the odd channel of a linked pair sends only its
-exempt gain, phase and autoset properties.
+Classic feedback suppression is structural, not the Global
+exempt set: the odd channel of a linked pair is absent from
+the present list, so it sends no left-side property on its
+own entry — no page-1 mic gain, no page-2 left phase, no
+page-2 autoset. The right-side descriptors (`phaseRight`,
+`gainRight`) reach the odd partner from the even partner's
+entry. Classic solo stems carry the Pfl cell while PFL
+replaces Solo is on, on input and playback channels; on
+outputs they carry Solo. A received classic solo write under
+PFL mode sets the Pfl cell on input and playback channels.
 A playback pair is linked when its even partner is not split.
 
 ### 13.4 Matrix fields

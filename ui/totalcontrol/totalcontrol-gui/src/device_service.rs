@@ -1320,6 +1320,36 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_room_eq(
+        &mut self,
+        idx: usize,
+        room: &totalcontrol_core::channel::RoomEq,
+    ) -> Result<(), Error> {
+        // Same local-model law as `set_output_eq` above.
+        if let Some(out) = self.scene.outputs.get_mut(idx) {
+            out.roomeq = Some(*room);
+        }
+        let room = *room;
+        self.run_checked(move |d| d.set_room_eq(idx, &room));
+        Ok(())
+    }
+
+    fn set_output_delay_ms(&mut self, idx: usize, ms: f32) -> Result<(), Error> {
+        if let Some(out) = self.scene.outputs.get_mut(idx) {
+            out.delay_ms = ms.max(0.0);
+        }
+        self.run_checked(move |d| d.set_output_delay_ms(idx, ms));
+        Ok(())
+    }
+
+    fn set_output_gain_value(&mut self, idx: usize, v: f32) -> Result<(), Error> {
+        if let Some(out) = self.scene.outputs.get_mut(idx) {
+            out.gain_value = v;
+        }
+        self.run_checked(move |d| d.set_output_gain_value(idx, v));
+        Ok(())
+    }
+
     fn apply_input_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
         // Same local-model law as `set_output_eq` above: a whole
         // EQ block applied now reads back in the next

@@ -954,6 +954,9 @@ impl RmeDevice for DeviceHandle {
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_pfl_mode(pfl, exclusive))
     }
+    fn apply_host_key(&mut self, row: usize) {
+        delegate!(self, apply_host_key(row))
+    }
     fn set_channel_fx_send(
         &mut self,
         channel: ChannelId,
@@ -1082,6 +1085,27 @@ impl RmeDevice for DeviceHandle {
         eq: &totalcontrol_core::channel::InputEq,
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_output_eq(idx, eq))
+    }
+    fn set_room_eq(
+        &mut self,
+        idx: usize,
+        room: &totalcontrol_core::channel::RoomEq,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_room_eq(idx, room))
+    }
+    fn set_output_delay_ms(
+        &mut self,
+        idx: usize,
+        ms: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_output_delay_ms(idx, ms))
+    }
+    fn set_output_gain_value(
+        &mut self,
+        idx: usize,
+        v: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_output_gain_value(idx, v))
     }
     fn capture_scene(&self) -> Scene {
         delegate!(self, capture_scene)
@@ -2913,6 +2937,15 @@ pub enum Message {
         field: &'static str,
         value: f32,
     },
+    /// One classic page-4 RoomEQ edit in model units.  `field` is
+    /// one of `delay`, `volume_corr`, `gain`, `freq`, `q`, `type`;
+    /// `band` is 0-based and used by the band fields.
+    RoomEqField {
+        output: usize,
+        band: usize,
+        field: &'static str,
+        value: f32,
+    },
     /// Per-output FX Return level in dB.
     FxReturnChanged(usize, f32),
     /// Per-channel FX send level in dB.
@@ -3282,6 +3315,10 @@ pub enum Message {
     /// Recalls "Mix `u8`" (1-8) and marks it as the slot `SnapshotStore`
     /// will save into.
     SnapshotClicked(u8),
+    /// Host keyboard F4..F8 press, device-bank row 7..=11. The
+    /// focused window is the edge source (TMFX WM_KEYDOWN
+    /// scope); snapshot codes execute through `SnapshotClicked`.
+    HostFunctionKey(u8),
     SnapshotStore,
     /// The sidebar Snapshots panel's Load Record/Play with Snapshot
     /// toggle.
@@ -8528,6 +8565,17 @@ fn channel_is_soloed(state: &TotalControl, cid: ChannelId) -> bool {
     }
 }
 
+/// Classic solo value source: under PFL mode the solo stem
+/// carries the Pfl cell on input/playback. Output keeps Solo.
+fn channel_solo_or_pfl(state: &TotalControl, cid: ChannelId) -> bool {
+    if state.device.settings().pfl_mode
+        && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
+        return channel_is_pfl(state, cid);
+    }
+    channel_is_soloed(state, cid)
+}
+
 /// Whether one input or playback PFL control is active.  PFL is independent
 /// of Solo; only the presented control changes with PFL Mode.
 fn channel_is_pfl(state: &TotalControl, cid: ChannelId) -> bool {
@@ -9716,6 +9764,20 @@ fn rme_toggle_message(state: &TotalControl, target: crate::osc_rme::RmeToggle) -
                 1.0
             },
         },
+        T::RoomEqEnable(i) => {
+            let cur = state
+                .device
+                .outputs()
+                .get(i)
+                .and_then(|o| o.roomeq)
+                .is_some_and(|r| r.enabled);
+            Message::RoomEqField {
+                output: i,
+                band: 0,
+                field: "enable",
+                value: if cur { 0.0 } else { 1.0 },
+            }
+        }
     })
 }
 
@@ -10853,7 +10915,7 @@ fn rme_page1_channel(state: &mut TotalControl, cid: ChannelId, n: usize) {
     let (gain, _) = rme_channel_volume(state, cid);
     let pan = rme_channel_pan(state, cid);
     let muted = channel_is_muted(state, cid);
-    let soloed = channel_is_soloed(state, cid);
+    let soloed = channel_solo_or_pfl(state, cid);
     let fader = crate::osc_rme::gain_to_fader(gain);
     rme_value(state, format!("/1/volume{n}"), fader);
     rme_string(state, format!("/1/volume{n}Val"), rme_db_string(gain));
@@ -10868,11 +10930,17 @@ fn rme_page1_channel(state: &mut TotalControl, cid: ChannelId, n: usize) {
     match cid {
         ChannelId::Input(i) => {
             if let Some(ch) = state.device.inputs().get(i).cloned() {
-                if let Some(raw) = ch.gain {
-                    let norm = rme_gain_norm(state, i, raw);
-                    let db = rme_gain_db(state, i, raw);
-                    rme_value(state, format!("/1/micgain{n}"), norm);
-                    rme_string(state, format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                // The odd channel of a linked pair is absent
+                // from the present list; its mic gain does not
+                // send on its own bank slot.
+                let odd_linked = i % 2 == 1 && pair_linked(state, cid);
+                if !odd_linked {
+                    if let Some(raw) = ch.gain {
+                        let norm = rme_gain_norm(state, i, raw);
+                        let db = rme_gain_db(state, i, raw);
+                        rme_value(state, format!("/1/micgain{n}"), norm);
+                        rme_string(state, format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                    }
                 }
                 rme_bool(state, format!("/1/phantom/1/{n}"), ch.phantom);
             }
@@ -10961,10 +11029,12 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     let (gain, _) = rme_channel_volume(state, cid);
     let pan = rme_channel_pan(state, cid);
     let muted = channel_is_muted(state, cid);
-    let soloed = channel_is_soloed(state, cid);
+    let soloed = channel_solo_or_pfl(state, cid);
     let phase = rme_channel_phase(state, cid, false);
     let phase_right = rme_channel_phase(state, cid, true);
     let linked = pair_linked(state, cid);
+    let odd_linked = matches!(cid, ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) if i % 2 == 1)
+        && linked;
 
     rme_value(
         state,
@@ -10976,8 +11046,10 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
     rme_string(state, "/2/panVal".into(), rme_pan_string(pan));
     rme_bool(state, "/2/mute".into(), muted);
     rme_bool(state, "/2/solo".into(), soloed);
-    if let Some(phase) = phase {
-        rme_bool(state, "/2/phase".into(), phase);
+    if !odd_linked {
+        if let Some(phase) = phase {
+            rme_bool(state, "/2/phase".into(), phase);
+        }
     }
     if let Some(phase_right) = phase_right {
         rme_bool(state, "/2/phaseRight".into(), phase_right);
@@ -11004,7 +11076,9 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
         rme_bool(state, "/2/phantom".into(), ch.phantom);
         rme_bool(state, "/2/instrument".into(), ch.instrument);
         rme_bool(state, "/2/pad".into(), ch.pad);
-        rme_bool(state, "/2/autoset".into(), ch.autoset);
+        if !odd_linked {
+            rme_bool(state, "/2/autoset".into(), ch.autoset);
+        }
         let level = ch
             .level
             .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
@@ -11041,6 +11115,7 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
         rme_bool(state, "/2/talkbackSel".into(), ch.talkback);
         rme_bool(state, "/2/noTrim".into(), ch.no_trim);
         rme_bool(state, "/2/loopback".into(), ch.loopback);
+        rme_value(state, "/2/crossFeed".into(), ch.crossfeed as f32 / 5.0);
     }
 
     let low_cut = rme_channel_low_cut(state, cid);
@@ -11082,7 +11157,7 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
             rme_value(
                 state,
                 format!("/2/eqGain{}", band + 1),
-                (b.gain_db + 24.0) / 48.0,
+                crate::osc_rme::range_lin01(b.gain_db, -20.0, 20.0),
             );
             rme_string(
                 state,
@@ -11099,12 +11174,12 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
                 format!("/2/eqFreq{}Val", band + 1),
                 format!("{} Hz", b.freq_hz),
             );
-            let q = ((b.q.max(0.05).log10() + 1.0) / 2.0).clamp(0.0, 1.0);
+            let q = crate::osc_rme::range_lin01(b.q, 0.7, 5.0);
             rme_value(state, format!("/2/eqQ{}", band + 1), q);
             rme_string(
                 state,
                 format!("/2/eqQ{}Val", band + 1),
-                format!("{:.2}", b.q),
+                format!("{:.1}", b.q),
             );
         }
     }
@@ -11238,6 +11313,7 @@ fn notify_rme_page1(state: &mut TotalControl) {
     rme_bool(state, "/1/speakerBLinked".into(), speaker_b_linked);
     rme_bool(state, "/1/mainMuteFx".into(), s.mute_fx);
     rme_bool(state, "/1/mainMono".into(), s.mono);
+    rme_bool(state, "/1/mainExtIn".into(), s.external_input);
     rme_bool(state, "/1/mainTalkback".into(), talkback);
     rme_bool(state, "/1/globalMute".into(), global_mute);
     rme_bool(state, "/1/globalSolo".into(), global_solo);
@@ -11353,11 +11429,88 @@ fn notify_rme_page3(state: &mut TotalControl) {
     }
 }
 
+fn rme_room_eq_type_name(band: usize, code: i32) -> &'static str {
+    let names: [&str; 4] = match band {
+        0 => ["Bell", "Shelf", "High Pass", "Low Pass"],
+        _ => ["Bell", "Shelf", "Low Pass", "High Pass"],
+    };
+    names[code.clamp(0, 3) as usize]
+}
+
+/// Classic page 4: the selected output's RoomEQ block over the
+/// strip-template ranges.  Mirror of the server feedback builder.
+fn notify_rme_page4(state: &mut TotalControl) {
+    use crate::osc_rme::{page4_display_output, range_lin01};
+
+    let idx = page4_display_output(&state.rme);
+    let out = state.device.outputs().get(idx).cloned();
+    let room = out
+        .as_ref()
+        .and_then(|o| o.roomeq)
+        .unwrap_or_default();
+    let calibration = out.as_ref().is_some_and(|o| o.roomeq.is_some());
+
+    rme_bool(state, "/4/leftChannel".into(), state.rme.left_active);
+    rme_bool(state, "/4/rightChannel".into(), state.rme.right_active);
+    let delay = out.as_ref().map(|o| o.delay_ms).unwrap_or(0.0);
+    rme_value(state, "/4/reqDelay".into(), range_lin01(delay, 0.0, 42.5));
+    rme_string(state, "/4/reqDelayVal".into(), format!("{delay:.2} ms"));
+    let gain_value = out.as_ref().map(|o| o.gain_value).unwrap_or(0.0);
+    let corr = if calibration {
+        range_lin01(gain_value, -24.0, 3.0)
+    } else {
+        range_lin01(gain_value, 0.0, 65.0)
+    };
+    rme_value(state, "/4/reqVolumeCorr".into(), corr);
+    rme_string(
+        state,
+        "/4/reqVolumeCorrVal".into(),
+        format!("{gain_value:.1} dB"),
+    );
+    rme_bool(state, "/4/reqEnable".into(), room.enabled);
+    for (band_no, band_idx) in [(1usize, 0usize), (8, 7), (9, 8)] {
+        let code = room.bands[band_idx].type_code.unwrap_or(0).clamp(0, 3);
+        rme_value(
+            state,
+            format!("/4/reqType{band_no}"),
+            code as f32 / 3.0,
+        );
+        rme_string(
+            state,
+            format!("/4/reqType{band_no}Val"),
+            rme_room_eq_type_name(band_idx, code).into(),
+        );
+    }
+    for (i, band) in room.bands.iter().enumerate() {
+        let n = i + 1;
+        rme_value(
+            state,
+            format!("/4/reqGain{n}"),
+            range_lin01(band.gain_db, -20.0, 20.0),
+        );
+        rme_string(state, format!("/4/reqGain{n}Val"), format!("{:.1} dB", band.gain_db));
+        rme_value(
+            state,
+            format!("/4/reqFreq{n}"),
+            crate::osc_rme::hz_freq(band.freq_hz as f32, 20.0, 20_000.0),
+        );
+        rme_string(state, format!("/4/reqFreq{n}Val"), format!("{} Hz", band.freq_hz));
+        rme_value(state, format!("/4/reqQ{n}"), range_lin01(band.q, 0.4, 9.9));
+        rme_string(state, format!("/4/reqQ{n}Val"), format!("{:.1}", band.q));
+    }
+    rme_string(
+        state,
+        "/4/trackname".into(),
+        out.as_ref().map(|o| o.name.clone()).unwrap_or_default(),
+    );
+}
+
 fn notify_rme_page(state: &mut TotalControl, page: u8) {
     match page {
         1 => notify_rme_page1(state),
         2 => notify_rme_page2(state),
         3 => notify_rme_page3(state),
+        4 => notify_rme_page4(state),
         _ => {}
     }
 }
@@ -13677,6 +13830,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.device.playbacks().len().min(crate::osc_rme::CHANNELS),
             state.device.outputs().len().min(crate::osc_rme::CHANNELS),
         ];
+        state.rme.room_eq_volume_corr = state
+            .device
+            .outputs()
+            .get(state.rme.channel)
+            .is_some_and(|o| o.roomeq.is_some());
         let parsed = crate::osc_rme::parse(addr, args, &mut state.rme);
         let page = state.rme.page;
         let changed = state.rme.nav() != before;
@@ -16055,6 +16213,33 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             notify_rme_page3(state);
         }
+        Message::RoomEqField { output, band, field, value } => {
+            let result = match field {
+                "delay" => state.device.set_output_delay_ms(output, value),
+                "volume_corr" => state.device.set_output_gain_value(output, value),
+                _ => {
+                    let mut room = state
+                        .device
+                        .outputs()
+                        .get(output)
+                        .and_then(|o| o.roomeq)
+                        .unwrap_or_default();
+                    let band = band.min(8);
+                    match field {
+                        "enable" => room.enabled = value >= 0.5,
+                        "gain" => room.bands[band].gain_db = value,
+                        "freq" => room.bands[band].freq_hz = value.round().max(0.0) as u16,
+                        "q" => room.bands[band].q = value,
+                        "type" => room.bands[band].type_code = Some(value.round() as i32),
+                        _ => {}
+                    }
+                    state.device.set_room_eq(output, &room)
+                }
+            };
+            if let Err(e) = result {
+                fail(state, "set_room_eq_field", &e);
+            }
+        }
         Message::ReverbChanged(r) => {
             if let Err(e) = state.device.set_reverb(&r) {
                 fail(state, "set_reverb", &e);
@@ -18364,6 +18549,25 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.meter_post_fx = post;
             apply_meter_post_fx(state);
         }
+        Message::HostFunctionKey(row) => {
+            // The stored device-bank row decides: snapshot
+            // codes execute through the snapshot plumbing,
+            // every other code through the core executor.
+            let config = state
+                .arc_page
+                .get("assignments_device")
+                .map(|_| totalcontrol_core::menu::arc_assignments_from_values(&state.arc_page))
+                .unwrap_or_else(totalcontrol_core::program_keys::ProgramKeysConfig::default);
+            match config.device.get(row as usize).map(|a| a.code) {
+                Some(code @ -27..=-20) => {
+                    return update(state, Message::SnapshotClicked((-code - 19) as u8));
+                }
+                Some(_) => {
+                    state.device.apply_host_key(row as usize);
+                }
+                None => {}
+            }
+        }
         Message::SnapshotClicked(n) => {
             if state.slot_name_edit == Some((sidebar::SlotKind::Snapshot, n as usize)) {
                 return Task::none();
@@ -19308,6 +19512,13 @@ fn handle_global_event(
                     Some(Message::NudgeVolume(-1.0))
                 }
                 Key::Named(keyboard::key::Named::F11) => Some(Message::ToggleFullscreen(id)),
+                // Host F4..F8: ARC device-bank rows 7..=11,
+                // press only (autorepeat re-enters, as in TMFX).
+                Key::Named(keyboard::key::Named::F4) => Some(Message::HostFunctionKey(7)),
+                Key::Named(keyboard::key::Named::F5) => Some(Message::HostFunctionKey(8)),
+                Key::Named(keyboard::key::Named::F6) => Some(Message::HostFunctionKey(9)),
+                Key::Named(keyboard::key::Named::F7) => Some(Message::HostFunctionKey(10)),
+                Key::Named(keyboard::key::Named::F8) => Some(Message::HostFunctionKey(11)),
                 Key::Named(keyboard::key::Named::Tab) => Some(Message::TabPressed),
                 Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
                 _ => None,
@@ -27593,9 +27804,9 @@ fn dynamics_popover(
     let dyn_text = text("DYN")
         .size(strip_name_text)
         .color(if d.on {
-            theme::ON_ACTIVE
+            theme::PHANTOM
         } else {
-            theme::text_primary()
+            theme::text_sec()
         });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
@@ -27609,7 +27820,7 @@ fn dynamics_popover(
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
-                .style(theme::toggle_button(d.on, theme::PHANTOM))
+                .style(theme::stereo_button(d.on))
                 .on_press(Message::DynamicsEnabled(cid, !d.on)),
         )
         .width(Length::Fixed(dyn_button_w)),
@@ -27762,7 +27973,7 @@ fn dynamics_popover(
     // section desaturates on its own switch, independently of
     // the Dynamics section above it.
     let auto_text_color = if d.auto_level {
-        theme::ON_ACTIVE
+        theme::PHANTOM
     } else {
         theme::text_sec()
     };
@@ -27780,7 +27991,7 @@ fn dynamics_popover(
     )
     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
     .width(Length::Fill)
-    .style(theme::toggle_button(d.auto_level, theme::PHANTOM))
+    .style(theme::stereo_button(d.auto_level))
     .on_press(Message::DynamicsChanged(
         cid,
         Dynamics {
@@ -27888,20 +28099,18 @@ fn dynamics_popover(
         )
         .push(body);
     if let (Some(cards), Some(placement)) = (cards, placement) {
-        stack = stack.push(container(cards.main).padding(iced::Padding {
-            left: placement.main_left,
-            top: menu_top,
-            right: 0.0,
-            bottom: 0.0,
-        }));
-        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
-            stack = stack.push(container(sub).padding(iced::Padding {
-                left: sub_left,
-                top: menu_top + dy,
-                right: 0.0,
-                bottom: 0.0,
-            }));
-        }
+        // The one menu composition (`widgets::menu::overlay_layer`):
+        // a catcher over the panel with the cards above it. The layer
+        // fills the panel's own allocation and moves nothing beneath
+        // it, in this host as in every other.
+        stack = stack.push(crate::widgets::menu::overlay_layer(
+            cards.main,
+            cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+            gap,
+            placement,
+            menu_top,
+            Message::ToggleDynMenu(cid),
+        ));
     }
 
     container(stack)
@@ -28617,9 +28826,9 @@ fn eq_popover(
     let eq_text = text("EQ")
         .size(strip_name_text)
         .color(if eq.enabled {
-            theme::ON_ACTIVE
+            theme::PHANTOM
         } else {
-            theme::text_primary()
+            theme::text_sec()
         });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
@@ -28639,7 +28848,7 @@ fn eq_popover(
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
-                .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
+                .style(theme::stereo_button(eq.enabled))
                 .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
         .width(Length::Fixed(eq_button_w)),
@@ -28714,7 +28923,7 @@ fn eq_popover(
                 .any(|kind| *kind != b.band_type);
         let active = eq.enabled && b.band_type != EqBandType::Off;
         let btn_text_color = if active {
-            theme::ON_ACTIVE
+            color
         } else {
             theme::eq_band_text_color(band, eq.enabled)
         };
@@ -28736,7 +28945,7 @@ fn eq_popover(
         )
         .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
         .width(Length::Fill)
-        .style(theme::toggle_button(active, color));
+        .style(theme::outline_button(active, color));
         if has_other {
             btn = btn.on_press(Message::ToggleEqTypeMenu(cid, band));
         }
@@ -28897,7 +29106,7 @@ fn eq_popover(
             ))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
-            .style(theme::toggle_button(
+            .style(theme::outline_button(
                 eq.low_cut_slope_db_oct == slope,
                 if eq.low_cut_enabled {
                     theme::PHANTOM
@@ -28913,8 +29122,10 @@ fn eq_popover(
         container(cell).width(Length::Fixed(knob_w))
     };
 
-    let low_cut_row = row![
-        container(lc_cell).width(Length::Fixed(label_cell_w)),
+    // The "Hz" unit under the low-cut frequency knob: a label row
+    // of `knob_label_h` under the knob cell, funded by the reduced
+    // type gap and the EQ plot (`Slideouts::plot_height`).
+    let lc_freq_cell = column![
         eq_knob_cell(knob(Knob {
             value: eq.low_cut_freq_hz as f32,
             range: (20.0, 500.0),
@@ -28947,6 +29158,18 @@ fn eq_popover(
             }),
             on_reset: Box::new(move || Message::EqLowCutFreq(cid, 20)),
         }), knob_w),
+        container(text("Hz").size(text_xs).color(theme::text_sec()))
+            .width(Length::Fixed(knob_w))
+            .center_x(Length::Fixed(knob_w))
+            .height(Length::Fixed(so.knob_label_h * scale))
+            .center_y(Length::Fixed(so.knob_label_h * scale)),
+    ]
+    .spacing(0.0)
+    .align_x(iced::Alignment::Center)
+    .width(Length::Fixed(knob_w));
+    let low_cut_row = row![
+        container(lc_cell).width(Length::Fixed(label_cell_w)),
+        lc_freq_cell,
         slope_cell([6, 12]),
         slope_cell([18, 24]),
     ]
@@ -29026,20 +29249,18 @@ fn eq_popover(
         )
         .push(body);
     if let (Some(cards), Some(placement)) = (cards, placement) {
-        stack = stack.push(container(cards.main).padding(iced::Padding {
-            left: placement.main_left,
-            top: menu_top,
-            right: 0.0,
-            bottom: 0.0,
-        }));
-        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
-            stack = stack.push(container(sub).padding(iced::Padding {
-                left: sub_left,
-                top: menu_top + dy,
-                right: 0.0,
-                bottom: 0.0,
-            }));
-        }
+        // The one menu composition (`widgets::menu::overlay_layer`):
+        // a catcher over the panel with the cards above it. The layer
+        // fills the panel's own allocation and moves nothing beneath
+        // it, in this host as in every other.
+        stack = stack.push(crate::widgets::menu::overlay_layer(
+            cards.main,
+            cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+            menu_gap,
+            placement,
+            menu_top,
+            Message::ToggleEqMenu(cid),
+        ));
     }
 
     if let Some((menu_cid, band)) = state.eq_type_menu {

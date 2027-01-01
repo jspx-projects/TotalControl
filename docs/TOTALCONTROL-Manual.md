@@ -1622,7 +1622,7 @@ Three bands, each with gain, frequency and width:
 |---|---|
 | Gain | ±20 dB |
 | Frequency | 20 Hz – 20 kHz |
-| Width (Q) | 0.7–5.0 |
+| Width (Q) | 0.7–5.0 (0.4–9.9 on units whose generation admits the wide range) |
 
 - Band 1 and band 3 can be a bell or a shelf; band 2 is always a bell; band
   3 can instead be a low pass.
@@ -3171,7 +3171,10 @@ Input. A unit whose own USB socket takes an ARC USB forwards it the
 same way while TotalControl is connected. An ARC USB plugged into a
 host USB port follows the `ARC USB Settings` assignments too,
 including its usage setting. The `F4` to `F8` rows of the device bank
-name the host keyboard's function keys.
+name the host keyboard's function keys. With the TotalControl
+window focused, pressing `F4` to `F8` executes the row's
+assignment. A Snapshot assignment recalls that snapshot.
+Holding the key repeats the press.
 
 `Options > ARC` opens the ARC tab in the
 settings window. The tab carries its own second row of tabs directly under
@@ -3281,7 +3284,11 @@ is greyed out until OSC is enabled and closes when OSC is switched off.
 classic surface is not supported. `RME Global` is the absolute-channel RME
 2.1+ surface: channels are addressed by their 0-based position and continuous
 values use native units instead of the RME 1.96 normalized scale. The selected
-mode is saved with the other settings.
+mode is saved with the other settings. Global feedback sends each
+strip field only on channels that carry the field. On the classic surface,
+page 4 carries the Room EQ controls (enable, delay, band type, gain,
+frequency and Q, and volume correction) for the selected output, with the
+left/right channel selection deciding which side is shown and edited.
 
 The command line remains a development override:
 

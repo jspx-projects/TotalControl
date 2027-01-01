@@ -49,6 +49,10 @@ pub enum Message {
     ReverbChanged(Reverb),
     EchoChanged(Echo),
     OscRmeFx { echo: bool, field: &'static str, value: f32 },
+    /// One classic page-4 RoomEQ edit in model units.  `field` is
+    /// one of `delay`, `volume_corr`, `gain`, `freq`, `q`, `type`;
+    /// `band` is 0-based and used by the band fields.
+    RoomEqField { output: usize, band: usize, field: &'static str, value: f32 },
     FxReturnChanged(usize, f32),
     FxSendChanged(ChannelId, f32),
     LoopbackChanged(usize, bool),
@@ -122,6 +126,45 @@ fn scene_eq(scene: &Scene, cid: ChannelId) -> InputEq {
     eq.unwrap_or_default()
 }
 
+/// Apply one classic page-4 RoomEQ edit: read the output's
+/// current block from the scene, change the one field, and write
+/// the block (or the single delay / gain-value record).
+fn apply_room_eq_field(
+    rec: &mut Recorder,
+    scene: &Scene,
+    output: usize,
+    band: usize,
+    field: &str,
+    value: f32,
+) {
+    use totalcontrol_core::RmeDevice as _;
+    match field {
+        "delay" => {
+            let _ = rec.set_output_delay_ms(output, value);
+        }
+        "volume_corr" => {
+            let _ = rec.set_output_gain_value(output, value);
+        }
+        _ => {
+            let mut room = scene
+                .outputs
+                .get(output)
+                .and_then(|c| c.roomeq)
+                .unwrap_or_default();
+            let band = band.min(8);
+            match field {
+                "enable" => room.enabled = value >= 0.5,
+                "gain" => room.bands[band].gain_db = value,
+                "freq" => room.bands[band].freq_hz = value.round().max(0.0) as u16,
+                "q" => room.bands[band].q = value,
+                "type" => room.bands[band].type_code = Some(value.round() as i32),
+                _ => return,
+            }
+            let _ = rec.set_room_eq(output, &room);
+        }
+    }
+}
+
 fn scene_dynamics(scene: &Scene, cid: ChannelId) -> Dynamics {
     let d = match cid {
         ChannelId::Input(i) => scene.inputs.get(i).and_then(|c| c.dynamics.clone()),
@@ -145,6 +188,21 @@ fn soloed(scene: &Scene, cid: ChannelId) -> bool {
         ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.solo),
         ChannelId::Output(i) => scene.outputs.get(i).is_some_and(|c| c.solo),
     }
+}
+
+fn pfl_value(scene: &Scene, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).is_some_and(|c| c.pfl),
+        ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.pfl),
+        ChannelId::Output(_) => false,
+    }
+}
+
+/// Whether a classic solo write targets the Pfl cell: PFL
+/// mode on an input/playback channel. The output bus keeps
+/// Solo (its PFL-mode source is not decoded).
+fn solo_is_pfl(scene: &Scene, cid: ChannelId) -> bool {
+    scene.settings.pfl_mode && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
 }
 
 /// Translate one surface message.  Sensor reads come from `scene`;
@@ -185,7 +243,9 @@ pub fn translate(
             let _ = rec.set_mute(*cid, *on);
         }
         Message::Solo(cid, on) => {
-            if matches!(cid, ChannelId::Output(_)) {
+            if solo_is_pfl(scene, *cid) {
+                let _ = rec.set_pfl(*cid, *on);
+            } else if matches!(cid, ChannelId::Output(_)) {
                 let _ = rec.set_solo(*cid, *on);
             } else {
                 // The surface submix is a display pair; the
@@ -361,6 +421,9 @@ pub fn translate(
                 }
                 let _ = rec.set_reverb(&r);
             }
+        }
+        Message::RoomEqField { output, band, field, value } => {
+            apply_room_eq_field(rec, scene, *output, *band, field, *value);
         }
         Message::FxReturnChanged(out, db) => {
             let _ = rec.set_fx_return(*out, *db);
@@ -618,11 +681,16 @@ fn translate_toggle(
             let _ = rec.set_mute(cid, on);
         }
         RmeToggle::Solo(cid) => {
-            let on = !soloed(scene, cid);
-            if matches!(cid, ChannelId::Output(_)) {
-                let _ = rec.set_solo(cid, on);
+            if solo_is_pfl(scene, cid) {
+                let on = !pfl_value(scene, cid);
+                let _ = rec.set_pfl(cid, on);
             } else {
-                let _ = rec.set_solo_at_display(cid, submix, on);
+                let on = !soloed(scene, cid);
+                if matches!(cid, ChannelId::Output(_)) {
+                    let _ = rec.set_solo(cid, on);
+                } else {
+                    let _ = rec.set_solo_at_display(cid, submix, on);
+                }
             }
         }
         RmeToggle::Phase(cid) => {
@@ -785,6 +853,14 @@ fn translate_toggle(
             let mut e = scene.settings.echo.clone().unwrap_or_default();
             e.on = !e.on;
             let _ = rec.set_echo(&e);
+        }
+        RmeToggle::RoomEqEnable(idx) => {
+            let cur = scene
+                .outputs
+                .get(idx)
+                .and_then(|c| c.roomeq)
+                .is_some_and(|r| r.enabled);
+            apply_room_eq_field(rec, scene, idx, 0, "enable", if cur { 0.0 } else { 1.0 });
         }
     }
     let _ = actions;

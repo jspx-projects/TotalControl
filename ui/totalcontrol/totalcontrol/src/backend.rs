@@ -60,6 +60,15 @@ pub trait Backend: Send {
         true
     }
 
+    /// The served unit's firmware version word, when the
+    /// backend's device reports one. Global OSC feedback gates
+    /// read their capability mask at this word; an unreported
+    /// word resolves above every threshold, as in
+    /// `totalcontrol_core::profile::ProfileId::capability_mask`.
+    fn firmware_version(&self) -> Option<u32> {
+        None
+    }
+
     /// Seed model levels from the pre-connect dump (output fader
     /// levels, input gains) before a saved-state load.  The dump is
     /// the ground truth at connect for fields the load does not

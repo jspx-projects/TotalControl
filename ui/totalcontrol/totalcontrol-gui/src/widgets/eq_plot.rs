@@ -50,7 +50,8 @@ pub(crate) const PLOT_H: f32 = super::strip::STRIP_H
     - super::strip::EQ_GAPS_TOTAL
     - super::strip::EQ_HEADER_H
     - super::strip::EQ_TYPE_ROW_H
-    - 4.0 * super::strip::EQ_KNOB_BOX_H;
+    - 4.0 * super::strip::EQ_KNOB_BOX_H
+    - totalcontrol_layout::SLIDEOUTS.knob_label_h;
 const MARGIN_LEFT: f32 = 0.0;
 const MARGIN_RIGHT: f32 = 0.0;
 /// The top margin is the central plot style's (`plot_style` in the

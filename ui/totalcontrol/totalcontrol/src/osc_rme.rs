@@ -46,6 +46,16 @@ pub struct RmeState {
     pub bank_size: usize,
     /// Channels exposed in each row: inputs, playbacks, outputs.
     pub counts: [usize; 3],
+    /// Page-4 pair sides active (host state): both sides show the
+    /// left channel's values; a single active side shows and edits
+    /// only that side.  At least one side is always active.
+    pub left_active: bool,
+    pub right_active: bool,
+    /// Whether the selected output carries a RoomEQ block.  The
+    /// host refreshes this before parsing; it selects the
+    /// volume-correction range (-24..+3 dB calibration) over the
+    /// plain channel-gain range (0..65).
+    pub room_eq_volume_corr: bool,
 }
 
 impl Default for RmeState {
@@ -60,6 +70,9 @@ impl Default for RmeState {
             submix_count: 9,
             bank_size: 8,
             counts: [CHANNELS; 3],
+            left_active: true,
+            right_active: true,
+            room_eq_volume_corr: false,
         }
     }
 }
@@ -67,8 +80,16 @@ impl Default for RmeState {
 impl RmeState {
     /// The part of the navigation state that changes which controls are
     /// visible.  Used to decide when a full page re-send is needed.
-    pub fn nav(self) -> (Bus, usize, usize, usize, u8) {
-        (self.bus, self.bank, self.channel, self.submix, self.page)
+    pub fn nav(self) -> (Bus, usize, usize, usize, u8, bool, bool) {
+        (
+            self.bus,
+            self.bank,
+            self.channel,
+            self.submix,
+            self.page,
+            self.left_active,
+            self.right_active,
+        )
     }
 }
 
@@ -106,6 +127,7 @@ pub enum RmeToggle {
     SpeakerBLinked,
     ReverbEnable,
     EchoEnable,
+    RoomEqEnable(usize),
 }
 
 /// The documented TotalMix fader curve: normalized position to dB.
@@ -344,6 +366,53 @@ fn dynamics_field(path: &str) -> Option<&'static str> {
         "alevRisetime" => "auto_rise",
         _ => return None,
     })
+}
+
+/// Page-4 output shown by the feedback sender.  Both sides active
+/// (and left alone) show the pair's even channel; right alone
+/// shows the odd partner.  The index stays inside the output row.
+pub fn page4_display_output(st: &RmeState) -> usize {
+    let even = st.channel & !1;
+    let idx = if !st.left_active && st.right_active {
+        even + 1
+    } else {
+        even
+    };
+    let last = row_len(st, Bus::Output).saturating_sub(1);
+    idx.min(last)
+}
+
+/// Page-4 outputs a received edit applies to: both partners when
+/// both sides are active, otherwise the single active side.
+fn page4_target_outputs(st: &RmeState) -> Vec<usize> {
+    let even = st.channel & !1;
+    let mut targets = Vec::new();
+    if st.left_active {
+        targets.push(even);
+    }
+    if st.right_active && even + 1 < row_len(st, Bus::Output) {
+        targets.push(even + 1);
+    }
+    if targets.is_empty() {
+        targets.push(even.min(row_len(st, Bus::Output).saturating_sub(1)));
+    }
+    targets
+}
+
+/// Inverse scale-7 law: `Lin01` over a range, quantized to the
+/// range step (the receiver law).
+pub fn lin01_range(p: f32, min: f32, max: f32, step: f32) -> f32 {
+    let v = min + p.clamp(0.0, 1.0) * (max - min);
+    if step > 0.0 {
+        (v / step).round() * step
+    } else {
+        v
+    }
+}
+
+/// Forward scale-7 law: a model value to `Lin01` over a range.
+pub fn range_lin01(v: f32, min: f32, max: f32) -> f32 {
+    ((v - min) / (max - min)).clamp(0.0, 1.0)
 }
 
 /// Parse one message.  Returns the messages to dispatch, or `None` when the
@@ -798,8 +867,8 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
                 return None;
             }
             let cid = selected(st)?;
-            let db = arg_f32(first)? * 48.0 - 24.0;
-            Some(vec![Message::EqBandGain(cid, band, db.clamp(-24.0, 24.0))])
+            let db = lin01_range(arg_f32(first)?, -20.0, 20.0, 0.5).clamp(-20.0, 20.0);
+            Some(vec![Message::EqBandGain(cid, band, db)])
         }
         ["2", path] if path.starts_with("eqFreq") => {
             st.page = 2;
@@ -835,8 +904,8 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
                 return None;
             }
             let cid = selected(st)?;
-            let q = 10f32.powf(-1.0 + arg_f32(first)?.clamp(0.0, 1.0) * 2.0);
-            Some(vec![Message::EqBandQ(cid, band, q.clamp(0.05, 10.0))])
+            let q = lin01_range(arg_f32(first)?, 0.7, 5.0, 0.1).clamp(0.7, 5.0);
+            Some(vec![Message::EqBandQ(cid, band, q)])
         }
         ["2", "compexpEnable"] => {
             st.page = 2;
@@ -944,8 +1013,207 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
         }
         ["3", rec] if rec.starts_with("record") => None,
 
-        // ---- page 4: Room EQ (not present on the UCX/UC) ---------------
-        ["4", ..] => None,
+        // ---- page 4: Room EQ -------------------------------------------
+        // Any page-4 message selects the output bus.  Ranges are
+        // the strip-template ranges: delay 0..42.5 ms, band gain
+        // -20..20 dB, band frequency 20..20000 Hz (log), band Q
+        // 0.4..9.9, band type codes 0..3.
+        ["4", "leftChannel"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            if arg_on(first)? {
+                st.left_active = !st.left_active;
+                if !st.left_active && !st.right_active {
+                    st.right_active = true;
+                }
+            }
+            Some(Vec::new())
+        }
+        ["4", "rightChannel"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            if arg_on(first)? {
+                st.right_active = !st.right_active;
+                if !st.right_active && !st.left_active {
+                    st.left_active = true;
+                }
+            }
+            Some(Vec::new())
+        }
+        ["4", "track+"] => {
+            set_bus(st, Bus::Output);
+            let last = row_len(st, Bus::Output).saturating_sub(1);
+            st.channel = (st.channel + 1).min(last);
+            st.page = 4;
+            Some(Vec::new())
+        }
+        ["4", "track-"] => {
+            set_bus(st, Bus::Output);
+            st.channel = st.channel.saturating_sub(1);
+            st.page = 4;
+            Some(Vec::new())
+        }
+        ["4", "reqEnable"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            if arg_on(first)? {
+                Some(
+                    page4_target_outputs(st)
+                        .into_iter()
+                        .map(|idx| Message::RmeToggle(RmeToggle::RoomEqEnable(idx)))
+                        .collect(),
+                )
+            } else {
+                Some(Vec::new())
+            }
+        }
+        ["4", "reqDelay"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let ms = lin01_range(arg_f32(first)?, 0.0, 42.5, 0.01).clamp(0.0, 42.5);
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band: 0,
+                        field: "delay",
+                        value: ms,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", "reqVolumeCorr"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let p = arg_f32(first)?;
+            let value = if st.room_eq_volume_corr {
+                lin01_range(p, -24.0, 3.0, 0.1).clamp(-24.0, 3.0)
+            } else {
+                lin01_range(p, 0.0, 65.0, 1.0).clamp(0.0, 65.0)
+            };
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band: 0,
+                        field: "volume_corr",
+                        value,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", path] if path.starts_with("reqType") => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let band: usize = path
+                .trim_start_matches("reqType")
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            if !matches!(band, 0 | 7 | 8) {
+                return None;
+            }
+            let code = (arg_f32(first)?.clamp(0.0, 1.0) * 3.0).round().clamp(0.0, 3.0) as i32;
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band,
+                        field: "type",
+                        value: code as f32,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", path] if path.starts_with("reqGain") => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let band: usize = path
+                .trim_start_matches("reqGain")
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            if band > 8 {
+                return None;
+            }
+            let db = lin01_range(arg_f32(first)?, -20.0, 20.0, 0.1).clamp(-20.0, 20.0);
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band,
+                        field: "gain",
+                        value: db,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", path] if path.starts_with("reqFreq") => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let band: usize = path
+                .trim_start_matches("reqFreq")
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            if band > 8 {
+                return None;
+            }
+            let hz = freq_hz(arg_f32(first)?, 20.0, 20_000.0);
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band,
+                        field: "freq",
+                        value: hz as f32,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", path] if path.starts_with("reqQ") => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let band: usize = path
+                .trim_start_matches("reqQ")
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            if band > 8 {
+                return None;
+            }
+            let q = lin01_range(arg_f32(first)?, 0.4, 9.9, 0.1).clamp(0.4, 9.9);
+            Some(
+                page4_target_outputs(st)
+                    .into_iter()
+                    .map(|o| Message::RoomEqField {
+                        output: o,
+                        band,
+                        field: "q",
+                        value: q,
+                    })
+                    .collect(),
+            )
+        }
+        ["4", "trackname"] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            let idx = page4_display_output(st);
+            Some(vec![Message::RmeRename(
+                ChannelId::Output(idx),
+                arg_string(first)?,
+            )])
+        }
+        ["4", ..] => {
+            set_bus(st, Bus::Output);
+            st.page = 4;
+            None
+        }
 
         _ => None,
     }
@@ -1195,8 +1463,88 @@ mod tests {
         assert!(parse("/2/recordEnable", &[OscType::Float(1.0)], &mut st).is_none());
         assert!(parse("/2/playChannel", &[OscType::Float(1.0)], &mut st).is_none());
         assert!(parse("/3/recordRecordStart", &[OscType::Float(1.0)], &mut st).is_none());
-        assert!(parse("/4/reqEnable", &[OscType::Float(1.0)], &mut st).is_none());
         assert!(parse("/1/mainExtIn", &[OscType::Float(1.0)], &mut st).is_none());
+    }
+
+    #[test]
+    fn page4_selects_the_output_bus_and_applies_template_ranges() {
+        let mut st = RmeState::default();
+        // Both sides active by default: an edit reaches both
+        // partners of the pair, in model units over the template
+        // ranges.
+        let msgs = parse("/4/reqGain1", &[OscType::Float(0.75)], &mut st).unwrap();
+        assert_eq!(st.bus, Bus::Output);
+        assert_eq!(st.page, 4);
+        assert!(matches!(
+            msgs.as_slice(),
+            [
+                Message::RoomEqField { output: 0, band: 0, field: "gain", value },
+                Message::RoomEqField { output: 1, band: 0, field: "gain", value: value2 },
+            ] if (*value - 10.0).abs() < 0.05 && (*value2 - *value).abs() < 1e-6
+        ));
+        let msgs = parse("/4/reqDelay", &[OscType::Float(0.5)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { output: 0, field: "delay", value, .. }, ..]
+                if (*value - 21.25).abs() < 0.01
+        ));
+        let msgs = parse("/4/reqQ9", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { band: 8, field: "q", value, .. }, ..]
+                if (*value - 9.9).abs() < 0.05
+        ));
+        let msgs = parse("/4/reqType8", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { band: 7, field: "type", value: 3.0, .. }, ..]
+        ));
+    }
+
+    #[test]
+    fn page4_volume_corr_range_follows_the_room_eq_flag() {
+        let mut st = RmeState {
+            channel: 2,
+            room_eq_volume_corr: true,
+            ..Default::default()
+        };
+        let msgs = parse("/4/reqVolumeCorr", &[OscType::Float(0.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { output: 2, field: "volume_corr", value: -24.0, .. }, ..]
+        ));
+        let msgs = parse("/4/reqVolumeCorr", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { field: "volume_corr", value, .. }, ..]
+                if (*value - 3.0).abs() < 0.05
+        ));
+        st.room_eq_volume_corr = false;
+        let msgs = parse("/4/reqVolumeCorr", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RoomEqField { field: "volume_corr", value: 65.0, .. }, ..]
+        ));
+    }
+
+    #[test]
+    fn page4_left_right_toggle_keeps_one_side_active() {
+        let mut st = RmeState::default();
+        parse("/4/rightChannel", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(st.left_active && !st.right_active);
+        // Toggling the last active side forces the other back on.
+        parse("/4/leftChannel", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(!st.left_active && st.right_active);
+        // A zero argument changes nothing.
+        parse("/4/leftChannel", &[OscType::Float(0.0)], &mut st).unwrap();
+        assert!(!st.left_active && st.right_active);
+        // Right-only edits land on the odd partner.
+        let msgs = parse("/4/reqEnable", &[OscType::Float(1.0)], &mut st).unwrap();
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::RmeToggle(RmeToggle::RoomEqEnable(1))]
+        ));
+        assert_eq!(page4_display_output(&st), 1);
     }
 
     #[test]
