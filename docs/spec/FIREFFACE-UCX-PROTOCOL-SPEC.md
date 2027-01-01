@@ -1768,6 +1768,11 @@ Encoder-target assignments in the range -99..-80 select the
 bank encoder function.
 The Room EQ assignment resolves against the main output's
 Room EQ enable and writes the resolved state to that output.
+A Dynamics Gain assignment steps the named input's Dynamics
+gain by 0.5 dB per detent, clamped to -30..+30 dB.
+The code offset names inputs 1..4.
+A profile whose capability mask carries bit 18 or bit 26
+names inputs 9..12 instead.
 Assignments for the mute, solo and fader groups,
 snapshots and layout presets have no device-level execution
 in the shared executor: group enables are server-owned

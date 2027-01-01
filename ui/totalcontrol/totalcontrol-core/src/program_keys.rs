@@ -593,6 +593,34 @@ impl ProgramKeys {
             log::debug!("ProgramKeys device-bank default encoder run by firmware");
             return;
         }
+        // Dynamics-gain targets (-96..-99): each detent steps the
+        // named input's Dynamics gain by 0.5 dB, clamped to
+        // -30..=+30 dB. The input index is the code offset;
+        // profiles whose capability mask carries bit 26 or bit 18
+        // (the UFX generation) address inputs 9..12 instead of
+        // inputs 1..4, exactly as the reference host selects.
+        if (-99..=-96).contains(&target) {
+            let high = device.profile_id().is_some_and(|profile| {
+                crate::menu::arc_command_mask(profile, device.arc_generation()) & 0x0404_0000 != 0
+            });
+            let index = (-target - 96) as usize + if high { 8 } else { 0 };
+            let Some(input) = device.inputs().get(index) else {
+                log::debug!("ProgramKeys encoder target {target} not executed");
+                return;
+            };
+            let Some(dynamics) = input.dynamics else {
+                log::debug!("ProgramKeys encoder target {target} not executed");
+                return;
+            };
+            let mut next = dynamics;
+            next.gain_db += steps as f32 * 0.5;
+            let next = next.clamped();
+            log_result(
+                device.set_dynamics(ChannelId::Input(index), &next),
+                "encoder dynamics gain",
+            );
+            return;
+        }
         let Some(pair) = encoder_pair(device, target) else {
             log::debug!("ProgramKeys encoder target {target} not executed");
             return;
@@ -908,6 +936,41 @@ mod tests {
         // A negative PC-bank encoder selection sets the tail bits.
         let packed = keys.packed_word(&device, 2, 15);
         assert_eq!(packed & 0x8000_8000, 0x8000_8000);
+    }
+
+    #[test]
+    fn dynamics_gain_detent_steps_the_named_input_by_half_db() {
+        // UCX II (product 0x25) takes the low arm: code -97 is
+        // Dynamics Gain 2, input index 1. Two detents step 1.0 dB.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -97;
+        let mut device = ucx2();
+        let before = device.inputs()[1].dynamics.unwrap().gain_db;
+        keys.apply_forwarded_encoder(&mut device, 2);
+        assert_eq!(
+            device.inputs()[1].dynamics.unwrap().gain_db,
+            before + 1.0
+        );
+        assert_eq!(device.inputs()[0].dynamics.unwrap().gain_db, 0.0);
+        // The gain clamps at +30 dB.
+        keys.apply_forwarded_encoder(&mut device, 100);
+        assert_eq!(device.inputs()[1].dynamics.unwrap().gain_db, 30.0);
+    }
+
+    #[test]
+    fn dynamics_gain_detent_takes_the_high_arm_on_a_ufx_generation_profile() {
+        // UFX II (product 0x1f) carries capability bit 26: code -97
+        // is Dynamics Gain 10, input index 9.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -97;
+        let mut device = MockDevice::open_for_profile(ProfileId::UfxIi).unwrap();
+        let before = device.inputs()[9].dynamics.unwrap().gain_db;
+        keys.apply_forwarded_encoder(&mut device, -2);
+        assert_eq!(
+            device.inputs()[9].dynamics.unwrap().gain_db,
+            before - 1.0
+        );
+        assert_eq!(device.inputs()[1].dynamics.unwrap().gain_db, 0.0);
     }
 
     #[test]

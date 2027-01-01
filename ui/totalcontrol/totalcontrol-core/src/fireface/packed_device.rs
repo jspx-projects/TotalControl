@@ -2108,6 +2108,14 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         self.inner.pan(channel, output)
     }
 
+    fn set_dynamics(
+        &mut self,
+        channel: ChannelId,
+        dynamics: &crate::channel::Dynamics,
+    ) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_dynamics(channel, dynamics))
+    }
+
     fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
         delegate_flush!(self, self.inner.set_mute(channel, mute))
     }
@@ -3333,6 +3341,21 @@ mod tests {
             0x20,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn set_dynamics_updates_the_inner_model_on_a_packed_profile() {
+        let mut device = ucx_ii();
+        let mut dynamics =
+            crate::channel::Dynamics::default();
+        dynamics.gain_db = 3.5;
+        device
+            .set_dynamics(ChannelId::Input(1), &dynamics)
+            .unwrap();
+        assert_eq!(
+            device.inner.inputs()[1].dynamics.unwrap().gain_db,
+            3.5
+        );
     }
 
     #[test]
