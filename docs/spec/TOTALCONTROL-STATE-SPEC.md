@@ -127,7 +127,7 @@ TCS-state carries:
 | Control Room | Assignments, monitor paths, monitor globals and Cue target |
 | Libraries | Eight snapshots and their names, six layout slots, four mute, four solo and four fader groups, the global fader group and the mute/solo masters |
 | Names | Channel labels and name buffers |
-| Host stores | Cell leaves, hidden sides, link leaves, block 5, effect presets, opaque records and runtime Control Room values |
+| Host stores | Cell leaves, hidden sides, link leaves, block 5, effect presets, remembered preset-menu selections, opaque records and runtime Control Room values |
 | Device observation | Last-known device values, timestamp and firmware, for diagnostics |
 
 TCS-state does not carry GUI presentation, global TCS settings or device-owned

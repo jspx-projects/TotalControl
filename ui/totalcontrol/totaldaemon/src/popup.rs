@@ -59,6 +59,11 @@ pub struct Model {
     menu_open: bool,
     about_open: bool,
     mixer_running: bool,
+    /// The persisted GUI-at-start choice (tray config, default on).
+    /// The checkbox shows this preference, not the live process: it
+    /// stays checked while a manually closed GUI is off, and a
+    /// restart reopens the GUI only when it is on.
+    run_gui: bool,
     autostart: bool,
     window: Option<window::Id>,
     focused: bool,
@@ -162,6 +167,9 @@ impl Model {
             menu_open: false,
             about_open: false,
             mixer_running: snapshot.mixer_running,
+            run_gui: totalcontrol_core::tray_config::run_gui_enabled(
+                &totalcontrol_core::tray_config::load(),
+            ),
             autostart: snapshot.autostart,
             window: None,
             focused: false,
@@ -186,6 +194,9 @@ impl Model {
     fn apply(&mut self, snapshot: Snapshot) {
         self.units = snapshot.units;
         self.mixer_running = snapshot.mixer_running;
+        self.run_gui = totalcontrol_core::tray_config::run_gui_enabled(
+            &totalcontrol_core::tray_config::load(),
+        );
         self.autostart = snapshot.autostart;
         let mismatch = matches!(snapshot.state, RunState::Mismatch { .. });
         // A switch blocks in the daemon while a startup question is pending.
@@ -244,6 +255,7 @@ impl Model {
             serial: Some(serial.clone()),
             port: self.selection.port,
             keep_in_tray: self.selection.keep_in_tray,
+            run_gui: self.selection.run_gui,
         };
         self.state = RunState::Starting(model.clone());
         std::thread::spawn(move || {
@@ -403,11 +415,23 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::OpenMixer => {
+            // Opening the mixer by hand is also the choice to run
+            // it at start: persist it with the launch.
+            if let Err(error) = totalcontrol_core::tray_config::save_run_gui(true) {
+                eprintln!("cannot save the GUI preference: {error}");
+            }
+            state.run_gui = true;
             launcher::open_mixer(served_by_pid());
             state.mixer_running = true;
             Task::none()
         }
         Event::SetMixerVisible(visible) => {
+            // The choice persists in the tray config: the next start
+            // of TotalControl opens the GUI only while it is on.
+            if let Err(error) = totalcontrol_core::tray_config::save_run_gui(visible) {
+                eprintln!("cannot save the GUI preference: {error}");
+            }
+            state.run_gui = visible;
             if visible {
                 launcher::open_mixer(served_by_pid());
                 state.mixer_running = true;
@@ -784,11 +808,11 @@ fn served_by_pid() -> Option<u32> {
 }
 
 fn mixer(state: &Model) -> Element<'_, Message> {
-    // The checkbox is live state, not a preference: checked while a GUI
-    // process runs (visible or minimized), empty when none runs. Checking
-    // launches or shows it; unchecking hides it, which closes the GUI in
-    // link mode. The server-launched GUI needs no tray action.
-    checkbox(state.mixer_running)
+    // The checkbox is the persisted GUI-at-start choice (default
+    // on): checking it saves the choice and launches or shows the
+    // GUI; unchecking saves it and hides the GUI. A restart of
+    // TotalControl reopens the GUI only while the choice is on.
+    checkbox(state.run_gui)
         .label("Run TotalControl GUI")
         .on_toggle(|visible| Message::Event(Event::SetMixerVisible(visible)))
         .style(checkbox_style)

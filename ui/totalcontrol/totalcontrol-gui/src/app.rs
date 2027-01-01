@@ -13099,6 +13099,32 @@ fn apply_tc_client_update(
     state.snapshot_names = update.snapshot_names;
     state.eq_preset_names = update.eq_preset_names;
     state.dyn_preset_names = update.dyn_preset_names;
+    // The remembered preset picks are TCS-state: the server list
+    // replaces the local memory, so every GUI highlights the same
+    // pick and it survives restarts. (Direct-device mode has no
+    // server list; the local memory stands there.)
+    state.preset_selected = update
+        .preset_selected
+        .iter()
+        .map(|&(cid, is_eq, is_factory, slot)| {
+            (
+                (
+                    if is_eq {
+                        PresetMenuFamily::Eq
+                    } else {
+                        PresetMenuFamily::Dynamics
+                    },
+                    if is_factory {
+                        EqMenuSub::Factory
+                    } else {
+                        EqMenuSub::Recall
+                    },
+                    cid,
+                ),
+                slot,
+            )
+        })
+        .collect();
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
     // recall or store from any origin selected.  Only a served
@@ -15752,6 +15778,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::EqMenuReset(cid) => {
             state.eq_menu = None;
             PresetMenuFamily::Eq.clear_selected_presets(state, cid);
+            // The clear is TCS-state: tell the server so every GUI
+            // drops the highlight, this session and the next.
+            match cid {
+                ChannelId::Input(idx) => tc_action(
+                    state,
+                    "preset_clear",
+                    serde_json::json!({ "group": 0, "channel": idx, "family": 0 }),
+                ),
+                ChannelId::Output(idx) => tc_action(
+                    state,
+                    "preset_clear",
+                    serde_json::json!({ "group": 2, "channel": idx, "family": 0 }),
+                ),
+                ChannelId::Playback(_) => {}
+            }
             reset_eq_for(state, cid);
         }
         Message::EqMenuExport(cid) => {
@@ -16087,6 +16128,19 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::DynMenuReset(cid) => {
             state.dyn_menu = None;
             PresetMenuFamily::Dynamics.clear_selected_presets(state, cid);
+            match cid {
+                ChannelId::Input(idx) => tc_action(
+                    state,
+                    "preset_clear",
+                    serde_json::json!({ "group": 0, "channel": idx, "family": 1 }),
+                ),
+                ChannelId::Output(idx) => tc_action(
+                    state,
+                    "preset_clear",
+                    serde_json::json!({ "group": 2, "channel": idx, "family": 1 }),
+                ),
+                ChannelId::Playback(_) => {}
+            }
             let _ = update(state, Message::DynamicsChanged(cid, factory_dynamics_state()));
         }
         Message::DynMenuExport(cid) => {
@@ -27123,6 +27177,7 @@ fn settings_popover(
             modifiers,
             scale,
             font_scale: ds,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| Message::FxSendChanged(cid, v)),
             on_reset: Box::new(move || Message::FxSendChanged(cid, -65.0)),
         })
@@ -27329,6 +27384,7 @@ fn settings_popover(
                     modifiers: p.modifiers,
                     scale,
                     font_scale: ds,
+                    label_pt_delta: 0.0,
                     on_change: Box::new(move |v| {
                         let raw = (v.round() as u32).min(gain_max);
                         if linked_left {
@@ -27379,6 +27435,7 @@ fn settings_popover(
                     modifiers,
                     scale,
                     font_scale: ds,
+                    label_pt_delta: 0.0,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27482,6 +27539,7 @@ fn settings_popover(
                     modifiers,
                     scale,
                     font_scale: ds,
+                    label_pt_delta: 0.0,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
@@ -27608,6 +27666,7 @@ fn settings_popover(
                 modifiers,
                 scale,
                 font_scale: ds,
+                label_pt_delta: 0.0,
                 on_change: Box::new(move |v| Message::FxReturnChanged(out, v)),
                 on_reset: Box::new(move || Message::FxReturnChanged(out, -65.0)),
             })
@@ -27839,6 +27898,7 @@ fn dynamics_popover(
                 modifiers,
                 scale: ds,
                 font_scale: ds,
+                label_pt_delta: 0.0,
                 on_change: Box::new(move |v| {
                     let mut next = d;
                     mutate(&mut next, v);
@@ -28237,6 +28297,7 @@ fn trim_popover(
             modifiers,
             scale,
             font_scale: scale,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| Message::TrimChanged(cid, v)),
             on_reset: Box::new(move || Message::TrimReset(cid)),
         }))
@@ -28504,10 +28565,11 @@ impl PresetMenuFamily {
         }
     }
 
-    /// The index this client's preset menu last selected in one
-    /// value list (`Factory` or `Recall`) for one channel: the
-    /// item the reopened list highlights. `Save` and `Rename` are
-    /// actions, not values, and carry no selection.
+    /// The index last applied in one value list (`Factory` or
+    /// `Recall`) for one channel: the item the reopened list
+    /// highlights. The server records the pick in TCS-state and
+    /// serves it back; this map is its local copy. `Save` and
+    /// `Rename` are actions, not values, and carry no selection.
     fn selected_preset(
         self,
         state: &TotalControl,
@@ -29101,6 +29163,7 @@ fn eq_popover(
             modifiers,
             scale: eq_scale,
             font_scale: eq_scale,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| Message::EqBandGain(cid, band, v.clamp(-20.0, 20.0))),
             on_reset: Box::new(move || Message::EqBandGain(cid, band, 0.0)),
         }), knob_w));
@@ -29135,6 +29198,7 @@ fn eq_popover(
             modifiers,
             scale: eq_scale,
             font_scale: eq_scale,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| {
                 Message::EqBandFreq(cid, band, v.round().clamp(20.0, 20_000.0) as u16)
             }),
@@ -29169,6 +29233,7 @@ fn eq_popover(
             modifiers,
             scale: eq_scale,
             font_scale: eq_scale,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| Message::EqBandQ(cid, band, v.clamp(q_limits.0, q_limits.1))),
             on_reset: Box::new(move || Message::EqBandQ(cid, band, q_limits.0)),
         }), knob_w));
@@ -29283,6 +29348,7 @@ fn eq_popover(
             modifiers,
             scale: eq_scale,
             font_scale: eq_scale,
+            label_pt_delta: 0.0,
             on_change: Box::new(move |v| {
                 Message::EqLowCutFreq(cid, v.round().clamp(20.0, 500.0) as u16)
             }),
@@ -29885,6 +29951,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         modifiers,
         scale: FX_KNOB * scale,
         font_scale: FX_KNOB * scale,
+        label_pt_delta: 0.0,
         on_change: Box::new(move |v| {
             let mut next = base;
             mutate(&mut next, v);
@@ -34259,6 +34326,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
@@ -34310,6 +34378,7 @@ mod tests {
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
+                preset_selected: Vec::new(),
             }
         };
         apply_tc_client_update(&mut state, publication(false, false));
@@ -34362,6 +34431,7 @@ mod tests {
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
+                preset_selected: Vec::new(),
             }
         };
         apply_tc_client_update(&mut state, publication(-20.0));
@@ -34419,6 +34489,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         let _ = apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -34526,6 +34597,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         apply_tc_client_update(&mut state, make(Some(3)));
         assert_eq!(
@@ -34576,6 +34648,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -34775,6 +34848,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert!(state.groups[0].mute_linked, "M1 link adopted");
@@ -37491,6 +37565,7 @@ mod tests {
             layout_occupied: [false; 6],
             snapshot_current: None,
             layout_names: Default::default(),
+            preset_selected: Vec::new(),
         };
         apply_tc_client_update(&mut state, publication((false, false)));
         assert!(state.mute_master.suspended, "the served enable adopts");
@@ -37541,6 +37616,7 @@ mod tests {
                 layout_occupied: [false; 6],
                 snapshot_current: None,
                 layout_names: Default::default(),
+                preset_selected: Vec::new(),
             };
         apply_tc_client_update(&mut state, publication(1, vec![ChannelId::Input(0)]));
         assert!(

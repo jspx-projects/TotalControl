@@ -660,9 +660,15 @@ fn spawn_gui_supervisor(
                     current = format!("mismatch:{}", pending.unit_key);
                 }
             }
-            if adoption_is_new(&current, &last_launched_for) {
+            if adoption_is_new(&current, &last_launched_for)
+                && totalcontrol_core::tray_config::run_gui_enabled(
+                    &totalcontrol_core::tray_config::load(),
+                )
+            {
                 // One attempt per adoption, even if the binary is
                 // missing: the tray launch remains available either way.
+                // The tray's persisted GUI choice gates the spawn:
+                // off means this start stays without a GUI.
                 last_launched_for = current;
                 if let Some(child) = spawn_gui_child(simulated) {
                     if gui.is_none() {
@@ -2637,8 +2643,15 @@ fn spawn_state_saver(
                         if let Ok(backend) = backend.lock() {
                             let blob =
                                 live_state::encode_snapshot(backend.live_state_snapshot());
-                            if blob != last {
-                                let _ = write_state_atomic(&current, &blob);
+                            // The shutdown save is unconditional: a
+                            // quit inside the periodic window must
+                            // not lose the newest edits to a stale
+                            // "already saved" comparison.
+                            match write_state_atomic(&current, &blob) {
+                                Ok(()) => info!("state: wrote {} on shutdown", current.display()),
+                                Err(error) => {
+                                    log::warn!("shutdown state save failed: {error}")
+                                }
                             }
                         }
                     }

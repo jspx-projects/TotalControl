@@ -138,6 +138,10 @@ pub struct Knob<Message> {
     /// size but prints their values at the EQ knobs' point sizes
     /// (`scale * knob_scale`), so there the two scales part.
     pub font_scale: f32,
+    /// Point-size offset added to the face tier before
+    /// `font_scale`.  The strip pan/balance knob prints one point
+    /// below its tier; every other knob leaves it at zero.
+    pub label_pt_delta: f32,
     /// Whole-knob changes: drag, click, double-click and wheel input outside
     /// a readout.  The callback receives the knob position, which is the
     /// primary value or the higher value when a secondary value is present.
@@ -278,7 +282,7 @@ impl<Message> Knob<Message> {
             .chars()
             .count()
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
-        let font_size = Self::label_font_size(chars) * self.font_scale;
+        let font_size = (Self::label_font_size(chars) + self.label_pt_delta) * self.font_scale;
         let line_height = font_size * 1.18;
         let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
@@ -950,6 +954,7 @@ mod tests {
             modifiers: Modifiers::default(),
             scale: 1.0,
             font_scale: 1.0,
+            label_pt_delta: 0.0,
             on_change: Box::new(|_| ()),
             on_reset: Box::new(|| ()),
         }
@@ -975,6 +980,7 @@ mod tests {
             modifiers: Modifiers::default(),
             scale: 1.0,
             font_scale: 1.0,
+            label_pt_delta: 0.0,
             on_change: Box::new(|_| "whole"),
             on_reset: Box::new(|| "reset"),
         }
@@ -1058,6 +1064,7 @@ mod tests {
             modifiers: Modifiers::default(),
             scale: 1.0,
             font_scale: 1.0,
+            label_pt_delta: 0.0,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };
@@ -1090,6 +1097,7 @@ mod tests {
             modifiers,
             scale: 1.0,
             font_scale: 1.0,
+            label_pt_delta: 0.0,
             on_change: Box::new(|v| v),
             on_reset: Box::new(|| 0.0),
         };
@@ -1195,6 +1203,21 @@ mod tests {
         assert_eq!(Knob::<&str>::label_font_size(5), 13.0);
         assert_eq!(Knob::<&str>::label_font_size(6), 13.0);
         assert_eq!(Knob::<&str>::label_font_size(9), 13.0);
+    }
+
+    #[test]
+    fn a_point_delta_prints_one_point_below_the_tier() {
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: BOX_SIZE,
+            height: BOX_SIZE,
+        };
+        let mut k = test_knob((0.0, 10.0), false);
+        k.label = "L57".into();
+        assert_eq!(k.label_layout(bounds).font_size, 15.0);
+        k.label_pt_delta = -1.0;
+        assert_eq!(k.label_layout(bounds).font_size, 14.0);
     }
 
     #[test]

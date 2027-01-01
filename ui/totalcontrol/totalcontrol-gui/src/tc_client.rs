@@ -172,6 +172,9 @@ struct Shared {
     /// The layout slot last recalled by the server (1-based, status
     /// plane; 0 = none this session).
     layout_current: u8,
+    /// The remembered preset-menu selections (status plane):
+    /// (channel, family is EQ, sub is Factory, zero-based slot).
+    preset_selected: Vec<(ChannelId, bool, bool, usize)>,
     // Remote-controls visibility masks and the snapshot load
     // preferences are GUI-local presentation state. They never
     // ride the status plane: TCS stores neither.
@@ -228,6 +231,10 @@ pub struct TcClientUpdate {
     /// The layout slot last recalled by the server (1-based, status
     /// plane; 0 = none this session).
     pub layout_current: u8,
+    /// The remembered preset-menu selections (status plane):
+    /// (channel, family is EQ, sub is Factory, zero-based slot).
+    /// TCS-state: the server list is authoritative for every GUI.
+    pub preset_selected: Vec<(ChannelId, bool, bool, usize)>,
 }
 
 pub struct TcClientHandle {
@@ -339,6 +346,7 @@ impl TcClientHandle {
             channel_trims: shared.channel_trims.clone(),
             snapshot_dirty: shared.snapshot_dirty,
             layout_current: shared.layout_current,
+            preset_selected: shared.preset_selected.clone(),
         })
     }
 }
@@ -610,6 +618,7 @@ pub fn client(target: &str) -> TcClientInit {
         channel_trims: Vec::new(),
         snapshot_dirty: false,
         layout_current: 0,
+        preset_selected: Vec::new(),
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1345,6 +1354,29 @@ fn session_loop(
                     .get("layout_current")
                     .and_then(|v| v.as_u64())
                     .map(|v| v as u8);
+                // Remembered preset picks: [family, sub, block,
+                // channel, zero-based slot]; sub 1 is the Factory
+                // list, sub 0 Recall. The server list replaces ours.
+                let preset_selected = status
+                    .get("preset_selected")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|entry| {
+                                let entry = entry.as_array()?;
+                                let cid = status_channel(
+                                    entry.get(2)?.as_u64()?,
+                                    entry.get(3)?.as_u64()? as usize,
+                                )?;
+                                Some((
+                                    cid,
+                                    entry.first()?.as_u64()? == 0,
+                                    entry.get(1)?.as_u64()? == 1,
+                                    entry.get(4)?.as_u64()? as usize,
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    });
                 let mut shared = shared.lock().unwrap();
                 if let Some(dirty) = snapshot_dirty {
                     shared.snapshot_dirty = dirty;
@@ -1357,6 +1389,9 @@ fn session_loop(
                 }
                 if let Some(trims) = trims {
                     shared.channel_trims = trims;
+                }
+                if let Some(selected) = preset_selected {
+                    shared.preset_selected = selected;
                 }
                 shared.engine = Some(status);
                 shared.generation += 1;

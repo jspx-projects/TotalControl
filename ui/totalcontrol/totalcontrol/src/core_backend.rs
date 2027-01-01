@@ -664,6 +664,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     snapshots: Vec<Option<Vec<u8>>>,
     /// The one-based slot last recalled; served as block-3 `0x0000`.
     snapshot_current: u32,
+    /// The last preset applied per (family, sub, block, channel):
+    /// the zero-based slot a preset-menu list highlights when it
+    /// reopens. TCS-state, served on the status plane.
+    preset_selected: std::collections::BTreeMap<(u8, u8, u8, usize), usize>,
     /// The one-based layout slot last recalled, 0 when none this
     /// session.  Echoed on the status plane (`active_layout`) so a
     /// GUI adopts a recall's hide set only for the slot it asked for.
@@ -1502,6 +1506,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
             snapshot_current: 0,
+            preset_selected: std::collections::BTreeMap::new(),
             layout_current: 0,
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
@@ -1834,6 +1839,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
             })
             .collect();
+        let preset_selected = self
+            .preset_selected
+            .iter()
+            .map(|(&(family, sub, block, channel), &slot)| {
+                crate::live_state::PresetSelectionDocument {
+                    family,
+                    sub,
+                    block,
+                    channel,
+                    slot,
+                }
+            })
+            .collect();
         let opaque = self
             .extra
             .iter()
@@ -1866,6 +1884,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             link_leaves,
             block5,
             presets,
+            preset_selected,
             opaque,
             runtime: RuntimeDocument {
                 ext_in_on: self.ext_in.0,
@@ -5706,6 +5725,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         host.free_fader = current.free_fader;
         host.snapshots = current.snapshots;
         host.snapshot_current = current.snapshot_current;
+        // The remembered preset selections are live TCS-state, not
+        // snapshot content (the same class as the trim below): a
+        // recall keeps the current picks.
+        host.preset_selected = current.preset_selected;
         // A snapshot carries mixer values only (Remote spec §4.12.4):
         // the layout fields and the host-only channel trim (which has
         // no snapshot leaf) are not snapshot content.  Preserve the
@@ -9663,6 +9686,23 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         trims
     }
 
+    fn preset_selected(&self) -> Vec<(u8, u8, u8, usize, usize)> {
+        self.preset_selected
+            .iter()
+            .map(|(&(family, sub, block, channel), &slot)| (family, sub, block, channel, slot))
+            .collect()
+    }
+
+    fn clear_preset_selection(&mut self, family: u8, block: u8, channel: usize) {
+        let before = self.preset_selected.len();
+        for sub in [0u8, 1] {
+            self.preset_selected.remove(&(family, sub, block, channel));
+        }
+        if self.preset_selected.len() != before {
+            self.generation += 1;
+        }
+    }
+
     fn set_snapshot_recall_flags(
         &mut self,
         load_rec_play_with_snapshot: bool,
@@ -10767,6 +10807,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
+        self.preset_selected = host
+            .preset_selected
+            .iter()
+            .map(|entry| {
+                (
+                    (entry.family, entry.sub, entry.block, entry.channel),
+                    entry.slot,
+                )
+            })
+            .collect();
 
         // Apply the saved link state first.  The link law's precondition is
         // the device's current link, which the model cache may not hold after
@@ -10951,6 +11001,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
+        self.preset_selected = host
+            .preset_selected
+            .iter()
+            .map(|entry| {
+                (
+                    (entry.family, entry.sub, entry.block, entry.channel),
+                    entry.slot,
+                )
+            })
+            .collect();
         self.presets.clear();
         for entry in &host.presets {
             self.presets
@@ -15928,6 +15988,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // group survives Total Reset.  Clear the stored bits 12..15 and
             // restore bit 16 for every global member.
             self.reset_fader_masks();
+            // A factory reset forgets the last-applied preset picks:
+            // the reopened lists highlight nothing.
+            self.preset_selected.clear();
+            self.generation += 1;
         }
         self.apply_mute_group_override();
         self.finish_law_transition(TransitionKind::Reset, &before);
@@ -17906,6 +17970,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for (property, value) in stored {
             self.preset_write(group, channel, family, property, value);
         }
+        // Remember the applied pick (Recall list) so every client's
+        // reopened list highlights it, across restarts.
+        self.preset_selected
+            .insert((family, 0, group, channel), slot as usize);
+        self.generation += 1;
     }
 
     /// Apply one one-based factory preset slot from the static table.
@@ -17925,6 +17994,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let value = entry.factory[position][slot];
             self.preset_write(group, channel, family, property, value);
         }
+        // Remember the applied pick (Factory list, zero-based table
+        // index) so every client's reopened list highlights it,
+        // across restarts.
+        self.preset_selected
+            .insert((family, 1, group, channel), slot);
+        self.generation += 1;
     }
 
     fn channel(&self, block: u8, index: usize) -> Option<ChannelId> {
@@ -31050,6 +31125,44 @@ mod tests {
         restored.apply(&[(pre_delay, f32_value(50.0))]);
         restored.apply(&[(block5_key(0x000a), f32_value(200.0))]);
         assert_eq!(restored.block3_value(0x002e), 123.0);
+    }
+
+    #[test]
+    fn preset_selections_persist_and_clear() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Factory index 3 on input 0: group 0, channel 0, family 0,
+        // index 3 -> zero-based slot 2.
+        backend.apply(&[(block5_key(0x000c), f32_value(3.0))]);
+        assert_eq!(backend.preset_selected(), vec![(0, 1, 0, 0, 2)]);
+        // Store into slot 4, move the gain, recall it: the Recall
+        // pick is remembered alongside the Factory pick.
+        let gain = channel_key(0, 0, 0x001b, 0);
+        backend.apply(&[(gain, f32_value(-5.0))]);
+        backend.apply(&[(block5_key(0x000b), f32_value(4.0))]);
+        backend.apply(&[(gain, f32_value(2.0))]);
+        backend.apply(&[(block5_key(0x000a), f32_value(4.0))]);
+        assert_eq!(
+            backend.preset_selected(),
+            vec![(0, 0, 0, 0, 4), (0, 1, 0, 0, 2)]
+        );
+        // The selections survive a typed state round trip, with the
+        // EQ values they applied.
+        let saved = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&saved).expect("load saved state");
+        assert_eq!(
+            restored.preset_selected(),
+            vec![(0, 0, 0, 0, 4), (0, 1, 0, 0, 2)]
+        );
+        let eq = restored.device().inputs()[0].eq.expect("input 0 EQ");
+        assert!((eq.bands[0].gain_db + 5.0).abs() < 0.01);
+        // A preset Reset clears both lists for the channel only.
+        restored.clear_preset_selection(0, 0, 0);
+        assert!(restored.preset_selected().is_empty());
     }
 
     #[test]

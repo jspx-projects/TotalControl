@@ -98,6 +98,20 @@ pub struct PresetDocument {
     pub value: f32,
 }
 
+/// One remembered preset-menu selection: the zero-based slot last
+/// applied to one channel in one value list. `sub` is 0 for Recall
+/// and 1 for Factory; Save and Rename carry no selection. The
+/// selection is TCS-state law (STATE-SPEC §2): every GUI highlights
+/// the same pick, across restarts and across clients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetSelectionDocument {
+    pub family: u8,
+    pub sub: u8,
+    pub block: u8,
+    pub channel: usize,
+    pub slot: usize,
+}
+
 /// Control Room runtime values that are served records but not model fields.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RuntimeDocument {
@@ -170,6 +184,10 @@ pub struct HostDocument {
     pub block5: Vec<Block5Document>,
     #[serde(default)]
     pub presets: Vec<PresetDocument>,
+    /// The last preset applied per (family, list, channel), so the
+    /// reopened preset list highlights it on every client.
+    #[serde(default)]
+    pub preset_selected: Vec<PresetSelectionDocument>,
     #[serde(default)]
     pub opaque: Vec<RecordDocument>,
     #[serde(default)]
@@ -854,6 +872,26 @@ mod tests {
                 .value,
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn preset_selections_round_trip_and_default_empty() {
+        let host = HostDocument {
+            preset_selected: vec![PresetSelectionDocument {
+                family: 0,
+                sub: 1,
+                block: 0,
+                channel: 3,
+                slot: 9,
+            }],
+            ..HostDocument::default()
+        };
+        let text = serde_json::to_string(&host).unwrap();
+        let parsed: HostDocument = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.preset_selected, host.preset_selected);
+        // A document written before selections existed: empty.
+        let legacy: HostDocument = serde_json::from_str("{}").unwrap();
+        assert!(legacy.preset_selected.is_empty());
     }
 
     #[test]
