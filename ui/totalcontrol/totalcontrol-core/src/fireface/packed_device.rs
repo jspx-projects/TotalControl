@@ -2808,6 +2808,10 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
+        // One poll tick advances the startup countdown. The
+        // reference host decrements the countdown word at the head
+        // of every poll dispatch, before the received words apply.
+        self.countdown.tick();
         self.inner.poll_events()?;
         // Refresh the register `0x11` status word behind the
         // digital-input sync report, at most once per second, on
@@ -4034,11 +4038,12 @@ mod tests {
         assert_eq!(device.transport.one_shots, 1);
         device.flush_cells().unwrap();
         assert_eq!(device.transport.one_shots, 1);
-        // After the countdown the queued cell sends through
-        // its newly bound queue slot.
+        // Five poll ticks expire the countdown; the queued cell
+        // then sends through its newly bound queue slot.
         device.transport.clear_writes();
-        device.set_countdown(0);
-        device.flush_cells().unwrap();
+        for _ in 0..5 {
+            device.poll_events().unwrap();
+        }
         let words = device.transport.written_words();
         let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
         assert_eq!(words, expected, "got {words:04x?}");

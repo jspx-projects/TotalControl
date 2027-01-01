@@ -723,9 +723,13 @@ A unit with stored assignments keeps its own.
 Stored assignments are restored on every later serve of that unit.
 The fresh device-bank defaults depend on the served unit's capability mask.
 A mask intersecting `0x2030000` seeds rows 0 to 6 with the no-function command in toggle mode.
-A mask with no intersection with `0xac0000` seeds row 1 in toggle mode.
+A mask with no intersection with `0xac0000` seeds row 1 in toggle mode and rows 0, 5 and 6 with the no-function command.
 A mask with `0x200000` and the generation bit `0x1000` set seeds rows 0 to 6 in toggle mode; their codes keep the defaults.
 Stored assignments are unaffected by any seed rule.
+The stored mode byte of a row is gated by the class of its command.
+Class 1 and class 2 commands store toggle mode.
+Class 3 commands store the enable byte only.
+Class 0 commands store the mode byte verbatim.
 With no unit served, the offline seed keeps the unconditional defaults.
 
 | Tab id | Title | Bank |

@@ -3187,7 +3187,9 @@ command, the command stays on while any of them is held. `Push-Off`
 and `Push-off on-or` are the inverted forms: the command starts from
 its on value and switches off while a key is held — `Push-off on-or`
 keeps it off while any of its keys is held. `Load` (function keys)
-loads the snapshot on each press.
+loads the snapshot on each press. Cue, mute-phones, snapshot and
+layout commands use Toggle or Load only. Volume commands offer
+Encoder and Push Enc. only.
 
 **Channel Layout.** `Options > Channel Layout` lists every channel on the
 Inputs, Playbacks and Outputs tabs. The checkboxes on the right decide

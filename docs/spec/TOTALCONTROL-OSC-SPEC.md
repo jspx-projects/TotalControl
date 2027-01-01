@@ -744,12 +744,12 @@ current device and channel type support.
 |---|---|---|
 | `mute` | Boolean | all |
 | `stereo` | Boolean | all |
-| `record` | Boolean | input, playback |
+| `record` | Boolean | input, output |
 | `name` | String | all |
 | `playchan` | Index | playback |
 | `msproc` | Boolean | all |
 | `phase` | Boolean | all |
-| `width` | Number | all |
+| `width` | Number | input, playback |
 | `pfl` | Boolean | input |
 | `gain` | dB | input |
 | `reflevel` | Index | input, output |
@@ -776,6 +776,17 @@ current device and channel type support.
 The EQ, dynamics, Auto Level and Room EQ subfields use the field names of the
 Global OSC reference table.  A device without the corresponding DSP does not
 expose those paths.
+
+State feedback sends `record` only on input and output channels of
+the products UFX, UFX+, UFX II, UFX III and UCX II.
+State feedback never sends `record` on a playback channel.
+State feedback sends `autoset` only on input channels of those products.
+State feedback sends `width` only on input and playback channels.
+State feedback suppresses the non-exempt strip fields of the odd
+channel of a linked pair.
+Gain, phase, autoset and the Room EQ band fields are exempt.
+The Room EQ enable field is not exempt.
+A playback pair is linked when its even partner is not split.
 
 ### 13.4 Matrix fields
 

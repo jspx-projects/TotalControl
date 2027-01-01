@@ -678,7 +678,7 @@ other channel field unsupported.
   and the flush gates its output-level indices 6 and 7
   out for this product before any write.
   Indices 6 and 7 encode as `round(float)` unchanged.
-  Indices below 6 encode as `round(2 · float + 243)`.
+  Indices below 6 encode as `round(max(0, 2 · float + 243))`.
   The IOCTL sender emits only when the record index is below 4.
   The threshold rises to 8 only for product `0x1b`.
   Indices 6 and 7 therefore produce no IOCTL on this path.

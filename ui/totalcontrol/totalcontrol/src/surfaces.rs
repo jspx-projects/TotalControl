@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use totalcontrol_core::channel::{EqBandType, InputEq};
+use totalcontrol_core::channel::{EqBandType, InputEq, RoomEq};
+use totalcontrol_core::profile::ProfileId;
 use totalcontrol_core::{ChannelId, Dynamics, Echo, Reverb, Scene};
 use totalcontrol_link::payload::{block3_record, cell_record, channel_record, fader_record};
 use totalcontrol_link::Recorder;
@@ -705,77 +706,110 @@ fn global_state_commands(
     let mut cmds = Vec::new();
     let linked_in = |pair: usize| scene.settings.input_pair_link.get(pair).copied().unwrap_or(true);
     let linked_out = |pair: usize| scene.settings.output_link.get(pair).copied().unwrap_or(true);
+    // The devtype gate for record and autoset: the extended
+    // capability mask carries its bit only on these products.
+    let devtype_gated_fields = matches!(
+        ProfileId::from_label(model).map(|p| p.tmfx_product()),
+        Some(0x04 | 0x1c | 0x1f | 0x25 | 0x28)
+    );
     for (i, c) in scene.inputs.iter().enumerate() {
         let bus = GBus::Input;
+        let odd_linked = i % 2 == 1 && linked_in(i / 2);
         let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
-        push(ChannelControl::Mute(c.mute));
-        push(ChannelControl::Stereo(linked_in(i / 2)));
-        push(ChannelControl::Name(c.name.clone()));
-        push(ChannelControl::Record(c.record));
+        if !odd_linked {
+            push(ChannelControl::Mute(c.mute));
+            push(ChannelControl::Stereo(linked_in(i / 2)));
+            push(ChannelControl::Name(c.name.clone()));
+            if devtype_gated_fields {
+                push(ChannelControl::Record(c.record));
+            }
+            push(ChannelControl::Phantom(c.phantom));
+            push(ChannelControl::Instrument(c.instrument));
+            push(ChannelControl::Pad(c.pad));
+        }
         if let Some(gain) = c.gain {
             let db = if i < 2 { gain as f32 } else { gain as f32 * 0.5 };
             push(ChannelControl::Gain(db));
         }
-        push(ChannelControl::Phantom(c.phantom));
-        push(ChannelControl::Instrument(c.instrument));
-        push(ChannelControl::Pad(c.pad));
-        push(ChannelControl::Autoset(c.autoset));
-        if let Some(level) = c.level {
-            push(ChannelControl::RefLevel(level.code() as usize));
+        // Autoset is exempt from linked-odd suppression but
+        // carries the devtype gate.
+        if devtype_gated_fields {
+            push(ChannelControl::Autoset(c.autoset));
+        }
+        if !odd_linked {
+            if let Some(level) = c.level {
+                push(ChannelControl::RefLevel(level.code() as usize));
+            }
         }
         push(ChannelControl::Phase(c.phase));
-        push(ChannelControl::Width(c.width));
-        push(ChannelControl::MsProc(c.ms_proc));
-        push(ChannelControl::Pfl(c.pfl));
-        push(ChannelControl::FxSend(c.fx_send_db));
-        if let Some(eq) = &c.eq {
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
-            eq_commands(&mut cmds, bus, i, eq);
+        if !odd_linked {
+            push(ChannelControl::Width(c.width));
+            push(ChannelControl::MsProc(c.ms_proc));
+            push(ChannelControl::Pfl(c.pfl));
+            push(ChannelControl::FxSend(c.fx_send_db));
         }
-        if let Some(d) = &c.dynamics {
-            dyn_commands(&mut cmds, bus, i, d);
+        if !odd_linked {
+            if let Some(eq) = &c.eq {
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
+                eq_commands(&mut cmds, bus, i, eq);
+            }
+            if let Some(d) = &c.dynamics {
+                dyn_commands(&mut cmds, bus, i, d);
+            }
         }
     }
     for (i, c) in scene.playbacks.iter().enumerate() {
         let bus = GBus::Playback;
+        let odd_linked = i % 2 == 1
+            && scene.playbacks.get(i - 1).is_some_and(|partner| !partner.split);
         let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
-        push(ChannelControl::Mute(c.mute));
-        push(ChannelControl::Stereo(!c.split));
-        push(ChannelControl::Name(c.name.clone()));
-        push(ChannelControl::Record(c.record));
+        if !odd_linked {
+            push(ChannelControl::Mute(c.mute));
+            push(ChannelControl::Stereo(!c.split));
+            push(ChannelControl::Name(c.name.clone()));
+            push(ChannelControl::Width(c.width));
+            push(ChannelControl::MsProc(c.ms_proc));
+            push(ChannelControl::Pfl(c.pfl));
+            push(ChannelControl::FxSend(c.fx_send_db));
+        }
         push(ChannelControl::Phase(c.phase));
-        push(ChannelControl::Width(c.width));
-        push(ChannelControl::MsProc(c.ms_proc));
-        push(ChannelControl::Pfl(c.pfl));
-        push(ChannelControl::FxSend(c.fx_send_db));
     }
     for (i, c) in scene.outputs.iter().enumerate() {
         let bus = GBus::Output;
+        let odd_linked = i % 2 == 1 && linked_out(i / 2);
         let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
-        push(ChannelControl::Mute(c.mute));
-        push(ChannelControl::Stereo(linked_out(i / 2)));
-        push(ChannelControl::Name(c.name.clone()));
-        push(ChannelControl::Record(c.record));
-        push(ChannelControl::Volume(db_of_lin(c.volume)));
-        push(ChannelControl::VolumeLin(c.volume));
-        // Wire balpan is -1..+1 (TMFX decode); the model balance is i8.
-        push(ChannelControl::Balance(c.balance as f32 / 100.0));
-        push(ChannelControl::RefLevel(c.ref_level as usize));
-        push(ChannelControl::Phase(c.phase_l));
-        push(ChannelControl::Width(c.width));
-        push(ChannelControl::FxReturn(c.fx_return_db));
-        push(ChannelControl::Loopback(c.loopback));
-        push(ChannelControl::TalkbackSel(c.talkback));
-        if let Some(eq) = &c.eq {
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
-            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
-            eq_commands(&mut cmds, bus, i, eq);
+        if !odd_linked {
+            push(ChannelControl::Mute(c.mute));
+            push(ChannelControl::Stereo(linked_out(i / 2)));
+            push(ChannelControl::Name(c.name.clone()));
+            if devtype_gated_fields {
+                push(ChannelControl::Record(c.record));
+            }
+            push(ChannelControl::Volume(db_of_lin(c.volume)));
+            push(ChannelControl::VolumeLin(c.volume));
+            // Wire balpan is -1..+1 (TMFX decode); the model balance is i8.
+            push(ChannelControl::Balance(c.balance as f32 / 100.0));
+            push(ChannelControl::RefLevel(c.ref_level as usize));
+            push(ChannelControl::FxReturn(c.fx_return_db));
+            push(ChannelControl::Loopback(c.loopback));
+            push(ChannelControl::TalkbackSel(c.talkback));
         }
-        if let Some(d) = &c.dynamics {
-            dyn_commands(&mut cmds, bus, i, d);
+        push(ChannelControl::Phase(c.phase_l));
+        if !odd_linked {
+            if let Some(eq) = &c.eq {
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
+                cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
+                eq_commands(&mut cmds, bus, i, eq);
+            }
+            if let Some(d) = &c.dynamics {
+                dyn_commands(&mut cmds, bus, i, d);
+            }
+        }
+        if let Some(room) = &c.roomeq {
+            roomeq_commands(&mut cmds, i, room, odd_linked);
         }
     }
     // Mix sends per addressed cell (TMFX decode of the Global OSC
@@ -936,6 +970,29 @@ fn eq_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, eq: &In
             _ => 0,
         };
         push(EqControl::BandType { band: band_no, kind });
+    }
+}
+
+fn roomeq_commands(cmds: &mut Vec<GlobalCommand>, channel: usize, room: &RoomEq, odd_linked: bool) {
+    let mut push = |control: EqControl| {
+        cmds.push(GlobalCommand::Channel {
+            bus: GBus::Output,
+            channel,
+            control: ChannelControl::RoomEq(control),
+        })
+    };
+    if !odd_linked {
+        push(EqControl::Enable(room.enabled));
+    }
+    for (i, band) in room.bands.iter().enumerate() {
+        let band_no = i + 1;
+        push(EqControl::BandGain { band: band_no, db: band.gain_db });
+        push(EqControl::BandFreq { band: band_no, hz: band.freq_hz as f32 });
+        push(EqControl::BandQ { band: band_no, q: band.q });
+        if matches!(i, 0 | 7 | 8) {
+            let kind = band.type_code.unwrap_or(0).clamp(0, 3) as usize;
+            push(EqControl::BandType { band: band_no, kind });
+        }
     }
 }
 
@@ -2175,6 +2232,55 @@ mod tests {
         // internal pair 1 is display pair 0, submix 0.
         assert!(mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 0));
         assert!(!mix.iter().any(|(ch, sub, _)| *ch == 0 && *sub == 1));
+    }
+
+    #[test]
+    fn global_strip_feedback_gates_linked_odd_width_record_and_room_eq() {
+        let mut scene = split_pan_scene();
+        if scene.settings.output_link.len() <= 1 {
+            scene.settings.output_link.resize(9, true);
+        }
+        scene.settings.output_link[1] = true;
+        if let Some(out) = scene.outputs.get_mut(2) {
+            out.roomeq = Some(RoomEq::default());
+        }
+        if let Some(out) = scene.outputs.get_mut(3) {
+            out.roomeq = Some(RoomEq::default());
+        }
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let has = |bus: GBus, channel: usize, pred: &dyn Fn(&ChannelControl) -> bool| {
+            cmds.iter().any(|c| {
+                matches!(c, GlobalCommand::Channel { bus: b, channel: ch, control }
+                    if *b == bus && *ch == channel && pred(control))
+            })
+        };
+        // Width is input and playback only.
+        assert!(!cmds.iter().any(|c| matches!(c,
+            GlobalCommand::Channel { bus: GBus::Output, control: ChannelControl::Width(_), .. })));
+        // The UCX product carries no record or autoset feedback,
+        // and record feedback never appears on a playback channel.
+        for bus in [GBus::Input, GBus::Playback, GBus::Output] {
+            assert!(!cmds.iter().any(|c| matches!(c,
+                GlobalCommand::Channel { bus: b, control: ChannelControl::Record(_), .. } if *b == bus)),
+                "record feedback on {bus:?}");
+        }
+        assert!(!cmds.iter().any(|c| matches!(c,
+            GlobalCommand::Channel { control: ChannelControl::Autoset(_), .. })));
+        // Input pair 0 is linked: the odd channel keeps only the
+        // exempt phase feedback.
+        assert!(has(GBus::Input, 1, &|ctl| matches!(ctl, ChannelControl::Phase(_))));
+        assert!(!has(GBus::Input, 1, &|ctl| matches!(ctl, ChannelControl::Mute(_))));
+        assert!(!has(GBus::Input, 1, &|ctl| matches!(ctl, ChannelControl::Width(_))));
+        // Room EQ bands are exempt on the odd linked channel; the
+        // enable field is not.
+        if scene.outputs.len() > 3 {
+            assert!(has(GBus::Output, 3, &|ctl| matches!(ctl,
+                ChannelControl::RoomEq(EqControl::BandGain { band: 1, .. }))));
+            assert!(!has(GBus::Output, 3, &|ctl| matches!(ctl,
+                ChannelControl::RoomEq(EqControl::Enable(_)))));
+            assert!(has(GBus::Output, 2, &|ctl| matches!(ctl,
+                ChannelControl::RoomEq(EqControl::Enable(_)))));
+        }
     }
 
     #[test]

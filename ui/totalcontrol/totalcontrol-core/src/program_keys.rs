@@ -14,6 +14,8 @@
 //! Snapshot codes (-20..-27) name server-side scene slots and have no
 //! device-level executor; they are logged and skipped here.
 
+use std::collections::HashMap;
+
 use crate::channel::ChannelId;
 use crate::device::RmeDevice;
 
@@ -27,6 +29,12 @@ pub const MODE_ENABLE: u8 = 1;
 pub const MODE_DISABLE: u8 = 2;
 /// Key mode: momentary — on while pressed, off on release.
 pub const MODE_PUSH: u8 = 3;
+/// Key mode: momentary on while any key carrying this code is held.
+pub const MODE_PUSH_OR: u8 = 4;
+/// Key mode: momentary inverted — off while pressed, on on release.
+pub const MODE_PUSH_OFF: u8 = 5;
+/// Key mode: inverted momentary on while any key carrying this code is released.
+pub const MODE_PUSH_OFF_OR: u8 = 6;
 
 /// One key assignment: an action code and a mode byte, as the
 /// descriptor vocabulary numbers them.
@@ -179,6 +187,9 @@ pub struct ProgramKeys {
     /// the unit firmware executes the encoder on that path, so the
     /// host must not write volume for it.
     pub device_encoder_firmware_default: bool,
+    /// Push-Or hold counts per command code. Session state only;
+    /// several keys carrying one code share one count.
+    hold_counts: HashMap<i16, u16>,
 }
 
 impl Default for ProgramKeys {
@@ -193,6 +204,7 @@ impl Default for ProgramKeys {
             device_encoder_default: 0,
             pc_encoder_default: 0,
             device_encoder_firmware_default: false,
+            hold_counts: HashMap::new(),
         }
     }
 }
@@ -213,6 +225,7 @@ impl ProgramKeys {
         }
         self.device_encoder_firmware_default =
             config.encoder_function == "main_default";
+        self.hold_counts.clear();
     }
 
     /// Apply one original-ARC word (`0x3f03`, UCX law).
@@ -280,37 +293,37 @@ impl ProgramKeys {
             -1 => {}
             23 => {
                 let current = device.settings().speaker_b;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_speaker_b(on), "Speaker B");
                 }
             }
             26 => {
                 let current = device.settings().dim;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_dim(on), "DIM");
                 }
             }
             34 => {
                 let current = device.settings().mono;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_mono(on), "Mono");
                 }
             }
             1 => {
                 let current = device.settings().output_mute_enable;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_output_mute_enable(on), "Global Mute Enable");
                 }
             }
             16 => {
                 let current = device.settings().speaker_b_linked;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_speaker_b_linked(on), "Link Main AB");
                 }
             }
             32 => {
                 let current = device.settings().mute_fx;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_mute_fx(on), "Mute FX");
                 }
             }
@@ -318,7 +331,7 @@ impl ProgramKeys {
                 let settings = device.settings();
                 if let Some(mut reverb) = settings.reverb {
                     let current = reverb.on;
-                    if let Some(on) = resolve_bool(mode, rising, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                         reverb.on = on;
                         log_result(device.set_reverb(&reverb), "Reverb Enable");
                     }
@@ -328,7 +341,7 @@ impl ProgramKeys {
                 let settings = device.settings();
                 if let Some(mut echo) = settings.echo {
                     let current = echo.on;
-                    if let Some(on) = resolve_bool(mode, rising, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                         echo.on = on;
                         log_result(device.set_echo(&echo), "Echo Enable");
                     }
@@ -350,8 +363,9 @@ impl ProgramKeys {
             }
             39 => {
                 let current = device.settings().talkback_active;
-                let on = resolve_bool(mode, rising, current).unwrap_or(rising);
-                log_result(device.set_talkback(on), "Talkback");
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                    log_result(device.set_talkback(on), "Talkback");
+                }
             }
             -30 => {
                 if rising {
@@ -449,7 +463,7 @@ impl ProgramKeys {
     /// switch state. An input index the device does not carry, or a
     /// channel without the switch, keeps the logged no-op path.
     fn execute_bottom_switch(
-        &self,
+        &mut self,
         device: &mut dyn RmeDevice,
         code: i16,
         mode: u8,
@@ -467,7 +481,7 @@ impl ProgramKeys {
         } else {
             input.instrument
         };
-        if let Some(on) = resolve_bool(mode, rising, current) {
+        if let Some(on) = self.resolve_bool(code, mode, rising, current) {
             if phantom {
                 log_result(device.set_input_phantom(idx, on), "Phantom");
             } else {
@@ -589,17 +603,60 @@ impl ProgramKeys {
         };
         log_result(device.set_output_volume(pair, 0, next), "encoder volume");
     }
-}
 
-/// Resolve a boolean command under its key mode.  Push-Or /
-/// Push-Off-Or overlap counting across keys is not tracked; those
-/// modes behave as Push here (no shipped default uses them).
-fn resolve_bool(mode: u8, rising: bool, current: bool) -> Option<bool> {
+/// Resolve a boolean command under its key mode.
+///
+/// The hold modes count overlapping presses per command code: an
+/// increment edge raises the count and writes on, a decrement edge
+/// lowers the count and writes off only when the count reaches
+/// zero. An increment edge raises the count when the value reads
+/// on and resets it to one when the value reads off. Mode values
+/// above 6 resolve as Toggle.
+fn resolve_bool(
+    &mut self,
+    code: i16,
+    mode: u8,
+    rising: bool,
+    current: bool,
+) -> Option<bool> {
     match mode {
+        MODE_PUSH_OR if rising => {
+            let count = self.hold_counts.entry(code).or_insert(0);
+            if current {
+                *count = count.saturating_add(1);
+            } else {
+                *count = 1;
+            }
+            Some(true)
+        }
+        MODE_PUSH_OR => self.hold_release(code),
+        MODE_PUSH_OFF_OR if !rising => {
+            let count = self.hold_counts.entry(code).or_insert(0);
+            if current {
+                *count = count.saturating_add(1);
+            } else {
+                *count = 1;
+            }
+            Some(true)
+        }
+        MODE_PUSH_OFF_OR => self.hold_release(code),
+        MODE_PUSH_OFF => Some(!rising),
         MODE_TOGGLE => rising.then_some(!current),
         MODE_ENABLE => rising.then_some(true),
         MODE_DISABLE => rising.then_some(false),
-        _ => Some(rising),
+        MODE_PUSH => Some(rising),
+        _ => rising.then_some(!current),
+    }
+}
+
+/// Decrement-edge resolution of a hold mode: write off when the
+/// count reaches zero, write nothing while a hold remains.
+fn hold_release(&mut self, code: i16) -> Option<bool> {
+        let count = self.hold_counts.entry(code).or_insert(0);
+        if *count > 0 {
+            *count -= 1;
+        }
+        (*count == 0).then_some(false)
     }
 }
 
@@ -729,6 +786,47 @@ mod tests {
 
     fn ucx2() -> MockDevice {
         MockDevice::open_for_profile(ProfileId::UcxIi).unwrap()
+    }
+
+    #[test]
+    fn push_off_and_hold_modes_resolve_per_code() {
+        let mut keys = ProgramKeys::default();
+        // Push-Off: pressed writes off, released writes on.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF, true, true),
+            Some(false)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF, false, false),
+            Some(true)
+        );
+        // Push-Or: a second key with the same code holds the value
+        // on through the first key's release.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, true, false),
+            Some(true)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, true, true),
+            Some(true)
+        );
+        assert_eq!(keys.resolve_bool(23, MODE_PUSH_OR, false, true), None);
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, false, true),
+            Some(false)
+        );
+        // Push-Off-Or: the release edge increments.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF_OR, false, false),
+            Some(true)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF_OR, true, true),
+            Some(false)
+        );
+        // A mode above 6 resolves as Toggle.
+        assert_eq!(keys.resolve_bool(23, 7, true, false), Some(true));
+        assert_eq!(keys.resolve_bool(23, 7, false, false), None);
     }
 
     #[test]

@@ -59,6 +59,13 @@ impl CountdownGate {
     pub fn set(&mut self, countdown: u32) {
         self.0 = countdown;
     }
+
+    /// Advance the countdown by one poll tick, saturating at zero.
+    /// The reference host decrements the countdown word once per
+    /// poll dispatch; a zero countdown stays zero.
+    pub fn tick(&mut self) {
+        self.0 = self.0.saturating_sub(1);
+    }
 }
 
 /// The width at which one packed word packs its element address
@@ -3308,6 +3315,14 @@ mod tests {
         gate.set(0);
         assert!(gate.writes_allowed());
         assert!(CountdownGate::default().writes_allowed());
+        // One tick per poll dispatch, saturating at zero.
+        let mut gate = CountdownGate::new(2);
+        gate.tick();
+        assert!(!gate.writes_allowed());
+        gate.tick();
+        assert!(gate.writes_allowed());
+        gate.tick();
+        assert!(gate.writes_allowed());
     }
 
     #[test]

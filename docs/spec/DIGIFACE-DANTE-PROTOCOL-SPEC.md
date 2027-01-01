@@ -146,6 +146,7 @@ No output-DSP block evidence exists for this class.
 This class reports no stored state at connect.
 No startup word dump is requested or received for this class.
 The startup countdown is 5.
+Each poll dispatch decrements the countdown by one, saturating at zero.
 While the countdown is nonzero the matrix sends stay suppressed.
 The single-bit tail and the one-shot send still fire.
 
