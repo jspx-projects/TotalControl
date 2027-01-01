@@ -11157,7 +11157,7 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
             rme_value(
                 state,
                 format!("/2/eqGain{}", band + 1),
-                (b.gain_db + 24.0) / 48.0,
+                crate::osc_rme::range_lin01(b.gain_db, -20.0, 20.0),
             );
             rme_string(
                 state,
@@ -11174,12 +11174,12 @@ fn rme_page2_channel(state: &mut TotalControl, cid: ChannelId) {
                 format!("/2/eqFreq{}Val", band + 1),
                 format!("{} Hz", b.freq_hz),
             );
-            let q = ((b.q.max(0.05).log10() + 1.0) / 2.0).clamp(0.0, 1.0);
+            let q = crate::osc_rme::range_lin01(b.q, 0.7, 5.0);
             rme_value(state, format!("/2/eqQ{}", band + 1), q);
             rme_string(
                 state,
                 format!("/2/eqQ{}Val", band + 1),
-                format!("{:.2}", b.q),
+                format!("{:.1}", b.q),
             );
         }
     }

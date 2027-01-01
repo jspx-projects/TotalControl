@@ -867,8 +867,8 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
                 return None;
             }
             let cid = selected(st)?;
-            let db = arg_f32(first)? * 48.0 - 24.0;
-            Some(vec![Message::EqBandGain(cid, band, db.clamp(-24.0, 24.0))])
+            let db = lin01_range(arg_f32(first)?, -20.0, 20.0, 0.5).clamp(-20.0, 20.0);
+            Some(vec![Message::EqBandGain(cid, band, db)])
         }
         ["2", path] if path.starts_with("eqFreq") => {
             st.page = 2;
@@ -904,8 +904,8 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
                 return None;
             }
             let cid = selected(st)?;
-            let q = 10f32.powf(-1.0 + arg_f32(first)?.clamp(0.0, 1.0) * 2.0);
-            Some(vec![Message::EqBandQ(cid, band, q.clamp(0.05, 10.0))])
+            let q = lin01_range(arg_f32(first)?, 0.7, 5.0, 0.1).clamp(0.7, 5.0);
+            Some(vec![Message::EqBandQ(cid, band, q)])
         }
         ["2", "compexpEnable"] => {
             st.page = 2;

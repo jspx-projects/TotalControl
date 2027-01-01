@@ -305,16 +305,16 @@ scales.
 | `/2/lowcutGrade` | Low cut slope | `Lin01` | inputs, outputs |
 | `/2/eqEnable` | Parametric EQ enable | `Toggle` | inputs, outputs |
 | `/2/eqType1` | Band 1 type | `Lin01` | inputs, outputs |
-| `/2/eqGain1` | Band 1 gain | `Lin01` | inputs, outputs |
+| `/2/eqGain1` | Band 1 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq1` | Band 1 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ1` | Band 1 Q | `Lin01` | inputs, outputs |
-| `/2/eqGain2` | Band 2 gain | `Lin01` | inputs, outputs |
+| `/2/eqQ1` | Band 1 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
+| `/2/eqGain2` | Band 2 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq2` | Band 2 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ2` | Band 2 Q | `Lin01` | inputs, outputs |
+| `/2/eqQ2` | Band 2 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
 | `/2/eqType3` | Band 3 type | `Lin01` | inputs, outputs |
-| `/2/eqGain3` | Band 3 gain | `Lin01` | inputs, outputs |
+| `/2/eqGain3` | Band 3 gain | `Lin01`; −20..20 dB, step 0.5 | inputs, outputs |
 | `/2/eqFreq3` | Band 3 frequency | `Freq` | inputs, outputs |
-| `/2/eqQ3` | Band 3 Q | `Lin01` | inputs, outputs |
+| `/2/eqQ3` | Band 3 Q | `Lin01`; 0.7..5.0 linear, step 0.1 | inputs, outputs |
 | `/2/compexpEnable` | Compressor/Expander enable | `Toggle` | inputs, outputs |
 | `/2/compexpGain` | Make-up gain | `Lin01` | inputs, outputs |
 | `/2/compexpAttack` | Attack | `Lin01` | inputs, outputs |

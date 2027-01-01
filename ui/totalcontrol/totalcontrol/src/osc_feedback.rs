@@ -679,7 +679,7 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
             );
             ctx.value(
                 format!("/2/eqGain{}", band + 1),
-                (b.gain_db + 24.0) / 48.0,
+                crate::osc_rme::range_lin01(b.gain_db, -20.0, 20.0),
             );
             ctx.string(
                 format!("/2/eqGain{}Val", band + 1),
@@ -693,11 +693,11 @@ fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
                 format!("/2/eqFreq{}Val", band + 1),
                 format!("{} Hz", b.freq_hz),
             );
-            let q = ((b.q.max(0.05).log10() + 1.0) / 2.0).clamp(0.0, 1.0);
+            let q = crate::osc_rme::range_lin01(b.q, 0.7, 5.0);
             ctx.value(format!("/2/eqQ{}", band + 1), q);
             ctx.string(
                 format!("/2/eqQ{}Val", band + 1),
-                format!("{:.2}", b.q),
+                format!("{:.1}", b.q),
             );
         }
     }
