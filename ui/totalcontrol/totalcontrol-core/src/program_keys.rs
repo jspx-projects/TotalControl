@@ -214,11 +214,34 @@ impl ProgramKeys {
     /// Install a stored assignment configuration. Rows beyond the
     /// wire-delivered lengths are kept by the caller, not here.
     pub fn apply_config(&mut self, config: &ProgramKeysConfig) {
-        for (slot, assignment) in self.device_assignments.iter_mut().zip(&config.device) {
-            *slot = *assignment;
+        // A row whose old code was an encoder function carries the
+        // bank's current encoder function: when the row changes, the
+        // current function follows it (the new code when it is also
+        // an encoder function, else the bank default 0). Rows whose
+        // old code was not an encoder function never move it.
+        for (index, assignment) in config.device.iter().enumerate() {
+            if let Some(slot) = self.device_assignments.get_mut(index) {
+                if slot.code != assignment.code && slot.code <= -80 {
+                    self.device_encoder_fn = if assignment.code <= -80 {
+                        assignment.code
+                    } else {
+                        0
+                    };
+                }
+                *slot = *assignment;
+            }
         }
-        for (slot, assignment) in self.pc_assignments.iter_mut().zip(&config.pc) {
-            *slot = *assignment;
+        for (index, assignment) in config.pc.iter().enumerate() {
+            if let Some(slot) = self.pc_assignments.get_mut(index) {
+                if slot.code != assignment.code && slot.code <= -80 {
+                    self.pc_encoder_fn = if assignment.code <= -80 {
+                        assignment.code
+                    } else {
+                        0
+                    };
+                }
+                *slot = *assignment;
+            }
         }
         if let Some(code) = encoder_code_for_slot(&config.encoder_function) {
             self.device_encoder_default = code;
@@ -936,6 +959,37 @@ mod tests {
         // A negative PC-bank encoder selection sets the tail bits.
         let packed = keys.packed_word(&device, 2, 15);
         assert_eq!(packed & 0x8000_8000, 0x8000_8000);
+    }
+
+    #[test]
+    fn config_change_moves_the_encoder_function_off_the_changed_row() {
+        // The row that carried the selected encoder function gives
+        // it up when its assignment changes: to the new code when
+        // that is also an encoder function, else to the default.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-89, MODE_TOGGLE);
+        keys.pc_encoder_fn = -89;
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(1, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, 0);
+
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-89, MODE_TOGGLE);
+        keys.pc_encoder_fn = -89;
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(-97, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, -97);
+
+        // A row whose old code was not an encoder function never
+        // moves the current function, even when it gains one.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(1, MODE_TOGGLE);
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(-89, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, 0);
     }
 
     #[test]
