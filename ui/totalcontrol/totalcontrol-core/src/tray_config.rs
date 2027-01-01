@@ -31,6 +31,11 @@ pub struct Config {
     /// `None` while the default (keep) applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_in_tray: Option<bool>,
+    /// Whether the GUI runs when TotalControl starts. `None` while
+    /// the default (run) applies: starting TotalControl shows the
+    /// GUI unless the user turned it off in the tray.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_gui: Option<bool>,
 }
 
 impl Default for Config {
@@ -40,8 +45,21 @@ impl Default for Config {
             serial: None,
             port: None,
             keep_in_tray: None,
+            run_gui: None,
         }
     }
+}
+
+/// Whether the GUI runs at start: the saved choice, default on.
+pub fn run_gui_enabled(config: &Config) -> bool {
+    config.run_gui.unwrap_or(true)
+}
+
+/// Remember whether the GUI runs at start, keeping the rest.
+pub fn save_run_gui(on: bool) -> Result<(), String> {
+    let mut config = load();
+    config.run_gui = Some(on);
+    save(&config)
 }
 
 fn directory() -> Option<PathBuf> {
@@ -193,6 +211,23 @@ mod tests {
         assert_eq!(empty.keep_in_tray, None);
         let text = serde_json::to_string(&empty).unwrap();
         assert!(!text.contains("keep_in_tray"), "{text}");
+    }
+
+    #[test]
+    fn the_gui_runs_by_default_and_the_choice_round_trips() {
+        let empty: Config = serde_json::from_str("{}").expect("parse empty");
+        assert!(super::run_gui_enabled(&empty));
+        let config: Config =
+            serde_json::from_str(r#"{"model":"Fireface UCX","run_gui":false}"#).expect("parse");
+        assert!(!super::run_gui_enabled(&config));
+        let on = Config {
+            run_gui: Some(true),
+            ..Config::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"run_gui\":true"), "{text}");
+        let text = serde_json::to_string(&empty).unwrap();
+        assert!(!text.contains("run_gui"), "{text}");
     }
 
     #[test]

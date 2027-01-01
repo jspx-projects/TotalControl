@@ -1686,6 +1686,19 @@ pub(crate) fn dispatch_action(
                 Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
         }
+        "preset_clear" => {
+            // A preset Reset forgets the channel's remembered picks
+            // in one family (both lists).  TCS-state law: the backend
+            // records the clear, so every GUI drops the highlight.
+            let family = num("family").unwrap_or(0) as u8;
+            let group = num("group").unwrap_or(0) as u8;
+            let channel = num("channel").unwrap_or(0) as usize;
+            backend
+                .lock()
+                .unwrap()
+                .clear_preset_selection(family, group, channel);
+            (AckOutcome::Applied, None, None, None, None)
+        }
         "preset_recall" | "preset_store" | "preset_factory" => {
             let value = num("group").unwrap_or(0) * 1_000_000
                 + num("channel").unwrap_or(0) * 1000
@@ -3537,6 +3550,7 @@ fn engine_status_json(
         channel_trims,
         snapshot_dirty,
         layout_current,
+        preset_selected,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3548,6 +3562,7 @@ fn engine_status_json(
             guard.channel_trims(),
             guard.snapshot_dirty(),
             guard.active_layout(),
+            guard.preset_selected(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3618,6 +3633,11 @@ fn engine_status_json(
         // slot it requested, so a rapid second recall cannot be
         // satisfied by the first recall's set.
         "layout_current": layout_current,
+        // The remembered preset-menu selections (TCS-state): each
+        // [family, sub, block, channel, zero-based slot]. Sub 0 is
+        // Recall, sub 1 is Factory. Every GUI highlights its list
+        // from this one server list.
+        "preset_selected": preset_selected,
     })
 }
 

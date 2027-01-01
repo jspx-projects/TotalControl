@@ -253,8 +253,10 @@ pub(crate) const EQ_PLOT_TOP_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_top_
 pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 
 /// Gap between successive knob rows (gain, freq, Q, low cut) at
-/// scale 1: half the standard row gap. The panel height is fixed,
-/// so the wider plot gap is paid for here.
+/// scale 1: the truncated segment of the slideout knob, so the
+/// rows step by one full knob box. The panel lays out upward
+/// from its bottom knob rows at that pitch; the plot takes the
+/// height that remains.
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// Gap below the EQ panel's type row, before the gain row, at
@@ -513,9 +515,6 @@ pub struct StripParams<'a> {
     pub has_trim: bool,
     /// Current trim value in dB (-65..+6) — see `InputChannel::trim`.
     pub trim: f32,
-    /// Hover text for `T`: "Show trim" at 0 dB, otherwise the applied
-    /// attenuation.
-    pub trim_tip: String,
     /// Whether this input has a Phase Ø invert switch — the 4 analog
     /// inputs only, and only where the backend decodes phase (the UC does
     /// not yet; see `UC-TODO-06`).
@@ -612,8 +611,9 @@ pub struct StripParams<'a> {
     /// in the remote tint, like TotalMix's brown name field.
     pub mackie_remote: bool,
     /// The strip colour assigned in the Channel Layout dialog: the whole
-    /// card takes it as a background tint and the name takes it, unless
-    /// the channel is under Mackie remote control (CONTROLLER-SPEC §9.1).
+    /// card takes it as a background tint. The name never takes it: the
+    /// name shows in the remote tint under Mackie control and in the
+    /// standard name colour otherwise.
     /// `None` is the default appearance.
     pub assigned_colour: Option<Color>,
 }
@@ -1009,7 +1009,6 @@ fn slideout_tab<'a>(
     active: bool,
     lit: bool,
     message: Message,
-    tip: impl Into<std::borrow::Cow<'a, str>>,
     scale: f32,
     glyph_w: f32,
     face_w: f32,
@@ -1020,16 +1019,13 @@ fn slideout_tab<'a>(
     let face = container(centered_label_fixed(label, glyph_size * scale))
         .width(Length::Fill)
         .height(Length::Fill);
-    hint(
-        button(face)
+    button(face)
             .padding(0)
             .width(Length::Fixed(face_w))
             .height(Length::Fixed(h))
             .style(theme::panel_tab(active, lit && !active))
-            .on_press(message),
-        tip,
-        scale,
-    )
+            .on_press(message)
+        .into()
 }
 
 /// Channel minimize button: glyph centred in its column, face at the edge.
@@ -1044,16 +1040,13 @@ fn minimize_button(
     let face = container(centered_label_fixed("−", theme::TEXT_STRIP_BUTTON * scale))
         .width(Length::Fill)
         .height(Length::Fill);
-    hint(
-        button(face)
+    button(face)
             .padding(0)
             .width(Length::Fixed(face_w))
             .height(Length::Fixed(h))
             .style(theme::toggle_button(false, theme::ACCENT))
-            .on_press(Message::ToggleCollapse(cid)),
-        "Collapse",
-        scale,
-    )
+            .on_press(Message::ToggleCollapse(cid))
+        .into()
 }
 
 /// Full-width submix selector.  The label stays centred on the channel while
@@ -1085,16 +1078,13 @@ fn submix_button<'a>(
         .push(arrow)
         .width(Length::Fill)
         .height(Length::Fill);
-    hint(
-        button(face)
+    button(face)
             .padding([0.0, theme::SPACE_SM * scale])
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .style(theme::toggle_button(open, theme::ACCENT))
-            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route)),
-        "Change output bus",
-        scale,
-    )
+            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route))
+        .into()
 }
 
 /// How long (in canvas-local x, *before* the -90° rotation — i.e. how
@@ -1239,7 +1229,7 @@ fn header_row<'a>(
         header
     };
     let header = if renameable {
-        hint(header, "Double-click to rename", scale)
+        header
     } else {
         header.into()
     };
@@ -1270,8 +1260,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let expand_h = geo.expand_h;
 
     let mute_paused = mute_pause(&p) && p.mute_draft.is_none();
-    let mute_btn = hint(
-        button(centered_master_label(
+    let mute_btn = button(centered_master_label(
             mute_face_label(&p),
             if p.mute_draft.is_some() || mute_paused {
                 theme::TEXT_XS * scale
@@ -1290,18 +1279,10 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 mute_paused,
                 theme::mute_color(),
             ))
-            .on_press(Message::Mute(cid, !p.mute)),
-        if mute_paused {
-            "Mute (held by the M master; its next press brings it back)"
-        } else {
-            "Mute"
-        },
-        scale,
-    );
+            .on_press(Message::Mute(cid, !p.mute));
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_paused = !p.pfl && solo_pause(&p) && p.solo_draft.is_none();
-    let solo_btn = hint(
-        button(centered_master_label(
+    let solo_btn = button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
             if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
@@ -1320,57 +1301,36 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             solo_paused,
             theme::solo_color(),
         ))
-        .on_press(Message::Solo(cid, !solo_active)),
-        if p.pfl {
-            "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if solo_paused {
-            "Solo (held by the S master; its next press brings it back)"
-        } else {
-            "Solo"
-        },
-        scale,
-    );
+        .on_press(Message::Solo(cid, !solo_active));
     // "+" rather than a chevron — the reference puts the expand trigger
     // at the *bottom* of the collapsed card, not a top corner (which is
     // also where the full strip's own gear/chevron column sits now, at
     // the fader's mid-height on the right — matching that position here
     // would put "expand" somewhere a collapsed card, with no fader, has
     // nothing to anchor to).
-    let expand_btn = hint(
-        button(centered_label_fixed("+", theme::TEXT_STRIP_BUTTON * scale))
+    let expand_btn = button(centered_label_fixed("+", theme::TEXT_STRIP_BUTTON * scale))
             .padding(0)
             .width(Length::Fill)
             .height(expand_h)
             .style(theme::toggle_button(false, theme::ACCENT))
-            .on_press(Message::ToggleCollapse(cid)),
-        "Expand",
-        scale,
-    );
+            .on_press(Message::ToggleCollapse(cid));
 
     // Inputs and software playbacks keep S; outputs keep CUE. Both occupy
     // the same second slot, so the collapsed cards stay aligned.
-    let cue_btn = hint(
-        button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
+    let cue_btn = button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
             .width(Length::Fill)
             .height(second_h)
             .padding(0)
             .style(theme::cue_button(p.cue))
-            .on_press(Message::CueChanged(cid, !p.cue)),
-        "CUE — exclusively monitor this output's submix through the Cue/PFL target",
-        scale,
-    );
+            .on_press(Message::CueChanged(cid, !p.cue));
     let second_slot: Element<'a, Message> = if matches!(cid, ChannelId::Output(_)) {
         match p.speaker_b_link {
-            Some(linked) => hint(
-                button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
+            Some(linked) => button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
                     .width(Length::Fill)
                     .height(second_h)
                     .padding(0)
                     .style(theme::stereo_button(linked))
-                    .on_press(Message::SpeakerBLinked(!linked)),
-                "LINK — gang this Speaker B fader to Main, keeping the relative offset",
-                scale,
-            )
+                    .on_press(Message::SpeakerBLinked(!linked))
             .into(),
             // No cue capability on this backend: the slot stays empty.
             None if !p.cue_supported => container(iced::widget::Space::new())
@@ -1393,8 +1353,6 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
             if p.mackie_remote {
                 theme::MACKIE_NAME
-            } else if let Some(c) = p.assigned_colour {
-                c
             } else if p.hovered {
                 theme::text_primary()
             } else {
@@ -1536,8 +1494,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         p.name_custom,
         if p.mackie_remote {
             theme::MACKIE_NAME
-        } else if let Some(c) = p.assigned_colour {
-            c
         } else if p.hovered {
             theme::text_primary()
         } else {
@@ -1551,8 +1507,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     );
 
     let mute_paused = mute_pause(&p) && p.mute_draft.is_none();
-    let mute_btn = hint(
-        button(centered_master_label(
+    let mute_btn = button(centered_master_label(
             mute_face_label(&p),
             if p.mute_draft.is_some() || mute_paused {
                 theme::TEXT_XS * scale
@@ -1571,18 +1526,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 mute_paused,
                 theme::mute_color(),
             ))
-            .on_press(Message::Mute(cid, !p.mute)),
-        if mute_paused {
-            "Mute (held by the M master; its next press brings it back)"
-        } else {
-            "Mute"
-        },
-        scale,
-    );
+            .on_press(Message::Mute(cid, !p.mute));
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_paused = !p.pfl && solo_pause(&p) && p.solo_draft.is_none();
-    let solo_btn = hint(
-        button(centered_master_label(
+    let solo_btn = button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
             if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
@@ -1601,41 +1548,26 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             solo_paused,
             theme::solo_color(),
         ))
-        .on_press(Message::Solo(cid, !solo_active)),
-        if p.pfl {
-            "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if solo_paused {
-            "Solo (held by the S master; its next press brings it back)"
-        } else {
-            "Solo"
-        },
-        scale,
-    );
-    let cue_btn = hint(
-        button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
+        .on_press(Message::Solo(cid, !solo_active));
+    let cue_btn = button(centered_label_fixed("CUE", theme::TEXT_STRIP_BUTTON * scale))
             .width(Length::Fill)
             .height(btn_h)
             .padding(0)
             .style(theme::cue_button(p.cue))
-            .on_press(Message::CueChanged(cid, !p.cue)),
-        "CUE — exclusively monitor this output's submix through the Cue/PFL target",
-        scale,
-    );
+            .on_press(Message::CueChanged(cid, !p.cue))
+        .into();
     // Inputs and software playbacks pair M with S. Outputs, including the
     // Control Room channels, pair M with CUE; an output never shows M alone.
     // The assigned Speaker B monitor shows LINK instead of CUE.
-    let second_button = if matches!(cid, ChannelId::Output(_)) {
+    let second_button: Element<'_, Message> = if matches!(cid, ChannelId::Output(_)) {
         match p.speaker_b_link {
-            Some(linked) => hint(
-                button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
+            Some(linked) => button(centered_label_fixed("LINK", theme::TEXT_STRIP_BUTTON * scale))
                     .width(Length::Fill)
                     .height(btn_h)
                     .padding(0)
                     .style(theme::stereo_button(linked))
-                    .on_press(Message::SpeakerBLinked(!linked)),
-                "LINK — gang this Speaker B fader to Main, keeping the relative offset",
-                scale,
-            ),
+                    .on_press(Message::SpeakerBLinked(!linked))
+                    .into(),
             // No cue capability on this backend: the slot stays empty.
             None if !p.cue_supported => container(iced::widget::Space::new())
                 .width(Length::Fill)
@@ -1644,7 +1576,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             None => cue_btn,
         }
     } else {
-        solo_btn
+        solo_btn.into()
     };
 
     // Pan sits directly under the header.
@@ -1678,6 +1610,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         log_scale: false,
         modifiers: p.modifiers,
         scale,
+        font_scale: scale,
+        // The pan/balance readout prints one point below its tier.
+        label_pt_delta: -1.0,
+        unit: None,
         on_change: if balance_available {
             Box::new(move |v| Message::PanChanged(cid, out, v.round() as i8))
         } else {
@@ -1689,20 +1625,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             Box::new(|| unreachable!("balance unavailable suppresses all input"))
         },
     };
-    let pan_hint = if is_output {
-        if p.output_balance_supported {
-            "Output balance — drag, scroll, Shift: fine, double-click to reset"
-        } else {
-            "Output balance — not implemented for this output/backend"
-        }
-    } else {
-        "Pan — drag, scroll, Shift: fine, double-click to reset"
-    };
     // A linked output without balance support draws the MONO placeholder
     // in the same box instead of an inert knob.
-    let pan_element = if p.mono_placeholder || (is_output && !p.output_balance_supported) {
-        hint(
-            container(
+    let pan_element: Element<'_, Message> = if p.mono_placeholder || (is_output && !p.output_balance_supported) {
+        container(
                 text("MONO")
                     .size(theme::TEXT_XS * scale)
                     .color(theme::text_sec()),
@@ -1710,12 +1636,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
-            .center_y(Length::Fill),
-            "Mono submix — no pan or balance",
-            scale,
-        )
+            .center_y(Length::Fill)
+            .into()
     } else {
-        hint(knob(pan_knob), pan_hint, scale)
+        knob(pan_knob).into()
     };
     // 48V/PAD/Sensitivity/Gain all live in the gear flyout now (see
     // `app.rs::settings_popover`), not inline here — keeps every strip's
@@ -1787,11 +1711,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             trim_open,
             p.trim < 0.0,
             Message::ToggleFlyout(cid, FlyoutKind::Trim),
-            if trim_open {
-                std::borrow::Cow::Borrowed("Hide trim")
-            } else {
-                std::borrow::Cow::Owned(p.trim_tip.clone())
-            },
             scale,
             tabs[0].width,
             faces[0].width,
@@ -1807,11 +1726,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         settings_open,
         false,
         Message::ToggleFlyout(cid, FlyoutKind::Settings),
-        if settings_open {
-            "Hide settings"
-        } else {
-            "Show settings (48V/PAD/Sensitivity)"
-        },
         scale,
         tabs[1].width,
         faces[1].width,
@@ -1825,11 +1739,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             eq_open,
             p.eq_enabled,
             Message::ToggleFlyout(cid, FlyoutKind::Eq),
-            if eq_open {
-                "Hide EQ"
-            } else {
-                "Show EQ (3-band + low cut)"
-            },
             scale,
             tabs[2].width,
             faces[2].width,
@@ -1846,11 +1755,6 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             dyn_open,
             p.dynamics_active,
             Message::ToggleFlyout(cid, FlyoutKind::Dynamics),
-            if dyn_open {
-                "Hide Dynamics"
-            } else {
-                "Show Dynamics (Compressor, Expander, Auto Level)"
-            },
             scale,
             tabs[3].width,
             faces[3].width,
@@ -2276,7 +2180,9 @@ mod tests {
             2.0 * theme::SPACE_SM / 3.0,
             "plot gap",
         );
-        close(EQ_KNOB_GAP, theme::SPACE_TIGHT, "knob-row gap");
+        // Successive knob rows step by one full knob box: the
+        // truncated boxes touch at the pitch of the full box.
+        close(EQ_KNOB_BOX_H + EQ_KNOB_GAP, EQ_KNOB_BOX, "knob-row pitch");
         // The type→gain gap stands wider than the tight gap.
         assert!(EQ_TYPE_GAP > theme::SPACE_TIGHT, "type gap {EQ_TYPE_GAP}");
         close(

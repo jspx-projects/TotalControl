@@ -325,6 +325,19 @@ pub trait Backend: Send {
         Vec::new()
     }
 
+    /// The remembered preset-menu selections, as
+    /// (family, sub, block, channel, zero-based slot). Sub 0 is the
+    /// Recall list, sub 1 the Factory list. TCS-state: recorded when
+    /// a preset action applies, served to every GUI on the status
+    /// plane so the reopened list highlights the same pick.
+    fn preset_selected(&self) -> Vec<(u8, u8, u8, usize, usize)> {
+        Vec::new()
+    }
+
+    /// Forget one channel's remembered selections in one preset
+    /// family (a preset Reset). The default keeps nothing to forget.
+    fn clear_preset_selection(&mut self, _family: u8, _block: u8, _channel: usize) {}
+
     /// Set the snapshot load flags for the next recall only:
     /// (Load Record/Play with Snapshot, Load Groups with Snapshot,
     /// Load Room EQs with Snapshot, Do not load level 0..3).

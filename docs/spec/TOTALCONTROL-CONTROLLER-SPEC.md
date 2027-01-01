@@ -672,8 +672,8 @@ The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
 `green`, `yellow` and `pink`.
 A strip with an assigned colour renders in that colour end to end:
-the card takes the colour as its background tint and the channel name
-takes the colour.
+the card takes the colour as its background tint. The channel name
+never takes the assigned colour.
 `white (default)` renders the strip in the default appearance.
 The assigned colour is presentation state of the GUI that paints the
 strip. It is stored per channel and family in that GUI's workspace
@@ -685,7 +685,9 @@ dynamic marking. The GUI paints the name field of every channel in the
 active surface window in the remote tint while the surface controls it.
 The marking is computed from the window membership. It is not stored,
 not served and not the assigned colour.
-With no surface window, the assigned colour shows.
+The assigned colour takes no part in the name field. A channel with
+an assigned colour shows the remote tint in the surface window like
+every other channel there.
 
 In TotalControl the dialog opens from the Options menu as `Channel Layout`,
 below `Remote`. It is one dialog with the three family tabs. The
@@ -764,7 +766,6 @@ action, a new state or a new behaviour.
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
-| open | Precedence of the Mackie remote tint over an assigned name-field colour when a channel with an assigned colour sits in a surface window. Deciding observation: assign a colour to a channel, move a Mackie window onto it, observe the name field |
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |

@@ -81,7 +81,7 @@ fn input_records(out: &mut Vec<Record>, c: &InputChannel) {
     if let Some(gain) = c.gain {
         out.push(channel_record(0, i as u8, 0x0005, gain as f32));
     }
-    out.push(channel_record(0, i as u8, 0x0007, on(if i % 2 == 1 { c.phase_r } else { c.phase })));
+    out.push(channel_record(0, i as u8, 0x0007, on(c.phase)));
     out.push(channel_record(0, i as u8, 0x0008, on(c.ms_proc)));
     out.push(channel_record(0, i as u8, 0x0009, c.width));
     out.push(channel_record(0, i as u8, 0x000a, on(c.pfl)));

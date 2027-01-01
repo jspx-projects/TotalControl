@@ -150,6 +150,9 @@ pub struct LayoutMetrics {
     pub tab_w: f32,
     pub fx_w: f32,
     pub fx_h: f32,
+    // Retained for layout-document compatibility: the tab stack is
+    // anchored at the level row and every slot is `tab_h` tall, so
+    // neither field moves the stack any more.
     pub tab_top_with_fx: f32,
     pub tab_h: f32,
     pub gear_h: f32,
@@ -199,6 +202,106 @@ impl Default for LayoutMetrics {
         }
     }
 }
+
+/// The vertical slots of a channel strip, in card coordinates at
+/// scale 1: the centres the channel-control slideout aligns its
+/// rows to, and the top of the fader section. Derived by the same
+/// formulas as the strip grid (`Grid::resolve`), so a slideout row
+/// centred on a slot stands centred on the strip element that
+/// defines the slot at every geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelSlots {
+    /// Centre of the mute/solo button row.
+    pub buttons_centre: f32,
+    /// Top of the fader section (the fader and FX fader tops).
+    pub middle_top: f32,
+    /// Centre of the FX fader.
+    pub fx_centre: f32,
+    /// Centre of the Trim tab.
+    pub trim_centre: f32,
+    /// Centre of the Settings (gear) tab.
+    pub gear_centre: f32,
+    /// Centre of the EQ tab.
+    pub eq_centre: f32,
+    /// Centre of the Dynamics tab.
+    pub dyn_centre: f32,
+    /// Centre of the level readout / collapse button row.
+    pub level_centre: f32,
+    /// Centre of the submix selector row.
+    pub submix_centre: f32,
+}
+
+/// The channel slots of `m`, by the strip grid's formulas.
+pub const fn channel_slots(m: &LayoutMetrics) -> ChannelSlots {
+    let pan_y = m.content_y + m.name_h + m.row_gap;
+    let buttons_y = pan_y + m.pan_h + m.row_gap;
+    let readouts_y = buttons_y + m.button_h + m.row_gap;
+    let middle_y = readouts_y + m.readout_h + m.row_gap;
+    // The overlay rows form one slot stack anchored at the level
+    // row: the collapse slot is centred on the level row, the
+    // Dynamics slot stands directly above it, then EQ, gear and Trim
+    // upward. Every slot is `tab_h` tall, `tab_gap` apart.
+    let level_centre = middle_y + m.middle_h + m.row_gap + m.db_readout_h / 2.0;
+    let dyn_top = level_centre - 1.5 * m.tab_h - m.tab_gap;
+    let eq_top = dyn_top - m.tab_h - m.tab_gap;
+    let gear_top = eq_top - m.tab_h - m.tab_gap;
+    let trim_top = gear_top - m.tab_h - m.tab_gap;
+    ChannelSlots {
+        buttons_centre: buttons_y + m.button_h / 2.0,
+        middle_top: middle_y,
+        fx_centre: middle_y + m.fx_h / 2.0,
+        trim_centre: trim_top + m.tab_h / 2.0,
+        gear_centre: gear_top + m.tab_h / 2.0,
+        eq_centre: eq_top + m.tab_h / 2.0,
+        dyn_centre: dyn_top + m.tab_h / 2.0,
+        level_centre: middle_y + m.middle_h + m.row_gap + m.db_readout_h / 2.0,
+        submix_centre: m.strip_h - m.submix_h / 2.0,
+    }
+}
+
+/// The built-in metrics, as a compile-time value: the constants the
+/// example layout document is test-locked against.
+pub const BUILTIN_METRICS: LayoutMetrics = LayoutMetrics {
+    strip_w: STRIP_W,
+    strip_h: STRIP_H,
+    strip_gap: STRIP_GAP,
+    content_x: CONTENT_X,
+    content_w: CONTENT_W,
+    content_y: CONTENT_Y,
+    row_gap: ROW_GAP,
+    name_h: NAME_H,
+    pan_x: PAN_X,
+    pan_w: PAN_W,
+    pan_h: PAN_H,
+    button_w: BUTTON_W,
+    button_gap: BUTTON_GAP,
+    button_h: BUTTON_H,
+    readout_h: READOUT_H,
+    middle_h: MIDDLE_H,
+    db_x: DB_X,
+    db_w: DB_W,
+    db_readout_h: DB_READOUT_H,
+    submix_h: SUBMIX_H,
+    vu_x: VU_X,
+    vu_w: VU_W,
+    track_x: TRACK_X,
+    track_w: TRACK_W,
+    fader_canvas_w: FADER_CANVAS_W,
+    tab_x: TAB_X,
+    tab_w: TAB_W,
+    fx_w: FX_W,
+    fx_h: FX_H,
+    tab_top_with_fx: TAB_TOP_WITH_FX,
+    tab_h: TAB_H,
+    gear_h: GEAR_H,
+    tab_gap: TAB_GAP,
+    collapse_x: COLLAPSE_X,
+    collapse_w: COLLAPSE_W,
+};
+
+/// The channel slots of the built-in geometry, generated at
+/// compile time from the built-in constants.
+pub const BUILTIN_CHANNEL_SLOTS: ChannelSlots = channel_slots(&BUILTIN_METRICS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelKind {
@@ -1155,35 +1258,43 @@ impl Grid {
                 m.fx_h,
             )
         });
-        let tab_y = middle_y + if has_fx { m.tab_top_with_fx } else { 0.0 };
+        let db_y = middle_y + m.middle_h + m.row_gap;
+        let db_readout = r(m.content_x + m.db_x, db_y, m.db_w, m.db_readout_h);
+        // One slot stack anchored at the level row (see
+        // `channel_slots`): five slots of `tab_h`, `tab_gap` apart —
+        // collapse centred on the level row, then Dynamics, EQ,
+        // gear, Trim upward.
+        let level_centre = db_y + m.db_readout_h / 2.0;
+        let stack_top = level_centre - m.tab_h / 2.0 - 4.0 * (m.tab_h + m.tab_gap);
         let tab_glyphs = [
-            r(m.content_x + m.tab_x, tab_y, m.tab_w, m.tab_h),
+            r(m.content_x + m.tab_x, stack_top, m.tab_w, m.tab_h),
             r(
                 m.content_x + m.tab_x,
-                tab_y + m.tab_h + m.tab_gap,
-                m.tab_w,
-                m.gear_h,
-            ),
-            r(
-                m.content_x + m.tab_x,
-                tab_y + m.tab_h + m.gear_h + 2.0 * m.tab_gap,
+                stack_top + m.tab_h + m.tab_gap,
                 m.tab_w,
                 m.tab_h,
             ),
             r(
                 m.content_x + m.tab_x,
-                tab_y + 2.0 * m.tab_h + m.gear_h + 3.0 * m.tab_gap,
+                stack_top + 2.0 * (m.tab_h + m.tab_gap),
+                m.tab_w,
+                m.tab_h,
+            ),
+            r(
+                m.content_x + m.tab_x,
+                stack_top + 3.0 * (m.tab_h + m.tab_gap),
                 m.tab_w,
                 m.tab_h,
             ),
         ];
         let tab_faces = tab_glyphs.map(|g| Rect::new(g.x, g.y, tab_face_w * scale, g.height));
 
-        let db_y = middle_y + m.middle_h + m.row_gap;
-        let db_readout = r(m.content_x + m.db_x, db_y, m.db_w, m.db_readout_h);
+        // The collapse slot is a full tab-height slot centred on the
+        // level row; the drawn button keeps the level row's height,
+        // centred in that slot (and so on the level row itself).
         let collapse_glyph = r(
             m.content_x + m.collapse_x,
-            db_y,
+            level_centre - m.db_readout_h / 2.0,
             m.collapse_w,
             m.db_readout_h,
         );
@@ -1327,14 +1438,19 @@ pub struct Slideouts {
     pub plot_top_gap: f32,
     /// Gap between the plot and the row below it.
     pub plot_gap: f32,
-    /// Gap between successive knob rows.
+    /// Gap between successive knob rows. At the built-in defaults
+    /// this is the truncated segment of the slideout knob
+    /// ((diameter/2)·(1 − 1/√2)·knob_scale ≈ 5.54), so successive
+    /// knob rows step by one full knob box: the EQ panel lays out
+    /// upward from its bottom knob rows at that pitch, and the
+    /// plot takes the height that remains.
     pub knob_gap: f32,
     /// Standard gap between rows.
     pub row_gap: f32,
     /// Gap below the EQ panel's type row, before the gain row.
-    /// Wider than the standard row gap, so the type row stands
-    /// clear of the panel bottom and its dropdown opens with
-    /// room under it; the EQ plot absorbs the difference.
+    /// With the type row and knob box heights at the defaults,
+    /// the type row's centre stands 32.5 px over the gain row's
+    /// centre; the EQ plot absorbs the difference.
     pub type_gap: f32,
     /// Height reserved under a knob for its standard label, the
     /// gap to the label included.
@@ -1414,13 +1530,25 @@ impl Slideouts {
             }
             // Header, six gaps, the shared and Auto Level labeled
             // knob rows, the section row and the threshold and
-            // ratio knob rows.
+            // ratio knob rows. The shared row's knobs are unit
+            // knobs (full discs, GUI-SPEC §6): when the slideout
+            // knob is truncated, their row stands one truncated
+            // segment taller than a truncated knob box, funded
+            // here from the plot.
             SlideoutPanel::Dynamics => {
+                let unit_segment = if self.knob_truncated {
+                    (visual.knob_diameter / 2.0)
+                        * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+                        * self.knob_scale
+                } else {
+                    0.0
+                };
                 geometry.strip_h
                     - fixed
                     - (self.plot_top_gap + 2.0 * self.row_gap + self.plot_gap + 2.0 * self.knob_gap)
                     - 4.0 * knob
                     - 2.0 * self.knob_label_h
+                    - unit_segment
             }
         }
     }
@@ -1439,9 +1567,9 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     section_row_h: 17.0,
     plot_top_gap: 2.0,
     plot_gap: 8.0 / 3.0,
-    knob_gap: 2.0,
+    knob_gap: 5.5357,
     row_gap: 4.0,
-    type_gap: 4.0,
+    type_gap: 2.5,
     knob_label_h: 15.0,
 };
 
@@ -1906,9 +2034,11 @@ mod tests {
         assert!(l.rect(ElementPlacement::Fx).is_some());
         assert!(l.rect(ElementPlacement::Submix).is_none());
         assert!(l.rect(ElementPlacement::Stack(Panel::Trim)).is_none());
+        // The tab stack anchors at the level row: five `tab_h` slots,
+        // the bottom (collapse) slot centred on the level row.
         approx(
             l.stack_tabs[Panel::Trim.stack_index()].0.y,
-            rect(&l, ElementPlacement::Meter).y + FX_H + 8.0,
+            rect(&l, ElementPlacement::Level).centre_y() - TAB_H / 2.0 - 4.0 * (TAB_H + TAB_GAP),
         );
     }
 
@@ -2499,6 +2629,29 @@ impl GuiLayoutConfig {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn builtin_channel_slots_match_the_strip_grid() {
+        assert_eq!(BUILTIN_METRICS, LayoutMetrics::default());
+        let layout = StripLayout::for_kind(ChannelKind::Input, 1.0, Features::all());
+        let slots = BUILTIN_CHANNEL_SLOTS;
+        let centre = |placement: ElementPlacement| {
+            let rect = layout.rect(placement).expect("placement resolves");
+            rect.y + rect.height / 2.0
+        };
+        let close = |a: f32, b: f32, what: &str| {
+            assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}");
+        };
+        close(slots.buttons_centre, centre(ElementPlacement::ButtonLeft), "buttons");
+        close(slots.middle_top, layout.rect(ElementPlacement::Fader).unwrap().y, "middle top");
+        close(slots.fx_centre, centre(ElementPlacement::Fx), "fx");
+        close(slots.trim_centre, centre(ElementPlacement::Stack(Panel::Trim)), "trim");
+        close(slots.gear_centre, centre(ElementPlacement::Stack(Panel::Settings)), "gear");
+        close(slots.eq_centre, centre(ElementPlacement::Stack(Panel::Eq)), "eq");
+        close(slots.dyn_centre, centre(ElementPlacement::Stack(Panel::Dynamics)), "dyn");
+        close(slots.level_centre, centre(ElementPlacement::Level), "level");
+        close(slots.submix_centre, centre(ElementPlacement::Submix), "submix");
+    }
 
     #[test]
     fn the_example_config_is_valid_and_matches_the_built_in_defaults() {

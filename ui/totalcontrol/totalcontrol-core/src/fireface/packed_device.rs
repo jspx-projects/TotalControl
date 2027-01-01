@@ -2246,6 +2246,16 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         delegate_flush!(self, self.inner.set_sensitivity(idx, sensitivity))
     }
 
+    // Talkback receive and No Trim are host-owned storage on the
+    // inner model (no packed register): delegate without a flush.
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        self.inner.set_talkback_receive(output, on)
+    }
+
+    fn set_no_trim(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.inner.set_no_trim(idx, on)
+    }
+
     fn input_level_options(&self, idx: usize) -> Vec<(&'static str, u16)> {
         // A product-specific two-item list stands on its decoded
         // channels; the template list stands only where the inner

@@ -634,6 +634,19 @@ pub fn fx_controls(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// A slideout section band: the panel surface lifted one step
+/// (`SURFACE_HI`, the FX header's step), so a secondary section
+/// row — the EQ low-cut row, the Dynamics Auto Level row — reads
+/// as its own section against the panel behind it, the same
+/// lighter step the Reverb panel's tail band takes against its
+/// recessed controls band.
+pub fn section_band(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SURFACE_HI)),
+        ..container::Style::default()
+    }
+}
+
 pub fn overload(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(mred())),

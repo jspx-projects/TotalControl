@@ -22,6 +22,11 @@ pub struct DeviceCapabilities {
     pub record_arm: bool,
     /// The backend can inject the Talkback source into receiving outputs.
     pub talkback: bool,
+    /// The profile carries the per-output Talkback receive operation
+    /// (host-owned talkback injection select).  Independent of the
+    /// global `talkback` switch: a unit can offer receive without a
+    /// talkback microphone source of its own.
+    pub talkback_receive: bool,
     /// The backend can apply the Control Room Dim action.
     pub dim: bool,
     /// The backend can switch the Control Room Speaker B pair.
@@ -56,6 +61,11 @@ pub struct DeviceCapabilities {
     pub input_level: bool,
     /// The backend can drive AutoSet (UCX inputs 1/2).
     pub input_autoset: bool,
+    /// Inputs 5-8 share one grouped reference register (the UCX
+    /// word pair's `0x0407`-`0x0707`) instead of per-input lists.
+    /// Independent of `input_level`, which only says some preamp
+    /// carries a level switch.
+    pub line_in_ref_group58: bool,
     /// Logical USB-MIDI ports the interface carries (0 = none), from
     /// the backend's profile row in the profile spec table. Backends
     /// without a profile report 0.

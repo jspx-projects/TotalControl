@@ -664,6 +664,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     snapshots: Vec<Option<Vec<u8>>>,
     /// The one-based slot last recalled; served as block-3 `0x0000`.
     snapshot_current: u32,
+    /// The last preset applied per (family, sub, block, channel):
+    /// the zero-based slot a preset-menu list highlights when it
+    /// reopens. TCS-state, served on the status plane.
+    preset_selected: std::collections::BTreeMap<(u8, u8, u8, usize), usize>,
     /// The one-based layout slot last recalled, 0 when none this
     /// session.  Echoed on the status plane (`active_layout`) so a
     /// GUI adopts a recall's hide set only for the slot it asked for.
@@ -1502,6 +1506,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
             snapshot_current: 0,
+            preset_selected: std::collections::BTreeMap::new(),
             layout_current: 0,
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
@@ -1834,6 +1839,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
             })
             .collect();
+        let preset_selected = self
+            .preset_selected
+            .iter()
+            .map(|(&(family, sub, block, channel), &slot)| {
+                crate::live_state::PresetSelectionDocument {
+                    family,
+                    sub,
+                    block,
+                    channel,
+                    slot,
+                }
+            })
+            .collect();
         let opaque = self
             .extra
             .iter()
@@ -1866,6 +1884,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             link_leaves,
             block5,
             presets,
+            preset_selected,
             opaque,
             runtime: RuntimeDocument {
                 ext_in_on: self.ext_in.0,
@@ -4655,7 +4674,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let buffer = self.name_buffers.entry(key).or_insert(seed);
         buffer[chunk * 4..chunk * 4 + 4].copy_from_slice(&value);
-        let text = Self::label_text(buffer);
+        let mut text = Self::label_text(buffer);
+        // Canonicalisation (decoded TMFX setter law, `FUN_140023100`):
+        // a name equal to the channel's factory name, or — on an input —
+        // to a generated Control Room source name ("Talk"/"Listen"),
+        // is stored empty.  Clients then draw the factory name, and a
+        // generated name can never be stored as a user label, so the
+        // Talk/Listen display override restores exactly on unassign.
+        let core_id = match block {
+            0 => totalcontrol_core::ChannelId::Input(internal),
+            1 => totalcontrol_core::ChannelId::Playback(internal),
+            _ => totalcontrol_core::ChannelId::Output(internal),
+        };
+        let comparable = match block {
+            1 => text.strip_prefix("PCM ").unwrap_or(&text).to_string(),
+            2 => text.strip_prefix("OUT ").unwrap_or(&text).to_string(),
+            _ => text.clone(),
+        };
+        let canonical_empty = self.device.factory_channel_name(core_id).as_deref()
+            == Some(comparable.as_str())
+            || (block == 0 && (text == "Talk" || text == "Listen"));
+        if canonical_empty {
+            buffer.fill(0);
+            text = String::new();
+        }
         self.set_model_label(block, internal, &text);
         true
     }
@@ -4745,6 +4787,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     _ => None,
                 });
             if let Some(text) = text {
+                // A loaded label equal to the channel's factory name is
+                // not a user label (the projection stores "" for those);
+                // drop it so factory names are left to the client table.
+                let core_id = match block {
+                    0 => totalcontrol_core::ChannelId::Input(internal),
+                    1 => totalcontrol_core::ChannelId::Playback(internal),
+                    _ => totalcontrol_core::ChannelId::Output(internal),
+                };
+                let factory = self.device.factory_channel_name(core_id);
+                let comparable = match block {
+                    1 => text.strip_prefix("PCM ").unwrap_or(&text),
+                    2 => text.strip_prefix("OUT ").unwrap_or(&text),
+                    _ => &text,
+                };
+                if factory.as_deref() == Some(comparable) {
+                    continue;
+                }
                 self.name_buffers
                     .insert((block, internal as u8), Self::label_buffer(&text));
             }
@@ -5666,6 +5725,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         host.free_fader = current.free_fader;
         host.snapshots = current.snapshots;
         host.snapshot_current = current.snapshot_current;
+        // The remembered preset selections are live TCS-state, not
+        // snapshot content (the same class as the trim below): a
+        // recall keeps the current picks.
+        host.preset_selected = current.preset_selected;
         // A snapshot carries mixer values only (Remote spec §4.12.4):
         // the layout fields and the host-only channel trim (which has
         // no snapshot leaf) are not snapshot content.  Preserve the
@@ -8825,37 +8888,69 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(pair) = self.device.settings().main_out else {
             return;
         };
-        let gain =
-            db_to_linear(self.main_cell(source_block, source as u8, 0)).clamp(0.0, 2.0);
         let blocks = self.device.matrix_blocks_for_pair(pair);
         let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
             ChannelId::Input(source)
         } else {
             ChannelId::Playback(source)
         };
-        let mut channels = vec![channel];
         let linked = match channel {
             ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
             ChannelId::Playback(i) => self.device.playback_linked(i / 2),
             ChannelId::Output(_) => false,
         };
         if linked {
-            channels = match channel {
-                ChannelId::Input(i) => vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)],
-                ChannelId::Playback(i) => {
-                    vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
-                }
-                ChannelId::Output(_) => channels,
-            };
-        }
-        for channel in channels {
-            for &block in &blocks {
-                self.emit(WriteOp::MatrixCoefficient {
-                    channel,
-                    block,
-                    gain,
-                });
+            // A linked pair's Main send is one pair routing; the even
+            // member's call owns it.  Into a linked destination the
+            // device expands the pair coefficient to the full 2x2
+            // (writing one gain to all four cells would sum both
+            // members into both ears).  Into a split destination the
+            // even member takes the left cell and the odd member the
+            // right, with the cross cells at zero.
+            let base = source & !1;
+            if source != base {
+                return;
             }
+            let gain_of = |index: usize| {
+                db_to_linear(self.main_cell(source_block, index as u8, 0)).clamp(0.0, 2.0)
+            };
+            let (base_channel, other_channel) = match channel {
+                ChannelId::Input(_) => (ChannelId::Input(base), ChannelId::Input(base | 1)),
+                ChannelId::Playback(_) => {
+                    (ChannelId::Playback(base), ChannelId::Playback(base | 1))
+                }
+                ChannelId::Output(_) => return,
+            };
+            if self.device.output_linked(pair) {
+                self.emit(WriteOp::MatrixCoefficient {
+                    channel: base_channel,
+                    block: blocks[0],
+                    gain: gain_of(base),
+                });
+            } else {
+                for (channel, block, gain) in [
+                    (base_channel, blocks[0], gain_of(base)),
+                    (other_channel, blocks[1], gain_of(base | 1)),
+                    (other_channel, blocks[0], 0.0),
+                    (base_channel, blocks[1], 0.0),
+                ] {
+                    self.emit(WriteOp::MatrixCoefficient {
+                        channel,
+                        block,
+                        gain,
+                    });
+                }
+            }
+            return;
+        }
+        let gain =
+            db_to_linear(self.main_cell(source_block, source as u8, 0)).clamp(0.0, 2.0);
+        for &block in &blocks {
+            self.emit(WriteOp::MatrixCoefficient {
+                channel,
+                block,
+                gain,
+            });
         }
     }
 
@@ -9589,6 +9684,23 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             );
         }
         trims
+    }
+
+    fn preset_selected(&self) -> Vec<(u8, u8, u8, usize, usize)> {
+        self.preset_selected
+            .iter()
+            .map(|(&(family, sub, block, channel), &slot)| (family, sub, block, channel, slot))
+            .collect()
+    }
+
+    fn clear_preset_selection(&mut self, family: u8, block: u8, channel: usize) {
+        let before = self.preset_selected.len();
+        for sub in [0u8, 1] {
+            self.preset_selected.remove(&(family, sub, block, channel));
+        }
+        if self.preset_selected.len() != before {
+            self.generation += 1;
+        }
     }
 
     fn set_snapshot_recall_flags(
@@ -10695,6 +10807,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
+        self.preset_selected = host
+            .preset_selected
+            .iter()
+            .map(|entry| {
+                (
+                    (entry.family, entry.sub, entry.block, entry.channel),
+                    entry.slot,
+                )
+            })
+            .collect();
 
         // Apply the saved link state first.  The link law's precondition is
         // the device's current link, which the model cache may not hold after
@@ -10879,6 +11001,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.snapshots.resize(8, None);
         self.snapshot_current = host.snapshot_current;
+        self.preset_selected = host
+            .preset_selected
+            .iter()
+            .map(|entry| {
+                (
+                    (entry.family, entry.sub, entry.block, entry.channel),
+                    entry.slot,
+                )
+            })
+            .collect();
         self.presets.clear();
         for entry in &host.presets {
             self.presets
@@ -14727,6 +14859,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             channel.fx_send_db = -300.0;
             channel.width = 1.0;
             channel.phase = false;
+            channel.phase_r = false;
             channel.ms_proc = false;
         }
         for channel in self.device.playbacks_mut() {
@@ -15020,9 +15153,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// The two monitor input pairs the join pass skips.  Their block-3 fields
-    /// are not decoded; an unset assignment is `-1`, so no pair is skipped on
-    /// the captured UCX state.  Open: the field identity (cells law open item).
+    /// The input pair holding the Talk or Listen source.  Its join is
+    /// refused (`write_link`) and the selector-5 reset pass skips it.
+    /// An unset assignment (`-1`) protects no pair.
     fn is_monitor_input_pair(&self, pair: usize) -> bool {
         // Block-3 0x0028/0x0029 are the Talk and Listen source channels
         // (`model+0x14b40` and `model+0x14c08`).  The link transition compares
@@ -15402,10 +15535,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             );
             return;
         }
-        // A Talk or Listen source pair joins like every other pair on a
-        // direct link write.  Only the reset link pass (selector 5)
-        // leaves the two monitor input pairs untouched; that skip lives
-        // in `set_links_stereo`, not here.
+        // A join of the input pair holding the Talk or Listen source is
+        // refused (`FUN_14001d9a0` returns before the store); a split
+        // proceeds.  The selector-5 reset pass skips the same pairs in
+        // `set_links_stereo`.
+        if block == serialize::BLOCK_SOURCE_INPUT
+            && joined
+            && self.is_monitor_input_pair(pair)
+        {
+            log::warn!(
+                "input pair {pair} holds the Talk or Listen source; its join is refused"
+            );
+            return;
+        }
         let before = self.state.clone();
         let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
             TransitionKind::OutputLink
@@ -15759,9 +15901,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Selector 5: every pair joined. The host links every output pair
     /// before it touches the input and playback pairs, so the derived pans
-    /// see the final output topology. It also skips two monitor input pairs;
-    /// their block-3 fields are not decoded yet, so every input pair is
-    /// linked here.
+    /// see the final output topology. It skips the input pair holding
+    /// the Talk or Listen source.
     fn set_links_stereo(&mut self) {
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
             self.write_link(serialize::BLOCK_SOURCE_OUTPUT, pair * 2, true);
@@ -15847,6 +15988,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // group survives Total Reset.  Clear the stored bits 12..15 and
             // restore bit 16 for every global member.
             self.reset_fader_masks();
+            // A factory reset forgets the last-applied preset picks:
+            // the reopened lists highlight nothing.
+            self.preset_selected.clear();
+            self.generation += 1;
         }
         self.apply_mute_group_override();
         self.finish_law_transition(TransitionKind::Reset, &before);
@@ -16598,10 +16743,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         pair.map_or(true, |pair| self.device.output_linked(pair))
     }
 
-    /// `MonitorLinkRefusal`: a Monitor output-pair split is refused.  Talk
-    /// and Listen joins run through the link row like every other input
-    /// join; those records are Set-row monitor globals, not Monitor-row
-    /// assignments, so this row has nothing to refuse for them.
+    /// `MonitorLinkRefusal`: a Monitor output-pair split is refused.  The
+    /// Talk/Listen pair join refusal lives in `write_link`; the block-3
+    /// assignments this row guards are not link records.
     fn monitor_link_refusal_law(&self, _property: u16, _value: f32) -> bool {
         true
     }
@@ -17826,6 +17970,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for (property, value) in stored {
             self.preset_write(group, channel, family, property, value);
         }
+        // Remember the applied pick (Recall list) so every client's
+        // reopened list highlights it, across restarts.
+        self.preset_selected
+            .insert((family, 0, group, channel), slot as usize);
+        self.generation += 1;
     }
 
     /// Apply one one-based factory preset slot from the static table.
@@ -17845,6 +17994,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let value = entry.factory[position][slot];
             self.preset_write(group, channel, family, property, value);
         }
+        // Remember the applied pick (Factory list, zero-based table
+        // index) so every client's reopened list highlights it,
+        // across restarts.
+        self.preset_selected
+            .insert((family, 1, group, channel), slot);
+        self.generation += 1;
     }
 
     fn channel(&self, block: u8, index: usize) -> Option<ChannelId> {
@@ -21982,21 +22137,32 @@ mod tests {
         let mut device = MockDevice::open_ucx().expect("mock opens");
         device.settings_mut().main_out = Some(0);
         let mut backend = CoreBackend::new(device);
+        // A Main write to an unrouted source is a no-op; route one send
+        // first so the written Main level reaches the device.
+        backend.apply(&[(cell_key(0, 4, 0, 1), f32_value(-20.0))]);
         let key = cell_key(0, 0, 0, 1);
         backend.apply(&[(key, f32_value(-6.0))]);
         let gain = db_to_linear(-6.0);
         let blocks = backend.device().matrix_blocks_for_pair(0);
-        for channel in [ChannelId::Playback(0), ChannelId::Playback(1)] {
-            for block in blocks {
-                let coefficient = backend
-                    .device()
-                    .main_coefficient(channel, block)
-                    .expect("main coefficient written");
-                assert!(
-                    (coefficient - gain).abs() < 0.001,
-                    "{channel:?} block {block}"
-                );
-            }
+        // A linked source pair into a linked destination pair emits one
+        // base coefficient at the pair's first block; the device expands
+        // it to the full 2x2 (the expansion law is covered by the
+        // Fireface device test).  Neither the second block nor the odd
+        // member receives a separate coefficient write.
+        for block in [blocks[0]] {
+            let coefficient = backend
+                .device()
+                .main_coefficient(ChannelId::Playback(0), block)
+                .expect("main coefficient written");
+            assert!(
+                (coefficient - gain).abs() < 0.001,
+                "Playback(0) block {block}"
+            );
+            assert_eq!(
+                backend.device().main_coefficient(ChannelId::Playback(1), block),
+                None,
+                "no separate odd-member coefficient (block {block})"
+            );
         }
     }
 
@@ -22851,13 +23017,14 @@ mod tests {
     }
 
     #[test]
-    fn a_join_of_a_talk_pair_links_the_pair() {
+    fn a_join_of_a_listen_pair_is_refused() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         use totalcontrol_core::RmeDevice as _;
 
-        // A Talk/Listen source pair joins on a direct link write like
-        // every other pair; only the reset link pass leaves it untouched.
+        // `FUN_14001d9a0` refuses a direct join of the pair holding the
+        // Talk or Listen source before the store; the pair stays split.
+        // Unsetting the source makes the same join succeed.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.device_mut().settings_mut().listen_channel = Some(3);
         backend
@@ -22866,28 +23033,33 @@ mod tests {
             .expect("split input pair 1");
         assert!(backend.is_monitor_input_pair(1));
         assert!(!backend.device().input_pair_linked(1));
-        let join = channel_key(0, 2, 0, 0);
-        backend.apply(&[(join, f32_value(1.0))]);
+        for join in [channel_key(0, 2, 0, 0), channel_key(0, 3, 0, 0)] {
+            backend.apply(&[(join, f32_value(1.0))]);
+            assert!(
+                !backend.device().input_pair_linked(1),
+                "a direct join of the Listen pair is refused"
+            );
+        }
+        backend.apply(&[(serialize::block3_key(0x0029), f32_value(-1.0))]);
+        backend.apply(&[(channel_key(0, 2, 0, 0), f32_value(1.0))]);
         assert!(
             backend.device().input_pair_linked(1),
-            "the stereo button joins a Talk/Listen pair"
+            "the join succeeds once no source is assigned"
         );
         assert_eq!(backend.load_failure(), None);
     }
 
     #[test]
-    fn every_input_pair_joins_whatever_talk_or_listen_source_it_holds() {
+    fn a_talk_or_listen_source_pair_refuses_a_direct_join() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         use totalcontrol_core::RmeDevice as _;
 
-        // Against the decode: the Talk/Listen source arrives as a
-        // block-3 record (0x0028/0x0029), the join as a link record.
-        // For every input pair, for a source on either member of the
-        // pair, held as Talk or as Listen: loading the source does not
-        // join the pair (a selection splits a linked pair instead),
-        // and both link directions then run through a direct apply.
-        // No pair is special.
+        // `FUN_14001d9a0`: a direct join of the pair holding the Talk or
+        // Listen source is refused for every pair, every member and
+        // either assignment; a split still proceeds, and the join
+        // succeeds once the source is unset.  Loading the source does
+        // not join the pair either (a selection splits a linked pair).
         let pair_count = {
             let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
             (backend.device().inputs().len() + 1) / 2
@@ -22917,18 +23089,25 @@ mod tests {
                     assert_eq!(backend.load_failure(), None);
                     backend.apply(&[(join, f32_value(1.0))]);
                     assert!(
-                        backend.device().input_pair_linked(pair),
-                        "direct join joins pair {pair}"
+                        !backend.device().input_pair_linked(pair),
+                        "a direct join of pair {pair} is refused while it holds the source"
                     );
+                    // A split is not refused: force the device linked,
+                    // then split through the same apply path.
+                    backend
+                        .device_mut()
+                        .set_input_pair_linked(pair, true)
+                        .expect("link the pair");
                     backend.apply(&[(join, f32_value(0.0))]);
                     assert!(
                         !backend.device().input_pair_linked(pair),
                         "direct split splits pair {pair}"
                     );
+                    backend.apply(&[(serialize::block3_key(property), f32_value(-1.0))]);
                     backend.apply(&[(join, f32_value(1.0))]);
                     assert!(
                         backend.device().input_pair_linked(pair),
-                        "direct join joins pair {pair}"
+                        "the join succeeds once the source is unset (pair {pair})"
                     );
                 }
             }
@@ -30949,6 +31128,44 @@ mod tests {
     }
 
     #[test]
+    fn preset_selections_persist_and_clear() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Factory index 3 on input 0: group 0, channel 0, family 0,
+        // index 3 -> zero-based slot 2.
+        backend.apply(&[(block5_key(0x000c), f32_value(3.0))]);
+        assert_eq!(backend.preset_selected(), vec![(0, 1, 0, 0, 2)]);
+        // Store into slot 4, move the gain, recall it: the Recall
+        // pick is remembered alongside the Factory pick.
+        let gain = channel_key(0, 0, 0x001b, 0);
+        backend.apply(&[(gain, f32_value(-5.0))]);
+        backend.apply(&[(block5_key(0x000b), f32_value(4.0))]);
+        backend.apply(&[(gain, f32_value(2.0))]);
+        backend.apply(&[(block5_key(0x000a), f32_value(4.0))]);
+        assert_eq!(
+            backend.preset_selected(),
+            vec![(0, 0, 0, 0, 4), (0, 1, 0, 0, 2)]
+        );
+        // The selections survive a typed state round trip, with the
+        // EQ values they applied.
+        let saved = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&saved).expect("load saved state");
+        assert_eq!(
+            restored.preset_selected(),
+            vec![(0, 0, 0, 0, 4), (0, 1, 0, 0, 2)]
+        );
+        let eq = restored.device().inputs()[0].eq.expect("input 0 EQ");
+        assert!((eq.bands[0].gain_db + 5.0).abs() < 0.01);
+        // A preset Reset clears both lists for the channel only.
+        restored.clear_preset_selection(0, 0, 0);
+        assert!(restored.preset_selected().is_empty());
+    }
+
+    #[test]
     fn a_factory_preset_applies_the_static_table() {
         use crate::record::f32_value;
         use crate::serialize::block5_key;
@@ -32256,4 +32473,5 @@ mod tests {
             assert!(level.abs() < 0.01, "playback {playback}: {level}");
         }
     }
+
 }

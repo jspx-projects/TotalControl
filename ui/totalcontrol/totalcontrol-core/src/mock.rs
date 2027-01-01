@@ -1924,6 +1924,9 @@ impl RmeDevice for MockDevice {
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
         inp.phase = invert;
+        if idx % 2 == 1 {
+            self.inputs[idx - 1].phase_r = invert;
+        }
         Ok(())
     }
 
@@ -1933,6 +1936,9 @@ impl RmeDevice for MockDevice {
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
         inp.phase_r = invert;
+        if idx % 2 == 0 && idx + 1 < self.inputs.len() {
+            self.inputs[idx + 1].phase = invert;
+        }
         Ok(())
     }
 

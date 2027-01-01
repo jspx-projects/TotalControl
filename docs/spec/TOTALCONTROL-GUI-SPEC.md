@@ -349,7 +349,17 @@ submenu's parent, or the current value in a single-level list — takes
 a desaturated accent face: light, greyed toward the surface, so the
 selection is marked without shouting over the hover. The selected
 face shows only while the item is not hovered: a hovered selected
-item takes the hover face. A submenu sits beside its main card in one row,
+item takes the hover face. Selection is the menu widget's own law:
+a host passes the selected item's index to the one card builder
+once, and the widget renders that item's face; no host marks items
+one by one. A list with no current value — an action list, or a
+list that does not offer the current value again because the
+control's face already shows it — passes no selection. The preset
+menus' `Factory` and `Recall` lists highlight the preset last
+applied to that channel: the pick is TCS-state, recorded by the
+server when the preset action applies and served on the status
+plane, so every client highlights the same item across restarts;
+a preset Reset clears it on the server. A submenu sits beside its main card in one row,
 aligned with its parent item, through the widget's one composition
 (`widgets::menu::with_submenu`); it is never nested inside a stack
 whose base layer is the main card, because a stack lays every layer
@@ -708,8 +718,8 @@ The model, the columns and the storage laws are in
 Edits apply at once to the selected channel.
 Closing the settings window keeps the edits.
 The assigned colour renders the whole strip in that colour: the card
-takes the colour as its background tint and the channel name (T1, §2.8.2)
-takes the colour.
+takes the colour as its background tint. The channel name (T1, §2.8.2)
+never takes the assigned colour.
 The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
 nowhere.
@@ -815,18 +825,23 @@ directly below that fader, as high as the strip allows; spare height stays
 below the column, not between the fader and the buttons.
 
 The symbols sit on one grid shared by all strips.  Every strip has a main
-fader; the column is anchored to it, below the FX fader when the unit has an
-FX bus and directly below the fader top otherwise.  The column holds the
-symbols the channel can have, in the fixed order `T`, settings gear, `EQ`,
-`D`.  The UC has `T` and the gear; the UCX adds `EQ` and `D` on inputs and
-outputs.  Software playback has `T` and the gear.  The `T` tab opens
+fader.  The column holds the symbols the channel can have, in the fixed
+order `T`, settings gear, `EQ`, `D`, above the collapse button.  The UC
+has `T` and the gear; the UCX adds `EQ` and `D` on inputs and outputs.
+Software playback has `T` and the gear.  The `T` tab opens
 TotalControl's stored trim on inputs and playbacks.  The host
 application's `T` is its Trim Gain mode, which synchronises all routings
 of one channel.  TotalControl has no equivalent mode.  A hardware output without
 `T` keeps an empty `T` slot so the gear, `EQ` and `D` stay on the shared
-grid.  The gap below the FX fader is `theme::SPACE_LG` plus the column's own
-spacing (12 px at scale 1) and the symbols are `theme::SPACE_MD` (6 px)
-apart; empty slots use the same heights and gaps.
+grid.
+
+The five overlay rows — collapse, `D`, `EQ`, settings gear, `T`, from
+the bottom — are five slots of one height (`tab_h`, 22 px at scale 1),
+`tab_gap` (6 px at scale 1) apart, anchored at the level-readout row:
+the collapse slot is centred on that row, and the `D` slot stands
+directly above it, second from the bottom.  The collapse button is
+drawn at the level row's height, centred in its slot.  A slot a
+channel lacks keeps its height and its place.
 
 | Strip | Fader | Register | Fill |
 |---|---|---|---|
@@ -848,7 +863,8 @@ the normal and the active channel surface (§2.7.2 keeps the main
 fader's light cap).
 
 The main fader's value sits in the strip's bottom row, centred on the fader
-track; the collapse button sits at the right edge of that row.
+track; the collapse button sits at the right edge of that row, centred in
+its tab-height slot on the row's centre line.
 
 Dragging a fader or knob keeps the ordinary pointer; the grab hand is not
 used, since it covers the values it hovers over. A Matrix cell also keeps the
@@ -867,6 +883,12 @@ cell drag is in progress.
   segment, `r·(1 − sin45°)`, and the saved height goes to the plot
   (§4.4). Strip knobs and FX column knobs always draw the full
   disc.
+- A **unit knob** is the second slideout knob type: it always draws
+  the full dark disc face, truncated or not, and its unit prints in
+  the label style just inside the bottom of the circle, under the
+  value. At the bottom only the black disc is drawn: no rim and no
+  arc segment stands there; the rim remains the arc through the
+  top. Its row takes the full knob box (§2.8.8).
 - Every interactive knob draws a faint full-range track and a value arc from
   the range minimum, or from top centre for pan and balance. The faint track
   and every value arc use one width, and the value arc is centred on the knob
@@ -880,7 +902,7 @@ cell drag is in progress.
   - dynamics: solo colour.
 - Frequency labels are compact: `20`, `120`, `1k`, `1.5k`, `10k`. There is at
   most one decimal and no unit suffix; the row label supplies the unit.
-- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 10.5 px for longer
+- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 11.5 px for longer
   frequency labels.
 
 #### 2.1.1 Knob readouts
@@ -926,6 +948,8 @@ EQ, DYN, Auto Level and low-cut buttons, and every future slideout on/off
 button. A slideout choice button (a slope, a band type) takes the same dark
 face with its own section or band colour as the outline and label while
 chosen. No slideout on/off or choice button takes a filled face.
+
+No channel strip control and no slideout control carries a tooltip.
 
 ### 2.3 Labels and alignment
 
@@ -974,7 +998,8 @@ There are two sizing families, one per surface:
 
 | Surface | Standard control height at scale 1 |
 |---|---|
-| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 19 px |
+| Channel strip (`M`/`S`/`CUE`, submix box) | 19 px |
+| Channel strip overlay slots (`T`, gear, `EQ`, `D`, collapse) | 22 px |
 | Settings slideout (buttons and dropdowns) | 24 px |
 
 Standard controls use one width per stack or panel: a single button spans it;
@@ -1343,6 +1368,8 @@ gap empty, so B1 keeps the same height on every channel kind.
 
 A channel in the active MIDI remote's window shows its name (T1) in the
 remote tint, a brown tone, in both the expanded and the collapsed layout.
+An assigned colour (§1.4.2) tints the card only. It never colours the
+name, in or out of a remote window.
 The tint marks the channels the surface currently controls, like the host application;
 it is not a selection and does not change on hover. The window and the
 remote are defined in
@@ -1499,7 +1526,16 @@ knob face.  Drag vertically to turn, scroll over the knob to nudge, hold
 Shift for fine movement and double-click to reset.  A linked input pair's
 gain knob prints the left value above the right value; it remains one
 control, so dragging or scrolling changes the left value and moves the right
-value by the same delta.
+value by the same delta.  Face values print at two point sizes before the
+knob's font scale: 15 pt for a label of four characters or fewer, and one
+uniform 13 pt for every longer label, one line or two, so values of
+different lengths read at one size. The strip pan/balance knob prints
+its readout one point below its tier. A unit knob (§2.1) prints its
+unit in the label style just inside the bottom of its full disc,
+under the value; the value block stands high of the disc centre to
+leave it room. The unit knobs are the Dynamics shared gain, attack
+and release knobs (`dB`, `ms`, `ms`, §6) and the settings send FX
+knob (`dB`, §4). No other knob carries a unit.
 
 #### 2.8.9 Collapsed strip
 
@@ -1619,101 +1655,123 @@ The tray list shows present units only. It never shows the mock unit.
 
 The panel follows the channel type.
 
-The layout is one vertical stack per channel type. Inputs share a nine-row
-grid; a control a channel lacks leaves its row empty, so the rows below never
-move and `send FX` and the phase pair sit at the same height on every input.
-Empty rows keep the height of the control the grid reserves for them.
+The channel-control slideout's rows align, slot for slot, with the
+channel strip's own rows. A slot is a centre the strip grid derives
+from the layout document (`channel_slots` in `totalcontrol-layout`,
+by the strip grid's formulas): the mute/solo buttons row, the fader
+section top, the FX fader centre, the Trim, Settings (gear), EQ and
+Dynamics tab centres, the level-readout row and the submix selector
+row. A control a channel lacks leaves its slot empty, so a control
+below never moves, and shared controls sit at the same height on
+every channel. The panel is a stack of absolute layers over the full
+strip height, at the strip's own coordinates: the card has no top
+inset, so a row centred on a slot stands centred on the strip
+element that defines the slot.  The one exception is `MS proc`: it
+starts at the top of the Dynamics slot, aligned with the start of
+the strip's `D` tab, the second slot from the bottom of the tab
+stack.  The phase buttons stand centred on the level row, aligned
+with the collapse button centred in its slot above the submix row.
 
-### 4.1 Input slideout grid
+The `stereo` button stands at the slideout header height
+(`slideouts.header_h`) at the header top (`slideouts.header_top`),
+centred on the strip's title row, as on the other slideouts. Every
+other button and dropdown is one control height (24 px at scale 1).
+Knobs take the full strip knob size (the pan knob's box, truncated
+as in §4.4), not the smaller EQ/Dynamics slideout knob scale. The
+send FX knob is a unit knob (§2.8.8): full disc with `dB` just
+inside the bottom of the circle; its chain link takes the full knob
+box height, so the row gap above `MS proc` stands under the disc.
+Their face values print at the EQ knobs' point sizes (the slideout
+knob scale), not at the full disc's. The
+knobs above `MS proc` are laid out from the `MS proc` button
+upward at the normal knob-row spaces: one standard row gap above
+the button stands the send FX knob, and the width and gain knobs
+step by one knob box plus the normal knob gap (the EQ panel's
+pitch at this disc's scale), so the width stands one pitch above
+send FX and the gain two pitches above it. The positions are
+absolute chain links: a knob a channel does not show keeps its
+space reserved, and every knob below stays put. The send FX knob
+is not centred on the EQ tab slot. The AutoSet row stands one
+row gap above the gain knob's box.
 
-| Row | Inputs 1/2 | Inputs 3/4 | Inputs 5–8 | Inputs 9+ |
+### 4.1 Input slideout slots
+
+| Slot | Inputs 1/2 | Inputs 3/4 | Inputs 5-8 | Inputs 9+ |
 |---|---|---|---|---|
-| 1 | `stereo` | `stereo` | `stereo` | `stereo` |
-| 2 | space | reference label | reference label | space |
-| 3 | `+48V` | `instr.` + reference | reference | space |
-| 4 | `auto set` | `auto set` | space | space |
-| 5 | gain knob | gain knob | space | space |
-| 6 | `width` | `width` | `width` | `width` |
-| 7 | `send FX` | `send FX` | `send FX` | `send FX` |
-| 8 | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
-| 9 | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
+| Header | `stereo` | `stereo` | `stereo` | `stereo` |
+| Buttons (mute/solo row) | `+48V` | `instr.` + reference | reference | space |
+| Above gain | `auto set` | `auto set` | space | space |
+| Two knob pitches above send FX | gain knob | gain knob | space | space |
+| One knob pitch above send FX | `width` | `width` | `width` | `width` |
+| First knob above MS proc | `send FX` | `send FX` | `send FX` | `send FX` |
+| Dynamics tab | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
+| Level readout | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
+| Submix selector | space | space | space | space |
 
-### 4.2 Playback and output slideout grids
+### 4.2 Playback and output slideout slots
 
-| Row | Software playback | Hardware output |
+| Slot | Software playback | Hardware output |
 |---|---|---|
-| 1 | `stereo` | `stereo` |
-| 2 | space | reference label |
-| 3 | space | reference dropdown |
-| 4 | space | `return FX` |
-| 5 | space | `Ø L` `Ø R` |
-| 6 | `width` | `no trim` |
-| 7 | `send FX` | space |
-| 8 | `MS proc` | `talkback` |
-| 9 | — | `loopback` |
+| Header | `stereo` | `stereo` |
+| Buttons (mute/solo row) | space | reference label above, reference dropdown |
+| Fader top | space | `return FX` (top at the fader tops) |
+| Settings (gear) tab | `width` (one knob pitch above send FX) | `Ø L` `Ø R` |
+| First knob above MS proc | `send FX` | `no trim` |
+| Dynamics tab | `MS proc` | space |
+| Level readout | space | `talkback` |
+| Panel bottom | space | `loopback` |
 
-The row heights are shared across channel types. A missing control keeps its
-row so the controls below stay aligned. The Control Room output keeps its own
-reference group; `talkback` is omitted on Control Room channels.
+The Control Room output keeps its own reference group; `talkback`
+is omitted on Control Room channels.
 
-| Channel | Contents, top to bottom |
-|---|---|
-| Input 1/2 | Stereo, space, 48V, AutoSet, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Input 3/4 (UCX) | Stereo, Inst + reference dropdown, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Input 3/4 (UC) | Stereo, PAD, Inst, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Inputs 5–8 | Stereo, `ref.`, reference dropdown, two empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
-| Inputs 9+ | Stereo, four empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
-| Software playback | Stereo, four empty rows, Width, Send FX, MS Proc, phase slot |
-| Hardware output | Stereo, `ref.`, reference dropdown, Return FX, Ø L / R Ø, No Trim, space, Talkback, Loopback |
-
-- 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob on 3/4;
-  a reference dropdown on 3–8; none from channel 9 on.
+- 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob
+  on 3/4; a reference dropdown on 3-8; none from channel 9 on.
 - The reference dropdown stands where the served backend offers a
-  per-input Level Range list.
-  Its entries are that list's names and codes, and its current entry is
-  the channel's raw Level Range code.
-  On UCX II and UC II the list on inputs 3–8 is `+13dBu`, `+19dBu`.
-- The grouped 5–8 reference dropdown stands only on the UCX word pair,
-  where no per-input list stands for those inputs.
-  The reference levels for 5–8 then move together: any change to one
-  applies to all four. Inputs 3 and 4 keep separate levels unless linked.
-- Width is a pair control, -1.00 … 1.00: 1.00 full stereo, 0.00 mono and
-  -1.00 swapped channels. It rewrites the pair's 2x2 send matrix in every
-  routing that carries a live send; silent routings are untouched. Inputs and
-  software playback share it. It is hidden on a mono input pair and on a
-  split software-playback pair.
-- MS Proc is a pair button on inputs and software playback. On the UCX it
-  writes `NN05` on both input channels and rewrites the same 2x2 send matrix
-  with the M/S encoder (`L' = (L + R) / 2`, `R' = (L - R) / 2`); the UC
-  writes the matrix only. Software playback rewrites the matrix only on both
-  devices. It is hidden on a mono input pair and on a split
-  software-playback pair.
-- The `ref.` label is shown only when the reference dropdown below it is
-  shown. The UC has no per-channel reference control, so the UC input and
-  output panels show neither.
-- One control spans the panel content width; two controls share it with one
-  gap, so their combined width equals a single control. `stereo`, `48V`,
-  `autoset`, `no trim`, `loopback` and a phase pair therefore all end at the
-  same right edge.
-- Knobs keep one fixed column at the right: gain, width, send FX and return
-  FX share a vertical centre line. `send`/`FX` and `return`/`FX` break over
-  two lines to keep the label column narrow.
-- Button labels and dropdown values are centred. Every button and dropdown
-  shares one control height (24 px at scale 1).
-- A standalone label such as `ref.` is centred and sits at the bottom of its
-  row, directly above the control it names. It is used only where the panel
-  has a reference dropdown.
-- A reference dropdown reserves the handle's width, so its label clips at
-  the sides and the arrow stays visible.
+  per-input Level Range list. Its entries are that list's names and
+  codes, and its current entry is the channel's raw Level Range code.
+  On UCX II and UC II the list on inputs 3-8 is `+13dBu`, `+19dBu`.
+- The grouped 5-8 reference dropdown stands only on the UCX word
+  pair, where no per-input list stands for those inputs. The
+  reference levels for 5-8 then move together: any change to one
+  applies to all four. Inputs 3 and 4 keep separate levels unless
+  linked.
+- Width is a pair control, -1.00 ... 1.00: 1.00 full stereo, 0.00
+  mono and -1.00 swapped channels. It rewrites the pair's 2x2 send
+  matrix in every routing that carries a live send; silent routings
+  are untouched. Inputs and software playback share it. It is hidden
+  on a mono input pair and on a split software-playback pair.
+- MS Proc is a pair button on inputs and software playback. On the
+  UCX it writes `NN05` on both input channels and rewrites the same
+  2x2 send matrix with the M/S encoder (`L' = (L + R) / 2`,
+  `R' = (L - R) / 2`); the UC writes the matrix only. Software
+  playback rewrites the matrix only on both devices. It is hidden
+  on a mono input pair and on a split software-playback pair.
+- The `ref.` label is shown only when the reference dropdown below
+  it is shown. It stands above the dropdown, centred over the
+  dropdown alone. The UC has no per-channel reference control, so
+  the UC input and output panels show neither.
+- One control spans the panel content width; two controls share it
+  with one gap, so their combined width equals a single control.
+  `stereo`, `48V`, `autoset`, `no trim`, `loopback` and a phase pair
+  therefore all end at the same right edge.
+- Knobs keep one fixed column at the right: gain, width, send FX and
+  return FX share a vertical centre line. `send`/`FX` and
+  `return`/`FX` break over two lines to keep the label column narrow.
+- Button labels and dropdown values are centred.
+- A reference dropdown reserves the handle's width, so its label
+  clips at the sides and the arrow stays visible.
 - Input reference values are `-10 dBV`, `+4 dBu`, `Lo Gain`; output
-  reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference levels
-  follow register groups: the three line-output pairs share one setting and
-  the Phones/Main pair has its own.
-- The Talkback row is empty on Control Room channels.
-- The Send FX knob mirrors the thin FX fader on the strip; the Return FX knob
-  mirrors the thin fader on outputs. One value, two views.
-- Every slideout fits the strip height at normal size: everything is visible
-  at a glance and the panel does not scroll.
+  reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference
+  levels follow register groups: the three line-output pairs share
+  one setting and the Phones/Main pair has its own.
+- The Talkback row is empty on Control Room channels. It stands
+  where the profile carries talkback receive, whether or not the
+  unit carries the global talkback switch.
+- The Send FX knob mirrors the thin FX fader on the strip; the
+  Return FX knob mirrors the thin fader on outputs. One value, two
+  views.
+- Every slideout fits the strip height at normal size: everything is
+  visible at a glance and the panel does not scroll.
 - The UCX has no PAD.
 
 Control styles:
@@ -2468,13 +2526,17 @@ plot stands close in the grid: the header-to-plot gap
 (`plot_top_gap`) and the gap below the plot (`plot_gap`, plot to
 the first row under it) are their own grid constants, both
 tighter than the standard row gap, in the Dynamics panel exactly
-as in the EQ panel (one rule, §6). The three gaps between the
-knob rows (gain, freq, Q, low cut) are half the standard row gap
-(`SPACE_TIGHT`). The type-to-gain gap is its own grid constant
-(`type_gap`); the plot absorbs the difference. The low-cut
-frequency knob carries an `Hz` label row under it, funded by
-the type-to-gain gap and the plot height: the plot, the gap and
-the label row together keep the panel at its fixed height.
+as in the EQ panel (one rule, §6). Successive knob rows
+(gain, freq, Q, low cut) step by one full knob box:
+the gap between successive truncated knob boxes is the truncated
+segment (`knob_gap`, 5.54 px at the defaults). The panel lays
+out upward from its bottom knob rows at that pitch. The
+type-to-gain gap is its own grid constant (`type_gap`): the type
+row's centre stands 32.5 px over the gain row's centre at the
+defaults. The plot takes the height that remains over the type
+row. The low-cut frequency knob carries an `Hz` label row under
+it, funded by the plot height: the plot, the gap and the label
+row together keep the panel at its fixed height.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2514,20 +2576,24 @@ The laws, for every slideout:
   Dynamics functions later) is exactly as wide as its text plus
   its padding. A button that is its own element — the hamburger
   — carries its own size instead of a neighbour's.
-- **Knobs form a square where the budget allows.** Within a
-  section, the horizontal distance between knob stacks and the
-  vertical distance between knob rows are the same distance: the
-  knob stack width plus one gap constant in both directions, so
-  the knobs stand on a square grid. Where a fixed panel height
-  binds instead — the EQ panel is exactly the strip height and
-  the plot absorbs the remainder — the vertical gaps may be
-  tighter than the horizontal ones, and the plot gives or takes
-  the difference. The horizontal pitch never changes to pay for
-  it, so columns never break.
+- **Knob rows step by one full knob box.** Within a section,
+  successive knob rows stand one knob box pitch apart
+  vertically: the gap between the truncated knob boxes is the
+  truncated segment (`knob_gap` at the defaults). The knob
+  stacks stand one knob box plus the guard apart horizontally.
+  Where a fixed panel height binds — the EQ panel is exactly
+  the strip height — the plot takes the height the grid leaves
+  over. The horizontal pitch never changes to pay for it, so
+  columns never break.
 - **Rows outside a section align to the section's columns.** A
   row belonging to another section (the low-cut row under the EQ
   section) keeps its knobs in the section's knob stacks, so every
   knob in every row shares the same column edges.
+- **A secondary section stands on its own band.** The low-cut row
+  and the Auto Level row each stand edge to edge on the section
+  band: the panel surface lifted one step, the lighter tone the
+  Reverb panel's tail band takes against its controls band. The
+  band changes no row height or position.
 - **Dropdowns list the selectable set.** A type or mode dropdown
   lists every member the control can take, each member once. The EQ
   type dropdown omits the member the button already shows (§4.2);
@@ -2548,7 +2614,7 @@ strips have no Dynamics.
 |---|---|
 | Header | `DYN` enable button at the left (hugging its label, like `EQ`), hamburger menu button in the fourth stack |
 | Plot | The amplitude graph, full panel width |
-| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob |
+| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle |
 | Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour) |
 | Threshold | Compressor −60..0 dB (red arc), expander −99..−20 dB (green arc); row label `threshold` over `dB` in the label stack |
 | Ratio | Compressor 1..10 (red arc), expander 1..10 (green arc); row label `ratio` in the label stack |
@@ -3764,8 +3830,7 @@ policy also covers it. The startup settings set both groups' policies.
 - Trim is a pre-fader gain that attenuates every send of a channel. It adds
   no device register; the value is applied when each send is written. `T` is
   the first icon in the strip's column on hardware inputs and software
-  playbacks; it lights while trim is below 0 dB, and its tooltip states the
-  applied value.
+  playbacks; it lights while trim is below 0 dB.
 - The fader displays the post-trim level: `displayed = send × trim`. With
   the send limited to +6 dB, the fader's maximum is +6 dB plus the trim
   value, and moving trim moves the fader cap with it. The send written to

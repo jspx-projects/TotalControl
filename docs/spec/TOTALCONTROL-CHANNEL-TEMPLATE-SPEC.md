@@ -292,10 +292,10 @@ same defaults for editors; a test keeps the two in step.
 | `fx_h` | 66 | FX fader height from the middle-area top. |
 | `tab_x` | 56 | Left edge of the tab column from the content box. |
 | `tab_w` | 20 | Tab glyph width. |
-| `tab_top_with_fx` | 74 | Distance from the middle-area top to the first tab when the FX fader exists. |
-| `tab_h` | 22 | Trim, EQ and Dynamics tab height. |
-| `gear_h` | 26 | Settings gear tab height. |
-| `tab_gap` | 6 | Gap between tab faces. |
+| `tab_top_with_fx` | 74 | Retained for document compatibility; the tab stack no longer reads it. |
+| `tab_h` | 22 | Height of every overlay slot: Trim, settings gear, EQ, Dynamics and the collapse slot. |
+| `gear_h` | 26 | Retained for document compatibility; the gear slot is `tab_h` tall. |
+| `tab_gap` | 6 | Gap between overlay slots. |
 
 **Bottom area**
 
@@ -380,7 +380,7 @@ configurable:
 | content box | `content_x`, `content_y`, `content_w`, height `strip_h - content_y` |
 | top rows | stacked from `content_y` in the order name, pan, buttons, readouts, each followed by `row_gap` |
 | middle row | starts below the readouts; `middle_h` tall |
-| tabs | start at the middle-area top plus `tab_top_with_fx` when the FX fader exists, otherwise at the middle-area top; stacked with `tab_gap` |
+| tabs | five `tab_h` slots with `tab_gap` between them, anchored at the level row: the collapse slot is centred on the level row, then Dynamics, EQ, settings gear and Trim upward |
 | tab and minimize faces | start at their glyph and reach the card's right edge |
 | B2 | full `strip_w`, flush with the bottom edge |
 | zoom | every rectangle is scaled once |

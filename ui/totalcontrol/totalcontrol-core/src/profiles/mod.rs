@@ -205,6 +205,7 @@ mod tests {
             no_trim: true,
             record_arm: false,
             talkback: true,
+            talkback_receive: true,
             dim: true,
             speaker_b: true,
             cue: true,
@@ -221,6 +222,7 @@ mod tests {
             input_pad: true,
             input_level: false,
             input_autoset: false,
+            line_in_ref_group58: false,
             midi_ports: 2,
             dynamics: false,
             fx: false,
@@ -253,6 +255,7 @@ mod tests {
             no_trim: true,
             record_arm: true,
             talkback: true,
+            talkback_receive: true,
             dim: true,
             speaker_b: true,
             cue: true,
@@ -269,6 +272,7 @@ mod tests {
             input_pad: false,
             input_level: true,
             input_autoset: true,
+            line_in_ref_group58: true,
             midi_ports: 2,
             dynamics: true,
             fx: true,
@@ -301,6 +305,7 @@ mod tests {
             no_trim: false,
             record_arm: false,
             talkback: false,
+            talkback_receive: false,
             dim: false,
             speaker_b: false,
             cue: false,
@@ -317,6 +322,7 @@ mod tests {
             input_pad: false,
             input_level: false,
             input_autoset: false,
+            line_in_ref_group58: false,
             midi_ports: 1,
             dynamics: false,
             fx: false,
@@ -550,6 +556,8 @@ mod tests {
         assert!(!caps.fx, "UC II fx");
         assert!(caps.input_level, "UC II level");
         assert!(!caps.talkback, "UC II talkback");
+        assert!(caps.talkback_receive, "UC II talkback receive");
+        assert!(!caps.line_in_ref_group58, "UC II grouped ref");
         // Template `0x36` (internal type 33) carries the pitch
         // combo and slider; the DDS law is type-generic, as on
         // the UCX II sibling template.
