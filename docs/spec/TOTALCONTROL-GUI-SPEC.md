@@ -880,7 +880,7 @@ cell drag is in progress.
   - dynamics: solo colour.
 - Frequency labels are compact: `20`, `120`, `1k`, `1.5k`, `10k`. There is at
   most one decimal and no unit suffix; the row label supplies the unit.
-- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 9.5 px for longer
+- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 10.5 px for longer
   frequency labels.
 
 #### 2.1.1 Knob readouts
@@ -918,6 +918,14 @@ the whole knob is the target.
 
 An on/off switch sits at the left of its row when the row has a label. This
 applies to Dynamics, Auto Level, Reverb and Echo.
+
+Every on/off button in a slideout takes the stereo button face: a dark face
+with no fill, an orange outline and orange label while on, and secondary
+text while off. This is the one face for every slideout on/off button — the
+EQ, DYN, Auto Level and low-cut buttons, and every future slideout on/off
+button. A slideout choice button (a slope, a band type) takes the same dark
+face with its own section or band colour as the outline and label while
+chosen. No slideout on/off or choice button takes a filled face.
 
 ### 2.3 Labels and alignment
 
@@ -2463,9 +2471,10 @@ tighter than the standard row gap, in the Dynamics panel exactly
 as in the EQ panel (one rule, §6). The three gaps between the
 knob rows (gain, freq, Q, low cut) are half the standard row gap
 (`SPACE_TIGHT`). The type-to-gain gap is its own grid constant
-(`type_gap`), wider than the standard row gap, so the type row
-stands clear of the panel bottom and its dropdown opens with
-room under it; the plot absorbs the difference.
+(`type_gap`); the plot absorbs the difference. The low-cut
+frequency knob carries an `Hz` label row under it, funded by
+the type-to-gain gap and the plot height: the plot, the gap and
+the label row together keep the panel at its fixed height.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2568,6 +2577,15 @@ range, the default included. The curve has three coloured segments:
   expander ratio;
 - blue between the expander and compressor thresholds;
 - red above the compressor threshold.
+
+The curve is cut off at the plot's output boundaries (−75 dB and
++24 dB) with interpolated crossing points: an out-of-range stretch
+is not drawn, and the curve is never drawn flat along a boundary
+(the §4.1 law). The output readings stand at the left inside over
+their gridlines (−60, −40, −20, 0, and `+24` in the top strip),
+so the vertical scale reads down the left side; the 0 reading
+yields only when the plot is too short for it to clear the `+24`
+reading above it, so two readings never overlap.
 
 The graph area takes the central plot style (§4.4): one
 configuration (the layout document's `plot_style` section) styles every slideout graph —

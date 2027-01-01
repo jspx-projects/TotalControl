@@ -224,7 +224,7 @@ impl<Message> Knob<Message> {
     fn label_font_size(lines: usize, chars: usize) -> f32 {
         if lines > 1 {
             if chars <= 4 {
-                16.0
+                15.0
             } else if chars <= 6 {
                 13.0
             } else {
@@ -235,7 +235,7 @@ impl<Message> Knob<Message> {
         } else if chars <= 6 {
             11.0
         } else {
-            9.5
+            10.5
         }
     }
 

@@ -258,9 +258,8 @@ pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// Gap below the EQ panel's type row, before the gain row, at
-/// scale 1: wider than the standard row gap, so the type row
-/// stands clear of the panel bottom and its dropdown opens with
-/// room under it. The EQ plot absorbs the difference.
+/// scale 1. The low-cut frequency knob's `Hz` label row under it
+/// is funded by this gap and the EQ plot (`eq_plot::PLOT_H`).
 pub(crate) const EQ_TYPE_GAP: f32 = totalcontrol_layout::SLIDEOUTS.type_gap;
 
 /// The EQ panel's six inter-row gaps at scale 1, in row order:
@@ -2278,9 +2277,8 @@ mod tests {
             "plot gap",
         );
         close(EQ_KNOB_GAP, theme::SPACE_TIGHT, "knob-row gap");
-        // The type→gain gap stands wider than the standard row
-        // gap, so the type row clears the panel bottom.
-        assert!(EQ_TYPE_GAP > theme::SPACE_SM, "type gap {EQ_TYPE_GAP}");
+        // The type→gain gap stands wider than the tight gap.
+        assert!(EQ_TYPE_GAP > theme::SPACE_TIGHT, "type gap {EQ_TYPE_GAP}");
         close(
             EQ_GAPS_TOTAL,
             EQ_PLOT_TOP_GAP + EQ_TYPE_GAP + EQ_PLOT_GAP + 3.0 * EQ_KNOB_GAP,
@@ -2296,6 +2294,7 @@ mod tests {
                 + EQ_GAPS_TOTAL
                 + EQ_TYPE_ROW_H
                 + 4.0 * EQ_KNOB_BOX_H
+                + totalcontrol_layout::SLIDEOUTS.knob_label_h
                 + crate::widgets::eq_plot::PLOT_H
                 + theme::FLYOUT_PAD,
             STRIP_H,

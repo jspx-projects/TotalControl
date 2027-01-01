@@ -920,6 +920,17 @@ pub fn stereo_button(active: bool) -> impl Fn(&iced::Theme, button::Status) -> b
     outline_toggle(active, PHANTOM)
 }
 
+/// The outline switch in an arbitrary engaged colour: the stereo
+/// button's face (dark face, coloured outline and label while engaged,
+/// no fill) for switches whose colour is not the stereo orange. Every
+/// slideout on/off button takes this face (GUI-SPEC §2.2).
+pub fn outline_button(
+    active: bool,
+    color: Color,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    outline_toggle(active, color)
+}
+
 /// The Control Strip masters (Mute, Solo/PFL, Fader): the same outline
 /// switch as the stereo button, in the colour of the channel control they
 /// stand for, with a muted version of that hue while the master is off.

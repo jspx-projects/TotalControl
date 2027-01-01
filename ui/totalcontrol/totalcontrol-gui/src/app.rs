@@ -27804,9 +27804,9 @@ fn dynamics_popover(
     let dyn_text = text("DYN")
         .size(strip_name_text)
         .color(if d.on {
-            theme::ON_ACTIVE
+            theme::PHANTOM
         } else {
-            theme::text_primary()
+            theme::text_sec()
         });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
@@ -27820,7 +27820,7 @@ fn dynamics_popover(
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
-                .style(theme::toggle_button(d.on, theme::PHANTOM))
+                .style(theme::stereo_button(d.on))
                 .on_press(Message::DynamicsEnabled(cid, !d.on)),
         )
         .width(Length::Fixed(dyn_button_w)),
@@ -27973,7 +27973,7 @@ fn dynamics_popover(
     // section desaturates on its own switch, independently of
     // the Dynamics section above it.
     let auto_text_color = if d.auto_level {
-        theme::ON_ACTIVE
+        theme::PHANTOM
     } else {
         theme::text_sec()
     };
@@ -27991,7 +27991,7 @@ fn dynamics_popover(
     )
     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
     .width(Length::Fill)
-    .style(theme::toggle_button(d.auto_level, theme::PHANTOM))
+    .style(theme::stereo_button(d.auto_level))
     .on_press(Message::DynamicsChanged(
         cid,
         Dynamics {
@@ -28099,20 +28099,18 @@ fn dynamics_popover(
         )
         .push(body);
     if let (Some(cards), Some(placement)) = (cards, placement) {
-        stack = stack.push(container(cards.main).padding(iced::Padding {
-            left: placement.main_left,
-            top: menu_top,
-            right: 0.0,
-            bottom: 0.0,
-        }));
-        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
-            stack = stack.push(container(sub).padding(iced::Padding {
-                left: sub_left,
-                top: menu_top + dy,
-                right: 0.0,
-                bottom: 0.0,
-            }));
-        }
+        // The one menu composition (`widgets::menu::overlay_layer`):
+        // a catcher over the panel with the cards above it. The layer
+        // fills the panel's own allocation and moves nothing beneath
+        // it, in this host as in every other.
+        stack = stack.push(crate::widgets::menu::overlay_layer(
+            cards.main,
+            cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+            gap,
+            placement,
+            menu_top,
+            Message::ToggleDynMenu(cid),
+        ));
     }
 
     container(stack)
@@ -28828,9 +28826,9 @@ fn eq_popover(
     let eq_text = text("EQ")
         .size(strip_name_text)
         .color(if eq.enabled {
-            theme::ON_ACTIVE
+            theme::PHANTOM
         } else {
-            theme::text_primary()
+            theme::text_sec()
         });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
@@ -28850,7 +28848,7 @@ fn eq_popover(
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
-                .style(theme::toggle_button(eq.enabled, theme::PHANTOM))
+                .style(theme::stereo_button(eq.enabled))
                 .on_press(Message::EqEnabled(cid, !eq.enabled)),
         )
         .width(Length::Fixed(eq_button_w)),
@@ -28925,7 +28923,7 @@ fn eq_popover(
                 .any(|kind| *kind != b.band_type);
         let active = eq.enabled && b.band_type != EqBandType::Off;
         let btn_text_color = if active {
-            theme::ON_ACTIVE
+            color
         } else {
             theme::eq_band_text_color(band, eq.enabled)
         };
@@ -28947,7 +28945,7 @@ fn eq_popover(
         )
         .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
         .width(Length::Fill)
-        .style(theme::toggle_button(active, color));
+        .style(theme::outline_button(active, color));
         if has_other {
             btn = btn.on_press(Message::ToggleEqTypeMenu(cid, band));
         }
@@ -29108,7 +29106,7 @@ fn eq_popover(
             ))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
-            .style(theme::toggle_button(
+            .style(theme::outline_button(
                 eq.low_cut_slope_db_oct == slope,
                 if eq.low_cut_enabled {
                     theme::PHANTOM
@@ -29124,8 +29122,10 @@ fn eq_popover(
         container(cell).width(Length::Fixed(knob_w))
     };
 
-    let low_cut_row = row![
-        container(lc_cell).width(Length::Fixed(label_cell_w)),
+    // The "Hz" unit under the low-cut frequency knob: a label row
+    // of `knob_label_h` under the knob cell, funded by the reduced
+    // type gap and the EQ plot (`Slideouts::plot_height`).
+    let lc_freq_cell = column![
         eq_knob_cell(knob(Knob {
             value: eq.low_cut_freq_hz as f32,
             range: (20.0, 500.0),
@@ -29158,6 +29158,18 @@ fn eq_popover(
             }),
             on_reset: Box::new(move || Message::EqLowCutFreq(cid, 20)),
         }), knob_w),
+        container(text("Hz").size(text_xs).color(theme::text_sec()))
+            .width(Length::Fixed(knob_w))
+            .center_x(Length::Fixed(knob_w))
+            .height(Length::Fixed(so.knob_label_h * scale))
+            .center_y(Length::Fixed(so.knob_label_h * scale)),
+    ]
+    .spacing(0.0)
+    .align_x(iced::Alignment::Center)
+    .width(Length::Fixed(knob_w));
+    let low_cut_row = row![
+        container(lc_cell).width(Length::Fixed(label_cell_w)),
+        lc_freq_cell,
         slope_cell([6, 12]),
         slope_cell([18, 24]),
     ]
@@ -29237,20 +29249,18 @@ fn eq_popover(
         )
         .push(body);
     if let (Some(cards), Some(placement)) = (cards, placement) {
-        stack = stack.push(container(cards.main).padding(iced::Padding {
-            left: placement.main_left,
-            top: menu_top,
-            right: 0.0,
-            bottom: 0.0,
-        }));
-        if let (Some((sub, _, dy, _)), Some(sub_left)) = (cards.sub, placement.sub_left) {
-            stack = stack.push(container(sub).padding(iced::Padding {
-                left: sub_left,
-                top: menu_top + dy,
-                right: 0.0,
-                bottom: 0.0,
-            }));
-        }
+        // The one menu composition (`widgets::menu::overlay_layer`):
+        // a catcher over the panel with the cards above it. The layer
+        // fills the panel's own allocation and moves nothing beneath
+        // it, in this host as in every other.
+        stack = stack.push(crate::widgets::menu::overlay_layer(
+            cards.main,
+            cards.sub.map(|(elem, _, dy, _)| (elem, dy)),
+            menu_gap,
+            placement,
+            menu_top,
+            Message::ToggleEqMenu(cid),
+        ));
     }
 
     if let Some((menu_cid, band)) = state.eq_type_menu {

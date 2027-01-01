@@ -1402,11 +1402,15 @@ impl Slideouts {
         let fixed = self.header_top(geometry) + self.pad + self.header_h + self.section_row_h;
         match panel {
             // Header, six gaps, the type row and four knob rows.
+            // The low-cut frequency knob carries an "Hz" label row
+            // under it (`knob_label_h`), funded here from the plot
+            // less the saving in `type_gap`.
             SlideoutPanel::Eq => {
                 geometry.strip_h
                     - fixed
                     - (self.plot_top_gap + self.type_gap + self.plot_gap + 3.0 * self.knob_gap)
                     - 4.0 * knob
+                    - self.knob_label_h
             }
             // Header, six gaps, the shared and Auto Level labeled
             // knob rows, the section row and the threshold and
@@ -1437,7 +1441,7 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     plot_gap: 8.0 / 3.0,
     knob_gap: 2.0,
     row_gap: 4.0,
-    type_gap: 12.0,
+    type_gap: 4.0,
     knob_label_h: 15.0,
 };
 
