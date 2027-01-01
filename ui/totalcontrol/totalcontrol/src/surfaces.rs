@@ -932,6 +932,7 @@ fn global_state_commands(
     cr(ControlRoomControl::Dim(s.dim));
     cr(ControlRoomControl::RecallVolume(s.recall_db));
     cr(ControlRoomControl::TalkChannel(s.talk_channel.unwrap_or(0)));
+    cr(ControlRoomControl::Talkback(s.talkback_active));
     cr(ControlRoomControl::ExternalIn(s.external_input));
     if let Some(ch) = s.external_input_channel {
         cr(ControlRoomControl::ExtInChannel(ch));
@@ -2343,6 +2344,15 @@ mod tests {
         let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
         assert!(cmds.iter().any(|c| matches!(c,
             GlobalCommand::Echo(FxControl::HighCut(v)) if (*v - 3.0).abs() < 0.001)));
+    }
+
+    #[test]
+    fn global_controlroom_feedback_sends_talkback() {
+        let mut scene = split_pan_scene();
+        scene.settings.talkback_active = true;
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        assert!(cmds.iter().any(|c| matches!(c,
+            GlobalCommand::ControlRoom(ControlRoomControl::Talkback(true)))));
     }
 
     #[test]
