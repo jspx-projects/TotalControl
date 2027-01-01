@@ -659,6 +659,15 @@ impl ProgramKeys {
             step_input_gain(device, index, steps, target);
             return;
         }
+        // Paired targets (-94 Mic Gain 1+2, -95 Inst. Gain 3+4):
+        // each detent steps both inputs of the pair.
+        if target == -94 || target == -95 {
+            let high = encoder_high_arm(device);
+            let base = if target == -94 { 0 } else { 2 } + if high { 8 } else { 0 };
+            step_input_gain(device, base, steps, target);
+            step_input_gain(device, base + 1, steps, target);
+            return;
+        }
         let Some(pair) = encoder_pair(device, target) else {
             log::debug!("ProgramKeys encoder target {target} not executed");
             return;
@@ -1054,6 +1063,22 @@ mod tests {
         assert_eq!(device.inputs()[1].gain, Some(65));
         keys.apply_forwarded_encoder(&mut device, -100);
         assert_eq!(device.inputs()[1].gain, Some(0));
+    }
+
+    #[test]
+    fn mic_gain_pair_detent_steps_both_inputs() {
+        // Code -94 is Mic Gain 1+2 on the low arm: one detent
+        // steps inputs 0 and 1 together.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -94;
+        let mut device = ucx2();
+        device.inputs_mut()[0].gain = Some(10);
+        device.inputs_mut()[0].gain_max = Some(65);
+        device.inputs_mut()[1].gain = Some(20);
+        device.inputs_mut()[1].gain_max = Some(65);
+        keys.apply_forwarded_encoder(&mut device, 1);
+        assert_eq!(device.inputs()[0].gain, Some(11));
+        assert_eq!(device.inputs()[1].gain, Some(21));
     }
 
     #[test]
