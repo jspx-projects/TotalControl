@@ -1631,9 +1631,9 @@ Three bands, each with gain, frequency and width:
   never jumps.
 
 Pressing a band's type button does not change the filter straight away. It
-opens a list of the band's types over the knobs below — the current type is
-marked in the list — and the change happens when you pick one. Band 2 is
-always a bell, so its button opens no list.
+opens a list of the band's other types over the knobs below — the type the
+button already shows is not listed again — and the change happens when you
+pick one. Band 2 is always a bell, so its button opens no list.
 
 While EQ is bypassed, all the band colours in the panel — plot, handles,
 knobs and type buttons — are muted. They are bright while EQ is enabled.
@@ -1670,21 +1670,35 @@ plot show the values.
 ## 8. Dynamics
 
 `D` opens the dynamics panel, on hardware inputs and hardware outputs. The
-graph is an input-to-output level curve: green where the expander works,
-blue in the neutral range, red where the compressor limit applies.
+graph is an input-to-output level curve: green below the expander
+threshold, where the expander pushes quieter signals further down; blue
+in the neutral range between the thresholds; red above the compressor
+threshold, where the compressor limits. While the panel is closed, the
+`D` tab itself stays lit whenever any part of the panel is active —
+Dynamics on or Auto Level on.
 
 The panel has:
 
-- an on/off switch at the top;
+- a `DYN` switch at the top left and a menu button at the top right;
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
   by both compressor and expander;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
 - an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green);
-- an **auto level** row: on/off, maximum gain 0–18 dB, headroom 3–12 dB and
-  rise time 0.1–9.9 s.
+- an **auto level** row: an `auto`/`level` button, maximum gain 0–18 dB,
+  headroom 3–12 dB and rise time 0.1–9.9 s.
 
-The ON button at the top is orange while dynamics is on. A change to any
-knob updates the whole dynamics block of that channel.
+The `DYN` button is orange while dynamics is on. While dynamics is off,
+the plot and the shared, compressor and expander knobs are muted. Auto
+Level is separate: its button and knobs follow the `auto`/`level` switch
+alone, whatever `DYN` is set to. A change to any knob updates the whole
+dynamics block of that channel.
+
+The menu button at the top right opens the preset menu, like the EQ
+panel's: **Recall** and **Save** use the sixteen Dynamics preset slots,
+**Factory** lists the factory presets, **Reset** restores the factory
+dynamics settings, **Export** saves the channel's dynamics to a Dynamics
+preset file (`.tcdyn`), **Import** loads one back, and **Rename** renames
+a preset slot for every connected TotalControl.
 
 ## 9. FX: sends, reverb and echo
 
@@ -2730,7 +2744,15 @@ not contain a copy of the mix and does not name a stored TCS-state.
 
 `gui-layout.json` is optional and applies to every view. It
 changes the appearance of the strips — their dimensions, text and control
-sizes, colours, and which supported controls each channel type shows. The
+sizes, colours, and which supported controls each channel type shows. Its
+`plot_style` section styles the graphical areas of every slideout graph
+(EQ, Dynamics and future plots) alike: background, grid and reference
+colours, line widths, label size and colour, and how far a switched-off
+section's curve desaturates. Its `slideouts` section also holds
+`knob_truncated`: with it on (the default), knobs inside slideout
+panels draw only the part of the disc under their arc — the bottom
+segment is cut away, the panel's plot grows by the saved height —
+while strip knobs keep the full disc. The
 file has a global default and may have a section for an individual interface
 model. The interface capabilities always decide which controls exist: a UC
 never shows EQ, Dynamics or the FX fader even if a layout section mentions
