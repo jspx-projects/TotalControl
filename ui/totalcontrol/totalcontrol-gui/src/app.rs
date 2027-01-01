@@ -27349,7 +27349,8 @@ fn settings_popover(
             layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
         }
 
-        // MS proc, centred on the Dynamics tab slot. A mono input pair
+        // MS proc starts on the Dynamics slot (the strip's D slot,
+        // second from the bottom of the tab stack). A mono input pair
         // cannot process M/S.
         let ms_on = state.device.inputs()[idx].ms_proc;
         if caps.ms_proc && is_stereo {
@@ -27360,7 +27361,7 @@ fn settings_popover(
                     .style(theme::stereo_button(ms_on))
                     .on_press(Message::InputMsProcChanged(idx, !ms_on))
                     .into();
-            layers.push(settings_slot_layer(ms, centred(slots.dyn_centre, ctrl_h), content_w, panel_h));
+            layers.push(settings_slot_layer(ms, slots.dyn_centre * scale - geo.tab_h * scale / 2.0, content_w, panel_h));
         }
 
         // Phase, centred on the strip's level-readout row (the collapse
@@ -27455,7 +27456,8 @@ fn settings_popover(
             );
             layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
         }
-        // MS proc, centred on the Dynamics tab slot. The transform is
+        // MS proc starts on the Dynamics slot (the strip's D slot,
+            // second from the bottom of the tab stack). The transform is
         // per stereo pair.
         let ms_on = state.device.playbacks()[i].ms_proc;
         if caps.ms_proc && p.stereo_linked {
@@ -27466,7 +27468,7 @@ fn settings_popover(
                     .style(theme::stereo_button(ms_on))
                     .on_press(Message::PlaybackMsProcChanged(i, !ms_on))
                     .into();
-            layers.push(settings_slot_layer(ms, centred(slots.dyn_centre, ctrl_h), content_w, panel_h));
+            layers.push(settings_slot_layer(ms, slots.dyn_centre * scale - geo.tab_h * scale / 2.0, content_w, panel_h));
         }
         return settings_stack(layers, width, content_w, panel_h, scale);
     }

@@ -150,6 +150,9 @@ pub struct LayoutMetrics {
     pub tab_w: f32,
     pub fx_w: f32,
     pub fx_h: f32,
+    // Retained for layout-document compatibility: the tab stack is
+    // anchored at the level row and every slot is `tab_h` tall, so
+    // neither field moves the stack any more.
     pub tab_top_with_fx: f32,
     pub tab_h: f32,
     pub gear_h: f32,
@@ -234,15 +237,23 @@ pub const fn channel_slots(m: &LayoutMetrics) -> ChannelSlots {
     let buttons_y = pan_y + m.pan_h + m.row_gap;
     let readouts_y = buttons_y + m.button_h + m.row_gap;
     let middle_y = readouts_y + m.readout_h + m.row_gap;
-    let tab_y = middle_y + m.tab_top_with_fx;
+    // The overlay rows form one slot stack anchored at the level
+    // row: the collapse slot is centred on the level row, the
+    // Dynamics slot stands directly above it, then EQ, gear and Trim
+    // upward. Every slot is `tab_h` tall, `tab_gap` apart.
+    let level_centre = middle_y + m.middle_h + m.row_gap + m.db_readout_h / 2.0;
+    let dyn_top = level_centre - 1.5 * m.tab_h - m.tab_gap;
+    let eq_top = dyn_top - m.tab_h - m.tab_gap;
+    let gear_top = eq_top - m.tab_h - m.tab_gap;
+    let trim_top = gear_top - m.tab_h - m.tab_gap;
     ChannelSlots {
         buttons_centre: buttons_y + m.button_h / 2.0,
         middle_top: middle_y,
         fx_centre: middle_y + m.fx_h / 2.0,
-        trim_centre: tab_y + m.tab_h / 2.0,
-        gear_centre: tab_y + m.tab_h + m.tab_gap + m.gear_h / 2.0,
-        eq_centre: tab_y + m.tab_h + m.gear_h + 2.0 * m.tab_gap + m.tab_h / 2.0,
-        dyn_centre: tab_y + 2.0 * m.tab_h + m.gear_h + 3.0 * m.tab_gap + m.tab_h / 2.0,
+        trim_centre: trim_top + m.tab_h / 2.0,
+        gear_centre: gear_top + m.tab_h / 2.0,
+        eq_centre: eq_top + m.tab_h / 2.0,
+        dyn_centre: dyn_top + m.tab_h / 2.0,
         level_centre: middle_y + m.middle_h + m.row_gap + m.db_readout_h / 2.0,
         submix_centre: m.strip_h - m.submix_h / 2.0,
     }
@@ -1247,35 +1258,43 @@ impl Grid {
                 m.fx_h,
             )
         });
-        let tab_y = middle_y + if has_fx { m.tab_top_with_fx } else { 0.0 };
+        let db_y = middle_y + m.middle_h + m.row_gap;
+        let db_readout = r(m.content_x + m.db_x, db_y, m.db_w, m.db_readout_h);
+        // One slot stack anchored at the level row (see
+        // `channel_slots`): five slots of `tab_h`, `tab_gap` apart —
+        // collapse centred on the level row, then Dynamics, EQ,
+        // gear, Trim upward.
+        let level_centre = db_y + m.db_readout_h / 2.0;
+        let stack_top = level_centre - m.tab_h / 2.0 - 4.0 * (m.tab_h + m.tab_gap);
         let tab_glyphs = [
-            r(m.content_x + m.tab_x, tab_y, m.tab_w, m.tab_h),
+            r(m.content_x + m.tab_x, stack_top, m.tab_w, m.tab_h),
             r(
                 m.content_x + m.tab_x,
-                tab_y + m.tab_h + m.tab_gap,
-                m.tab_w,
-                m.gear_h,
-            ),
-            r(
-                m.content_x + m.tab_x,
-                tab_y + m.tab_h + m.gear_h + 2.0 * m.tab_gap,
+                stack_top + m.tab_h + m.tab_gap,
                 m.tab_w,
                 m.tab_h,
             ),
             r(
                 m.content_x + m.tab_x,
-                tab_y + 2.0 * m.tab_h + m.gear_h + 3.0 * m.tab_gap,
+                stack_top + 2.0 * (m.tab_h + m.tab_gap),
+                m.tab_w,
+                m.tab_h,
+            ),
+            r(
+                m.content_x + m.tab_x,
+                stack_top + 3.0 * (m.tab_h + m.tab_gap),
                 m.tab_w,
                 m.tab_h,
             ),
         ];
         let tab_faces = tab_glyphs.map(|g| Rect::new(g.x, g.y, tab_face_w * scale, g.height));
 
-        let db_y = middle_y + m.middle_h + m.row_gap;
-        let db_readout = r(m.content_x + m.db_x, db_y, m.db_w, m.db_readout_h);
+        // The collapse slot is a full tab-height slot centred on the
+        // level row; the drawn button keeps the level row's height,
+        // centred in that slot (and so on the level row itself).
         let collapse_glyph = r(
             m.content_x + m.collapse_x,
-            db_y,
+            level_centre - m.db_readout_h / 2.0,
             m.collapse_w,
             m.db_readout_h,
         );
@@ -1998,9 +2017,11 @@ mod tests {
         assert!(l.rect(ElementPlacement::Fx).is_some());
         assert!(l.rect(ElementPlacement::Submix).is_none());
         assert!(l.rect(ElementPlacement::Stack(Panel::Trim)).is_none());
+        // The tab stack anchors at the level row: five `tab_h` slots,
+        // the bottom (collapse) slot centred on the level row.
         approx(
             l.stack_tabs[Panel::Trim.stack_index()].0.y,
-            rect(&l, ElementPlacement::Meter).y + FX_H + 8.0,
+            rect(&l, ElementPlacement::Level).centre_y() - TAB_H / 2.0 - 4.0 * (TAB_H + TAB_GAP),
         );
     }
 

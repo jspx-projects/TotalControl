@@ -815,18 +815,23 @@ directly below that fader, as high as the strip allows; spare height stays
 below the column, not between the fader and the buttons.
 
 The symbols sit on one grid shared by all strips.  Every strip has a main
-fader; the column is anchored to it, below the FX fader when the unit has an
-FX bus and directly below the fader top otherwise.  The column holds the
-symbols the channel can have, in the fixed order `T`, settings gear, `EQ`,
-`D`.  The UC has `T` and the gear; the UCX adds `EQ` and `D` on inputs and
-outputs.  Software playback has `T` and the gear.  The `T` tab opens
+fader.  The column holds the symbols the channel can have, in the fixed
+order `T`, settings gear, `EQ`, `D`, above the collapse button.  The UC
+has `T` and the gear; the UCX adds `EQ` and `D` on inputs and outputs.
+Software playback has `T` and the gear.  The `T` tab opens
 TotalControl's stored trim on inputs and playbacks.  The host
 application's `T` is its Trim Gain mode, which synchronises all routings
 of one channel.  TotalControl has no equivalent mode.  A hardware output without
 `T` keeps an empty `T` slot so the gear, `EQ` and `D` stay on the shared
-grid.  The gap below the FX fader is `theme::SPACE_LG` plus the column's own
-spacing (12 px at scale 1) and the symbols are `theme::SPACE_MD` (6 px)
-apart; empty slots use the same heights and gaps.
+grid.
+
+The five overlay rows — collapse, `D`, `EQ`, settings gear, `T`, from
+the bottom — are five slots of one height (`tab_h`, 22 px at scale 1),
+`tab_gap` (6 px at scale 1) apart, anchored at the level-readout row:
+the collapse slot is centred on that row, and the `D` slot stands
+directly above it, second from the bottom.  The collapse button is
+drawn at the level row's height, centred in its slot.  A slot a
+channel lacks keeps its height and its place.
 
 | Strip | Fader | Register | Fill |
 |---|---|---|---|
@@ -848,7 +853,8 @@ the normal and the active channel surface (§2.7.2 keeps the main
 fader's light cap).
 
 The main fader's value sits in the strip's bottom row, centred on the fader
-track; the collapse button sits at the right edge of that row.
+track; the collapse button sits at the right edge of that row, centred in
+its tab-height slot on the row's centre line.
 
 Dragging a fader or knob keeps the ordinary pointer; the grab hand is not
 used, since it covers the values it hovers over. A Matrix cell also keeps the
@@ -976,7 +982,8 @@ There are two sizing families, one per surface:
 
 | Surface | Standard control height at scale 1 |
 |---|---|
-| Channel strip (`M`/`S`/`CUE`, tabs, collapse, submix box) | 19 px |
+| Channel strip (`M`/`S`/`CUE`, submix box) | 19 px |
+| Channel strip overlay slots (`T`, gear, `EQ`, `D`, collapse) | 22 px |
 | Settings slideout (buttons and dropdowns) | 24 px |
 
 Standard controls use one width per stack or panel: a single button spans it;
@@ -1632,7 +1639,11 @@ below never moves, and shared controls sit at the same height on
 every channel. The panel is a stack of absolute layers over the full
 strip height, at the strip's own coordinates: the card has no top
 inset, so a row centred on a slot stands centred on the strip
-element that defines the slot.
+element that defines the slot.  The one exception is `MS proc`: it
+starts at the top of the Dynamics slot, aligned with the start of
+the strip's `D` tab, the second slot from the bottom of the tab
+stack.  The phase buttons stand centred on the level row, aligned
+with the collapse button centred in its slot above the submix row.
 
 The `stereo` button stands at the slideout header height
 (`slideouts.header_h`) at the header top (`slideouts.header_top`),
