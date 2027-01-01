@@ -143,11 +143,14 @@ pub struct Knob<Message> {
     /// below its tier; every other knob leaves it at zero.
     pub label_pt_delta: f32,
     /// A unit indicator (`dB`, `ms`): the knob is a unit knob. It
-    /// draws the full dark disc even when `truncated_bottom` is
-    /// set, and the unit prints in the label style just inside the
-    /// bottom of the circle, under the value. The Dynamics shared
-    /// gain/attack/release knobs and the settings send FX knob
-    /// carry units; every other knob leaves this `None`.
+    /// draws the full dark disc face even when `truncated_bottom`
+    /// is set — only the black circle is drawn at the bottom, with
+    /// no rim or arc segment there; the rim stays the truncated
+    /// arc through the top. The unit prints in the label style
+    /// just inside the bottom of the circle, under the value. The
+    /// Dynamics shared gain/attack/release knobs and the settings
+    /// send FX knob carry units; every other knob leaves this
+    /// `None`.
     pub unit: Option<String>,
     /// Whole-knob changes: drag, click, double-click and wheel input outside
     /// a readout.  The callback receives the knob position, which is the
@@ -693,9 +696,12 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // the arc between them (through the top) is its rim.
             let rim_start = angle_of(0.0).0;
             let rim_end = angle_of(1.0).0;
-            // A unit knob always draws the full disc: its unit
+            // A unit knob always draws the full disc face: its unit
             // stands just inside the bottom of the circle, where a
-            // truncated knob has no face.
+            // truncated knob has no face. The rim still follows
+            // `truncated_bottom`: a truncated slideout knob's rim
+            // is the arc through the top only, with no segment at
+            // the bottom — the black disc alone closes the circle.
             let truncated = self.truncated_bottom && self.unit.is_none();
             if truncated {
                 let start_point = iced::Point::new(
@@ -726,7 +732,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
-            if truncated {
+            if self.truncated_bottom {
                 frame.stroke(
                     &Path::new(|b| {
                         b.arc(canvas::path::Arc {

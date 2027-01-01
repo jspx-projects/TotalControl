@@ -884,9 +884,11 @@ cell drag is in progress.
   (§4.4). Strip knobs and FX column knobs always draw the full
   disc.
 - A **unit knob** is the second slideout knob type: it always draws
-  the full dark disc, truncated or not, and its unit prints in the
-  label style just inside the bottom of the circle, under the
-  value. Its row takes the full knob box (§2.8.8).
+  the full dark disc face, truncated or not, and its unit prints in
+  the label style just inside the bottom of the circle, under the
+  value. At the bottom only the black disc is drawn: no rim and no
+  arc segment stands there; the rim remains the arc through the
+  top. Its row takes the full knob box (§2.8.8).
 - Every interactive knob draws a faint full-range track and a value arc from
   the range minimum, or from top centre for pan and balance. The faint track
   and every value arc use one width, and the value arc is centred on the knob
