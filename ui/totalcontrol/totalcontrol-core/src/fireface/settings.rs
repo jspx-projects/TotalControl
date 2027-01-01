@@ -23,7 +23,7 @@ pub struct Band {
     pub gain_tenths: i16,
     /// Hz, 20..20000.
     pub freq: u16,
-    /// Q × 10, 7..50.
+    /// Q × 10, clamped to the generation range (`presets::eq_q_range`) when copied in.
     pub q10: u8,
 }
 
@@ -115,50 +115,6 @@ impl Default for ChannelSettings {
 }
 
 impl ChannelSettings {
-    pub fn clamped(self) -> Self {
-        let band = |b: Band, max_kind: u8| Band {
-            kind: b.kind.min(max_kind),
-            gain_tenths: b.gain_tenths.clamp(-200, 200),
-            freq: b.freq.clamp(20, 20000),
-            q10: b.q10.clamp(7, 50),
-        };
-        let l = self.low_cut;
-        let e = self.eq;
-        let d = self.dynamics;
-        let a = self.auto_level;
-        Self {
-            low_cut: LowCut {
-                on: l.on,
-                freq: l.freq.clamp(20, 500),
-                slope: l.slope.min(3),
-            },
-            eq: Eq {
-                on: e.on,
-                bands: [
-                    band(e.bands[0], 1),
-                    band(e.bands[1], 0),
-                    band(e.bands[2], 2),
-                ],
-            },
-            dynamics: Dynamics {
-                on: d.on,
-                gain_tenths: d.gain_tenths.clamp(-300, 300),
-                attack_ms: d.attack_ms.min(200),
-                release_ms: d.release_ms.clamp(100, 999),
-                comp_threshold_tenths: d.comp_threshold_tenths.clamp(-600, 0),
-                comp_ratio10: d.comp_ratio10.clamp(10, 100),
-                exp_threshold_tenths: d.exp_threshold_tenths.clamp(-990, -200),
-                exp_ratio10: d.exp_ratio10.clamp(10, 100),
-            },
-            auto_level: AutoLevel {
-                on: a.on,
-                max_gain_tenths: a.max_gain_tenths.min(180),
-                headroom_tenths: a.headroom_tenths.clamp(30, 120),
-                rise_tenths: a.rise_tenths.clamp(1, 99),
-            },
-        }
-    }
-
     /// (register offset, value) for all 27 settings registers.
     pub fn registers(&self) -> [(u8, u16); 27] {
         let (g1, f1, q1) = offset::eq_band(0);
