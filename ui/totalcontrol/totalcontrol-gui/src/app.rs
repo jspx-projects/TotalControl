@@ -27003,8 +27003,16 @@ fn settings_popover(
     let panel_h = geo.strip_h * scale;
     let content_w = width - (2.0 * theme::FLYOUT_PAD - 4.0) * scale;
     let ctrl_h = SETTINGS_CONTROL_H * scale;
-    let knob_h = so.knob_box_h(&state.layout.visual) * scale;
-    let ds = scale * so.knob_scale;
+    // Settings knobs are the full strip knob (the pan knob's size), not
+    // the smaller EQ/Dynamics slideout knob scale: measured on the RME
+    // settings panel, its knobs match the strip pan knob and stand
+    // larger than the EQ panel's knobs beside them. `knob_h` is the
+    // full truncated box height; knob rows step by one box.
+    let knob_h = crate::widgets::knob::TRUNCATED_BOX_SIZE * scale;
+    // The send FX knob's disc centre stands on the EQ tab slot. The
+    // disc centre sits half the full box below the canvas top.
+    let send_knob_top = slots.eq_centre * scale
+        - crate::widgets::knob::BOX_SIZE * scale / 2.0;
     let header_h = so.header_h * scale;
     let centred = |centre: f32, h: f32| centre * scale - h / 2.0;
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
@@ -27050,7 +27058,7 @@ fn settings_popover(
             db_curve: true,
             log_scale: false,
             modifiers,
-            scale: ds,
+            scale,
             on_change: Box::new(move |v| Message::FxSendChanged(cid, v)),
             on_reset: Box::new(move || Message::FxSendChanged(cid, -65.0)),
         })
@@ -27206,7 +27214,7 @@ fn settings_popover(
             auto_ctrl = true;
         }
         if auto_ctrl {
-            layers.push(settings_slot_layer(auto.into(), centred(slots.eq_centre, knob_h) - 2.0 * knob_h - ctrl_h - 2.0 * scale, content_w, panel_h));
+            layers.push(settings_slot_layer(auto.into(), send_knob_top - 2.0 * knob_h - ctrl_h - 2.0 * scale, content_w, panel_h));
         }
 
         // Gain knob, two knob pitches above the send FX knob.
@@ -27256,7 +27264,7 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers: p.modifiers,
-                    scale: ds,
+                    scale,
                     on_change: Box::new(move |v| {
                         let raw = (v.round() as u32).min(gain_max);
                         if linked_left {
@@ -27275,7 +27283,7 @@ fn settings_popover(
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(gain, centred(slots.eq_centre, knob_h) - 2.0 * knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(gain, send_knob_top - 2.0 * knob_h, content_w, panel_h));
         }
 
         // Width knob, one knob pitch above the send FX knob. A mono
@@ -27305,13 +27313,13 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers,
-                    scale: ds,
+                    scale,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(width_knob, centred(slots.eq_centre, knob_h) - knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(width_knob, send_knob_top - knob_h, content_w, panel_h));
         }
 
         // Send FX knob, centred on the EQ tab slot.
@@ -27329,7 +27337,7 @@ fn settings_popover(
                 .into(),
                 send_knob(state.device.inputs()[idx].fx_send_db),
             );
-            layers.push(settings_slot_layer(send, centred(slots.eq_centre, knob_h), content_w, panel_h));
+            layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
         }
 
         // MS proc, centred on the Dynamics tab slot. A mono input pair
@@ -27406,13 +27414,13 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers,
-                    scale: ds,
+                    scale,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(width_knob, centred(slots.eq_centre, knob_h) - knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(width_knob, send_knob_top - knob_h, content_w, panel_h));
         }
         if caps.fx {
             let send = settings_knob_row(
@@ -27435,7 +27443,7 @@ fn settings_popover(
                         .unwrap_or(-65.0),
                 ),
             );
-            layers.push(settings_slot_layer(send, centred(slots.eq_centre, knob_h), content_w, panel_h));
+            layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
         }
         // MS proc, centred on the Dynamics tab slot. The transform is
         // per stereo pair.
@@ -27530,7 +27538,7 @@ fn settings_popover(
                 db_curve: true,
                 log_scale: false,
                 modifiers,
-                scale: ds,
+                scale,
                 on_change: Box::new(move |v| Message::FxReturnChanged(out, v)),
                 on_reset: Box::new(move || Message::FxReturnChanged(out, -65.0)),
             })

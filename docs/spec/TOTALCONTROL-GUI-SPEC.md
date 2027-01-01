@@ -1638,12 +1638,13 @@ The `stereo` button stands at the slideout header height
 (`slideouts.header_h`) at the header top (`slideouts.header_top`),
 centred on the strip's title row, as on the other slideouts. Every
 other button and dropdown is one control height (24 px at scale 1).
-Knobs take the standard slideout knob size (the slideout knob scale
-and truncated box of §4.4). Knob rows step by one knob box: the send
-FX knob is centred on the EQ tab slot, the width knob one box above
-it, and the gain knob two boxes above it, so adjacent knob boxes
-touch and never overlap. The AutoSet row stands above the gain
-knob's box.
+Knobs take the full strip knob size (the pan knob's box, truncated
+as in §4.4), not the smaller EQ/Dynamics slideout knob scale. Knob
+rows step by one truncated box: the send FX knob's disc centre
+stands on the EQ tab slot, the width knob one box above it, and the
+gain knob two boxes above it, so adjacent knob boxes touch and the
+discs never overlap. The AutoSet row stands above the gain knob's
+box.
 
 ### 4.1 Input slideout slots
 
