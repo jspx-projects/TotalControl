@@ -27015,9 +27015,12 @@ fn settings_popover(
     // knob rows step by one box.
     let knob_h = crate::widgets::knob::TRUNCATED_BOX_SIZE * scale;
     let ds = scale * so.knob_scale;
-    // The send FX knob's disc centre stands on the EQ tab slot. The
-    // disc centre sits half the full box below the canvas top.
-    let send_knob_top = slots.eq_centre * scale
+    // The send FX knob's disc centre stands one tab slot pitch
+    // above the MS proc button's centre (the Dynamics slot): the
+    // button sits in the truncated knob's freed bottom margin.
+    // It is not tied to the EQ tab slot. The disc centre sits
+    // half the full box below the canvas top.
+    let send_knob_top = (slots.dyn_centre - (geo.tab_h + geo.tab_gap)) * scale
         - crate::widgets::knob::BOX_SIZE * scale / 2.0;
     let header_h = so.header_h * scale;
     let centred = |centre: f32, h: f32| centre * scale - h / 2.0;
@@ -27331,7 +27334,7 @@ fn settings_popover(
             layers.push(settings_slot_layer(width_knob, send_knob_top - knob_h, content_w, panel_h));
         }
 
-        // Send FX knob, centred on the EQ tab slot.
+        // Send FX knob, one slot pitch above the MS proc button.
         if caps.fx {
             let send = settings_knob_row(
                 column![

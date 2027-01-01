@@ -253,8 +253,10 @@ pub(crate) const EQ_PLOT_TOP_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_top_
 pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 
 /// Gap between successive knob rows (gain, freq, Q, low cut) at
-/// scale 1: half the standard row gap. The panel height is fixed,
-/// so the wider plot gap is paid for here.
+/// scale 1: the truncated segment of the slideout knob, so the
+/// rows step by one full knob box. The panel lays out upward
+/// from its bottom knob rows at that pitch; the plot takes the
+/// height that remains.
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// Gap below the EQ panel's type row, before the gain row, at
@@ -2178,7 +2180,9 @@ mod tests {
             2.0 * theme::SPACE_SM / 3.0,
             "plot gap",
         );
-        close(EQ_KNOB_GAP, theme::SPACE_TIGHT, "knob-row gap");
+        // Successive knob rows step by one full knob box: the
+        // truncated boxes touch at the pitch of the full box.
+        close(EQ_KNOB_BOX_H + EQ_KNOB_GAP, EQ_KNOB_BOX, "knob-row pitch");
         // The type→gain gap stands wider than the tight gap.
         assert!(EQ_TYPE_GAP > theme::SPACE_TIGHT, "type gap {EQ_TYPE_GAP}");
         close(

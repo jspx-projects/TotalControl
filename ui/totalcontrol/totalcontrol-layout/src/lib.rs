@@ -1438,14 +1438,19 @@ pub struct Slideouts {
     pub plot_top_gap: f32,
     /// Gap between the plot and the row below it.
     pub plot_gap: f32,
-    /// Gap between successive knob rows.
+    /// Gap between successive knob rows. At the built-in defaults
+    /// this is the truncated segment of the slideout knob
+    /// ((diameter/2)·(1 − 1/√2)·knob_scale ≈ 5.54), so successive
+    /// knob rows step by one full knob box: the EQ panel lays out
+    /// upward from its bottom knob rows at that pitch, and the
+    /// plot takes the height that remains.
     pub knob_gap: f32,
     /// Standard gap between rows.
     pub row_gap: f32,
     /// Gap below the EQ panel's type row, before the gain row.
-    /// Wider than the standard row gap, so the type row stands
-    /// clear of the panel bottom and its dropdown opens with
-    /// room under it; the EQ plot absorbs the difference.
+    /// With the type row and knob box heights at the defaults,
+    /// the type row's centre stands 32.5 px over the gain row's
+    /// centre; the EQ plot absorbs the difference.
     pub type_gap: f32,
     /// Height reserved under a knob for its standard label, the
     /// gap to the label included.
@@ -1550,9 +1555,9 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     section_row_h: 17.0,
     plot_top_gap: 2.0,
     plot_gap: 8.0 / 3.0,
-    knob_gap: 2.0,
+    knob_gap: 5.5357,
     row_gap: 4.0,
-    type_gap: 4.0,
+    type_gap: 2.5,
     knob_label_h: 15.0,
 };
 

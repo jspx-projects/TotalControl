@@ -546,8 +546,8 @@
         "knob_gap": {
           "type": "number",
           "minimum": 0,
-          "default": 2.0,
-          "description": "Gap between successive knob rows."
+          "default": 5.5357,
+          "description": "Gap between successive knob rows. At the built-in defaults this is the truncated segment of the slideout knob, so successive knob rows step by one full knob box."
         },
         "row_gap": {
           "type": "number",
@@ -558,8 +558,8 @@
         "type_gap": {
           "type": "number",
           "minimum": 0,
-          "default": 12.0,
-          "description": "Gap below the EQ panel's type row, before the gain row. Wider than the standard row gap, so the type row stands clear of the panel bottom and its dropdown opens with room under it; the EQ plot absorbs the difference."
+          "default": 2.5,
+          "description": "Gap below the EQ panel's type row, before the gain row. With the type row and knob box heights at the defaults, the type row's centre stands 32.5 px over the gain row's centre; the EQ plot absorbs the difference."
         },
         "knob_label_h": {
           "type": "number",

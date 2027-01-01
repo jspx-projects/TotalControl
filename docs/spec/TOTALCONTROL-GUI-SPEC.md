@@ -1654,9 +1654,10 @@ as in §4.4), not the smaller EQ/Dynamics slideout knob scale.
 Their face values print at the EQ knobs' point sizes (the slideout
 knob scale), not at the full disc's. Knob
 rows step by one truncated box: the send FX knob's disc centre
-stands on the EQ tab slot, the width knob one box above it, and the
-gain knob two boxes above it, so adjacent knob boxes touch and the
-discs never overlap. The AutoSet row stands above the gain knob's
+stands one tab slot pitch above the MS proc button's centre, the
+width knob one box above send FX, and the gain knob two boxes
+above it, so adjacent knob boxes touch and the discs never
+overlap. The send FX knob is not tied to the EQ tab slot. The AutoSet row stands above the gain knob's
 box.
 
 ### 4.1 Input slideout slots
@@ -1666,9 +1667,9 @@ box.
 | Header | `stereo` | `stereo` | `stereo` | `stereo` |
 | Buttons (mute/solo row) | `+48V` | `instr.` + reference | reference | space |
 | Above gain | `auto set` | `auto set` | space | space |
-| Two boxes above EQ slot | gain knob | gain knob | space | space |
-| One box above EQ slot | `width` | `width` | `width` | `width` |
-| EQ tab | `send FX` | `send FX` | `send FX` | `send FX` |
+| Two boxes above send FX | gain knob | gain knob | space | space |
+| One box above send FX | `width` | `width` | `width` | `width` |
+| One slot above Dynamics tab | `send FX` | `send FX` | `send FX` | `send FX` |
 | Dynamics tab | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
 | Level readout | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
 | Submix selector | space | space | space | space |
@@ -1680,8 +1681,8 @@ box.
 | Header | `stereo` | `stereo` |
 | Buttons (mute/solo row) | space | reference label above, reference dropdown |
 | Fader top | space | `return FX` (top at the fader tops) |
-| Settings (gear) tab | `width` (one box above EQ slot) | `Ø L` `Ø R` |
-| EQ tab | `send FX` | `no trim` |
+| Settings (gear) tab | `width` (one box above send FX) | `Ø L` `Ø R` |
+| One slot above Dynamics tab | `send FX` | `no trim` |
 | Dynamics tab | `MS proc` | space |
 | Level readout | space | `talkback` |
 | Panel bottom | space | `loopback` |
@@ -2491,13 +2492,17 @@ plot stands close in the grid: the header-to-plot gap
 (`plot_top_gap`) and the gap below the plot (`plot_gap`, plot to
 the first row under it) are their own grid constants, both
 tighter than the standard row gap, in the Dynamics panel exactly
-as in the EQ panel (one rule, §6). The three gaps between the
-knob rows (gain, freq, Q, low cut) are half the standard row gap
-(`SPACE_TIGHT`). The type-to-gain gap is its own grid constant
-(`type_gap`); the plot absorbs the difference. The low-cut
-frequency knob carries an `Hz` label row under it, funded by
-the type-to-gain gap and the plot height: the plot, the gap and
-the label row together keep the panel at its fixed height.
+as in the EQ panel (one rule, §6). Successive knob rows
+(gain, freq, Q, low cut) step by one full knob box:
+the gap between successive truncated knob boxes is the truncated
+segment (`knob_gap`, 5.54 px at the defaults). The panel lays
+out upward from its bottom knob rows at that pitch. The
+type-to-gain gap is its own grid constant (`type_gap`): the type
+row's centre stands 32.5 px over the gain row's centre at the
+defaults. The plot takes the height that remains over the type
+row. The low-cut frequency knob carries an `Hz` label row under
+it, funded by the plot height: the plot, the gap and the label
+row together keep the panel at its fixed height.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2537,16 +2542,15 @@ The laws, for every slideout:
   Dynamics functions later) is exactly as wide as its text plus
   its padding. A button that is its own element — the hamburger
   — carries its own size instead of a neighbour's.
-- **Knobs form a square where the budget allows.** Within a
-  section, the horizontal distance between knob stacks and the
-  vertical distance between knob rows are the same distance: the
-  knob stack width plus one gap constant in both directions, so
-  the knobs stand on a square grid. Where a fixed panel height
-  binds instead — the EQ panel is exactly the strip height and
-  the plot absorbs the remainder — the vertical gaps may be
-  tighter than the horizontal ones, and the plot gives or takes
-  the difference. The horizontal pitch never changes to pay for
-  it, so columns never break.
+- **Knob rows step by one full knob box.** Within a section,
+  successive knob rows stand one knob box pitch apart
+  vertically: the gap between the truncated knob boxes is the
+  truncated segment (`knob_gap` at the defaults). The knob
+  stacks stand one knob box plus the guard apart horizontally.
+  Where a fixed panel height binds — the EQ panel is exactly
+  the strip height — the plot takes the height the grid leaves
+  over. The horizontal pitch never changes to pay for it, so
+  columns never break.
 - **Rows outside a section align to the section's columns.** A
   row belonging to another section (the low-cut row under the EQ
   section) keeps its knobs in the section's knob stacks, so every
