@@ -7586,6 +7586,12 @@ impl RmeDevice for Fireface {
         self.program_keys.apply_config(config);
     }
 
+    fn apply_host_key(&mut self, row: usize) {
+        let mut keys = std::mem::take(&mut self.program_keys);
+        keys.apply_host_key(self, row);
+        self.program_keys = keys;
+    }
+
     fn card_id(&self) -> Option<String> {
         Some(self.card_id())
     }

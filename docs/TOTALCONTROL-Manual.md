@@ -3171,7 +3171,10 @@ Input. A unit whose own USB socket takes an ARC USB forwards it the
 same way while TotalControl is connected. An ARC USB plugged into a
 host USB port follows the `ARC USB Settings` assignments too,
 including its usage setting. The `F4` to `F8` rows of the device bank
-name the host keyboard's function keys.
+name the host keyboard's function keys. With the TotalControl
+window focused, pressing `F4` to `F8` executes the row's
+assignment. A Snapshot assignment recalls that snapshot.
+Holding the key repeats the press.
 
 `Options > ARC` opens the ARC tab in the
 settings window. The tab carries its own second row of tabs directly under

@@ -2093,6 +2093,12 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         self.program_keys.apply_config(config);
     }
 
+    fn apply_host_key(&mut self, row: usize) {
+        let mut keys = std::mem::take(&mut self.program_keys);
+        keys.apply_host_key(&mut self.inner, row);
+        self.program_keys = keys;
+    }
+
     fn set_volume(
         &mut self,
         channel: ChannelId,

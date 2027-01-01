@@ -954,6 +954,9 @@ impl RmeDevice for DeviceHandle {
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_pfl_mode(pfl, exclusive))
     }
+    fn apply_host_key(&mut self, row: usize) {
+        delegate!(self, apply_host_key(row))
+    }
     fn set_channel_fx_send(
         &mut self,
         channel: ChannelId,
@@ -3282,6 +3285,10 @@ pub enum Message {
     /// Recalls "Mix `u8`" (1-8) and marks it as the slot `SnapshotStore`
     /// will save into.
     SnapshotClicked(u8),
+    /// Host keyboard F4..F8 press, device-bank row 7..=11. The
+    /// focused window is the edge source (TMFX WM_KEYDOWN
+    /// scope); snapshot codes execute through `SnapshotClicked`.
+    HostFunctionKey(u8),
     SnapshotStore,
     /// The sidebar Snapshots panel's Load Record/Play with Snapshot
     /// toggle.
@@ -18389,6 +18396,25 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.meter_post_fx = post;
             apply_meter_post_fx(state);
         }
+        Message::HostFunctionKey(row) => {
+            // The stored device-bank row decides: snapshot
+            // codes execute through the snapshot plumbing,
+            // every other code through the core executor.
+            let config = state
+                .arc_page
+                .get("assignments_device")
+                .map(|_| totalcontrol_core::menu::arc_assignments_from_values(&state.arc_page))
+                .unwrap_or_else(totalcontrol_core::program_keys::ProgramKeysConfig::default);
+            match config.device.get(row as usize).map(|a| a.code) {
+                Some(code @ -27..=-20) => {
+                    return update(state, Message::SnapshotClicked((-code - 19) as u8));
+                }
+                Some(_) => {
+                    state.device.apply_host_key(row as usize);
+                }
+                None => {}
+            }
+        }
         Message::SnapshotClicked(n) => {
             if state.slot_name_edit == Some((sidebar::SlotKind::Snapshot, n as usize)) {
                 return Task::none();
@@ -19333,6 +19359,13 @@ fn handle_global_event(
                     Some(Message::NudgeVolume(-1.0))
                 }
                 Key::Named(keyboard::key::Named::F11) => Some(Message::ToggleFullscreen(id)),
+                // Host F4..F8: ARC device-bank rows 7..=11,
+                // press only (autorepeat re-enters, as in TMFX).
+                Key::Named(keyboard::key::Named::F4) => Some(Message::HostFunctionKey(7)),
+                Key::Named(keyboard::key::Named::F5) => Some(Message::HostFunctionKey(8)),
+                Key::Named(keyboard::key::Named::F6) => Some(Message::HostFunctionKey(9)),
+                Key::Named(keyboard::key::Named::F7) => Some(Message::HostFunctionKey(10)),
+                Key::Named(keyboard::key::Named::F8) => Some(Message::HostFunctionKey(11)),
                 Key::Named(keyboard::key::Named::Tab) => Some(Message::TabPressed),
                 Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
                 _ => None,

@@ -741,6 +741,11 @@ Both tabs share one command vocabulary.
 Both tabs differ only in which bank's assignments they edit.
 The F4 to F8 rows name host keyboard function keys.
 No wire word delivers them.
+A focused GUI window delivers an F4 to F8 press to its
+device-bank row, press only.
+Key repeat repeats the press.
+A snapshot code on the row recalls through the snapshot path.
+Every other code executes through the ProgramKeys executor.
 The `arc` page carries the TCS-owned banks. A remote or standalone GUI's
 own-host ARC USB uses the same command vocabulary but stores its
 assignments and usage setting in that GUI's GUI config

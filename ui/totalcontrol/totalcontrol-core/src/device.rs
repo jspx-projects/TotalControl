@@ -651,6 +651,11 @@ pub trait RmeDevice {
     /// keep the default no-op.
     fn set_program_keys(&mut self, _config: &crate::program_keys::ProgramKeysConfig) {}
 
+    /// Execute one host keyboard F4..F8 press (device-bank rows
+    /// 7..=11) through the shared ProgramKeys executor. Backends
+    /// without the executor keep the default no-op.
+    fn apply_host_key(&mut self, _row: usize) {}
+
     /// ALSA card id of the unit, when the transport is a card.
     fn card_id(&self) -> Option<String> {
         None
