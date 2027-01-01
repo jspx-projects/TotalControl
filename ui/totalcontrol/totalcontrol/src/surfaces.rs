@@ -1059,6 +1059,7 @@ fn fx_commands(
         push(FxControl::Type(e.kind as usize));
         push(FxControl::Delay(e.delay_ms as f32));
         push(FxControl::Feedback(e.feedback as f32));
+        push(FxControl::HighCut(e.high_cut as f32));
         push(FxControl::Volume(e.volume_db));
         push(FxControl::Width(e.width));
     }
@@ -2330,6 +2331,18 @@ mod tests {
         assert!(band_type(1));
         assert!(band_type(3));
         assert!(!band_type(2));
+    }
+
+    #[test]
+    fn global_echo_feedback_sends_the_high_cut() {
+        let mut scene = split_pan_scene();
+        scene.settings.echo = Some(totalcontrol_core::channel::Echo {
+            high_cut: 3,
+            ..Default::default()
+        });
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        assert!(cmds.iter().any(|c| matches!(c,
+            GlobalCommand::Echo(FxControl::HighCut(v)) if (*v - 3.0).abs() < 0.001)));
     }
 
     #[test]
