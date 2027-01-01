@@ -27623,7 +27623,7 @@ fn settings_popover(
     };
     let is_control_room =
         state.assign.iter().flatten().any(|pair| *pair == out / 2);
-    if caps.talkback && !is_control_room {
+    if caps.talkback_receive && !is_control_room {
         let talkback = button(strip::centered_label("talkback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)

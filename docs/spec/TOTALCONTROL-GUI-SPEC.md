@@ -1718,7 +1718,9 @@ is omitted on Control Room channels.
   reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference
   levels follow register groups: the three line-output pairs share
   one setting and the Phones/Main pair has its own.
-- The Talkback row is empty on Control Room channels.
+- The Talkback row is empty on Control Room channels. It stands
+  where the profile carries talkback receive, whether or not the
+  unit carries the global talkback switch.
 - The Send FX knob mirrors the thin FX fader on the strip; the
   Return FX knob mirrors the thin fader on outputs. One value, two
   views.

@@ -1770,6 +1770,7 @@ impl DeviceProfile {
             no_trim: has_output(Operation::NoTrim),
             record_arm: self.record_arm,
             talkback: has_global(GlobalControl::Talkback),
+            talkback_receive: has_output(Operation::TalkbackReceive),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),
             cue: has_output(Operation::Cue),

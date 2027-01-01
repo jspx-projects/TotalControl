@@ -22,6 +22,11 @@ pub struct DeviceCapabilities {
     pub record_arm: bool,
     /// The backend can inject the Talkback source into receiving outputs.
     pub talkback: bool,
+    /// The profile carries the per-output Talkback receive operation
+    /// (host-owned talkback injection select).  Independent of the
+    /// global `talkback` switch: a unit can offer receive without a
+    /// talkback microphone source of its own.
+    pub talkback_receive: bool,
     /// The backend can apply the Control Room Dim action.
     pub dim: bool,
     /// The backend can switch the Control Room Speaker B pair.

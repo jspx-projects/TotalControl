@@ -833,6 +833,7 @@ pub trait RmeDevice {
             no_trim: false,
             record_arm: false,
             talkback: false,
+            talkback_receive: false,
             dim: false,
             speaker_b: false,
             cue: false,
