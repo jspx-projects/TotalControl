@@ -392,8 +392,17 @@ impl ProgramKeys {
                 }
             }
             -30 => {
-                if rising {
-                    self.toggle_main_mute(device);
+                let current = device
+                    .settings()
+                    .main_out
+                    .and_then(|pair| device.outputs().get(pair * 2))
+                    .map(|output| output.mute);
+                if let Some(current) = current {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        if let Some(pair) = device.settings().main_out {
+                            self.set_pair_mute(device, pair, on);
+                        }
+                    }
                 }
             }
             -14 => {
@@ -475,14 +484,6 @@ impl ProgramKeys {
         }
     }
 
-    /// Mute Main Out: flip the mute of both channels of the Main pair.
-    fn toggle_main_mute(&self, device: &mut dyn RmeDevice) {
-        let Some(pair) = device.settings().main_out else {
-            return;
-        };
-        self.toggle_pair_mute(device, pair);
-    }
-
     /// Flip the mute of both channels of one output pair.
     fn toggle_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize) {
         let left = pair * 2;
@@ -491,6 +492,15 @@ impl ProgramKeys {
             return;
         }
         let muted = !outputs[left].mute;
+        self.set_pair_mute(device, pair, muted);
+    }
+
+    /// Set the mute of both channels of one output pair.
+    fn set_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize, muted: bool) {
+        let left = pair * 2;
+        if left + 1 >= device.outputs().len() {
+            return;
+        }
         for idx in [left, left + 1] {
             log_result(
                 device.set_mute(ChannelId::Output(idx), muted),
@@ -941,6 +951,22 @@ mod tests {
         assert!(device.settings().external_input);
         keys.apply_pc_mask(&mut device, 0x0000);
         assert!(device.settings().external_input);
+    }
+
+    #[test]
+    fn mute_main_resolves_under_its_key_mode() {
+        // Push mode mutes while pressed and unmutes on release;
+        // the rising-edge toggle this replaced ignored the mode.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-30, MODE_PUSH);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[0].mute);
+        assert!(device.outputs()[1].mute);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.outputs()[0].mute);
+        assert!(!device.outputs()[1].mute);
     }
 
     #[test]
