@@ -59,6 +59,24 @@ impl CountdownGate {
     pub fn set(&mut self, countdown: u32) {
         self.0 = countdown;
     }
+
+    /// Advance the countdown by one poll tick, saturating at zero.
+    /// The reference host decrements the countdown word once per
+    /// poll dispatch; a zero countdown stays zero.
+    pub fn tick(&mut self) {
+        self.0 = self.0.saturating_sub(1);
+    }
+}
+
+/// The Hm startup-countdown seed for one product: product 7 seeds
+/// 10, products 9, 32 and 44 seed 0, and every other product seeds
+/// 14. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn hm_countdown_seed(product: u32) -> u32 {
+    match product {
+        7 => 10,
+        9 | 32 | 44 => 0,
+        _ => 14,
+    }
 }
 
 /// The width at which one packed word packs its element address
@@ -3308,6 +3326,14 @@ mod tests {
         gate.set(0);
         assert!(gate.writes_allowed());
         assert!(CountdownGate::default().writes_allowed());
+        // One tick per poll dispatch, saturating at zero.
+        let mut gate = CountdownGate::new(2);
+        gate.tick();
+        assert!(!gate.writes_allowed());
+        gate.tick();
+        assert!(gate.writes_allowed());
+        gate.tick();
+        assert!(gate.writes_allowed());
     }
 
     #[test]

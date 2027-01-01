@@ -31,6 +31,7 @@ protocol specifications.
 | Profile data | A value supplied by the profile. |
 | Settings class | `SettingsClass` | The settings class of the profile. The classes are tabled below. |
 | Serving connection class | `IoClass` | The serving connection class that claims the profile's product. The classes are tabled below. |
+| Remote forwarding | `RemoteForwarding` | Which remote controls the unit itself forwards to the host in its word stream. The classes are tabled below. |
 | Startup capture | `StartupCapture` | How the unit reports its stored state before the first device write. |
 | Word-dump spec | `WordDumpSpec` | The named request, completion sentinel and minimum word count of one word-dump class. |
 | Host operation | An action TotalControl performs through the control interface. |
@@ -58,6 +59,29 @@ Serving connection classes:
 | `Ff802` | `0x0a` | Fireface 802 |
 | `MfxtUsb3` | `0x08`, `0x09`, `0x1c`, `0x1d`, `0x1e`, `0x1f`, `0x20`, `0x21`, `0x22`, `0x23`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2c` | MADIface XT, MADIface USB, Fireface UFX+, MADIface Pro, Digiface AVB, Fireface UFX II, Digiface USB, Digiface Dante, Multiface III, Multiface Dante, Digiface AES, Digiface Ravenna, Fireface UFX III, RME USB.IO, USB.MADI |
 | `UfxPtb` | — | Fireface UFX+ over Thunderbolt. No profile carries this class. |
+
+Remote forwarding:
+
+The original ARC (mini-DIN REMOTE jack) and an ARC USB in the unit's own
+USB socket reach the host through the unit.
+The firmware forwards their key and encoder words in the unit's word stream.
+The host executes the stored assignments through the shared executor.
+The mini-DIN keys run the device bank (Prog, A to F).
+The ARC USB keys run the PC bank (keys 1 to 15, footswitch).
+Both paths share one command vocabulary.
+An ARC USB on a host USB port is a USB MIDI device of the host.
+It never enters the unit's word stream.
+Generation selects between the forwarding laws inside one class.
+The device protocol specifications own the words and branches.
+
+| Settings class | Mini-DIN ARC forwarded | ARC USB forwarded by the unit |
+|---|---|---|
+| `UcBf` | no | no |
+| `UcxUfx` | yes | only the Fireface 802, at generation `0x14` or above |
+| `UfxP` | no | yes |
+| `UsbH19` | no | yes |
+| `Df` | no | no |
+| `Hm` | yes, below generation `0x35` | yes |
 
 ## 2. Profile table
 
@@ -677,6 +701,7 @@ Room EQ type codes run 0..3.
 | `connection` | Host connection (`USB`, `PCIe` or `network`) |
 | `settings_class` | Settings class, derived from the product id |
 | `io_class` | Serving connection class, derived from the product id |
+| `remote_forwarding` | Remote forwarding, derived from the product id |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 

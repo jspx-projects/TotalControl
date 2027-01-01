@@ -271,8 +271,19 @@ LED derivation is not gated.
 A key press executes the command code and mode of its row.
 Toggle mode flips the model value on the rising edge.
 Enable and Disable modes write the set value on the rising edge.
-Push mode and the Push-Or family write on while pressed and off on
-release.
+Push mode writes on while pressed and off on release.
+Push-Or counts overlapping presses per command code.
+An increment edge raises the count and writes on.
+A decrement edge lowers the count.
+A decrement edge writes off when the count reaches zero.
+Push-Off writes off on press and on on release.
+Push-off on-or is the inverted Push-Or count.
+Its release edge is the increment edge.
+Its press edge is the decrement edge.
+A mode value above 6 resolves as Toggle.
+The engine counter has no live device value.
+Each increment edge therefore raises its count by one.
+Clearing the connection clears the hold counts.
 A toggle-only command executes only in Toggle mode.
 Snapshot codes execute the snapshot recall message on the rising edge.
 Layout Preset codes execute the layout recall message on the rising edge.

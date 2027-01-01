@@ -277,8 +277,11 @@ Keys arrive in word `0x3f06` as a 16-bit mask.
 Bit `n` diffs into PC-bank index `12 + n` (ARC USB keys 1-15, then footswitch).
 Execution is the shared ProgramKeys executor with the PC-bank defaults.
 Below generation `0x14` the UCX `0x3f03` law applies.
-The forwarding word for direct-connected ARC USB on the UsbH19 products is an
-open item in their own specifications; no such word is decoded there yet.
+The UsbH19 products carry the forwarded ARC USB words in their
+own stream: encoder word `0x3083`, key-mask word `0x3084`.
+The UfxP products carry them at `0x3203` and `0x3204`.
+Execution of the forwarded words runs only while the startup
+countdown is zero.
 
 ## 11. Open items
 

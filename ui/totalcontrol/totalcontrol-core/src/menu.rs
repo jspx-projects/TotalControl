@@ -164,7 +164,7 @@ fn mode_choices(
 
 /// The executor mode byte for one stored mode string of one class.
 pub fn mode_byte(class: u8, mode: &str) -> Option<u8> {
-    Some(match mode {
+    let byte = match mode {
         "toggle" | "load" | "encoder" => 0,
         "enable" => 1,
         "disable" => MODE_DISABLE,
@@ -174,7 +174,21 @@ pub fn mode_byte(class: u8, mode: &str) -> Option<u8> {
         "push_off_or" => 6,
         "push_enc" if class == 3 => MODE_ENABLE,
         _ => return None,
-    })
+    };
+    Some(gated_mode_byte(class, byte))
+}
+
+/// The stored mode byte of one command class: classes 1 and 2 store
+/// toggle mode only, class 3 stores the enable byte only, and class 0
+/// stores the byte verbatim. Laws: TOTALCONTROL-CLIENT-SPEC section
+/// on stored assignments.
+pub fn gated_mode_byte(class: u8, byte: u8) -> u8 {
+    match class {
+        1 | 2 => 0,
+        3 if byte == MODE_ENABLE => MODE_ENABLE,
+        3 => 0,
+        _ => byte,
+    }
 }
 
 /// The stored mode string for one default assignment.
@@ -337,6 +351,9 @@ fn device_defaults_for_mask(mask: Option<u32>) -> Vec<KeyAssignment> {
         }
         if mask & 0xac_0000 == 0 {
             defaults[1].mode = MODE_TOGGLE;
+            defaults[0].code = -1;
+            defaults[5].code = -1;
+            defaults[6].code = -1;
         }
         if mask & 0x20_0000 != 0 && mask & 0x1000 != 0 {
             for row in defaults.iter_mut().take(7) {
@@ -753,11 +770,12 @@ pub fn arc_assignments_from_values_masked(
                     return *fallback;
                 };
                 let class = class_of_code(&code.to_string());
-                let mode = row
+                let byte = row
                     .get("mode")
                     .and_then(Value::as_str)
                     .and_then(|text| mode_byte(class, text))
                     .unwrap_or(fallback.mode);
+                let mode = gated_mode_byte(class, byte);
                 KeyAssignment { code, mode }
             })
             .collect()
@@ -949,6 +967,37 @@ mod tests {
     }
 
     #[test]
+    fn stored_mode_byte_is_gated_by_command_class() {
+        // Class 1 (Cue Phones 1, code -10) and class 2 (code -20)
+        // store toggle mode for any stored mode string.
+        assert_eq!(mode_byte(1, "push"), Some(0));
+        assert_eq!(mode_byte(2, "push_or"), Some(0));
+        // Class 3 keeps only the enable byte.
+        assert_eq!(mode_byte(3, "push_enc"), Some(MODE_ENABLE));
+        assert_eq!(mode_byte(3, "enable"), Some(MODE_ENABLE));
+        assert_eq!(mode_byte(3, "push"), Some(0));
+        assert_eq!(mode_byte(3, "disable"), Some(0));
+        // Class 0 stores the byte verbatim.
+        assert_eq!(mode_byte(0, "push"), Some(MODE_PUSH));
+        assert_eq!(mode_byte(0, "push_or"), Some(4));
+        // The gate also covers the fallback byte of a row whose
+        // stored mode string is unparsable.
+        let values = json!({
+            "assignments_device": {
+                "0": { "command": "-10", "mode": "push" },
+                "1": { "command": "-89", "mode": "push" },
+                "2": { "command": "-89", "mode": "push_enc" },
+                "3": { "command": "-10" },
+            }
+        });
+        let config = arc_assignments_from_values(&values);
+        assert_eq!(config.device[0].mode, 0);
+        assert_eq!(config.device[1].mode, 0);
+        assert_eq!(config.device[2].mode, MODE_ENABLE);
+        assert_eq!(config.device[3].mode, 0);
+    }
+
+    #[test]
     fn fresh_device_defaults_follow_the_capability_mask() {
         let unconditional = device_defaults_for_mask(None);
         assert_eq!(unconditional, ProgramKeysConfig::default().device);
@@ -969,10 +1018,19 @@ mod tests {
         let sentinel = device_defaults_for_mask(Some(0x2_0000));
         assert_eq!(sentinel[0].code, -1);
         // A mask with none of 0x40000, 0x80000, 0x200000, or
-        // 0x800000 forces row 1 to toggle mode, with no sentinel.
+        // 0x800000 forces row 1 to toggle mode and rows 0, 5 and 6
+        // to the no-function command, with no sentinel.
         let row1 = device_defaults_for_mask(Some(0x400_0000));
-        assert_eq!(row1[0], unconditional[0]);
+        assert_eq!(row1[0].code, -1);
+        assert_eq!(row1[0].mode, unconditional[0].mode);
         assert_eq!(row1[1].code, unconditional[1].code);
+        assert_eq!(row1[1].mode, MODE_TOGGLE);
+        assert_eq!(row1[5].code, -1);
+        assert_eq!(row1[6].code, -1);
+        let row1 = device_defaults_for_mask(Some(0x10_0000));
+        assert_eq!(row1[0].code, -1);
+        assert_eq!(row1[5].code, -1);
+        assert_eq!(row1[6].code, -1);
         assert_eq!(row1[1].mode, MODE_TOGGLE);
         // The UCX mask (product 6) takes neither arm.
         assert_eq!(

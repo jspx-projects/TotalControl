@@ -1749,9 +1749,31 @@ The executor also executes stored assignments for Global Mute
 Enable, Link Main AB, Mute FX, Reverb Enable and Echo Enable
 under the assignment's key mode, Cue Main Out, Mute Phones
 1..4, and the phantom and instrument bottom switches.
+Boolean commands resolve under the assignment mode.
+Push mode writes on while pressed and off on release.
+Push-Or counts overlapping presses per command code.
+An increment edge raises the count and writes on.
+An increment edge raises the count when the current value is on.
+An increment edge sets the count to one when the current value is off.
+A decrement edge lowers the count.
+A decrement edge writes off when the count reaches zero.
+Push-Off writes off on press and on on release.
+Push-off on-or is the inverted Push-Or count.
+Its release edge is the increment edge.
+Its press edge is the decrement edge.
+A mode value above 6 resolves as Toggle.
+Hold counts are session state.
+Applying an assignment configuration clears the hold counts.
 Encoder-target assignments in the range -99..-80 select the
 bank encoder function.
-Assignments for the mute, solo and fader groups, Room EQ,
+The Room EQ assignment resolves against the main output's
+Room EQ enable and writes the resolved state to that output.
+A Dynamics Gain assignment steps the named input's Dynamics
+gain by 0.5 dB per detent, clamped to -30..+30 dB.
+The code offset names inputs 1..4.
+A profile whose capability mask carries bit 18 or bit 26
+names inputs 9..12 instead.
+Assignments for the mute, solo and fader groups,
 snapshots and layout presets have no device-level execution
 in the shared executor: group enables are server-owned
 state, and snapshot and layout codes name host state.

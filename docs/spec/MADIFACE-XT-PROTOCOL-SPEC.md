@@ -25,7 +25,8 @@ MADI pitch transport; hardware stream-open confirmation is pending.
 - [7. Cell setter and queue drain](#7-cell-setter-and-queue-drain)
 - [8. Clock sources](#8-clock-sources)
 - [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
+- [10. Forwarded remote controls](#10-forwarded-remote-controls)
+- [11. Open items](#11-open-items)
 
 ## 1. Terms
 
@@ -206,7 +207,20 @@ The profile lists Internal, Word, AES, MADI 1, MADI 2 and MADI 3.
 The profile carries meter layout `Unified`.
 The macOS driver geometry for this product is not in the decoded corpus (open item 1).
 
-## 10. Open items
+## 10. Forwarded remote controls
+
+Generation is the high byte of word `0x3cb6`.
+Word `0x3cbc` carries the forwarded ARC USB key mask.
+Bit `n` diffs into PC-bank index `12 + n` (ARC USB keys 1-15, then footswitch).
+Execution runs only while the startup countdown is zero.
+At generation `0x35` or above, word `0x3cb9` carries the forwarded
+ARC USB encoder delta in the same transformed form as the UsbH19
+encoder word `0x3083`, applied as-is to the PC-bank encoder target.
+Below generation `0x35`, word `0x3cb9` carries the mini-DIN ARC
+keys in bits 1..7 with the negated encoder byte in bits 8..15,
+under the UCX `0x3f03` law.
+
+## 11. Open items
 
 1. Meter geometry and reader law for this product.
 2. USB descriptors, streaming format and sample-rate encoding.

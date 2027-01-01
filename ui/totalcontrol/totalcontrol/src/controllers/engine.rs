@@ -58,6 +58,8 @@ pub struct InstanceState {
     /// PC-bank encoder-target code selected by a class-3 key
     /// (0 = the bank default applies).
     pub arc_enc_selected: i16,
+    /// Push-Or hold counts per command code (session state).
+    pub arc_pc_hold_counts: HashMap<i16, u16>,
 }
 
 impl Default for InstanceState {
@@ -74,6 +76,7 @@ impl Default for InstanceState {
             arc_packed_mode: false,
             arc_led_mask: 0,
             arc_enc_selected: 0,
+            arc_pc_hold_counts: HashMap::new(),
         }
     }
 }
@@ -89,6 +92,7 @@ impl InstanceState {
         self.arc_packed_mode = false;
         self.arc_led_mask = 0;
         self.arc_enc_selected = 0;
+        self.arc_pc_hold_counts.clear();
         self.feedback = FeedbackCache::default();
     }
 }
@@ -756,9 +760,19 @@ fn arc_pc_set(code: i16, on: bool) -> Option<Message> {
     })
 }
 
-/// Execute one boolean command under its key mode.  Modes 4-6
-/// (Push-Or family) behave as Push, as in the shared executor.
-fn arc_pc_bool(code: i16, mode: u8, rising: bool, external_input: bool) -> Vec<Message> {
+/// Execute one boolean command under its key mode.
+///
+/// The hold modes count overlapping presses per code.  This copy
+/// counts every increment edge: the dispatch context carries no
+/// live device value, so an external change mid-hold is not
+/// observed here, unlike the shared executor.
+fn arc_pc_bool(
+    code: i16,
+    mode: u8,
+    rising: bool,
+    external_input: bool,
+    state: &mut InstanceState,
+) -> Vec<Message> {
     match mode {
         0 => {
             // Toggle.
@@ -784,10 +798,47 @@ fn arc_pc_bool(code: i16, mode: u8, rising: bool, external_input: bool) -> Vec<M
                 Vec::new()
             }
         }
-        _ => {
-            // Push (and the Push-Or family): on while pressed.
+        3 => {
+            // Push: on while pressed.
             arc_pc_set(code, rising).into_iter().collect()
         }
+        4 if rising => {
+            let count = state.arc_pc_hold_counts.entry(code).or_insert(0);
+            *count = count.saturating_add(1);
+            arc_pc_set(code, true).into_iter().collect()
+        }
+        4 => arc_pc_hold_release(code, state),
+        5 => {
+            // Push-Off: off while pressed, on on release.
+            arc_pc_set(code, !rising).into_iter().collect()
+        }
+        6 if !rising => {
+            let count = state.arc_pc_hold_counts.entry(code).or_insert(0);
+            *count = count.saturating_add(1);
+            arc_pc_set(code, true).into_iter().collect()
+        }
+        6 => arc_pc_hold_release(code, state),
+        _ => {
+            // A mode above 6 resolves as Toggle.
+            if rising {
+                arc_pc_toggle(code, external_input).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Decrement-edge resolution of a hold mode in this copy.
+fn arc_pc_hold_release(code: i16, state: &mut InstanceState) -> Vec<Message> {
+    let count = state.arc_pc_hold_counts.entry(code).or_insert(0);
+    if *count > 0 {
+        *count -= 1;
+    }
+    if *count == 0 {
+        arc_pc_set(code, false).into_iter().collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -900,7 +951,7 @@ fn dispatch_arc_pc(
         -46 if rising => vec![Message::Undo],
         -47 if rising => vec![Message::Redo],
         1 | 2 | 23 | 26 | 32 | 34 | 36 | 39 | 44 | 58 | -30 => {
-            arc_pc_bool(code, mode, rising, ctx.external_input)
+            arc_pc_bool(code, mode, rising, ctx.external_input, state)
         }
         _ => {
             if rising {

@@ -278,6 +278,9 @@ The timer callback skips a run when at most 10 ms elapsed
 since the previous run.
 The flush calls the queue drain at entry.
 The drain runs only when the startup countdown is zero.
+The startup countdown seeds per product at open:
+product `0x07` seeds 10, products `0x09`, `0x20` and `0x2c`
+seed 0, and every other Hm product seeds 14.
 
 The single-bit writer sends one loopback flag (field `0x0c`)
 per output.

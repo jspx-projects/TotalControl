@@ -27563,9 +27563,8 @@ pub enum EqMenuSub {
 }
 
 /// Factory EQ preset names, from the TotalMix FX factory name table
-/// (fixed-stride entries). Slot 10 is empty in the table; the menu
-/// falls back to the slot label there.
-const EQ_FACTORY_NAMES: [&str; 15] = [
+/// (fixed-stride entries): fourteen names, in table order.
+const EQ_FACTORY_NAMES: [&str; 14] = [
     "Modern Bass Treble",
     "Classic Bass Treble",
     "Cheap Phones Compensation",
@@ -27575,12 +27574,11 @@ const EQ_FACTORY_NAMES: [&str; 15] = [
     "Low Frequency Effects",
     "Bass Drum",
     "Cymbals (LC+EQ)",
-    "",
+    "Wah",
     "Live Vocal Mic (LC+EQ)",
     "Peak",
     "Notch",
     "High Frequency Cut",
-    "Vocal Heaven (R+E)",
 ];
 
 /// The short type label a band button shows: number and side, as in
@@ -35900,6 +35898,13 @@ mod tests {
         let eq = state.device.outputs()[0].eq.unwrap();
         assert_eq!(eq.bands[0].freq_hz, 2_500);
         assert!((eq.bands[0].gain_db - 6.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn factory_eq_names_are_the_fourteen_table_names() {
+        assert_eq!(super::EQ_FACTORY_NAMES.len(), 14);
+        assert_eq!(super::EQ_FACTORY_NAMES[9], "Wah");
+        assert_eq!(super::EQ_FACTORY_NAMES[13], "High Frequency Cut");
     }
 
     #[test]

@@ -14,6 +14,8 @@
 //! Snapshot codes (-20..-27) name server-side scene slots and have no
 //! device-level executor; they are logged and skipped here.
 
+use std::collections::HashMap;
+
 use crate::channel::ChannelId;
 use crate::device::RmeDevice;
 
@@ -27,6 +29,12 @@ pub const MODE_ENABLE: u8 = 1;
 pub const MODE_DISABLE: u8 = 2;
 /// Key mode: momentary — on while pressed, off on release.
 pub const MODE_PUSH: u8 = 3;
+/// Key mode: momentary on while any key carrying this code is held.
+pub const MODE_PUSH_OR: u8 = 4;
+/// Key mode: momentary inverted — off while pressed, on on release.
+pub const MODE_PUSH_OFF: u8 = 5;
+/// Key mode: inverted momentary on while any key carrying this code is released.
+pub const MODE_PUSH_OFF_OR: u8 = 6;
 
 /// One key assignment: an action code and a mode byte, as the
 /// descriptor vocabulary numbers them.
@@ -93,8 +101,9 @@ const ENC_NONE: i16 = -84;
 
 /// Stored assignment configuration for both banks, as the ARC
 /// settings page persists it. The device bank carries twelve rows
-/// (Prog, A..F, F4..F8); the executor consumes the first seven,
-/// which is what the device-bank wire word can deliver.
+/// (Prog, A..F, F4..F8). The device-bank wire word delivers the
+/// first seven (Prog, A..F); F4..F8 name host keyboard function
+/// keys and arrive through no wire word.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramKeysConfig {
     pub device: Vec<KeyAssignment>,
@@ -179,6 +188,9 @@ pub struct ProgramKeys {
     /// the unit firmware executes the encoder on that path, so the
     /// host must not write volume for it.
     pub device_encoder_firmware_default: bool,
+    /// Push-Or hold counts per command code. Session state only;
+    /// several keys carrying one code share one count.
+    hold_counts: HashMap<i16, u16>,
 }
 
 impl Default for ProgramKeys {
@@ -193,6 +205,7 @@ impl Default for ProgramKeys {
             device_encoder_default: 0,
             pc_encoder_default: 0,
             device_encoder_firmware_default: false,
+            hold_counts: HashMap::new(),
         }
     }
 }
@@ -201,11 +214,34 @@ impl ProgramKeys {
     /// Install a stored assignment configuration. Rows beyond the
     /// wire-delivered lengths are kept by the caller, not here.
     pub fn apply_config(&mut self, config: &ProgramKeysConfig) {
-        for (slot, assignment) in self.device_assignments.iter_mut().zip(&config.device) {
-            *slot = *assignment;
+        // A row whose old code was an encoder function carries the
+        // bank's current encoder function: when the row changes, the
+        // current function follows it (the new code when it is also
+        // an encoder function, else the bank default 0). Rows whose
+        // old code was not an encoder function never move it.
+        for (index, assignment) in config.device.iter().enumerate() {
+            if let Some(slot) = self.device_assignments.get_mut(index) {
+                if slot.code != assignment.code && slot.code <= -80 {
+                    self.device_encoder_fn = if assignment.code <= -80 {
+                        assignment.code
+                    } else {
+                        0
+                    };
+                }
+                *slot = *assignment;
+            }
         }
-        for (slot, assignment) in self.pc_assignments.iter_mut().zip(&config.pc) {
-            *slot = *assignment;
+        for (index, assignment) in config.pc.iter().enumerate() {
+            if let Some(slot) = self.pc_assignments.get_mut(index) {
+                if slot.code != assignment.code && slot.code <= -80 {
+                    self.pc_encoder_fn = if assignment.code <= -80 {
+                        assignment.code
+                    } else {
+                        0
+                    };
+                }
+                *slot = *assignment;
+            }
         }
         if let Some(code) = encoder_code_for_slot(&config.encoder_function) {
             self.device_encoder_default = code;
@@ -213,6 +249,7 @@ impl ProgramKeys {
         }
         self.device_encoder_firmware_default =
             config.encoder_function == "main_default";
+        self.hold_counts.clear();
     }
 
     /// Apply one original-ARC word (`0x3f03`, UCX law).
@@ -280,37 +317,37 @@ impl ProgramKeys {
             -1 => {}
             23 => {
                 let current = device.settings().speaker_b;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_speaker_b(on), "Speaker B");
                 }
             }
             26 => {
                 let current = device.settings().dim;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_dim(on), "DIM");
                 }
             }
             34 => {
                 let current = device.settings().mono;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_mono(on), "Mono");
                 }
             }
             1 => {
                 let current = device.settings().output_mute_enable;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_output_mute_enable(on), "Global Mute Enable");
                 }
             }
             16 => {
                 let current = device.settings().speaker_b_linked;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_speaker_b_linked(on), "Link Main AB");
                 }
             }
             32 => {
                 let current = device.settings().mute_fx;
-                if let Some(on) = resolve_bool(mode, rising, current) {
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                     log_result(device.set_mute_fx(on), "Mute FX");
                 }
             }
@@ -318,7 +355,7 @@ impl ProgramKeys {
                 let settings = device.settings();
                 if let Some(mut reverb) = settings.reverb {
                     let current = reverb.on;
-                    if let Some(on) = resolve_bool(mode, rising, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                         reverb.on = on;
                         log_result(device.set_reverb(&reverb), "Reverb Enable");
                     }
@@ -328,7 +365,7 @@ impl ProgramKeys {
                 let settings = device.settings();
                 if let Some(mut echo) = settings.echo {
                     let current = echo.on;
-                    if let Some(on) = resolve_bool(mode, rising, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
                         echo.on = on;
                         log_result(device.set_echo(&echo), "Echo Enable");
                     }
@@ -350,8 +387,9 @@ impl ProgramKeys {
             }
             39 => {
                 let current = device.settings().talkback_active;
-                let on = resolve_bool(mode, rising, current).unwrap_or(rising);
-                log_result(device.set_talkback(on), "Talkback");
+                if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                    log_result(device.set_talkback(on), "Talkback");
+                }
             }
             -30 => {
                 if rising {
@@ -381,9 +419,26 @@ impl ProgramKeys {
                 self.execute_bottom_switch(device, code, mode, rising);
             }
             -45 => {
-                log::debug!(
-                    "ProgramKeys Room EQ code has no device-level executor in the shared executor"
-                );
+                // Room EQ on the main output: resolve the mode
+                // against the main pair's Room EQ enable and write
+                // the resolved state back to that output. Outputs
+                // without a Room EQ block carry no such state.
+                let left = main_pair(device).map(|pair| pair * 2);
+                let current = left
+                    .and_then(|left| device.outputs().get(left))
+                    .and_then(|output| output.roomeq.as_ref())
+                    .map(|room| room.enabled);
+                if let (Some(left), Some(current)) = (left, current) {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        if let Some(room) = device
+                            .outputs_mut()
+                            .get_mut(left)
+                            .and_then(|output| output.roomeq.as_mut())
+                        {
+                            room.enabled = on;
+                        }
+                    }
+                }
             }
             2..=14 => {
                 log::debug!(
@@ -449,7 +504,7 @@ impl ProgramKeys {
     /// switch state. An input index the device does not carry, or a
     /// channel without the switch, keeps the logged no-op path.
     fn execute_bottom_switch(
-        &self,
+        &mut self,
         device: &mut dyn RmeDevice,
         code: i16,
         mode: u8,
@@ -467,7 +522,7 @@ impl ProgramKeys {
         } else {
             input.instrument
         };
-        if let Some(on) = resolve_bool(mode, rising, current) {
+        if let Some(on) = self.resolve_bool(code, mode, rising, current) {
             if phantom {
                 log_result(device.set_input_phantom(idx, on), "Phantom");
             } else {
@@ -561,6 +616,34 @@ impl ProgramKeys {
             log::debug!("ProgramKeys device-bank default encoder run by firmware");
             return;
         }
+        // Dynamics-gain targets (-96..-99): each detent steps the
+        // named input's Dynamics gain by 0.5 dB, clamped to
+        // -30..=+30 dB. The input index is the code offset;
+        // profiles whose capability mask carries bit 26 or bit 18
+        // (the UFX generation) address inputs 9..12 instead of
+        // inputs 1..4, exactly as the reference host selects.
+        if (-99..=-96).contains(&target) {
+            let high = device.profile_id().is_some_and(|profile| {
+                crate::menu::arc_command_mask(profile, device.arc_generation()) & 0x0404_0000 != 0
+            });
+            let index = (-target - 96) as usize + if high { 8 } else { 0 };
+            let Some(input) = device.inputs().get(index) else {
+                log::debug!("ProgramKeys encoder target {target} not executed");
+                return;
+            };
+            let Some(dynamics) = input.dynamics else {
+                log::debug!("ProgramKeys encoder target {target} not executed");
+                return;
+            };
+            let mut next = dynamics;
+            next.gain_db += steps as f32 * 0.5;
+            let next = next.clamped();
+            log_result(
+                device.set_dynamics(ChannelId::Input(index), &next),
+                "encoder dynamics gain",
+            );
+            return;
+        }
         let Some(pair) = encoder_pair(device, target) else {
             log::debug!("ProgramKeys encoder target {target} not executed");
             return;
@@ -589,17 +672,60 @@ impl ProgramKeys {
         };
         log_result(device.set_output_volume(pair, 0, next), "encoder volume");
     }
-}
 
-/// Resolve a boolean command under its key mode.  Push-Or /
-/// Push-Off-Or overlap counting across keys is not tracked; those
-/// modes behave as Push here (no shipped default uses them).
-fn resolve_bool(mode: u8, rising: bool, current: bool) -> Option<bool> {
+/// Resolve a boolean command under its key mode.
+///
+/// The hold modes count overlapping presses per command code: an
+/// increment edge raises the count and writes on, a decrement edge
+/// lowers the count and writes off only when the count reaches
+/// zero. An increment edge raises the count when the value reads
+/// on and resets it to one when the value reads off. Mode values
+/// above 6 resolve as Toggle.
+fn resolve_bool(
+    &mut self,
+    code: i16,
+    mode: u8,
+    rising: bool,
+    current: bool,
+) -> Option<bool> {
     match mode {
+        MODE_PUSH_OR if rising => {
+            let count = self.hold_counts.entry(code).or_insert(0);
+            if current {
+                *count = count.saturating_add(1);
+            } else {
+                *count = 1;
+            }
+            Some(true)
+        }
+        MODE_PUSH_OR => self.hold_release(code),
+        MODE_PUSH_OFF_OR if !rising => {
+            let count = self.hold_counts.entry(code).or_insert(0);
+            if current {
+                *count = count.saturating_add(1);
+            } else {
+                *count = 1;
+            }
+            Some(true)
+        }
+        MODE_PUSH_OFF_OR => self.hold_release(code),
+        MODE_PUSH_OFF => Some(!rising),
         MODE_TOGGLE => rising.then_some(!current),
         MODE_ENABLE => rising.then_some(true),
         MODE_DISABLE => rising.then_some(false),
-        _ => Some(rising),
+        MODE_PUSH => Some(rising),
+        _ => rising.then_some(!current),
+    }
+}
+
+/// Decrement-edge resolution of a hold mode: write off when the
+/// count reaches zero, write nothing while a hold remains.
+fn hold_release(&mut self, code: i16) -> Option<bool> {
+        let count = self.hold_counts.entry(code).or_insert(0);
+        if *count > 0 {
+            *count -= 1;
+        }
+        (*count == 0).then_some(false)
     }
 }
 
@@ -675,10 +801,10 @@ fn key_state_value(device: &dyn RmeDevice, code: i16, encoder_fn: i16) -> bool {
         -30 => main_left(device).is_some_and(|left| {
             device.outputs().get(left).is_some_and(|output| output.mute)
         }),
-        -45 => main_left(device).is_some_and(|left| {
+        -45 => main_pair(device).is_some_and(|pair| {
             device
                 .outputs()
-                .get(left)
+                .get(pair * 2)
                 .and_then(|output| output.roomeq.as_ref())
                 .is_some_and(|room| room.enabled)
         }),
@@ -721,6 +847,17 @@ fn main_left(device: &dyn RmeDevice) -> Option<usize> {
     device.settings().main_out.map(|pair| pair * 2)
 }
 
+/// The active main output pair: the Speaker B pair while Speaker B
+/// is on (falling back to Main Out), otherwise Main Out.
+fn main_pair(device: &dyn RmeDevice) -> Option<usize> {
+    let settings = device.settings();
+    if settings.speaker_b {
+        settings.main_b_out.or(settings.main_out)
+    } else {
+        settings.main_out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,6 +866,47 @@ mod tests {
 
     fn ucx2() -> MockDevice {
         MockDevice::open_for_profile(ProfileId::UcxIi).unwrap()
+    }
+
+    #[test]
+    fn push_off_and_hold_modes_resolve_per_code() {
+        let mut keys = ProgramKeys::default();
+        // Push-Off: pressed writes off, released writes on.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF, true, true),
+            Some(false)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF, false, false),
+            Some(true)
+        );
+        // Push-Or: a second key with the same code holds the value
+        // on through the first key's release.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, true, false),
+            Some(true)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, true, true),
+            Some(true)
+        );
+        assert_eq!(keys.resolve_bool(23, MODE_PUSH_OR, false, true), None);
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OR, false, true),
+            Some(false)
+        );
+        // Push-Off-Or: the release edge increments.
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF_OR, false, false),
+            Some(true)
+        );
+        assert_eq!(
+            keys.resolve_bool(23, MODE_PUSH_OFF_OR, true, true),
+            Some(false)
+        );
+        // A mode above 6 resolves as Toggle.
+        assert_eq!(keys.resolve_bool(23, 7, true, false), Some(true));
+        assert_eq!(keys.resolve_bool(23, 7, false, false), None);
     }
 
     #[test]
@@ -743,6 +921,22 @@ mod tests {
         assert_eq!(device.settings().output_mute_enable, !on);
         keys.apply_pc_mask(&mut device, 0x0001);
         assert_eq!(device.settings().output_mute_enable, on);
+    }
+
+    #[test]
+    fn room_eq_code_toggles_the_main_output_room_eq() {
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-45, MODE_TOGGLE);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        let left = device.settings().main_out.unwrap() * 2;
+        device.outputs_mut()[left].roomeq = Some(crate::channel::RoomEq::default());
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[left].roomeq.unwrap().enabled);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(device.outputs()[left].roomeq.unwrap().enabled);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(!device.outputs()[left].roomeq.unwrap().enabled);
     }
 
     #[test]
@@ -765,6 +959,72 @@ mod tests {
         // A negative PC-bank encoder selection sets the tail bits.
         let packed = keys.packed_word(&device, 2, 15);
         assert_eq!(packed & 0x8000_8000, 0x8000_8000);
+    }
+
+    #[test]
+    fn config_change_moves_the_encoder_function_off_the_changed_row() {
+        // The row that carried the selected encoder function gives
+        // it up when its assignment changes: to the new code when
+        // that is also an encoder function, else to the default.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-89, MODE_TOGGLE);
+        keys.pc_encoder_fn = -89;
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(1, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, 0);
+
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-89, MODE_TOGGLE);
+        keys.pc_encoder_fn = -89;
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(-97, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, -97);
+
+        // A row whose old code was not an encoder function never
+        // moves the current function, even when it gains one.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(1, MODE_TOGGLE);
+        let mut config = ProgramKeysConfig::default();
+        config.pc[0] = key(-89, MODE_TOGGLE);
+        keys.apply_config(&config);
+        assert_eq!(keys.pc_encoder_fn, 0);
+    }
+
+    #[test]
+    fn dynamics_gain_detent_steps_the_named_input_by_half_db() {
+        // UCX II (product 0x25) takes the low arm: code -97 is
+        // Dynamics Gain 2, input index 1. Two detents step 1.0 dB.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -97;
+        let mut device = ucx2();
+        let before = device.inputs()[1].dynamics.unwrap().gain_db;
+        keys.apply_forwarded_encoder(&mut device, 2);
+        assert_eq!(
+            device.inputs()[1].dynamics.unwrap().gain_db,
+            before + 1.0
+        );
+        assert_eq!(device.inputs()[0].dynamics.unwrap().gain_db, 0.0);
+        // The gain clamps at +30 dB.
+        keys.apply_forwarded_encoder(&mut device, 100);
+        assert_eq!(device.inputs()[1].dynamics.unwrap().gain_db, 30.0);
+    }
+
+    #[test]
+    fn dynamics_gain_detent_takes_the_high_arm_on_a_ufx_generation_profile() {
+        // UFX II (product 0x1f) carries capability bit 26: code -97
+        // is Dynamics Gain 10, input index 9.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -97;
+        let mut device = MockDevice::open_for_profile(ProfileId::UfxIi).unwrap();
+        let before = device.inputs()[9].dynamics.unwrap().gain_db;
+        keys.apply_forwarded_encoder(&mut device, -2);
+        assert_eq!(
+            device.inputs()[9].dynamics.unwrap().gain_db,
+            before - 1.0
+        );
+        assert_eq!(device.inputs()[1].dynamics.unwrap().gain_db, 0.0);
     }
 
     #[test]
