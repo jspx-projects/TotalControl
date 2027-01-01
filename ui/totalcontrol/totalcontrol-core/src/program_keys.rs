@@ -412,10 +412,13 @@ impl ProgramKeys {
                 }
             }
             -18..=-15 => {
-                if rising {
-                    let slot = (-code - 14) as usize;
-                    if let Some(pair) = phones_pair(device, slot) {
-                        self.toggle_pair_mute(device, pair);
+                let slot = (-code - 14) as usize;
+                if let Some(pair) = phones_pair(device, slot) {
+                    let current = device.outputs().get(pair * 2).map(|output| output.mute);
+                    if let Some(current) = current {
+                        if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                            self.set_pair_mute(device, pair, on);
+                        }
                     }
                 }
             }
@@ -482,17 +485,6 @@ impl ProgramKeys {
         } else if rising {
             *slot = if *slot == code { 0 } else { code };
         }
-    }
-
-    /// Flip the mute of both channels of one output pair.
-    fn toggle_pair_mute(&self, device: &mut dyn RmeDevice, pair: usize) {
-        let left = pair * 2;
-        let outputs = device.outputs();
-        if left + 1 >= outputs.len() {
-            return;
-        }
-        let muted = !outputs[left].mute;
-        self.set_pair_mute(device, pair, muted);
     }
 
     /// Set the mute of both channels of one output pair.
@@ -967,6 +959,22 @@ mod tests {
         keys.apply_pc_mask(&mut device, 0x0000);
         assert!(!device.outputs()[0].mute);
         assert!(!device.outputs()[1].mute);
+    }
+
+    #[test]
+    fn mute_phones_resolves_under_its_key_mode() {
+        // Mute Phones 1 (code -15) in Push mode mutes the pair
+        // while pressed and unmutes on release.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-15, MODE_PUSH);
+        let mut device = ucx2();
+        device.settings_mut().phones_out = Some(2);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert!(device.outputs()[2].mute);
+        assert!(device.outputs()[3].mute);
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert!(!device.outputs()[2].mute);
+        assert!(!device.outputs()[3].mute);
     }
 
     #[test]
