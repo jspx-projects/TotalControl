@@ -406,7 +406,13 @@ impl ProgramKeys {
                 }
             }
             -14 => {
-                if rising {
+                // Cue Main Out: the resolved on state selects the
+                // Main pair as the cue target. The resolved off
+                // state names no other pair, so it writes nothing.
+                let settings = device.settings();
+                let current = settings.cue_target_pair.is_none()
+                    || settings.cue_target_pair == settings.main_out;
+                if let Some(true) = self.resolve_bool(code, mode, rising, current) {
                     let main = device.settings().main_out;
                     log_result(device.set_cue_target(main), "Cue Main Out");
                 }
@@ -423,8 +429,17 @@ impl ProgramKeys {
                 }
             }
             -13..=-10 => {
-                if rising {
-                    self.toggle_cue_phones(device, (-code - 10) as usize + 1);
+                let slot = (-code - 10) as usize + 1;
+                if let Some(pair) = phones_pair(device, slot) {
+                    let current = device.settings().cue_target_pair == Some(pair);
+                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
+                        let target = if on {
+                            Some(pair)
+                        } else {
+                            device.settings().main_out
+                        };
+                        log_result(device.set_cue_target(target), "Cue Phones");
+                    }
                 }
             }
             -79..=-70 | -44..=-40 => {
@@ -576,20 +591,6 @@ impl ProgramKeys {
             packed |= 0x80;
         }
         packed
-    }
-
-    /// Cue Phones slot (1..4): select its pair as the cue target, or
-    /// return to the Main pair when already selected.
-    fn toggle_cue_phones(&self, device: &mut dyn RmeDevice, slot: usize) {
-        let Some(pair) = phones_pair(device, slot) else {
-            return;
-        };
-        let target = if device.settings().cue_target_pair == Some(pair) {
-            device.settings().main_out
-        } else {
-            Some(pair)
-        };
-        log_result(device.set_cue_target(target), "Cue Phones");
     }
 
     /// Apply signed encoder steps to the bank's current target (the
@@ -975,6 +976,29 @@ mod tests {
         keys.apply_pc_mask(&mut device, 0x0000);
         assert!(!device.outputs()[2].mute);
         assert!(!device.outputs()[3].mute);
+    }
+
+    #[test]
+    fn cue_phones_and_cue_main_resolve_under_their_key_modes() {
+        // Cue Phones 1 (code -10) in Push mode cues its pair while
+        // pressed and returns the cue to Main on release. Cue
+        // Main Out (code -14) in Enable mode selects Main on the
+        // rising edge.
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-10, MODE_PUSH);
+        let mut device = ucx2();
+        device.set_main_out(Some(0)).unwrap();
+        device.settings_mut().phones_out = Some(2);
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().cue_target_pair, Some(1));
+        keys.apply_pc_mask(&mut device, 0x0000);
+        assert_eq!(device.settings().cue_target_pair, Some(0));
+
+        let mut keys = ProgramKeys::default();
+        keys.pc_assignments[0] = key(-14, MODE_ENABLE);
+        device.set_cue_target(Some(1)).unwrap();
+        keys.apply_pc_mask(&mut device, 0x0001);
+        assert_eq!(device.settings().cue_target_pair, Some(0));
     }
 
     #[test]
