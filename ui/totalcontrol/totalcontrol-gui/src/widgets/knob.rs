@@ -235,7 +235,7 @@ impl<Message> Knob<Message> {
         } else if chars <= 6 {
             11.0
         } else {
-            10.5
+            11.5
         }
     }
 

@@ -880,7 +880,7 @@ cell drag is in progress.
   - dynamics: solo colour.
 - Frequency labels are compact: `20`, `120`, `1k`, `1.5k`, `10k`. There is at
   most one decimal and no unit suffix; the row label supplies the unit.
-- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 10.5 px for longer
+- Label size is 15 px for 1–4 characters, 11 px for 5–6, and 11.5 px for longer
   frequency labels.
 
 #### 2.1.1 Knob readouts

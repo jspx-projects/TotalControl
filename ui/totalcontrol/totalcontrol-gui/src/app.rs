@@ -29158,11 +29158,12 @@ fn eq_popover(
             }),
             on_reset: Box::new(move || Message::EqLowCutFreq(cid, 20)),
         }), knob_w),
+        // Top-aligned in the label row: the "Hz" sits just below
+        // the knob, in the space the truncated arc frees under it.
         container(text("Hz").size(text_xs).color(theme::text_sec()))
             .width(Length::Fixed(knob_w))
             .center_x(Length::Fixed(knob_w))
-            .height(Length::Fixed(so.knob_label_h * scale))
-            .center_y(Length::Fixed(so.knob_label_h * scale)),
+            .height(Length::Fixed(so.knob_label_h * scale)),
     ]
     .spacing(0.0)
     .align_x(iced::Alignment::Center)
