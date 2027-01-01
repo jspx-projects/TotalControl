@@ -647,6 +647,18 @@ impl ProgramKeys {
             );
             return;
         }
+        // Mic/Inst gain targets (-90..-93): each detent steps the
+        // named input's preamp gain by one raw step (1 dB on
+        // inputs 1/2, 0.5 dB on inputs 3/4), clamped to the
+        // input's reported gain maximum. Code offsets name
+        // inputs 1..4; the high arm (capability bit 18 or 26)
+        // names inputs 9..12, as for Dynamics Gain.
+        if (-93..=-90).contains(&target) {
+            let high = encoder_high_arm(device);
+            let index = (-target - 90) as usize + if high { 8 } else { 0 };
+            step_input_gain(device, index, steps, target);
+            return;
+        }
         let Some(pair) = encoder_pair(device, target) else {
             log::debug!("ProgramKeys encoder target {target} not executed");
             return;
@@ -746,6 +758,31 @@ fn phones_pair(device: &dyn RmeDevice, slot: usize) -> Option<usize> {
     }?;
     let order = device.output_display_order();
     Some(order.get(channel / 2).copied().unwrap_or(channel / 2))
+}
+
+/// Whether encoder targets name the high input arm (inputs
+/// 9..12): the profile capability mask carries bit 18 or bit 26.
+fn encoder_high_arm(device: &dyn RmeDevice) -> bool {
+    device.profile_id().is_some_and(|profile| {
+        crate::menu::arc_command_mask(profile, device.arc_generation()) & 0x0404_0000 != 0
+    })
+}
+
+/// Step one input's preamp gain by `steps` raw units, clamped to
+/// zero through the input's reported gain maximum. A channel
+/// without a gain control keeps the logged no-op path.
+fn step_input_gain(device: &mut dyn RmeDevice, index: usize, steps: i32, target: i16) {
+    let Some(input) = device.inputs().get(index) else {
+        log::debug!("ProgramKeys encoder target {target} not executed");
+        return;
+    };
+    let Some(gain) = input.gain else {
+        log::debug!("ProgramKeys encoder target {target} not executed");
+        return;
+    };
+    let max = input.gain_max.unwrap_or(u32::MAX);
+    let next = (gain as i64 + steps as i64).clamp(0, max as i64) as u32;
+    log_result(device.set_input_gain(index, next), "encoder mic gain");
 }
 
 /// Output pair an encoder-target code moves.
@@ -999,6 +1036,24 @@ mod tests {
         device.set_cue_target(Some(1)).unwrap();
         keys.apply_pc_mask(&mut device, 0x0001);
         assert_eq!(device.settings().cue_target_pair, Some(0));
+    }
+
+    #[test]
+    fn mic_gain_detent_steps_the_named_input_by_one_raw_step() {
+        // UCX II (product 0x25) takes the low arm: code -91 is
+        // Mic Gain 2, input index 1. Two detents step the raw
+        // gain by two, clamped at the reported maximum.
+        let mut keys = ProgramKeys::default();
+        keys.pc_encoder_fn = -91;
+        let mut device = ucx2();
+        device.inputs_mut()[1].gain = Some(10);
+        device.inputs_mut()[1].gain_max = Some(65);
+        keys.apply_forwarded_encoder(&mut device, 2);
+        assert_eq!(device.inputs()[1].gain, Some(12));
+        keys.apply_forwarded_encoder(&mut device, 100);
+        assert_eq!(device.inputs()[1].gain, Some(65));
+        keys.apply_forwarded_encoder(&mut device, -100);
+        assert_eq!(device.inputs()[1].gain, Some(0));
     }
 
     #[test]
