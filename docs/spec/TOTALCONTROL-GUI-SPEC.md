@@ -355,8 +355,11 @@ once, and the widget renders that item's face; no host marks items
 one by one. A list with no current value — an action list, or a
 list that does not offer the current value again because the
 control's face already shows it — passes no selection. The preset
-menus' `Factory` and `Recall` lists highlight the preset this
-client last picked for that channel; a preset Reset clears it. A submenu sits beside its main card in one row,
+menus' `Factory` and `Recall` lists highlight the preset last
+applied to that channel: the pick is TCS-state, recorded by the
+server when the preset action applies and served on the status
+plane, so every client highlights the same item across restarts;
+a preset Reset clears it on the server. A submenu sits beside its main card in one row,
 aligned with its parent item, through the widget's one composition
 (`widgets::menu::with_submenu`); it is never nested inside a stack
 whose base layer is the main card, because a stack lays every layer
@@ -721,7 +724,8 @@ The colour and the slot bits live in this GUI's workspace view in
 every mode. A toggle changes only this GUI's mask and is sent
 nowhere.
 A channel in the active surface window shows its name in the remote tint
-while the surface controls it (§2.8.2).
+while the surface controls it, unless the channel carries an assigned
+colour, which takes the name in preference (§2.8.2).
 
 #### 1.4.3 Remote settings page
 
@@ -1358,7 +1362,9 @@ card radius.  A hardware-output strip has no B2 and leaves that row and its
 gap empty, so B1 keeps the same height on every channel kind.
 
 A channel in the active MIDI remote's window shows its name (T1) in the
-remote tint, a brown tone, in both the expanded and the collapsed layout.
+remote tint, a brown tone, in both the expanded and the collapsed layout,
+unless the channel carries an assigned colour (§1.4.2), which takes the
+name in preference to the remote tint.
 The tint marks the channels the surface currently controls, like the host application;
 it is not a selection and does not change on hover. The window and the
 remote are defined in
@@ -1518,7 +1524,8 @@ control, so dragging or scrolling changes the left value and moves the right
 value by the same delta.  Face values print at two point sizes before the
 knob's font scale: 15 pt for a label of four characters or fewer, and one
 uniform 13 pt for every longer label, one line or two, so values of
-different lengths read at one size.
+different lengths read at one size. The strip pan/balance knob prints
+its readout one point below its tier.
 
 #### 2.8.9 Collapsed strip
 

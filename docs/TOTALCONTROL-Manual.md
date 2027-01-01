@@ -1645,7 +1645,10 @@ The menu floats above the mixer: opening it moves no strip, and
 near the right edge it flips to open to the left instead of running
 off the window. Hovering **Recall**, **Save** or **Factory** opens its list beside the
 menu: the sixteen EQ preset slots for Recall and Save, the factory
-presets for Factory. **Reset** flattens the gains and bypasses EQ.
+presets for Factory. The preset you last applied to a channel stays
+highlighted when you reopen the list, in every connected TotalControl
+and after a restart. **Reset** clears the highlight, flattens the
+gains and bypasses EQ.
 **Export** saves the channel's EQ settings to an EQ preset file
 (`.tceq`), and **Import** loads one back. Clicking elsewhere closes
 the menu. **Rename** lists the sixteen preset names; picking one
@@ -1698,7 +1701,8 @@ dynamics block of that channel.
 The menu button at the top right opens the preset menu, like the EQ
 panel's: **Recall** and **Save** use the sixteen Dynamics preset slots,
 **Factory** lists the factory presets, **Reset** restores the factory
-dynamics settings, **Export** saves the channel's dynamics to a Dynamics
+dynamics settings and clears the highlighted preset, **Export** saves
+the channel's dynamics to a Dynamics
 preset file (`.tcdyn`), **Import** loads one back, and **Rename** renames
 a preset slot for every connected TotalControl.
 
@@ -3234,7 +3238,9 @@ colour. That colour belongs to the window you set it in. Close keeps
 the edits, and Escape closes the dialog keeping them too.
 The brown name field is different: it marks the channels a Mackie surface
 currently controls, and it follows the surface's window as you bank
-through the channels.
+through the channels. A channel with an assigned colour keeps that
+colour for its name even inside the surface's window; the brown shows
+only where no colour is assigned.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets

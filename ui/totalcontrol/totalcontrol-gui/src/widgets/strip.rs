@@ -611,8 +611,9 @@ pub struct StripParams<'a> {
     /// in the remote tint, like TotalMix's brown name field.
     pub mackie_remote: bool,
     /// The strip colour assigned in the Channel Layout dialog: the whole
-    /// card takes it as a background tint and the name takes it, unless
-    /// the channel is under Mackie remote control (CONTROLLER-SPEC §9.1).
+    /// card takes it as a background tint and the name takes it. The
+    /// assigned colour wins over the Mackie remote tint for the name:
+    /// it is the user's standing choice, the tint a transient mark.
     /// `None` is the default appearance.
     pub assigned_colour: Option<Color>,
 }
@@ -1350,10 +1351,10 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             },
             theme::TEXT_STRIP_BUTTON * scale,
             scale,
-            if p.mackie_remote {
-                theme::MACKIE_NAME
-            } else if let Some(c) = p.assigned_colour {
+            if let Some(c) = p.assigned_colour {
                 c
+            } else if p.mackie_remote {
+                theme::MACKIE_NAME
             } else if p.hovered {
                 theme::text_primary()
             } else {
@@ -1493,10 +1494,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         cid,
         &p.name,
         p.name_custom,
-        if p.mackie_remote {
-            theme::MACKIE_NAME
-        } else if let Some(c) = p.assigned_colour {
+        if let Some(c) = p.assigned_colour {
             c
+        } else if p.mackie_remote {
+            theme::MACKIE_NAME
         } else if p.hovered {
             theme::text_primary()
         } else {
@@ -1614,6 +1615,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         modifiers: p.modifiers,
         scale,
         font_scale: scale,
+        // The pan/balance readout prints one point below its tier.
+        label_pt_delta: -1.0,
         on_change: if balance_available {
             Box::new(move |v| Message::PanChanged(cid, out, v.round() as i8))
         } else {

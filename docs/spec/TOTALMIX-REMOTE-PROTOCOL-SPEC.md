@@ -1494,7 +1494,10 @@ A store copies the live values of the family's property list into the slot.
 It changes no mixer value and emits no delta. A recall writes the slot values
 through the ordinary setters, so the changed records appear in the delta. The
 preset pool is host state; it is not a block-5 slot. The 32-byte block-5 slot
-is only the name.
+is only the name. There is one preset pool per family and one factory
+table per family, shared by every group: `group` and `channel` select
+only the target channel, and the slot or factory index selects only
+within the family.
 
 A factory preset is applied with property `0x000c`. The value is
 `group * 1_000_000 + channel * 1000 + family * 100 + one-based factory index`.
