@@ -96,6 +96,12 @@ pub struct PresetFamily {
     pub properties: &'static [u16],
     /// Factory value per property, indexed by zero-based factory slot.
     pub factory: &'static [[f32; 16]],
+    /// Number of factory presets in the family table. A one-based
+    /// factory index above this count names no preset and is refused.
+    /// The counts are the host factory-table sizes: EQ 14, Dynamics 15,
+    /// Reverb 10, Echo 3. Room EQ has no factory list (its table rows
+    /// are the reset defaults), so its count stays the full table.
+    pub factory_count: usize,
 }
 
 /// The preset families of the Fireface UCX.
@@ -103,6 +109,7 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     PresetFamily {
         family: 0,
         properties: &[0x0017, 0x0018, 0x0019, 0x001a, 0x001b, 0x001c, 0x001d, 0x001e, 0x001f, 0x0020, 0x0021, 0x0022, 0x0023],
+        factory_count: 14,
         factory: &[
             [1.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 1.0f32],
             [20.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32, 500.0f32, 20.0f32, 20.0f32, 500.0f32, 20.0f32, 80.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32],
@@ -122,6 +129,7 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     PresetFamily {
         family: 1,
         properties: &[0x0026, 0x0027, 0x0028, 0x0029, 0x002a, 0x002b, 0x002c, 0x002d, 0x002e, 0x002f],
+        factory_count: 15,
         factory: &[
             [6.0f32, 9.0f32, 12.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 6.0f32],
             [6.0f32, 3.0f32, 6.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32, 6.0f32],
@@ -138,6 +146,7 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     PresetFamily {
         family: 2,
         properties: &[0x002d, 0x002e, 0x002f, 0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037, 0x0038, 0x0039],
+        factory_count: 10,
         factory: &[
             [2.0f32, 2.0f32, 5.0f32, 4.0f32, 4.0f32, 4.0f32, 3.0f32, 0.0f32, 6.0f32, 5.0f32, 5.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32],
             [35.0f32, 100.0f32, 50.0f32, 300.0f32, 499.0f32, 499.0f32, 60.0f32, 60.0f32, 40.0f32, 50.0f32, 11.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32],
@@ -157,6 +166,7 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     PresetFamily {
         family: 3,
         properties: &[0x003b, 0x003c, 0x003d, 0x003e, 0x003f, 0x0040],
+        factory_count: 3,
         factory: &[
             [0.0f32, 2.0f32, 2.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],
             [1.0f32, 1.0f32, 0.28999999165534973f32, 0.10000000149011612f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32],
@@ -169,6 +179,7 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     PresetFamily {
         family: 4,
         properties: &[0x0036, 0x0005, 0x0037, 0x0038, 0x0039, 0x003a, 0x003b, 0x003c, 0x003d, 0x003e, 0x003f, 0x0040, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047, 0x0048, 0x0049, 0x004a, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054],
+        factory_count: 16,
         factory: &[
             [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],
             [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],

@@ -745,7 +745,11 @@ fn global_state_commands(
         if !odd_linked {
             push(ChannelControl::Width(c.width));
             push(ChannelControl::MsProc(c.ms_proc));
-            push(ChannelControl::Pfl(c.pfl));
+            // The pfl field is sent only while PFL replaces Solo
+            // (Live Mode) is on, on input and playback channels.
+            if scene.settings.pfl_mode {
+                push(ChannelControl::Pfl(c.pfl));
+            }
             push(ChannelControl::FxSend(c.fx_send_db));
         }
         if !odd_linked {
@@ -771,7 +775,11 @@ fn global_state_commands(
             push(ChannelControl::Name(c.name.clone()));
             push(ChannelControl::Width(c.width));
             push(ChannelControl::MsProc(c.ms_proc));
-            push(ChannelControl::Pfl(c.pfl));
+            // The pfl field is sent only while PFL replaces Solo
+            // (Live Mode) is on, on input and playback channels.
+            if scene.settings.pfl_mode {
+                push(ChannelControl::Pfl(c.pfl));
+            }
             push(ChannelControl::FxSend(c.fx_send_db));
         }
         push(ChannelControl::Phase(c.phase));
@@ -924,6 +932,7 @@ fn global_state_commands(
     cr(ControlRoomControl::Dim(s.dim));
     cr(ControlRoomControl::RecallVolume(s.recall_db));
     cr(ControlRoomControl::TalkChannel(s.talk_channel.unwrap_or(0)));
+    cr(ControlRoomControl::Talkback(s.talkback_active));
     cr(ControlRoomControl::ExternalIn(s.external_input));
     if let Some(ch) = s.external_input_channel {
         cr(ControlRoomControl::ExtInChannel(ch));
@@ -963,13 +972,16 @@ fn eq_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, eq: &In
         push(EqControl::BandGain { band: band_no, db: band.gain_db });
         push(EqControl::BandFreq { band: band_no, hz: band.freq_hz as f32 });
         push(EqControl::BandQ { band: band_no, q: band.q });
-        let kind = match (i, band.band_type) {
-            (0, EqBandType::LowShelf) => 1,
-            (2, EqBandType::HighShelf) => 1,
-            (2, EqBandType::LowPass) => 2,
-            _ => 0,
-        };
-        push(EqControl::BandType { band: band_no, kind });
+        // Only bands 1 and 3 have a type field; band 2 is always Bell.
+        if i != 1 {
+            let kind = match (i, band.band_type) {
+                (0, EqBandType::LowShelf) => 1,
+                (2, EqBandType::HighShelf) => 1,
+                (2, EqBandType::LowPass) => 2,
+                _ => 0,
+            };
+            push(EqControl::BandType { band: band_no, kind });
+        }
     }
 }
 
@@ -1048,6 +1060,7 @@ fn fx_commands(
         push(FxControl::Type(e.kind as usize));
         push(FxControl::Delay(e.delay_ms as f32));
         push(FxControl::Feedback(e.feedback as f32));
+        push(FxControl::HighCut(e.high_cut as f32));
         push(FxControl::Volume(e.volume_db));
         push(FxControl::Width(e.width));
     }
@@ -2281,6 +2294,65 @@ mod tests {
             assert!(has(GBus::Output, 2, &|ctl| matches!(ctl,
                 ChannelControl::RoomEq(EqControl::Enable(_)))));
         }
+    }
+
+    #[test]
+    fn global_pfl_feedback_only_while_pfl_replaces_solo() {
+        let mut scene = split_pan_scene();
+        let has_pfl = |scene: &Scene, bus: GBus, channel: usize| {
+            global_state_commands(scene, "Fireface UCX", &[(false, false, false); 4])
+                .iter()
+                .any(|c| matches!(c,
+                    GlobalCommand::Channel { bus: b, channel: ch, control: ChannelControl::Pfl(_) }
+                    if *b == bus && *ch == channel))
+        };
+        // Live Mode off: no pfl feedback on any channel.
+        scene.settings.pfl_mode = false;
+        assert!(!has_pfl(&scene, GBus::Input, 0));
+        assert!(!has_pfl(&scene, GBus::Playback, 0));
+        // Live Mode on: pfl feedback on input and playback, never output.
+        scene.settings.pfl_mode = true;
+        assert!(has_pfl(&scene, GBus::Input, 0));
+        assert!(has_pfl(&scene, GBus::Playback, 0));
+        assert!(!has_pfl(&scene, GBus::Output, 0));
+    }
+
+    #[test]
+    fn global_eq_feedback_has_no_band2_type() {
+        let mut scene = split_pan_scene();
+        if let Some(input) = scene.inputs.first_mut() {
+            input.eq = Some(InputEq::default());
+        }
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        let band_type = |band: usize| {
+            cmds.iter().any(|c| matches!(c,
+                GlobalCommand::Channel { control: ChannelControl::Eq(EqControl::BandType { band: b, .. }), .. }
+                if *b == band))
+        };
+        assert!(band_type(1));
+        assert!(band_type(3));
+        assert!(!band_type(2));
+    }
+
+    #[test]
+    fn global_echo_feedback_sends_the_high_cut() {
+        let mut scene = split_pan_scene();
+        scene.settings.echo = Some(totalcontrol_core::channel::Echo {
+            high_cut: 3,
+            ..Default::default()
+        });
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        assert!(cmds.iter().any(|c| matches!(c,
+            GlobalCommand::Echo(FxControl::HighCut(v)) if (*v - 3.0).abs() < 0.001)));
+    }
+
+    #[test]
+    fn global_controlroom_feedback_sends_talkback() {
+        let mut scene = split_pan_scene();
+        scene.settings.talkback_active = true;
+        let cmds = global_state_commands(&scene, "Fireface UCX", &[(false, false, false); 4]);
+        assert!(cmds.iter().any(|c| matches!(c,
+            GlobalCommand::ControlRoom(ControlRoomControl::Talkback(true)))));
     }
 
     #[test]

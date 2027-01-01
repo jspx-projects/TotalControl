@@ -750,7 +750,7 @@ current device and channel type support.
 | `msproc` | Boolean | all |
 | `phase` | Boolean | all |
 | `width` | Number | input, playback |
-| `pfl` | Boolean | input |
+| `pfl` | Boolean | input, playback |
 | `gain` | dB | input |
 | `reflevel` | Index | input, output |
 | `48v` | Boolean | input |
@@ -781,6 +781,10 @@ State feedback sends `record` only on input and output channels of
 the products UFX, UFX+, UFX II, UFX III and UCX II.
 State feedback never sends `record` on a playback channel.
 State feedback sends `autoset` only on input channels of those products.
+State feedback sends `pfl` only on input and playback channels, and only
+while PFL replaces Solo (Live Mode) is on.
+State feedback sends an EQ band type only for bands 1 and 3; band 2 is
+always Bell and has no type field.
 State feedback sends `width` only on input and playback channels.
 State feedback suppresses the non-exempt strip fields of the odd
 channel of a linked pair.
