@@ -27039,17 +27039,27 @@ fn settings_popover(
     // settings panel, its knobs match the strip pan knob and stand
     // larger than the EQ panel's knobs beside them. Their face values
     // print at the EQ knobs' point sizes (`ds`), so disc and font
-    // scales part here. `knob_h` is the full truncated box height;
-    // knob rows step by one box.
-    let knob_h = crate::widgets::knob::TRUNCATED_BOX_SIZE * scale;
+    // scales part here.
     let ds = scale * so.knob_scale;
-    // The send FX knob's disc centre stands one tab slot pitch
-    // above the MS proc button's centre (the Dynamics slot): the
-    // button sits in the truncated knob's freed bottom margin.
-    // It is not tied to the EQ tab slot. The disc centre sits
-    // half the full box below the canvas top.
-    let send_knob_top = (slots.dyn_centre - (geo.tab_h + geo.tab_gap)) * scale
-        - crate::widgets::knob::BOX_SIZE * scale / 2.0;
+    // The knobs above MS proc (the Dynamics slot) are laid out from
+    // the MS proc button upward at the normal knob-row spaces: one
+    // standard row gap above the button stands the send FX knob,
+    // then width and gain step by one knob box plus the normal
+    // knob gap (the EQ panel's pitch, at this disc's scale).  The
+    // positions are absolute chain links, so a channel that shows
+    // no width or gain knob keeps that knob's space reserved and
+    // every knob below stays put.  The send FX knob is not centred
+    // on the EQ tab slot.
+    let knob_h = if state.layout.slideouts.knob_truncated {
+        crate::widgets::knob::TRUNCATED_BOX_SIZE * scale
+    } else {
+        crate::widgets::knob::BOX_SIZE * scale
+    };
+    let knob_pitch = knob_h + so.knob_gap / so.knob_scale * scale;
+    let ms_top = slots.dyn_centre * scale - geo.tab_h * scale / 2.0;
+    let send_top = ms_top - so.row_gap * scale - knob_h;
+    let width_top = send_top - knob_pitch;
+    let gain_top = width_top - knob_pitch;
     let header_h = so.header_h * scale;
     let centred = |centre: f32, h: f32| centre * scale - h / 2.0;
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
@@ -27219,9 +27229,8 @@ fn settings_popover(
         }
 
         // AutoSet (and the Babyface sensitivity switch), above the gain
-        // knob: knob rows step by one knob box (the RME settings law:
-        // standard-size knobs at box pitch), so AutoSet stands one
-        // control height above the gain knob's box.
+        // knob's reserved box: one standard row gap over the gain
+        // knob's top, whether or not the channel shows the gain knob.
         let mut auto = row![]
             .spacing(SETTINGS_CTRL_GAP * scale)
             .width(Length::Fill);
@@ -27252,7 +27261,7 @@ fn settings_popover(
             auto_ctrl = true;
         }
         if auto_ctrl {
-            layers.push(settings_slot_layer(auto.into(), send_knob_top - 2.0 * knob_h - ctrl_h - 2.0 * scale, content_w, panel_h));
+            layers.push(settings_slot_layer(auto.into(), gain_top - so.row_gap * scale - ctrl_h, content_w, panel_h));
         }
 
         // Gain knob, two knob pitches above the send FX knob.
@@ -27322,7 +27331,7 @@ fn settings_popover(
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(gain, send_knob_top - 2.0 * knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(gain, gain_top, content_w, panel_h));
         }
 
         // Width knob, one knob pitch above the send FX knob. A mono
@@ -27359,7 +27368,7 @@ fn settings_popover(
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(width_knob, send_knob_top - knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(width_knob, width_top, content_w, panel_h));
         }
 
         // Send FX knob, one slot pitch above the MS proc button.
@@ -27377,7 +27386,7 @@ fn settings_popover(
                 .into(),
                 send_knob(state.device.inputs()[idx].fx_send_db),
             );
-            layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
+            layers.push(settings_slot_layer(send, send_top, content_w, panel_h));
         }
 
         // MS proc starts on the Dynamics slot (the strip's D slot,
@@ -27462,7 +27471,7 @@ fn settings_popover(
                 })
                 .into(),
             );
-            layers.push(settings_slot_layer(width_knob, send_knob_top - knob_h, content_w, panel_h));
+            layers.push(settings_slot_layer(width_knob, width_top, content_w, panel_h));
         }
         if caps.fx {
             let send = settings_knob_row(
@@ -27485,7 +27494,7 @@ fn settings_popover(
                         .unwrap_or(-65.0),
                 ),
             );
-            layers.push(settings_slot_layer(send, send_knob_top, content_w, panel_h));
+            layers.push(settings_slot_layer(send, send_top, content_w, panel_h));
         }
         // MS proc starts on the Dynamics slot (the strip's D slot,
             // second from the bottom of the tab stack). The transform is

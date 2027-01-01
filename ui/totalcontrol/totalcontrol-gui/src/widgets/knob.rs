@@ -228,20 +228,23 @@ impl<Message> Knob<Message> {
     }
 
     fn label_font_size(lines: usize, chars: usize) -> f32 {
+        // The smallest tiers stand 1 pt over the previous floor
+        // (11.0/11.5): a first step toward the reference's uniform
+        // knob-face size, seen against the smallest printed values.
         if lines > 1 {
             if chars <= 4 {
                 15.0
             } else if chars <= 6 {
                 13.0
             } else {
-                11.0
+                12.0
             }
         } else if chars <= 4 {
             15.0
         } else if chars <= 6 {
-            11.0
+            12.0
         } else {
-            11.5
+            12.5
         }
     }
 

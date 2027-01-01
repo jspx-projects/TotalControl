@@ -1652,13 +1652,17 @@ other button and dropdown is one control height (24 px at scale 1).
 Knobs take the full strip knob size (the pan knob's box, truncated
 as in §4.4), not the smaller EQ/Dynamics slideout knob scale.
 Their face values print at the EQ knobs' point sizes (the slideout
-knob scale), not at the full disc's. Knob
-rows step by one truncated box: the send FX knob's disc centre
-stands one tab slot pitch above the MS proc button's centre, the
-width knob one box above send FX, and the gain knob two boxes
-above it, so adjacent knob boxes touch and the discs never
-overlap. The send FX knob is not tied to the EQ tab slot. The AutoSet row stands above the gain knob's
-box.
+knob scale), not at the full disc's. The
+knobs above `MS proc` are laid out from the `MS proc` button
+upward at the normal knob-row spaces: one standard row gap above
+the button stands the send FX knob, and the width and gain knobs
+step by one knob box plus the normal knob gap (the EQ panel's
+pitch at this disc's scale), so the width stands one pitch above
+send FX and the gain two pitches above it. The positions are
+absolute chain links: a knob a channel does not show keeps its
+space reserved, and every knob below stays put. The send FX knob
+is not centred on the EQ tab slot. The AutoSet row stands one
+row gap above the gain knob's box.
 
 ### 4.1 Input slideout slots
 
@@ -1667,9 +1671,9 @@ box.
 | Header | `stereo` | `stereo` | `stereo` | `stereo` |
 | Buttons (mute/solo row) | `+48V` | `instr.` + reference | reference | space |
 | Above gain | `auto set` | `auto set` | space | space |
-| Two boxes above send FX | gain knob | gain knob | space | space |
-| One box above send FX | `width` | `width` | `width` | `width` |
-| One slot above Dynamics tab | `send FX` | `send FX` | `send FX` | `send FX` |
+| Two knob pitches above send FX | gain knob | gain knob | space | space |
+| One knob pitch above send FX | `width` | `width` | `width` | `width` |
+| First knob above MS proc | `send FX` | `send FX` | `send FX` | `send FX` |
 | Dynamics tab | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
 | Level readout | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
 | Submix selector | space | space | space | space |
@@ -1681,8 +1685,8 @@ box.
 | Header | `stereo` | `stereo` |
 | Buttons (mute/solo row) | space | reference label above, reference dropdown |
 | Fader top | space | `return FX` (top at the fader tops) |
-| Settings (gear) tab | `width` (one box above send FX) | `Ø L` `Ø R` |
-| One slot above Dynamics tab | `send FX` | `no trim` |
+| Settings (gear) tab | `width` (one knob pitch above send FX) | `Ø L` `Ø R` |
+| First knob above MS proc | `send FX` | `no trim` |
 | Dynamics tab | `MS proc` | space |
 | Level readout | space | `talkback` |
 | Panel bottom | space | `loopback` |
