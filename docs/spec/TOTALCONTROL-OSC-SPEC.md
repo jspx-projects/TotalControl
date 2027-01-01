@@ -786,6 +786,9 @@ State feedback suppresses the non-exempt strip fields of the odd
 channel of a linked pair.
 Gain, phase, autoset and the Room EQ band fields are exempt.
 The Room EQ enable field is not exempt.
+Classic feedback applies the same suppression on its page
+channels: the odd channel of a linked pair sends only its
+exempt gain, phase and autoset properties.
 A playback pair is linked when its even partner is not split.
 
 ### 13.4 Matrix fields

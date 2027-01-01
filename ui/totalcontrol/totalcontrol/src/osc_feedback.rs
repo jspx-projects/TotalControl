@@ -317,42 +317,62 @@ pub fn page(ctx: &mut FbCtx, page: u8, groups: &[(bool, bool, bool); 4], active_
     }
 }
 
+/// Whether classic feedback suppresses this channel: the odd
+/// channel of a linked pair sends no non-exempt property.
+/// Gain (field `0x05`), phase (`0x07`), AutoSet (`0x10`) and
+/// the Room EQ band fields (`0x36..`) stay exempt. Laws:
+/// TOTALCONTROL-OSC-SPEC section 13.3.
+fn linked_odd_suppressed(scene: &Scene, cid: ChannelId) -> bool {
+    let index = match cid {
+        ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i,
+    };
+    index % 2 == 1 && pair_linked(scene, cid)
+}
+
 fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
+    let suppressed = linked_odd_suppressed(ctx.scene, cid);
     let (gain, _) = channel_volume(ctx, cid);
     let pan = channel_pan(ctx, cid);
     let muted = muted(ctx.scene, cid);
     let soloed = soloed(ctx.scene, cid);
     let fader = crate::osc_rme::gain_to_fader(gain);
-    ctx.value(format!("/1/volume{n}"), fader);
-    ctx.string(format!("/1/volume{n}Val"), rme_db_string(gain));
-    ctx.value(format!("/1/pan{n}"), crate::osc_rme::pan_norm(pan));
-    ctx.boolean(format!("/1/mute/1/{n}"), muted);
-    ctx.boolean(format!("/1/solo/1/{n}"), soloed);
-    ctx.boolean(
-        format!("/1/select/1/{n}"),
-        false,
-    );
+    if !suppressed {
+        ctx.value(format!("/1/volume{n}"), fader);
+        ctx.string(format!("/1/volume{n}Val"), rme_db_string(gain));
+        ctx.value(format!("/1/pan{n}"), crate::osc_rme::pan_norm(pan));
+        ctx.boolean(format!("/1/mute/1/{n}"), muted);
+        ctx.boolean(format!("/1/solo/1/{n}"), soloed);
+        ctx.boolean(format!("/1/select/1/{n}"), false);
+    }
     match cid {
         ChannelId::Input(i) => {
             if let Some(ch) = ctx.scene.inputs.get(i).cloned() {
+                // Mic gain is the exempt gain field: it sends on
+                // the odd channel of a linked pair too.
                 if let Some(raw) = ch.gain {
                     let norm = gain_norm(ctx, i, raw);
                     let db = gain_db(i, raw);
                     ctx.value(format!("/1/micgain{n}"), norm);
                     ctx.string(format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
                 }
-                ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
+                if !suppressed {
+                    ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
+                }
             }
         }
         ChannelId::Output(i) => {
-            if let Some(ch) = ctx.scene.outputs.get(i).cloned() {
-                ctx.boolean(format!("/1/cue/1/{n}"), ch.cue);
+            if !suppressed {
+                if let Some(ch) = ctx.scene.outputs.get(i).cloned() {
+                    ctx.boolean(format!("/1/cue/1/{n}"), ch.cue);
+                }
             }
         }
         ChannelId::Playback(_) => {}
     }
-    let name = scene_name(ctx.scene, cid);
-    ctx.string(format!("/1/trackname{n}"), name);
+    if !suppressed {
+        let name = scene_name(ctx.scene, cid);
+        ctx.string(format!("/1/trackname{n}"), name);
+    }
 }
 
 fn rme_channel_phase(ctx: &FbCtx, cid: ChannelId, right: bool) -> Option<bool> {
@@ -643,6 +663,47 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn ctx_page1(scene: &Scene, rme: &RmeState, cid: ChannelId, n: usize) -> Vec<String> {
+        let mut ctx = FbCtx {
+            scene,
+            rme,
+            reverb_fifteen: true,
+            talkback_on: false,
+            meters_in: &[],
+            meters_pb: &[],
+            meters_out: &[],
+            out: Vec::new(),
+        };
+        page1_channel(&mut ctx, cid, n);
+        ctx.out
+            .iter()
+            .filter_map(|p| match p {
+                OscPacket::Message(m) => Some(m.addr.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn page1_suppresses_non_exempt_fields_on_the_linked_odd_channel() {
+        // Input 1 is the odd side of a linked pair: volume, pan,
+        // mute, solo, phantom and trackname stay silent, while
+        // the exempt mic gain still sends.
+        let mut scene =
+            totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+        scene.inputs[1].gain = Some(10);
+        let rme = RmeState::default();
+        let addrs = ctx_page1(&scene, &rme, ChannelId::Input(1), 2);
+        assert!(addrs.iter().any(|a| a == "/1/micgain2"), "{addrs:?}");
+        assert!(!addrs.iter().any(|a| a == "/1/volume2"), "{addrs:?}");
+        assert!(!addrs.iter().any(|a| a == "/1/trackname2"), "{addrs:?}");
+        assert!(!addrs.iter().any(|a| a == "/1/phantom/1/2"), "{addrs:?}");
+        // The even side sends the full set.
+        let addrs = ctx_page1(&scene, &rme, ChannelId::Input(0), 1);
+        assert!(addrs.iter().any(|a| a == "/1/volume1"), "{addrs:?}");
+        assert!(addrs.iter().any(|a| a == "/1/trackname1"), "{addrs:?}");
     }
 
     #[test]
