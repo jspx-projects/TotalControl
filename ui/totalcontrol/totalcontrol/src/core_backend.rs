@@ -17830,7 +17830,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(entry) = Self::preset_family(family) else {
             return;
         };
-        if index == 0 || index > 16 {
+        // A factory index past the family's table names no factory
+        // preset; the padded table rows beyond the count are not
+        // presets and must not be applied.
+        if index == 0 || index as usize > entry.factory_count {
             return;
         }
         let slot = (index - 1) as usize;
@@ -30963,6 +30966,38 @@ mod tests {
         let input = &backend.device().inputs()[0];
         let gain = input.eq.expect("input 0 EQ").bands[0].gain_db;
         assert!((gain - expected).abs() < 0.01, "{gain} != {expected}");
+    }
+
+    #[test]
+    fn a_factory_index_past_the_family_table_is_refused() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // EQ factory 10 sets band 1 gain to the slot-9 table value.
+        backend.apply(&[(block5_key(0x000c), f32_value(10.0))]);
+        let applied = backend.device().inputs()[0]
+            .eq
+            .expect("input 0 EQ")
+            .bands[0]
+            .gain_db;
+        // EQ has fourteen factory presets: index 15 names none and
+        // must not overwrite the applied preset with a padded row.
+        backend.apply(&[(block5_key(0x000c), f32_value(15.0))]);
+        let after = backend.device().inputs()[0]
+            .eq
+            .expect("input 0 EQ")
+            .bands[0]
+            .gain_db;
+        assert!((after - applied).abs() < 0.01, "{after} != {applied}");
+        // Dynamics has fifteen: index 16 is refused the same way.
+        let dyn_before = backend.preset_read(0, 0, 1, 0x002e);
+        backend.apply(&[(block5_key(0x000c), f32_value(116.0))]);
+        assert_eq!(backend.preset_read(0, 0, 1, 0x002e), dyn_before);
+        // Echo has three: index 4 is refused the same way.
+        let echo_before = backend.block3_value(0x003b);
+        backend.apply(&[(block5_key(0x000c), f32_value(304.0))]);
+        assert_eq!(backend.block3_value(0x003b), echo_before);
     }
 
     #[test]

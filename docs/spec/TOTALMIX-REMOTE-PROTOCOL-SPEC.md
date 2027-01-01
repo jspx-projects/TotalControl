@@ -1516,7 +1516,10 @@ A factory preset is applied with property `0x000c`. The value is
 The factory index is the one-based position in the family table. The factory
 names and the preset values are host data and are not part of the state blob.
 The factory tables are the EQ, Dynamics, Reverb, Echo and Room EQ
-family tables.
+family tables. The family tables hold fourteen EQ, fifteen Dynamics, ten
+Reverb and three Echo presets. A factory index past the family's count
+names no preset and is refused. Room EQ has no factory list; its table
+rows are the reset defaults.
 
 A factory preset selection does not enable the processor. Enabling is a
 separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
