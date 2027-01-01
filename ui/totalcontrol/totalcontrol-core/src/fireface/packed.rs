@@ -68,6 +68,17 @@ impl CountdownGate {
     }
 }
 
+/// The Hm startup-countdown seed for one product: product 7 seeds
+/// 10, products 9, 32 and 44 seed 0, and every other product seeds
+/// 14. Laws: DIGIFACE-USB-PROTOCOL-SPEC section 6.
+pub fn hm_countdown_seed(product: u32) -> u32 {
+    match product {
+        7 => 10,
+        9 | 32 | 44 => 0,
+        _ => 14,
+    }
+}
+
 /// The width at which one packed word packs its element address
 /// and payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

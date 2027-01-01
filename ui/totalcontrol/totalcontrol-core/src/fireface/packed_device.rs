@@ -942,11 +942,19 @@ pub struct PackedFireface<T: PackedTransport> {
     /// The last sent MADIface Pro gain per preamp channel, for
     /// change detection on the EP0 gain send.
     sent_gains: Vec<Option<u32>>,
-    /// Stored remote key assignments for the flush packed word.
-    /// Key edges arrive through the forwarded words of the
-    /// word-pair backend; this backend carries the assignments
-    /// the flush word reads.
+    /// Stored remote key assignments for the flush packed word
+    /// and for forwarded remote words. Each decoder executes its
+    /// class's forwarded words through the shared executor (see
+    /// `apply_forwarded_remote_word`); every decoder carries the
+    /// assignments the flush word reads.
     program_keys: crate::program_keys::ProgramKeys,
+    /// The generation byte that selects the forwarded-remote
+    /// branch, as last seeded: dump word `0x3f00` (bits 8..15) on
+    /// the UcxUfx decoder, word `0x3cb6` on the Hm decoder.
+    /// Product `0x0a` at generation `0x14` or above takes the
+    /// forwarded branch; the Hm class takes its forwarded
+    /// encoder at generation `0x35` or above.
+    remote_generation: u16,
     /// The last read register `0x11` status word and when it was
     /// read, for the digital-input sync report. Refreshed by
     /// `poll_events`.
@@ -1029,6 +1037,7 @@ impl<T: PackedTransport> PackedFireface<T> {
             queued_output_levels: Vec::new(),
             sent_gains: Vec::new(),
             program_keys: crate::program_keys::ProgramKeys::default(),
+            remote_generation: 0,
             sync_word: None,
             hw_revision: None,
         };
@@ -1046,6 +1055,11 @@ impl<T: PackedTransport> PackedFireface<T> {
                 // sends while the loopback tail and the one-shot
                 // send still fire.
                 device.countdown.set(5);
+            } else if decoder == DumpDecoder::Hm {
+                // The Hm startup countdown seeds per product:
+                // 10 for product 7, 0 for products 9, 32 and 44,
+                // and 14 for every other product.
+                device.countdown.set(hm_countdown_seed(product));
             }
         }
         Ok(device)
@@ -1220,6 +1234,16 @@ impl<T: PackedTransport> PackedFireface<T> {
     /// Seed the inner model from a decoded dump and mark the seeded
     /// cells flushed, so device-originated values are not resent.
     pub fn seed_from_dump(&mut self, dump: &DecodedDump) {
+        // The generation byte selects the forwarded-remote branch.
+        // The Hm class carries it in the high byte of word `0x3cb6`;
+        // every other class here carries it in word `0x3f00`.
+        let generation_word = match self.decoder {
+            DumpDecoder::Hm => dump.words.get(&0x3cb6),
+            _ => dump.words.get(&0x3f00),
+        };
+        if let Some(word) = generation_word {
+            self.remote_generation = (word >> 8) as u16;
+        }
         if let Some(version) = dump.version {
             self.version_byte = version;
             self.descriptors = descriptor_set(self.decoder, self.product, version);
@@ -1248,6 +1272,90 @@ impl<T: PackedTransport> PackedFireface<T> {
             self.inner.outputs().len(),
         );
         self.seed_from_dump(&dump);
+        // Forwarded remote words execute after the seeded cells
+        // adopt, so their writes flush as ordinary changes. Each
+        // decoder carries its class's forwarded words: the UcxUfx
+        // class carries the mini-DIN word `0x3f03` (on product
+        // `0x0a` at generation `0x14` or above, only the encoder
+        // byte as-is, with the ARC USB key mask in word `0x3f06`);
+        // the UsbH19 and UfxP classes carry the ARC USB encoder
+        // word (`0x3083`, `0x3203`) and key mask (`0x3084`,
+        // `0x3204`); the Hm class carries the ARC USB key mask in
+        // word `0x3cbc` and, at generation `0x35` or above, its
+        // encoder word `0x3cb9` in the forwarded form.
+        for word in words {
+            if let Some((addr, value)) = crate::fireface::dump::unpack_packed_word(*word) {
+                self.apply_forwarded_remote_word(addr, value);
+            }
+        }
+    }
+
+    /// Whether this unit takes the 802 generation `>= 0x14`
+    /// forwarded-remote branch: product `0x0a` with the `0x3f00`
+    /// generation byte at or above `0x14`.
+    fn packed_802_remote_active(&self) -> bool {
+        self.product == 0x0a && self.remote_generation >= 0x14
+    }
+
+    /// The forwarded encoder byte of an encoder word in the
+    /// UsbH19, UfxP and Hm classes: bit 13 set ORs `0xc000` into
+    /// the value, otherwise the value masks to `0x3fff`; the
+    /// delta is the transformed high byte as a signed byte,
+    /// applied as-is.
+    fn forwarded_encoder(&self, value: u16) -> (u16, i8) {
+        let transformed = if value & 0x2000 != 0 {
+            value | 0xc000
+        } else {
+            value & 0x3fff
+        };
+        (transformed, (transformed >> 8) as u8 as i8)
+    }
+
+    /// Execute one forwarded remote word through the shared
+    /// ProgramKeys executor against the inner model.
+    ///
+    /// The forwarded ARC USB words (the 802 branch, the UsbH19
+    /// and UfxP encoder and key-mask words, and the Hm key mask
+    /// and generation-`0x35` encoder word) execute only while
+    /// the startup countdown has expired. The mini-DIN word
+    /// carries no such gate.
+    fn apply_forwarded_remote_word(&mut self, addr: u16, value: u16) {
+        let pc_allowed = self.countdown.writes_allowed();
+        let (encoder_word, encoder_byte) = self.forwarded_encoder(value);
+        let hm_forwarded_encoder =
+            self.decoder == DumpDecoder::Hm && self.remote_generation >= 0x35;
+        let mut keys = std::mem::take(&mut self.program_keys);
+        match (self.decoder, addr) {
+            (DumpDecoder::UcxUfx, 0x3f03) if self.packed_802_remote_active() => {
+                if pc_allowed {
+                    keys.apply_forwarded_encoder(&mut self.inner, (value >> 8) as u8 as i8);
+                }
+            }
+            (DumpDecoder::UcxUfx, 0x3f03) => {
+                keys.apply_device_word(&mut self.inner, value);
+            }
+            (DumpDecoder::UcxUfx, 0x3f06) if self.packed_802_remote_active() && pc_allowed => {
+                keys.apply_pc_mask(&mut self.inner, value);
+            }
+            (DumpDecoder::UsbH19, 0x3083) | (DumpDecoder::UfxP, 0x3203)
+                if pc_allowed && encoder_word != 0 =>
+            {
+                keys.apply_forwarded_encoder(&mut self.inner, encoder_byte);
+            }
+            (DumpDecoder::UsbH19, 0x3084) | (DumpDecoder::UfxP, 0x3204) if pc_allowed => {
+                keys.apply_pc_mask(&mut self.inner, value);
+            }
+            (DumpDecoder::Hm, 0x3cbc) if pc_allowed => {
+                keys.apply_pc_mask(&mut self.inner, value);
+            }
+            (DumpDecoder::Hm, 0x3cb9)
+                if pc_allowed && hm_forwarded_encoder && encoder_word != 0 =>
+            {
+                keys.apply_forwarded_encoder(&mut self.inner, encoder_byte);
+            }
+            _ => {}
+        }
+        self.program_keys = keys;
     }
 
     /// Send the single-bit (loopback field `0x0c`) tail: every
@@ -4047,6 +4155,126 @@ mod tests {
         let words = device.transport.written_words();
         let expected = queued_device_words(0, 0, queued_packed_value(16384), true);
         assert_eq!(words, expected, "got {words:04x?}");
+    }
+
+    #[test]
+    fn hm_countdown_seed_follows_the_product_law() {
+        assert_eq!(hm_countdown_seed(7), 10);
+        assert_eq!(hm_countdown_seed(9), 0);
+        assert_eq!(hm_countdown_seed(0x20), 0);
+        assert_eq!(hm_countdown_seed(0x2c), 0);
+        assert_eq!(hm_countdown_seed(0x1d), 14);
+        assert_eq!(hm_countdown_seed(8), 14);
+    }
+
+    #[test]
+    fn a_madiface_pro_profile_seeds_the_hm_countdown() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::MadifacePro,
+            0x1d,
+            0x20,
+        )
+        .unwrap();
+        assert!(device.is_queued());
+        // Product `0x1d` seeds the Hm countdown at 14: queued
+        // cell sends stay suppressed until the poll ticks expire it.
+        device.set_volume(ChannelId::Input(0), 0, 0.5).unwrap();
+        device.flush_cells().unwrap();
+        assert!(
+            device.transport.written_words().is_empty()
+                || device.countdown.0 > 0,
+            "seeded countdown expired before the first flush"
+        );
+        assert_eq!(device.countdown.0, 14);
+        device.transport.clear_writes();
+        for _ in 0..14 {
+            device.poll_events().unwrap();
+        }
+        assert_eq!(device.countdown.0, 0);
+    }
+
+    #[test]
+    fn a_forwarded_key_press_toggles_mono_on_a_packed_ufx() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Ufx,
+            0x04,
+            0x20,
+        )
+        .unwrap();
+        let packed = |addr: u32, value: u32| (addr << 16) | value;
+        let before = device.inner.settings().mono;
+        // B press: key mask bit 3 set (`0x3f03` = `0x0008`); the
+        // device-bank default for B is Mono (toggle).
+        device.apply_live_words(&[packed(0x3f03, 0x0008)]);
+        assert_eq!(device.inner.settings().mono, !before);
+        // The same word again carries no new edge.
+        device.apply_live_words(&[packed(0x3f03, 0x0008)]);
+        assert_eq!(device.inner.settings().mono, !before);
+        // Release, then press again: the assignment toggles back.
+        device.apply_live_words(&[packed(0x3f03, 0x0001)]);
+        device.apply_live_words(&[packed(0x3f03, 0x0008)]);
+        assert_eq!(device.inner.settings().mono, before);
+    }
+
+    #[test]
+    fn a_forwarded_arc_usb_press_toggles_mono_on_a_packed_ucx_ii() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::UcxIi,
+            0x25,
+            0x20,
+        )
+        .unwrap();
+        let packed = |addr: u32, value: u32| {
+            let word = (addr << 16) | value;
+            if word.count_ones() % 2 == 0 {
+                word | 0x8000_0000
+            } else {
+                word
+            }
+        };
+        let before = device.inner.settings().mono;
+        // ARC USB key 9 press: PC-bank mask bit 8 set in word
+        // `0x3084`; the PC-bank default for key 9 is Mono (toggle).
+        device.apply_live_words(&[packed(0x3084, 0x0100)]);
+        assert_eq!(device.inner.settings().mono, !before);
+        // The same word again carries no new edge.
+        device.apply_live_words(&[packed(0x3084, 0x0100)]);
+        assert_eq!(device.inner.settings().mono, !before);
+        // Release, then press again: the assignment toggles back.
+        device.apply_live_words(&[packed(0x3084, 0x0000)]);
+        device.apply_live_words(&[packed(0x3084, 0x0100)]);
+        assert_eq!(device.inner.settings().mono, before);
+    }
+
+    #[test]
+    fn a_forwarded_arc_usb_press_toggles_mono_on_a_packed_madiface_xt() {
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::MadifaceXt,
+            0x08,
+            0x20,
+        )
+        .unwrap();
+        device.set_countdown(0);
+        let packed = |addr: u32, value: u32| {
+            let word = (addr << 16) | value;
+            if word.count_ones() % 2 == 0 {
+                word | 0x8000_0000
+            } else {
+                word
+            }
+        };
+        let before = device.inner.settings().mono;
+        // ARC USB key 9 press: PC-bank mask bit 8 set in word
+        // `0x3cbc` (Hm class case 6).
+        device.apply_live_words(&[packed(0x3cbc, 0x0100)]);
+        assert_eq!(device.inner.settings().mono, !before);
+        device.apply_live_words(&[packed(0x3cbc, 0x0000)]);
+        device.apply_live_words(&[packed(0x3cbc, 0x0100)]);
+        assert_eq!(device.inner.settings().mono, before);
     }
 
     #[test]

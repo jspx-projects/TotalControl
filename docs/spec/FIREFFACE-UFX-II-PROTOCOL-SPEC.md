@@ -370,13 +370,16 @@ A set bit transforms the read-back value of its field.
 Fields `0x10`, `0x34` and `0x36` negate the value.
 Fields `0x0f`, `0x15`, `0x16`, `0x24`, `0x25` and
 `0x35` add 2.0 to the value.
-Word `0x3203` carries value >> 14, with value bit 13 set ORing `0xc000`
-and clear masking the value to `0x3fff`.
-A nonzero byte re-applies the currently selected parameter.
-The byte magnitude carries no value.
-Word `0x3204` bit changes against the previous `0x3204` value map
-to keys 12–27.
-A changed bit applies the parameter change mapped to its key.
+Word `0x3203` carries the forwarded ARC USB encoder delta: value
+bit 13 set ORs `0xc000` into the value, clear masks the value to
+`0x3fff`; the delta is the transformed high byte as a signed
+byte, applied as-is to the PC-bank encoder target.
+Execution runs only while the startup countdown is zero and the
+transformed value is nonzero.
+Word `0x3204` carries the forwarded ARC USB key mask.
+Bit changes against the previous `0x3204` value map to PC-bank
+keys 12–27 (ARC USB keys 1–15, then the footswitch).
+Execution runs only while the startup countdown is zero.
 Word `0x3205` carries value & `0xfff`.
 Word `0x3206` carries (value & `0xf`) × 2; its bit changes map to
 keys 0–4.
