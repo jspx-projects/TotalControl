@@ -5,16 +5,22 @@
 //! expander below its threshold, with the shared CompEx gain applied. It is a
 //! parameter preview, like the graph in the RME Dynamics panel.
 
-use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
-use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Theme};
+use iced::advanced::text as advanced_text;
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke, Text};
+use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use totalcontrol_core::Dynamics;
 
 use crate::theme;
 
-const IN_MIN: f32 = -60.0;
+// The display axes start at −75 dB, the TotalMix FX plot origin over a
+// 75 dB span. The expander threshold reaches −99..−20 dB and stands at
+// −60 dB by default, so a −60 dB axis edge would give the green
+// expander segment zero width at the default; at −75 the segment below
+// the threshold is visible at every in-range setting.
+const IN_MIN: f32 = -75.0;
 const IN_MAX: f32 = 0.0;
-const OUT_MIN: f32 = -60.0;
+const OUT_MIN: f32 = -75.0;
 const OUT_MAX: f32 = 24.0;
 
 struct DynamicsPlot {
@@ -31,6 +37,19 @@ fn transfer(db: f32, d: &Dynamics) -> f32 {
         y = d.exp_threshold_db + (db - d.exp_threshold_db) * d.exp_ratio;
     }
     (y + d.gain_db).clamp(OUT_MIN, OUT_MAX)
+}
+
+/// The two threshold ordinates on the plot axis, ordered: the
+/// expander segment runs from the axis edge to the lower one, the
+/// compressor segment from the higher one to the axis edge.
+fn segment_bounds(d: &Dynamics) -> (f32, f32) {
+    let exp = d.exp_threshold_db.clamp(IN_MIN, IN_MAX);
+    let comp = d.comp_threshold_db.clamp(IN_MIN, IN_MAX);
+    if exp <= comp {
+        (exp, comp)
+    } else {
+        (comp, exp)
+    }
 }
 
 fn x_of(db: f32, plot: Rectangle) -> f32 {
@@ -53,30 +72,47 @@ impl<Message> canvas::Program<Message> for DynamicsPlot {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let margin = 8.0 * self.scale;
-        let plot = Rectangle {
-            x: margin,
-            y: margin,
-            width: (bounds.width - margin * 2.0).max(1.0),
-            height: (bounds.height - margin * 2.0).max(1.0),
-        };
+        let scale = self.scale;
+        // The central plot style (`theme::PlotStyle`): the same
+        // config the EQ plot takes, so the two graphical areas
+        // match by construction.
+        let style = theme::plot_style();
+        // The central plot style's graph-area law (`theme::PlotStyle`):
+        // full width, a top strip over the graph area, no other
+        // margins — the same graphical area in both slideouts.
+        let plot = Rectangle::new(
+            Point::new(0.0, style.top_margin * scale),
+            Size::new(
+                bounds.width.max(1.0),
+                (bounds.height - style.top_margin * scale).max(1.0),
+            ),
+        );
 
-        let grid = Color { a: 0.14, ..theme::text_sec() };
-        for db in [-60.0, -40.0, -20.0, 0.0, 20.0] {
+        // The central plot style, the EQ plot's: the
+        // deep background over the whole canvas — the graph area
+        // and its top strip alike, so the graphical area is one
+        // background in every slideout plot — the border-colour
+        // grid at the grid width, and the unity diagonal as the
+        // dim reference line under the curve.
+        frame.fill_rectangle(Point::new(0.0, 0.0), bounds.size(), style.background);
+        let grid = Stroke::default()
+            .with_color(style.grid)
+            .with_width(style.grid_width * scale);
+        for db in [-75.0, -60.0, -40.0, -20.0, 0.0, 20.0, 24.0] {
             if !(OUT_MIN..=OUT_MAX).contains(&db) {
                 continue;
             }
             let y = y_of(db, plot);
             frame.stroke(
                 &Path::line(Point::new(plot.x, y), Point::new(plot.x + plot.width, y)),
-                Stroke::default().with_color(grid).with_width(1.0),
+                grid.clone(),
             );
         }
-        for db in [-60.0, -40.0, -20.0, 0.0] {
+        for db in [-75.0, -60.0, -40.0, -20.0, 0.0] {
             let x = x_of(db, plot);
             frame.stroke(
                 &Path::line(Point::new(x, plot.y), Point::new(x, plot.y + plot.height)),
-                Stroke::default().with_color(grid).with_width(1.0),
+                grid.clone(),
             );
         }
 
@@ -87,21 +123,21 @@ impl<Message> canvas::Program<Message> for DynamicsPlot {
         frame.stroke(
             &unity,
             Stroke::default()
-                .with_color(Color { a: 0.3, ..theme::text_sec() })
-                .with_width(1.0),
+                .with_color(style.reference)
+                .with_width(style.grid_width * scale),
         );
 
         // RME colours the graph by section: green below the expander
         // threshold, blue between the two thresholds, red above the
         // compressor threshold.
-        let a = if self.dynamics.on { 1.0 } else { 0.4 };
-        let exp = self.dynamics.exp_threshold_db.clamp(IN_MIN, IN_MAX);
-        let comp = self.dynamics.comp_threshold_db.clamp(IN_MIN, IN_MAX);
-        let (low, high) = if exp <= comp { (exp, comp) } else { (comp, exp) };
-        let green = Color { a, ..theme::mgreen() };
-        let blue = Color { a, ..theme::mute_color() };
-        let red = Color { a, ..theme::mred() };
-        let width = 1.5 * self.scale;
+        let (low, high) = segment_bounds(&self.dynamics);
+        // The one section-colour law (`theme::section_color`): the
+        // expander segment green, the shared middle blue, the
+        // compressor segment red, each dimmed while Dynamics is off.
+        let green = theme::dyn_exp_color(self.dynamics.on);
+        let blue = theme::section_color(theme::mute_color(), self.dynamics.on);
+        let red = theme::dyn_comp_color(self.dynamics.on);
+        let width = style.curve_width * scale;
 
         let mut segment = |from: f32, to: f32, colour: Color| {
             if to - from < 0.01 {
@@ -129,6 +165,77 @@ impl<Message> canvas::Program<Message> for DynamicsPlot {
         segment(low, high, blue);
         segment(high, IN_MAX, red);
 
+        // The central plot style's label treatment
+        // at the micro size, inside the graph area): the output
+        // readings at the left inside, the input readings at the
+        // bottom inside (the edge readings sit centred on the plot
+        // edges and are cut off there, so they are not drawn), and
+        // the bypass word in the top-right corner while Dynamics
+        // is off.
+        {
+            let mut label = |content: String, position: Point, align_x, align_y| {
+                frame.fill_text(Text {
+                    content,
+                    position,
+                    color: style.label_color,
+                    size: (style.label_size * scale).into(),
+                    align_x,
+                    align_y,
+                    ..Text::default()
+                });
+            };
+            label(
+                "+24".into(),
+                Point::new(plot.x + 3.0 * scale, plot.y - 1.0 * scale),
+                advanced_text::Alignment::Left,
+                iced::alignment::Vertical::Top,
+            );
+            // The 0 dB output reading stands over its gridline
+            // like the EQ plot's, unless the plot is too short
+            // for it to clear the +24 reading above it: two
+            // readings never overlap.
+            let zero_y = y_of(0.0, plot);
+            if zero_y - plot.y > (2.0 * style.label_size + 2.0) * scale {
+                label(
+                    "0".into(),
+                    Point::new(plot.x + 3.0 * scale, zero_y - 2.0 * scale),
+                    advanced_text::Alignment::Left,
+                    iced::alignment::Vertical::Bottom,
+                );
+            }
+            label(
+                "-75".into(),
+                Point::new(
+                    plot.x + 3.0 * scale,
+                    plot.y + plot.height - 2.0 * scale,
+                ),
+                advanced_text::Alignment::Left,
+                iced::alignment::Vertical::Bottom,
+            );
+            for db in [-60.0, -40.0, -20.0] {
+                label(
+                    format!("{db:.0}"),
+                    Point::new(
+                        x_of(db, plot),
+                        plot.y + plot.height - 2.0 * scale,
+                    ),
+                    advanced_text::Alignment::Center,
+                    iced::alignment::Vertical::Bottom,
+                );
+            }
+            if !self.dynamics.on {
+                label(
+                    "BYPASS".into(),
+                    Point::new(
+                        plot.x + plot.width - 3.0 * scale,
+                        plot.y + 1.0 * scale,
+                    ),
+                    advanced_text::Alignment::Right,
+                    iced::alignment::Vertical::Top,
+                );
+            }
+        }
+
         vec![frame.into_geometry()]
     }
 }
@@ -147,6 +254,14 @@ pub fn dynamics_plot<'a, Message: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expander_segment_has_width_at_the_default_threshold() {
+        // The default expander threshold (−60 dB) must stand inside
+        // the axis, or the green segment below it has zero width.
+        let (low, _) = segment_bounds(&Dynamics::default());
+        assert!(low > IN_MIN, "green segment vanished at the default: {low}");
+    }
 
     #[test]
     fn compressor_bends_above_threshold() {

@@ -27,7 +27,7 @@ out="${1:-/tmp/totalcontrol-shot.png}"
 shift || true
 
 cfg="$(mktemp -d "${TMPDIR:-/tmp}/totalcontrol-shot.XXXXXX")"
-bin="$root/target/debug/totalcontrol-gui"
+bin="$root/target/debug/TotalControl-GUI"
 
 cleanup() {
     if [[ -n "${pid:-}" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -46,8 +46,8 @@ if [[ -n "${TOTALCONTROL_LAYOUT:-}" ]]; then
     cp "$TOTALCONTROL_LAYOUT" "$cfg/totalcontrol/gui-layout.json"
 fi
 
-XDG_CONFIG_HOME="$cfg" DISPLAY="${DISPLAY:-:0}" \
-    "$bin" --mock-ucx --view mixer "$@" >"$cfg/app.log" 2>&1 &
+XDG_CONFIG_HOME="$cfg" TOTALCONTROL_MULTIPLE_INSTANCES=1 DISPLAY="${DISPLAY:-:0}" \
+    "$bin" --view mixer "$@" >"$cfg/app.log" 2>&1 &
 pid=$!
 
 # Wait for the window and for the first frame.

@@ -473,6 +473,164 @@
         }
       }
     },
+    "slideouts": {
+      "type": "object",
+      "description": "Shared EQ and Dynamics slideout grid at zoom 1.0, in pixels. One row-label stack plus three knob stacks; each panel's plot takes the height the grid leaves over.",
+      "additionalProperties": false,
+      "properties": {
+        "knob_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.9,
+          "description": "Knob scale inside a slideout, relative to the strip knobs."
+        },
+        "knob_truncated": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether slideout knobs are truncated: the disc cut along the chord between the sweep's ends, only the part under the arc drawn. Strip knobs always draw the full disc. When false, slideout rows budget the full knob box height."
+        },
+        "label_w": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 32.0,
+          "description": "Text width of the row-label stack."
+        },
+        "tight_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0,
+          "description": "Gap after the label stack, and between a knob and the standard label under it."
+        },
+        "pad": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 8.0,
+          "description": "Guard padding between the panel edge and its contents."
+        },
+        "guard": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 8.0,
+          "description": "Guard between neighbouring stacks."
+        },
+        "header_h": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 18.2,
+          "description": "Height of the header row (the enable and hamburger buttons)."
+        },
+        "ham_w": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 23.66,
+          "description": "Width of the hamburger button."
+        },
+        "section_row_h": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 17.0,
+          "description": "Height of a one-line section row (the EQ type row, the Dynamics compressor/expander heading row)."
+        },
+        "plot_top_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0,
+          "description": "Gap between the header row and the plot below it."
+        },
+        "plot_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.6666667,
+          "description": "Gap between the plot and the row below it."
+        },
+        "knob_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0,
+          "description": "Gap between successive knob rows."
+        },
+        "row_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 4.0,
+          "description": "Standard gap between rows."
+        },
+        "type_gap": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12.0,
+          "description": "Gap below the EQ panel's type row, before the gain row. Wider than the standard row gap, so the type row stands clear of the panel bottom and its dropdown opens with room under it; the EQ plot absorbs the difference."
+        },
+        "knob_label_h": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 15.0,
+          "description": "Height reserved under a knob for its standard label, the gap to the label included."
+        }
+      }
+    },
+    "plot_style": {
+      "type": "object",
+      "description": "The one slideout plot style: the central configuration of every slideout graph's graphical area (EQ response plot, Dynamics amplitude graph, and any future slideout plot such as Room EQ), so all graphical areas match by construction.",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#0e0e10",
+          "description": "The graph area's background, filled over the whole area."
+        },
+        "grid": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#36373d",
+          "description": "The grid lines' colour."
+        },
+        "reference": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#37383e",
+          "description": "The reference line under the curve (the EQ plot's 0 dB line, the Dynamics plot's unity diagonal)."
+        },
+        "label_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#a3a5ab",
+          "description": "The readings inside the plot (axis readings, the bypass word)."
+        },
+        "grid_width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0,
+          "description": "The grid width, scale 1."
+        },
+        "curve_width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.6,
+          "description": "The curve width, scale 1."
+        },
+        "top_margin": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 6.0,
+          "description": "The top margin over the graph area, scale 1."
+        },
+        "label_size": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 8.0,
+          "description": "The readings' text size, scale 1."
+        },
+        "desaturated_alpha": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.42,
+          "description": "The alpha of a curve colour while its section is off: the muted form every plot segment and band takes under the one desaturation law."
+        }
+      }
+    },
     "templates": {
       "type": "array",
       "description": "Channel templates rendered by the preview, in sheet order. At least one entry; ids and placements must be unique within a template.",
@@ -593,6 +751,12 @@
           },
           "colors": {
             "$ref": "#/properties/colors"
+          },
+          "slideouts": {
+            "$ref": "#/properties/slideouts"
+          },
+          "plot_style": {
+            "$ref": "#/properties/plot_style"
           },
           "templates": {
             "$ref": "#/properties/templates"

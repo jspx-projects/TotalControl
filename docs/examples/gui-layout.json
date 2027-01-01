@@ -85,6 +85,34 @@
       "red": "#e5484d"
     }
   },
+  "slideouts": {
+    "knob_scale": 0.9,
+    "knob_truncated": true,
+    "label_w": 32.0,
+    "tight_gap": 2.0,
+    "pad": 8.0,
+    "guard": 8.0,
+    "header_h": 18.2,
+    "ham_w": 23.66,
+    "section_row_h": 17.0,
+    "plot_top_gap": 2.0,
+    "plot_gap": 2.6666667,
+    "knob_gap": 2.0,
+    "row_gap": 4.0,
+    "type_gap": 12.0,
+    "knob_label_h": 15.0
+  },
+  "plot_style": {
+    "background": "#0e0e10",
+    "grid": "#36373d",
+    "reference": "#37383e",
+    "label_color": "#a3a5ab",
+    "grid_width": 1.0,
+    "curve_width": 1.6,
+    "top_margin": 6.0,
+    "label_size": 8.0,
+    "desaturated_alpha": 0.42
+  },
   "templates": [
     {
       "id": "InputMono",

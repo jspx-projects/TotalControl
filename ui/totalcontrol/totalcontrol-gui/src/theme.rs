@@ -6,7 +6,7 @@ use iced::widget::slider::{self, Handle, HandleShape, Rail};
 use iced::widget::{button, container, progress_bar};
 use iced::{Background, Border, Color, Shadow};
 use std::sync::OnceLock;
-use totalcontrol_layout::ColorScheme;
+use totalcontrol_layout::{ColorScheme, PlotStyle as PlotStyleConfig};
 
 // Identity: the app icon is a pure-black tile with a monochrome silver
 // mark, so the UI is built from those same three ingredients and nothing
@@ -215,11 +215,116 @@ pub fn eq_band() -> [Color; 3] {
 /// plot curve and handles, the knob arcs, the type buttons — takes its
 /// band colour from here, so all of them dim identically.
 pub fn eq_band_color(band: usize, enabled: bool) -> Color {
-    let color = eq_band()[band.min(2)];
+    section_color(eq_band()[band.min(2)], enabled)
+}
+
+/// The one desaturation law of every slideout section: a section's
+/// colour at full strength while the section is on, its muted form
+/// while it is off.  Every consumer — knob arcs, plot segments,
+/// buttons — takes its section colour through here, so sections
+/// dim identically and independently: the Dynamics section follows
+/// `Dynamics.on`, the Auto Level section follows
+/// `Dynamics.auto_level`, each EQ band follows the EQ enable.
+pub fn section_color(color: Color, enabled: bool) -> Color {
     if enabled {
         color
     } else {
         muted(color)
+    }
+}
+
+/// The compressor's colour (threshold and ratio knobs, the red
+/// graph segment above the compressor threshold), dimmed while the
+/// Dynamics section is off.
+pub fn dyn_comp_color(on: bool) -> Color {
+    section_color(mred(), on)
+}
+
+/// The expander's colour (threshold and ratio knobs, the green
+/// graph segment below the expander threshold), dimmed while the
+/// Dynamics section is off.
+pub fn dyn_exp_color(on: bool) -> Color {
+    section_color(mgreen(), on)
+}
+
+/// The Auto Level section's colour (its knobs' arcs), following the
+/// independent Auto Level switch, not the Dynamics switch.
+pub fn dyn_auto_color(auto_level: bool) -> Color {
+    section_color(text_primary(), auto_level)
+}
+
+/// The installed plot style configuration (`plot_style` in the
+/// layout document): startup only, like the palette. Every
+/// slideout graph styles itself from this one config.
+static PLOT_STYLE_CFG: OnceLock<PlotStyleConfig> = OnceLock::new();
+
+/// Install the plot style from the layout document, beside the
+/// palette (`install_palette`).
+pub fn install_plot_style(config: PlotStyleConfig) {
+    let _ = PLOT_STYLE_CFG.set(config);
+}
+
+fn plot_style_cfg() -> &'static PlotStyleConfig {
+    PLOT_STYLE_CFG.get_or_init(PlotStyleConfig::default)
+}
+
+/// The alpha of a colour while its section is off: the
+/// `desaturated_alpha` of the plot style config, the one
+/// desaturation percentage of `section_color`/`muted`.
+pub fn desaturated_alpha() -> f32 {
+    plot_style_cfg().desaturated_alpha
+}
+
+/// The central plot style: the one configuration of every slideout
+/// graph's graphical area — its background, grid, reference line,
+/// curve and label treatment — read from the `plot_style` section
+/// of the layout document (`totalcontrol_layout::PlotStyle`), the
+/// theming surface of the whole mixer. The EQ response plot and
+/// the Dynamics amplitude graph take their styling from here and
+/// nowhere else, and a future slideout plot (Room EQ) takes the
+/// same style by taking this struct: one config, so every
+/// graphical area matches by construction and a style change
+/// lands everywhere at once. Widths and the top margin are
+/// scale-1 values; callers multiply by their plot scale. Curve
+/// colours are not part of the style: the band and segment
+/// colours live in the palette (`colors` in the document) and
+/// take the one desaturation law (`section_color`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlotStyle {
+    /// The graph area's background, filled over the whole area.
+    pub background: Color,
+    /// The grid lines' colour.
+    pub grid: Color,
+    /// The reference line under the curve (the EQ plot's 0 dB
+    /// line, the Dynamics plot's unity diagonal).
+    pub reference: Color,
+    /// The readings inside the plot (axis readings, the bypass
+    /// word).
+    pub label_color: Color,
+    /// The grid width, scale 1.
+    pub grid_width: f32,
+    /// The curve width, scale 1.
+    pub curve_width: f32,
+    /// The top margin over the graph area, scale 1.
+    pub top_margin: f32,
+    /// The readings' text size, scale 1.
+    pub label_size: f32,
+}
+
+/// The central plot style (`PlotStyle`), resolved from the
+/// installed `plot_style` config: colours parsed from the
+/// document, widths and sizes as saved there.
+pub fn plot_style() -> PlotStyle {
+    let cfg = plot_style_cfg();
+    PlotStyle {
+        background: hex(&cfg.background),
+        grid: hex(&cfg.grid),
+        reference: hex(&cfg.reference),
+        label_color: hex(&cfg.label_color),
+        grid_width: cfg.grid_width,
+        curve_width: cfg.curve_width,
+        top_margin: cfg.top_margin,
+        label_size: cfg.label_size,
     }
 }
 
@@ -846,7 +951,10 @@ pub fn master_button(
 
 /// A dim version of a UI colour, for an idle master's outline and mark.
 pub fn muted(color: Color) -> Color {
-    Color { a: 0.42, ..color }
+    Color {
+        a: desaturated_alpha(),
+        ..color
+    }
 }
 
 /// CUE uses the same outline language as Stereo, in green.

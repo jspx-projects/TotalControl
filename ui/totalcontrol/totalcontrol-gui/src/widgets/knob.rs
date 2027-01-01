@@ -78,6 +78,15 @@ pub struct Knob<Message> {
     /// range has a centered default — `false` for gain/freq/Q/low-cut,
     /// where TotalMix draws just the plain tick.
     pub arc_from_center: bool,
+    /// `true` cuts the disc along the chord between the sweep's two
+    /// ends (the lower-left and lower-right rim points at 135° and
+    /// 45°): the bottom segment below the chord is not drawn, the
+    /// rim stroke ends at the chord, and the canvas is shorter by
+    /// exactly that segment — the TotalMix slideout knob (see the
+    /// reference Dynamics/EQ panels), where the value's label sits
+    /// under the cut. Slideout knobs only; strip knobs keep the
+    /// full disc.
+    pub truncated_bottom: bool,
     /// Draws the part of the rim between the minimum and the current value
     /// in this color.  `None` leaves the normal neutral rim; the input gain
     /// knob uses the 48 V orange so its position reads at a glance without
@@ -242,6 +251,23 @@ impl<Message> Knob<Message> {
         }
     }
 
+    /// The disc's centre in `bounds` (canvas-local). A truncated
+    /// knob's canvas is shorter than the disc's box, so its centre
+    /// keeps the top margin instead of sitting at the box centre:
+    /// the disc keeps its size and top position, only the bottom
+    /// segment below the chord is gone.
+    fn knob_center(&self, bounds: Rectangle) -> iced::Point {
+        let center = bounds.center();
+        if self.truncated_bottom {
+            iced::Point::new(
+                center.x,
+                bounds.y + (MARGIN + DIAMETER / 2.0) * self.scale,
+            )
+        } else {
+            center
+        }
+    }
+
     fn label_layout(&self, bounds: Rectangle) -> LabelLayout {
         let (primary, secondary) = self.label_parts();
         let lines = if secondary.is_some() { 2 } else { 1 };
@@ -251,7 +277,7 @@ impl<Message> Knob<Message> {
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
         let font_size = Self::label_font_size(lines, chars) * self.scale;
         let line_height = font_size * 1.18;
-        let center = bounds.center();
+        let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
         let min_width = 8.0 * self.scale;
         let cell = |line: &str, index: usize| {
@@ -592,6 +618,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging,
                 self.interactive,
                 self.arc_from_center,
+                self.truncated_bottom,
                 state.hover,
             )
                 .hash(&mut h);
@@ -608,7 +635,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             state.cache.clear();
         }
         let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
-            let center = frame.center();
+            let center = self.knob_center(Self::local_bounds(bounds));
             let radius = (DIAMETER / 2.0) * self.scale;
             let border_w = BORDER_WIDTH * self.scale;
             let tick_len = TICK_LEN * self.scale;
@@ -638,7 +665,32 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             } else {
                 theme::knob_face()
             };
-            frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+            // The disc's rim points at the sweep's two ends: the
+            // chord between them is the truncated knob's cut, and
+            // the arc between them (through the top) is its rim.
+            let rim_start = angle_of(0.0).0;
+            let rim_end = angle_of(1.0).0;
+            if self.truncated_bottom {
+                let start_point = iced::Point::new(
+                    center.x + rim_start.cos() * radius,
+                    center.y + rim_start.sin() * radius,
+                );
+                frame.fill(
+                    &Path::new(|b| {
+                        b.move_to(start_point);
+                        b.arc(canvas::path::Arc {
+                            center,
+                            radius,
+                            start_angle: Radians(rim_start),
+                            end_angle: Radians(rim_end),
+                        });
+                        b.line_to(start_point);
+                    }),
+                    face_color,
+                );
+            } else {
+                frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+            }
             // Hover brightens the rim only slightly: a full white
             // ring swamped the value arc drawn on it (the default
             // arc colour is white itself).
@@ -647,12 +699,28 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
-            frame.stroke(
-                &Path::circle(center, radius.max(1.0)),
-                Stroke::default()
-                    .with_color(border_color)
-                    .with_width(border_w),
-            );
+            if self.truncated_bottom {
+                frame.stroke(
+                    &Path::new(|b| {
+                        b.arc(canvas::path::Arc {
+                            center,
+                            radius,
+                            start_angle: Radians(rim_start),
+                            end_angle: Radians(rim_end),
+                        })
+                    }),
+                    Stroke::default()
+                        .with_color(border_color)
+                        .with_width(border_w),
+                );
+            } else {
+                frame.stroke(
+                    &Path::circle(center, radius.max(1.0)),
+                    Stroke::default()
+                        .with_color(border_color)
+                        .with_width(border_w),
+                );
+            }
 
             // Range track: the full knob sweep, always present while the
             // control is live.  The value arc below is drawn on top of it,
@@ -827,14 +895,32 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
 /// A knob's total footprint (at `scale == 1.0`).
 pub(crate) const BOX_SIZE: f32 = DIAMETER + MARGIN * 2.0;
 
+/// The truncated knob's canvas height, scale 1: the full box less
+/// the disc segment below the chord between the sweep's ends. The
+/// ends stand at 135° and 45° (screen convention), so the chord
+/// lies at centre + r·sin45° and the cut segment is
+/// r·(1 − sin45°) high — on a diameter of 42, about 6.15. The
+/// bottom margin the tick needs at the sweep's extremes
+/// (`MARGIN − TICK_LEN·sin45°`) is inside what remains, so the
+/// saving is exactly the cut segment. The slideout grid's
+/// knob-box height (`totalcontrol_layout::Slideouts::knob_box_h`)
+/// is this box at the slideout knob scale.
+pub(crate) const TRUNCATED_BOX_SIZE: f32 =
+    BOX_SIZE - (DIAMETER / 2.0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+
 pub fn knob<'a, Message: 'a>(knob: Knob<Message>) -> Element<'a, Message>
 where
     Message: Clone,
 {
     let size = BOX_SIZE * knob.scale;
+    let height = if knob.truncated_bottom {
+        TRUNCATED_BOX_SIZE * knob.scale
+    } else {
+        size
+    };
     Canvas::new(knob)
         .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
+        .height(Length::Fixed(height))
         .into()
 }
 
@@ -850,6 +936,7 @@ mod tests {
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: false,
             level_arc_color: None,
             label_color: None,
             interactive: true,
@@ -873,6 +960,7 @@ mod tests {
                 if secondary { "secondary" } else { "primary" }
             })),
             arc_from_center: false,
+            truncated_bottom: false,
             level_arc_color: None,
             label_color: None,
             interactive: true,
@@ -954,6 +1042,7 @@ mod tests {
             secondary_value: Some(40.0),
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: false,
             level_arc_color: None,
             label_color: None,
             interactive: true,
@@ -984,6 +1073,7 @@ mod tests {
             secondary_value: None,
             on_readout_change: None,
             arc_from_center: false,
+            truncated_bottom: false,
             level_arc_color: None,
             label_color: None,
             interactive: true,
@@ -1086,5 +1176,31 @@ mod tests {
     fn angle_clamps_out_of_range_t() {
         assert_eq!(angle_of(-1.0).0, angle_of(0.0).0);
         assert_eq!(angle_of(2.0).0, angle_of(1.0).0);
+    }
+
+    #[test]
+    fn truncated_box_saves_exactly_the_cut_segment() {
+        let segment = (DIAMETER / 2.0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        assert!((TRUNCATED_BOX_SIZE - (BOX_SIZE - segment)).abs() < 1e-4);
+        assert!(TRUNCATED_BOX_SIZE < BOX_SIZE);
+    }
+
+    #[test]
+    fn truncated_label_stays_on_the_disc_centre() {
+        // The truncated canvas is shorter, but the disc keeps its
+        // top position: the label centre is the disc centre
+        // (top margin + radius), not the shorter box's centre.
+        let mut k = test_knob((0.0, 10.0), false);
+        k.label = "5.0".into();
+        k.truncated_bottom = true;
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: BOX_SIZE,
+            height: TRUNCATED_BOX_SIZE,
+        };
+        let layout = k.label_layout(bounds);
+        let centre_y = layout.primary.y + layout.primary.height / 2.0;
+        assert!((centre_y - (MARGIN + DIAMETER / 2.0)).abs() < 1e-3);
     }
 }

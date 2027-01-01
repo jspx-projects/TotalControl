@@ -854,6 +854,14 @@ cell drag is in progress.
 
 - Every knob has the same near-black face, a step darker than the strip card,
   so its rim and arc read as colour against the card.
+- A knob inside a slideout panel (EQ, Dynamics, Trim, Settings) is
+  truncated when the layout document's `slideouts.knob_truncated`
+  is on: its disc is cut along the chord between the sweep's ends,
+  so only the part under the arc is drawn and the bottom segment
+  below the chord is absent. Its row is shorter by exactly that
+  segment, `r·(1 − sin45°)`, and the saved height goes to the plot
+  (§4.4). Strip knobs and FX column knobs always draw the full
+  disc.
 - Every interactive knob draws a faint full-range track and a value arc from
   the range minimum, or from top centre for pan and balance. The faint track
   and every value arc use one width, and the value arc is centred on the knob
@@ -933,7 +941,8 @@ applies to Dynamics, Auto Level, Reverb and Echo.
   glyph is centred on its face and the face reaches the channel's right edge.
 - The T, EQ and D tabs keep their glyph only, in orange, while their setting
   is active and the slideout is closed: trim below 0 dB, EQ enabled, or
-  dynamics on. While the slideout is open the tab carries no orange; the
+  any Dynamics slideout section active (Dynamics on or Auto Level on).
+  While the slideout is open the tab carries no orange; the
   panel's own on/off control is the single indication. That control uses the
   orange highlight while it is active: the EQ button when EQ is enabled and
   the Dynamics ON button while dynamics is on. The gear tab only marks the
@@ -2246,11 +2255,10 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 | Frequency | 20 Hz..20 kHz |
 | Q | 0.7..5.0 |
 
-Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell or High
-Shelf in the selector. The band 3 register also carries Low Pass
-(value 2): a band the device reports with that value shows Low Pass
-on its button, and no selector offers it; a scene or a remote
-command carrying it still writes it.
+Band 1 is Bell or Low Shelf. Band 2 is Bell. Band 3 is Bell, High
+Shelf or Low Pass. These are the band's register types
+(`EqBandType::for_band`), the same list every per-band type setter
+accepts on every backend that has EQ.
 
 The UI model uses Hz and Q × 10. That mapping is written to the device.
 
@@ -2259,11 +2267,10 @@ The UI model uses Hz and Q × 10. That mapping is written to the device.
 A type button shows the band number and a short type label (`1 Low`,
 `2 Bell`, `3 High`, `3 LP`). Pressing it never changes the filter
 immediately. It opens a dropdown under the button listing the
-band's selector types, the current one included and marked
-selected (§1.1's selected face); each member is shown once. The
+band's other types: every register type except the one the button
+already shows, each member once. The
 dropdown is an overlay layer over the knobs below it; it does not push
-any row down. Selecting one writes that type and closes the dropdown;
-selecting the already-current member changes nothing. A band whose
+any row down. Selecting one writes that type and closes the dropdown. A band whose
 only selectable member is the one the button already shows — band 2
 as Bell — has no dropdown, and pressing its button does nothing: a
 list whose single member is already on the button would show that
@@ -2275,8 +2282,7 @@ TOTALCONTROL-OSC-SPEC §7.2). There is no Off type: the registers
 carry no such value, so no list offers it and no per-band write
 accepts it. The selector lists are the same on every backend that
 has EQ and on every product: band 1 Bell and Low Shelf, band 3
-Bell and High Shelf, band 2 fixed Bell. The band 3 register value
-Low Pass (`NN48` value 2) is display-only in the selector. A band must already have ended
+Bell, High Shelf and Low Pass. A band must already have ended
 its filter to stop its effect: a Bell or Shelf at 0 dB is flat, and
 a Low Pass band stops filtering by changing type (the channel EQ
 enable, `NN40`, still gates all three bands together).
@@ -2300,8 +2306,12 @@ anchored at the hamburger (the same mechanism as the Route
 flyout): no row moves and no slideout row moves, and the EQ
 slideout with its menu is the same in both views. In the Control
 Room there is no overlay host (the section is pinned to the
-window's right edge); the cards draw in place at the panel's left
-guard, under row 1.
+window's right edge); the cards draw in place over the panel,
+under row 1. Every host places the cards by the one menu law:
+the main card's left edge at the hamburger's left edge, expanding
+right, the submenu beside it; a host bounded on the right flips
+the pair left at that bound, and a host that can grow rightward
+widens its allocation by the pair's overflow instead.
 
 A submenu flies out to the right of the main card, its first item
 level with its parent item, which stays highlighted; the main menu
@@ -2313,11 +2323,10 @@ vertically inside the panel height without scrolling. The list
 shifts up from its level position only as far as the bound that
 paints it requires (the panel's bottom guard in a panel-bounded
 host, the window's bottom edge for the mixer-row overlay), and
-scrolls only when the list alone is taller than that bound (§1.1). Recall and Save list the sixteen
-`EQ Preset N` slots. Factory lists the factory preset names from the
-TotalMix FX factory name table. Rename lists the sixteen served
-preset names — the default `EQ Preset N` label where a slot has
-none — and selecting one opens a small rename dialog (one text
+scrolls only when the list alone is taller than that bound (§1.1). Recall, Save and Rename list the
+served preset names — the default `EQ Preset N` label where a slot has
+none — sixteen slots on every current profile. Factory lists the fourteen factory preset names from the
+TotalMix FX factory name table, in table order, on every profile. Selecting a Rename entry opens a small rename dialog (one text
 field, OK and Cancel): the trimmed name, empty restoring the
 slot's default label, is written to the server's EQ preset name
 table, so every client renames together. The slot list scrolls
@@ -2382,11 +2391,15 @@ the plotted low-cut response is omitted while off.
 Inline slideouts keep at least 8 px between the panel edge and content
 (`theme::FLYOUT_PAD`). This applies to Settings, EQ, Dynamics and Trim.
 
-The EQ slideout is one grid definition, used for every hardware input
-and every hardware output: a label stack plus one stack per band
-(`strip.rs` constants, GUI-SPEC §5). The panel width is derived at
-compile time from the grid — guard padding, the label stack, three knob
-stacks and the guards between them — with no hand-set slack. The guard
+The EQ and Dynamics slideouts share one grid definition, used for
+every hardware input and every hardware output: a label stack plus
+three knob stacks. The grid is defined once in the layout document
+(`slideouts` in `gui-layout.json`, `totalcontrol-layout`); the
+`strip.rs` constants are its compiled defaults. The panel width is
+derived from the grid — guard padding, the label stack, three knob
+stacks and the guards between them — with no hand-set slack. Both
+panels are this wide and exactly the strip height; each plot takes
+the height the grid leaves over. The guard
 between stacks is the panel guard width (`FLYOUT_PAD`). Every row
 except row 2 sits inside the guard padding. Row 2, the response plot,
 spans the full panel width edge to edge. Row 1's EQ button sits in
@@ -2414,19 +2427,39 @@ state. Band rows carry two-line labels in the label
 stack (`gain` over `dB`, `freq` over `Hz`). The EQ panel has no
 tooltips.
 
+In the EQ plot, the frequency readings stand inside the plot's
+bottom edge, the `BYPASS` word inside its top-right corner, and the
+band numbers stand slightly into the plot's top margin, above its
+top edge.
+
+Every slideout graph's graphical area takes the one central plot
+style: the `plot_style` section of the layout document
+(`gui-layout.json`, resolved in the GUI as `theme::PlotStyle`),
+holding the background, grid and reference colours, the label
+colour and size, the grid and curve widths, the top margin and
+the desaturated (section-off) alpha. The same values style the
+EQ plot, the Dynamics graph (§6) and any future slideout plot, and
+the document governs them: no plot styles its own graphical area.
+The layout document is the theming surface of the mixer; a plot
+style saved there applies to every graphical area at once.
+
 The panel is exactly the standard strip height (350 px at scale 1,
 `STRIP_H`). The top inset is the header top (`EQ_TOP`), the
 bottom guard is `FLYOUT_PAD`, the six inter-row gaps, the
 header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
 natural heights), and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits its fixed
-height exactly and the bottom guard stays inside the panel. The gap
-below the plot (plot to type row) is twice the standard row gap
-(`2 × SPACE_SM`), so the plot stands clear of the first knob row.
-The three gaps between the knob rows (gain, freq, Q, low cut) are
-half the standard row gap (`SPACE_TIGHT`); the wider plot gap is
-paid for there. The header-to-plot and type-to-gain gaps are the
-standard row gap (`SPACE_SM`).
+height exactly and the bottom guard stays inside the panel. The
+plot stands close in the grid: the header-to-plot gap
+(`plot_top_gap`) and the gap below the plot (`plot_gap`, plot to
+the first row under it) are their own grid constants, both
+tighter than the standard row gap, in the Dynamics panel exactly
+as in the EQ panel (one rule, §6). The three gaps between the
+knob rows (gain, freq, Q, low cut) are half the standard row gap
+(`SPACE_TIGHT`). The type-to-gain gap is its own grid constant
+(`type_gap`), wider than the standard row gap, so the type row
+stands clear of the panel bottom and its dropdown opens with
+room under it; the plot absorbs the difference.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row
@@ -2442,9 +2475,11 @@ A slideout panel is a set of **sections**: each section is a group
 of rows governed by one enable. The EQ slideout's EQ section is
 the response plot, the type row and the three band knob rows
 (gain, freq, Q) under it; the low-cut row is its own section under
-the low-cut enable. A later Dynamics slideout follows the same
-shape: one section per function (compressor, expander, gate),
-each with its own enable.
+the low-cut enable. The Dynamics slideout follows the same shape:
+the Dynamics section (plot, shared row, compressor and expander
+rows) stands under the `DYN` enable, and the Auto Level row is its
+own section under the independent `auto`/`level` enable, so the
+Auto Level knobs desaturate on their own switch, not on `DYN`.
 
 | Term | Definition |
 |---|---|
@@ -2478,11 +2513,12 @@ The laws, for every slideout:
   row belonging to another section (the low-cut row under the EQ
   section) keeps its knobs in the section's knob stacks, so every
   knob in every row shares the same column edges.
-- **Dropdowns list the selectable set, selected marked.** A
-  type or mode dropdown lists every member the control can take,
-  the current one included and marked selected, each member
-  once (§4.2). A control whose only selectable member is the one
-  it already shows opens no dropdown.
+- **Dropdowns list the selectable set.** A type or mode dropdown
+  lists every member the control can take, each member once. The EQ
+  type dropdown omits the member the button already shows (§4.2);
+  other dropdowns include the current member and mark it selected.
+  A control whose only selectable member is the one it already
+  shows opens no dropdown.
 
 A slideout has no close button; the strip tab that opened it closes it again.
 When vertical space is tight, a knob label may sit over the unused bottom
@@ -2495,11 +2531,13 @@ strips have no Dynamics.
 
 | Row | Controls |
 |---|---|
-| Header | On button at the left, then the Dynamics label |
-| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms |
-| Compressor | Threshold −60..0 dB, Ratio 1..10 |
-| Expander | Threshold −99..−30 dB, Ratio 1..10 |
-| Auto Level | On/off, Max. Gain 0..18 dB, Headroom 3..12 dB, Rise 0.1..9.9 s |
+| Header | `DYN` enable button at the left (hugging its label, like `EQ`), hamburger menu button in the fourth stack |
+| Plot | The amplitude graph, full panel width |
+| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob |
+| Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour) |
+| Threshold | Compressor −60..0 dB (red arc), expander −99..−20 dB (green arc); row label `threshold` over `dB` in the label stack |
+| Ratio | Compressor 1..10 (red arc), expander 1..10 (green arc); row label `ratio` in the label stack |
+| Auto Level | Two-line `auto`/`level` button in the label stack, max gain 0..18 dB, headroom 3..12 dB, rise 0.1..9.9 s, each knob with its standard label under it |
 
 Gain, attack and release are shared between compressor and expander.
 
@@ -2508,17 +2546,63 @@ top, the shared Gain/Attack/Release knobs sit below it, then the
 Compressor/Expander columns and the Auto Level row. Compressor aligns with
 Attack and Expander with Release. Threshold and ratio are grouped as one
 tightly spaced block to show that they belong together; the ratio row is
-labelled `ratio 1:` on one line.
+labelled `ratio` in the label stack. The panel is built on the shared
+slideout grid (§4.4, §4.5) at the EQ panel's width and height, with no
+scrolling; the plot takes the height the grid leaves over, so it is as
+high as the panel budget allows.
 
 The graph has input level on the horizontal axis and output level on the
-vertical axis. The curve has three coloured segments:
+vertical axis. Both display axes start at −75 dB, the TotalMix FX plot
+origin over a 75 dB span, so the green segment below the expander
+threshold keeps a visible width at every expander threshold in its
+range, the default included. The curve has three coloured segments:
 
-- green below the expander threshold;
+- green below the expander threshold: the downward-expansion range,
+  where signals under the threshold are pushed further down by the
+  expander ratio;
 - blue between the expander and compressor thresholds;
 - red above the compressor threshold.
 
-The compressor knobs and labels use red, the expander knobs and labels use
-green. The shared Gain/Attack/Release and Auto Level knobs use white.
+The graph area takes the central plot style (§4.4): one
+configuration (the layout document's `plot_style` section) styles every slideout graph —
+the EQ plot, this graph, and any future slideout plot such as
+Room EQ, which takes the same background, grid, reference line,
+curve width and label treatment by taking the same config. The
+style is the deep plot background over the full graph area,
+border-colour grid lines, the unity diagonal as the dim reference
+line under the curve, and the curve at the plot curve width;
+curve colours come from the one desaturation law (§4.5). The
+input and output readings stand inside the graph area in the
+style's label treatment, and `BYPASS` stands in the top-right
+corner while Dynamics is off, as in the EQ plot.
+
+Labels take the standard secondary text colour throughout. Only the
+knob arcs carry section colour: compressor red, expander green, the
+shared Gain/Attack/Release and Auto Level knobs the primary text
+colour. The desaturation law is the shared one (§4.5): the plot
+segments, shared knobs and compressor/expander arcs follow the `DYN`
+enable; the Auto Level knobs and its button follow the independent
+Auto Level enable, so the two sections dim separately. The
+`auto`/`level` button stands vertically centred on the height of
+the knobs beside it, so it aligns with the knobs, not with their
+labels under them.
+
+The header's hamburger button opens the same standard preset menu as
+the EQ slideout (§4.2), for the Dynamics preset family (server family
+1): Recall, Save, Import, Export, Factory, Reset, Rename, in that
+order. Recall, Save and Rename list the served Dynamics preset
+names — the default `Dynamics Preset N` label where a slot has
+none — sixteen slots on every current profile. Factory lists the
+fifteen factory preset names from the TotalMix FX factory name
+table, in table order, on every profile.
+Reset writes the factory Dynamics state as one complete block.
+Import and Export use the shared effect-preset file format with the
+`.tcdyn` extension (§4.2). The menu cards draw in place over the
+panel in every host, placed by the one menu law (§4.2): the main
+card's left edge at the hamburger's left edge, expanding right;
+the submenu stands right of the main card, aligned with its
+parent item, and widens the panel's allocation only by what the
+pair needs past the panel's right edge.
 
 Each knob writes the complete dynamics block for its channel.
 

@@ -1279,6 +1279,242 @@ pub const VISUAL: VisualTokens = VisualTokens {
     fx_cap_h: 9.3,
 };
 
+/// Which channel-strip slideout a grid question is about.  Both
+/// panels share one grid (a row-label stack plus three knob
+/// stacks); they differ only in their rows, so the plot height —
+/// the remainder of the panel budget — differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlideoutPanel {
+    Eq,
+    Dynamics,
+}
+
+/// The shared slideout grid at zoom 1.0, in pixels unless the name
+/// says otherwise: the knob scale, the label stack, the guards and
+/// pads, the header row, the section row and every inter-row gap.
+/// The EQ and Dynamics panels are built on this one grid (GUI-SPEC
+/// §4.5, §6); the plot of each panel takes the height the grid
+/// leaves over, so the panels fit the strip height exactly.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Slideouts {
+    /// Knob scale inside a slideout, relative to the strip knobs.
+    pub knob_scale: f32,
+    /// Whether slideout knobs are truncated: the disc cut along
+    /// the chord between the sweep's ends, with only the part
+    /// under the arc drawn (the TotalMix slideout knob). Strip
+    /// knobs always draw the full disc. A slideout panel with
+    /// the flag off budgets the full knob box height instead
+    /// (`knob_box_h`).
+    pub knob_truncated: bool,
+    /// Text width of the row-label stack.
+    pub label_w: f32,
+    /// Gap between the label stack and the first knob stack, and
+    /// between a knob and the standard label under it.
+    pub tight_gap: f32,
+    /// Guard padding between the panel edge and its contents.
+    pub pad: f32,
+    /// Guard between neighbouring stacks.
+    pub guard: f32,
+    /// Height of the header row (the enable and hamburger buttons).
+    pub header_h: f32,
+    /// Width of the hamburger button.
+    pub ham_w: f32,
+    /// Height of a one-line section row (the EQ type row, the
+    /// Dynamics compressor/expander heading row).
+    pub section_row_h: f32,
+    /// Gap between the header row and the plot below it.
+    pub plot_top_gap: f32,
+    /// Gap between the plot and the row below it.
+    pub plot_gap: f32,
+    /// Gap between successive knob rows.
+    pub knob_gap: f32,
+    /// Standard gap between rows.
+    pub row_gap: f32,
+    /// Gap below the EQ panel's type row, before the gain row.
+    /// Wider than the standard row gap, so the type row stands
+    /// clear of the panel bottom and its dropdown opens with
+    /// room under it; the EQ plot absorbs the difference.
+    pub type_gap: f32,
+    /// Height reserved under a knob for its standard label, the
+    /// gap to the label included.
+    pub knob_label_h: f32,
+}
+
+impl Slideouts {
+    /// One knob stack's width: the knob box (the visual diameter
+    /// plus its fixed padding) at the slideout knob scale.
+    pub fn knob_box(&self, visual: &VisualTokens) -> f32 {
+        (visual.knob_diameter + 12.0) * self.knob_scale
+    }
+
+    /// One knob stack's height: the slideout knob is truncated —
+    /// its disc is cut along the chord between the sweep's ends
+    /// (135° and 45°), so the segment below the chord,
+    /// `r·(1 − sin45°)`, is not drawn and its row is shorter by
+    /// exactly that segment (the TotalMix slideout knob; GUI-SPEC
+    /// §4.4). The width is unchanged.
+    pub fn knob_box_h(&self, visual: &VisualTokens) -> f32 {
+        if self.knob_truncated {
+            self.knob_box(visual)
+                - (visual.knob_diameter / 2.0)
+                    * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+                    * self.knob_scale
+        } else {
+            self.knob_box(visual)
+        }
+    }
+
+    /// The label stack's cell width: its text width plus the tight
+    /// gap that follows it.
+    pub fn label_cell(&self) -> f32 {
+        self.label_w + self.tight_gap
+    }
+
+    /// Panel width of the shared grid: pad, the label stack, three
+    /// knob stacks and the guards between and around them.  Both
+    /// panels are this wide.
+    pub fn panel_width(&self, visual: &VisualTokens, _panel: SlideoutPanel) -> f32 {
+        2.0 * self.pad
+            + self.label_cell()
+            + 3.0 * self.knob_box(visual)
+            + 3.0 * self.guard
+    }
+
+    /// Top inset of the header row: the strip title's top shifted
+    /// up by half the header row's overflow past the title height,
+    /// so the header stays centred on the title row.
+    pub fn header_top(&self, geometry: &LayoutMetrics) -> f32 {
+        geometry.content_y - (self.header_h - geometry.name_h) / 2.0
+    }
+
+    /// The plot height of one panel: what remains of the strip
+    /// height after the top inset, the bottom pad, the header,
+    /// the panel's gaps and rows.  Maximised by construction —
+    /// every other row is fixed by the grid.
+    pub fn plot_height(
+        &self,
+        panel: SlideoutPanel,
+        geometry: &LayoutMetrics,
+        visual: &VisualTokens,
+    ) -> f32 {
+        let knob = self.knob_box_h(visual);
+        let fixed = self.header_top(geometry) + self.pad + self.header_h + self.section_row_h;
+        match panel {
+            // Header, six gaps, the type row and four knob rows.
+            SlideoutPanel::Eq => {
+                geometry.strip_h
+                    - fixed
+                    - (self.plot_top_gap + self.type_gap + self.plot_gap + 3.0 * self.knob_gap)
+                    - 4.0 * knob
+            }
+            // Header, six gaps, the shared and Auto Level labeled
+            // knob rows, the section row and the threshold and
+            // ratio knob rows.
+            SlideoutPanel::Dynamics => {
+                geometry.strip_h
+                    - fixed
+                    - (self.plot_top_gap + 2.0 * self.row_gap + self.plot_gap + 2.0 * self.knob_gap)
+                    - 4.0 * knob
+                    - 2.0 * self.knob_label_h
+            }
+        }
+    }
+}
+
+/// The built-in slideout grid: the shipped EQ/Dynamics panels.
+pub const SLIDEOUTS: Slideouts = Slideouts {
+    knob_scale: 0.9,
+    knob_truncated: true,
+    label_w: 32.0,
+    tight_gap: 2.0,
+    pad: 8.0,
+    guard: 8.0,
+    header_h: 18.2,
+    ham_w: 23.66,
+    section_row_h: 17.0,
+    plot_top_gap: 2.0,
+    plot_gap: 8.0 / 3.0,
+    knob_gap: 2.0,
+    row_gap: 4.0,
+    type_gap: 12.0,
+    knob_label_h: 15.0,
+};
+
+impl Default for Slideouts {
+    fn default() -> Self {
+        SLIDEOUTS.clone()
+    }
+}
+
+/// The one slideout plot style, saved in the layout document
+/// (`plot_style` in `gui-layout.json`): the configuration of every
+/// slideout graph's graphical area. The EQ response plot and the
+/// Dynamics amplitude graph take their styling from here and
+/// nowhere else, and a future slideout plot (Room EQ) takes the
+/// same style by taking this section: one config, so every
+/// graphical area matches by construction and a style change
+/// lands everywhere at once. Widths, the top margin and the
+/// label size are scale-1 values; plots multiply by their scale.
+/// Curve colours are not part of the style: the band and segment
+/// colours live in `colors`, and their muted (section-off) form
+/// is `desaturated_alpha`, the alpha of the one desaturation law.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlotStyle {
+    /// The graph area's background, filled over the whole area.
+    pub background: String,
+    /// The grid lines' colour.
+    pub grid: String,
+    /// The reference line under the curve (the EQ plot's 0 dB
+    /// line, the Dynamics plot's unity diagonal).
+    pub reference: String,
+    /// The readings inside the plot (axis readings, the bypass
+    /// word).
+    pub label_color: String,
+    /// The grid width, scale 1.
+    pub grid_width: f32,
+    /// The curve width, scale 1.
+    pub curve_width: f32,
+    /// The top margin over the graph area, scale 1: the strip
+    /// above the graph area proper, where the EQ plot's band
+    /// numbers stand. Left, right and bottom margins are zero in
+    /// every plot.
+    pub top_margin: f32,
+    /// The readings' text size, scale 1.
+    pub label_size: f32,
+    /// The alpha of a curve colour while its section is off: the
+    /// muted form every plot segment and band takes under the one
+    /// desaturation law, 1.0 being no desaturation.
+    pub desaturated_alpha: f32,
+}
+
+/// The built-in plot style: the shipped EQ/Dynamics graphical areas.
+pub const PLOT_STYLE: PlotStyle = PlotStyle {
+    background: String::new(),
+    grid: String::new(),
+    reference: String::new(),
+    label_color: String::new(),
+    grid_width: 1.0,
+    curve_width: 1.6,
+    top_margin: 6.0,
+    label_size: 8.0,
+    desaturated_alpha: 0.42,
+};
+
+impl Default for PlotStyle {
+    fn default() -> Self {
+        let scheme = ColorScheme::default();
+        Self {
+            background: scheme.surface.app_background,
+            grid: scheme.surface.border,
+            reference: "#37383e".into(),
+            label_color: scheme.text.secondary,
+            ..PLOT_STYLE.clone()
+        }
+    }
+}
+
 /// Ruler labels in the VU channel, top to bottom.
 pub const VU_LABELS: [(f32, &str); 6] = [
     (0.0, "0"),
@@ -1798,6 +2034,10 @@ pub struct LayoutOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colors: Option<ColorScheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub slideouts: Option<Slideouts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot_style: Option<PlotStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub templates: Option<Vec<LayoutTemplate>>,
 }
 
@@ -1817,6 +2057,8 @@ pub struct GuiLayoutConfig {
     pub geometry: LayoutMetrics,
     pub visual: VisualTokens,
     pub colors: ColorScheme,
+    pub slideouts: Slideouts,
+    pub plot_style: PlotStyle,
     #[serde(default = "default_templates")]
     pub templates: Vec<LayoutTemplate>,
     /// Optional per-device overrides keyed by canonical model or family.
@@ -1831,6 +2073,8 @@ impl Default for GuiLayoutConfig {
             geometry: LayoutMetrics::default(),
             visual: VISUAL,
             colors: ColorScheme::default(),
+            slideouts: SLIDEOUTS.clone(),
+            plot_style: PlotStyle::default(),
             templates: default_templates(),
             devices: BTreeMap::new(),
         }
@@ -1909,6 +2153,12 @@ impl GuiLayoutConfig {
         if let Some(colors) = &over.colors {
             resolved.colors = colors.clone();
         }
+        if let Some(slideouts) = &over.slideouts {
+            resolved.slideouts = slideouts.clone();
+        }
+        if let Some(plot_style) = &over.plot_style {
+            resolved.plot_style = plot_style.clone();
+        }
         if let Some(templates) = &over.templates {
             resolved.templates = templates.clone();
         }
@@ -1953,6 +2203,12 @@ impl GuiLayoutConfig {
             }
             if let Some(colors) = &over.colors {
                 effective.colors = colors.clone();
+            }
+            if let Some(slideouts) = &over.slideouts {
+                effective.slideouts = slideouts.clone();
+            }
+            if let Some(plot_style) = &over.plot_style {
+                effective.plot_style = plot_style.clone();
             }
             if let Some(templates) = &over.templates {
                 effective.templates = templates.clone();
@@ -2035,6 +2291,45 @@ impl GuiLayoutConfig {
                 return Err(format!("visual.{name} must be a positive number"));
             }
         }
+        let s = &self.slideouts;
+        let slideout_sizes = [
+            ("knob_scale", s.knob_scale),
+            ("label_w", s.label_w),
+            ("pad", s.pad),
+            ("guard", s.guard),
+            ("header_h", s.header_h),
+            ("ham_w", s.ham_w),
+            ("section_row_h", s.section_row_h),
+            ("knob_label_h", s.knob_label_h),
+        ];
+        for (name, value) in slideout_sizes {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("slideouts.{name} must be a positive number"));
+            }
+        }
+        let slideout_gaps = [
+            ("tight_gap", s.tight_gap),
+            ("plot_top_gap", s.plot_top_gap),
+            ("plot_gap", s.plot_gap),
+            ("knob_gap", s.knob_gap),
+            ("row_gap", s.row_gap),
+            ("type_gap", s.type_gap),
+        ];
+        for (name, value) in slideout_gaps {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("slideouts.{name} must be zero or positive"));
+            }
+        }
+        if s.header_top(m) < 0.0 {
+            return Err("slideouts.header row leaves the panel top".into());
+        }
+        for panel in [SlideoutPanel::Eq, SlideoutPanel::Dynamics] {
+            if s.plot_height(panel, m, &self.visual) <= 0.0 {
+                return Err(format!(
+                    "slideouts: the {panel:?} plot height must be positive"
+                ));
+            }
+        }
         let c = &self.colors;
         let colors = [
             ("surface.app_background", &c.surface.app_background),
@@ -2062,6 +2357,32 @@ impl GuiLayoutConfig {
             if !is_hex_color(value) {
                 return Err(format!("colors.{name} must be a #rrggbb value"));
             }
+        }
+        let p = &self.plot_style;
+        let plot_colors = [
+            ("background", &p.background),
+            ("grid", &p.grid),
+            ("reference", &p.reference),
+            ("label_color", &p.label_color),
+        ];
+        for (name, value) in plot_colors {
+            if !is_hex_color(value) {
+                return Err(format!("plot_style.{name} must be a #rrggbb value"));
+            }
+        }
+        let plot_sizes = [
+            ("grid_width", p.grid_width),
+            ("curve_width", p.curve_width),
+            ("top_margin", p.top_margin),
+            ("label_size", p.label_size),
+        ];
+        for (name, value) in plot_sizes {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("plot_style.{name} must be a positive number"));
+            }
+        }
+        if !p.desaturated_alpha.is_finite() || !(0.0..=1.0).contains(&p.desaturated_alpha) {
+            return Err("plot_style.desaturated_alpha must be between 0 and 1".into());
         }
         if self.templates.is_empty() {
             return Err("templates must contain at least one template".into());
@@ -2183,6 +2504,7 @@ mod config_tests {
         assert_eq!(config.geometry, LayoutMetrics::default());
         assert_eq!(config.visual, VISUAL);
         assert_eq!(config.colors, ColorScheme::default());
+        assert_eq!(config.slideouts, SLIDEOUTS);
         assert_eq!(config.templates, default_templates());
         let ids: Vec<TemplateId> = config
             .templates
@@ -2478,7 +2800,7 @@ mod config_tests {
         compiled.sort_unstable();
         assert_eq!(documented, compiled, "top-level fields differ");
 
-        for section in ["geometry", "visual", "colors"] {
+        for section in ["geometry", "visual", "colors", "plot_style"] {
             compare_schema_defaults(
                 section,
                 object_property(property(&properties, section), "properties"),
