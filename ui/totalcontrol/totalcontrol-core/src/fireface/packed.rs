@@ -818,11 +818,12 @@ pub fn queued_mode_from_info_nibble(nibble: u32) -> u8 {
     }
 }
 
-/// Whether the queued submit renumbers source and destination
-/// fields on one unit. The gate is set only on product `0x27`,
-/// only while its status word bit 20 is clear and its zero
-/// flag word reads zero. Laws: DIGIFACE-USB-PROTOCOL-SPEC
-/// section 6.
+/// The queued-submit renumbering gate as evaluated at a
+/// bit-20 refresh: set only on product `0x27`, only when its
+/// status word bit 20 is clear and its zero flag word reads
+/// zero. The packed device caches this value and refreshes
+/// it only when bit 20 changes. Laws:
+/// DIGIFACE-USB-PROTOCOL-SPEC section 6.
 pub fn queued_renumber_gate(
     product: u32,
     status_bit20_set: bool,
