@@ -29094,6 +29094,10 @@ fn eq_popover(
         .center_x(Length::Fill)
         .into()
     };
+    // The low-cut button and the slope buttons centre on the
+    // frequency knob beside them, not on the taller knob-plus-Hz
+    // column: their cells take the knob's height and centre in it.
+    let knob_h = so.knob_box_h(&state.layout.visual) * scale;
     let slope_cell = |slopes: [u8; 2]| {
         let mut cell = row![].spacing(theme::SPACE_TIGHT * scale);
         for slope in slopes {
@@ -29119,7 +29123,10 @@ fn eq_popover(
             }
             cell = cell.push(btn);
         }
-        container(cell).width(Length::Fixed(knob_w))
+        container(cell)
+            .width(Length::Fixed(knob_w))
+            .height(Length::Fixed(knob_h))
+            .align_y(iced::Alignment::Center)
     };
 
     // The "Hz" unit under the low-cut frequency knob: a label row
@@ -29169,13 +29176,16 @@ fn eq_popover(
     .align_x(iced::Alignment::Center)
     .width(Length::Fixed(knob_w));
     let low_cut_row = row![
-        container(lc_cell).width(Length::Fixed(label_cell_w)),
+        container(lc_cell)
+            .width(Length::Fixed(label_cell_w))
+            .height(Length::Fixed(knob_h))
+            .align_y(iced::Alignment::Center),
         lc_freq_cell,
         slope_cell([6, 12]),
         slope_cell([18, 24]),
     ]
     .spacing(guard)
-    .align_y(iced::Alignment::Center);
+    .align_y(iced::Alignment::Start);
     col = col.push(eq_guard_row(low_cut_row.into(), pad));
 
     // No scrollable: the grid fits the panel's fixed height
