@@ -1621,101 +1621,106 @@ The tray list shows present units only. It never shows the mock unit.
 
 The panel follows the channel type.
 
-The layout is one vertical stack per channel type. Inputs share a nine-row
-grid; a control a channel lacks leaves its row empty, so the rows below never
-move and `send FX` and the phase pair sit at the same height on every input.
-Empty rows keep the height of the control the grid reserves for them.
+The channel-control slideout's rows align, slot for slot, with the
+channel strip's own rows. A slot is a centre the strip grid derives
+from the layout document (`channel_slots` in `totalcontrol-layout`,
+by the strip grid's formulas): the mute/solo buttons row, the fader
+section top, the FX fader centre, the Trim, Settings (gear), EQ and
+Dynamics tab centres, the level-readout row and the submix selector
+row. A control a channel lacks leaves its slot empty, so a control
+below never moves, and shared controls sit at the same height on
+every channel. The panel is a stack of absolute layers over the full
+strip height, at the strip's own coordinates: the card has no top
+inset, so a row centred on a slot stands centred on the strip
+element that defines the slot.
 
-### 4.1 Input slideout grid
+The `stereo` button stands at the slideout header height
+(`slideouts.header_h`) at the header top (`slideouts.header_top`),
+centred on the strip's title row, as on the other slideouts. Every
+other button and dropdown is one control height (24 px at scale 1).
+Knobs take the standard slideout knob size (the slideout knob scale
+and truncated box of §4.4). Knob rows step by one knob box: the send
+FX knob is centred on the EQ tab slot, the width knob one box above
+it, and the gain knob two boxes above it, so adjacent knob boxes
+touch and never overlap. The AutoSet row stands above the gain
+knob's box.
 
-| Row | Inputs 1/2 | Inputs 3/4 | Inputs 5–8 | Inputs 9+ |
+### 4.1 Input slideout slots
+
+| Slot | Inputs 1/2 | Inputs 3/4 | Inputs 5-8 | Inputs 9+ |
 |---|---|---|---|---|
-| 1 | `stereo` | `stereo` | `stereo` | `stereo` |
-| 2 | space | reference label | reference label | space |
-| 3 | `+48V` | `instr.` + reference | reference | space |
-| 4 | `auto set` | `auto set` | space | space |
-| 5 | gain knob | gain knob | space | space |
-| 6 | `width` | `width` | `width` | `width` |
-| 7 | `send FX` | `send FX` | `send FX` | `send FX` |
-| 8 | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
-| 9 | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
+| Header | `stereo` | `stereo` | `stereo` | `stereo` |
+| Buttons (mute/solo row) | `+48V` | `instr.` + reference | reference | space |
+| Above gain | `auto set` | `auto set` | space | space |
+| Two boxes above EQ slot | gain knob | gain knob | space | space |
+| One box above EQ slot | `width` | `width` | `width` | `width` |
+| EQ tab | `send FX` | `send FX` | `send FX` | `send FX` |
+| Dynamics tab | `MS proc` | `MS proc` | `MS proc` | `MS proc` |
+| Level readout | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` | `Ø L` `Ø R` |
+| Submix selector | space | space | space | space |
 
-### 4.2 Playback and output slideout grids
+### 4.2 Playback and output slideout slots
 
-| Row | Software playback | Hardware output |
+| Slot | Software playback | Hardware output |
 |---|---|---|
-| 1 | `stereo` | `stereo` |
-| 2 | space | reference label |
-| 3 | space | reference dropdown |
-| 4 | space | `return FX` |
-| 5 | space | `Ø L` `Ø R` |
-| 6 | `width` | `no trim` |
-| 7 | `send FX` | space |
-| 8 | `MS proc` | `talkback` |
-| 9 | — | `loopback` |
+| Header | `stereo` | `stereo` |
+| Buttons (mute/solo row) | space | reference label above, reference dropdown |
+| Fader top | space | `return FX` (top at the fader tops) |
+| Settings (gear) tab | `width` (one box above EQ slot) | `Ø L` `Ø R` |
+| EQ tab | `send FX` | `no trim` |
+| Dynamics tab | `MS proc` | space |
+| Level readout | space | `talkback` |
+| Panel bottom | space | `loopback` |
 
-The row heights are shared across channel types. A missing control keeps its
-row so the controls below stay aligned. The Control Room output keeps its own
-reference group; `talkback` is omitted on Control Room channels.
+The Control Room output keeps its own reference group; `talkback`
+is omitted on Control Room channels.
 
-| Channel | Contents, top to bottom |
-|---|---|
-| Input 1/2 | Stereo, space, 48V, AutoSet, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Input 3/4 (UCX) | Stereo, Inst + reference dropdown, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Input 3/4 (UC) | Stereo, PAD, Inst, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Inputs 5–8 | Stereo, `ref.`, reference dropdown, two empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
-| Inputs 9+ | Stereo, four empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
-| Software playback | Stereo, four empty rows, Width, Send FX, MS Proc, phase slot |
-| Hardware output | Stereo, `ref.`, reference dropdown, Return FX, Ø L / R Ø, No Trim, space, Talkback, Loopback |
-
-- 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob on 3/4;
-  a reference dropdown on 3–8; none from channel 9 on.
+- 48 V and AutoSet are available on inputs 1/2; Inst and a gain knob
+  on 3/4; a reference dropdown on 3-8; none from channel 9 on.
 - The reference dropdown stands where the served backend offers a
-  per-input Level Range list.
-  Its entries are that list's names and codes, and its current entry is
-  the channel's raw Level Range code.
-  On UCX II and UC II the list on inputs 3–8 is `+13dBu`, `+19dBu`.
-- The grouped 5–8 reference dropdown stands only on the UCX word pair,
-  where no per-input list stands for those inputs.
-  The reference levels for 5–8 then move together: any change to one
-  applies to all four. Inputs 3 and 4 keep separate levels unless linked.
-- Width is a pair control, -1.00 … 1.00: 1.00 full stereo, 0.00 mono and
-  -1.00 swapped channels. It rewrites the pair's 2x2 send matrix in every
-  routing that carries a live send; silent routings are untouched. Inputs and
-  software playback share it. It is hidden on a mono input pair and on a
-  split software-playback pair.
-- MS Proc is a pair button on inputs and software playback. On the UCX it
-  writes `NN05` on both input channels and rewrites the same 2x2 send matrix
-  with the M/S encoder (`L' = (L + R) / 2`, `R' = (L - R) / 2`); the UC
-  writes the matrix only. Software playback rewrites the matrix only on both
-  devices. It is hidden on a mono input pair and on a split
-  software-playback pair.
-- The `ref.` label is shown only when the reference dropdown below it is
-  shown. The UC has no per-channel reference control, so the UC input and
-  output panels show neither.
-- One control spans the panel content width; two controls share it with one
-  gap, so their combined width equals a single control. `stereo`, `48V`,
-  `autoset`, `no trim`, `loopback` and a phase pair therefore all end at the
-  same right edge.
-- Knobs keep one fixed column at the right: gain, width, send FX and return
-  FX share a vertical centre line. `send`/`FX` and `return`/`FX` break over
-  two lines to keep the label column narrow.
-- Button labels and dropdown values are centred. Every button and dropdown
-  shares one control height (24 px at scale 1).
-- A standalone label such as `ref.` is centred and sits at the bottom of its
-  row, directly above the control it names. It is used only where the panel
-  has a reference dropdown.
-- A reference dropdown reserves the handle's width, so its label clips at
-  the sides and the arrow stays visible.
+  per-input Level Range list. Its entries are that list's names and
+  codes, and its current entry is the channel's raw Level Range code.
+  On UCX II and UC II the list on inputs 3-8 is `+13dBu`, `+19dBu`.
+- The grouped 5-8 reference dropdown stands only on the UCX word
+  pair, where no per-input list stands for those inputs. The
+  reference levels for 5-8 then move together: any change to one
+  applies to all four. Inputs 3 and 4 keep separate levels unless
+  linked.
+- Width is a pair control, -1.00 ... 1.00: 1.00 full stereo, 0.00
+  mono and -1.00 swapped channels. It rewrites the pair's 2x2 send
+  matrix in every routing that carries a live send; silent routings
+  are untouched. Inputs and software playback share it. It is hidden
+  on a mono input pair and on a split software-playback pair.
+- MS Proc is a pair button on inputs and software playback. On the
+  UCX it writes `NN05` on both input channels and rewrites the same
+  2x2 send matrix with the M/S encoder (`L' = (L + R) / 2`,
+  `R' = (L - R) / 2`); the UC writes the matrix only. Software
+  playback rewrites the matrix only on both devices. It is hidden
+  on a mono input pair and on a split software-playback pair.
+- The `ref.` label is shown only when the reference dropdown below
+  it is shown. It stands above the dropdown, centred over the
+  dropdown alone. The UC has no per-channel reference control, so
+  the UC input and output panels show neither.
+- One control spans the panel content width; two controls share it
+  with one gap, so their combined width equals a single control.
+  `stereo`, `48V`, `autoset`, `no trim`, `loopback` and a phase pair
+  therefore all end at the same right edge.
+- Knobs keep one fixed column at the right: gain, width, send FX and
+  return FX share a vertical centre line. `send`/`FX` and
+  `return`/`FX` break over two lines to keep the label column narrow.
+- Button labels and dropdown values are centred.
+- A reference dropdown reserves the handle's width, so its label
+  clips at the sides and the arrow stays visible.
 - Input reference values are `-10 dBV`, `+4 dBu`, `Lo Gain`; output
-  reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference levels
-  follow register groups: the three line-output pairs share one setting and
-  the Phones/Main pair has its own.
+  reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference
+  levels follow register groups: the three line-output pairs share
+  one setting and the Phones/Main pair has its own.
 - The Talkback row is empty on Control Room channels.
-- The Send FX knob mirrors the thin FX fader on the strip; the Return FX knob
-  mirrors the thin fader on outputs. One value, two views.
-- Every slideout fits the strip height at normal size: everything is visible
-  at a glance and the panel does not scroll.
+- The Send FX knob mirrors the thin FX fader on the strip; the
+  Return FX knob mirrors the thin fader on outputs. One value, two
+  views.
+- Every slideout fits the strip height at normal size: everything is
+  visible at a glance and the panel does not scroll.
 - The UCX has no PAD.
 
 Control styles:

@@ -26741,14 +26741,8 @@ fn flyout_card<'a>(
         .into()
 }
 
-/// Row heights of the Settings grid (logical pixels at scale 1).  Every
-/// channel type uses the same slot heights so a control a channel lacks
-/// leaves a hole of the same size and nothing below it moves.
-const SETTINGS_ROW_TEXT: f32 = 18.0;
-const SETTINGS_ROW_CTRL: f32 = 24.0;
-const SETTINGS_ROW_PICK: f32 = 26.0;
-const SETTINGS_ROW_KNOB: f32 = 54.0;
-/// Height shared by every button and dropdown in a Settings panel.
+/// Height shared by every button and dropdown in a Settings panel
+/// (the stereo button takes the slideout header height instead).
 const SETTINGS_CONTROL_H: f32 = 24.0;
 
 /// A dB value as the knob face shows it: the floor is infinity, not a
@@ -26874,21 +26868,6 @@ fn settings_card<'a>(
         .into()
 }
 
-/// One fixed slot of the Settings grid.  An empty slot keeps its height, so
-/// the shared rows (`width`, `send FX`, `MS proc`, phase) line up on every
-/// channel.
-fn settings_slot<'a>(
-    content: Option<Element<'a, Message>>,
-    height: f32,
-    scale: f32,
-) -> Element<'a, Message> {
-    container(content.unwrap_or_else(|| iced::widget::Space::new().into()))
-        .height(Length::Fixed(height * scale))
-        .width(Length::Fill)
-        .align_y(iced::Alignment::Center)
-        .into()
-}
-
 /// Format one input gain for the Gain knob.  `half` means raw half-dB units.
 fn input_gain_label(raw: u32, half: bool) -> String {
     if half {
@@ -26928,18 +26907,69 @@ fn settings_knob_row<'a>(
         .into()
 }
 
-/// A standalone label row.  The text sits at the bottom of its slot, just
-/// above the control below it, without moving the shared grid rows.
-fn settings_label_slot<'a>(
-    content: Option<Element<'a, Message>>,
-    height: f32,
+/// The channel-control slideout's card: the strip's own card style with
+/// no top inset, so the panel's coordinates are the strip's own and a
+/// row centred on a strip slot (`channel_slots`) stands centred on the
+/// strip element that defines the slot. The side insets are the
+/// Settings card's. Unlike `settings_card` (shared with the Trim
+/// panel, whose first row centres on the title row), this card starts
+/// at 0.
+fn channel_control_card<'a>(
+    content: impl Into<Element<'a, Message>>,
+    width: f32,
+    panel_h: f32,
     scale: f32,
 ) -> Element<'a, Message> {
-    container(content.unwrap_or_else(|| iced::widget::Space::new().into()))
-        .height(Length::Fixed(height * scale))
-        .width(Length::Fill)
-        .align_y(iced::Alignment::End)
+    container(content)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: (theme::FLYOUT_PAD - 4.0) * scale,
+            bottom: 0.0,
+            left: theme::FLYOUT_PAD * scale,
+        })
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(panel_h))
+        .align_y(iced::Alignment::Start)
+        .style(theme::panel_attached)
+        .clip(true)
         .into()
+}
+
+/// One absolute layer of the channel-control slideout: the element at
+/// `top` in panel coordinates, over a layer the full panel height.
+fn settings_slot_layer<'a>(
+    content: Element<'a, Message>,
+    top: f32,
+    width: f32,
+    panel_h: f32,
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(panel_h))
+        .padding(iced::Padding {
+            top,
+            ..iced::Padding::ZERO
+        })
+        .align_y(iced::Alignment::Start)
+        .into()
+}
+
+/// The slot layers of a channel-control slideout, stacked in the
+/// channel-control card at the full strip height.
+fn settings_stack<'a>(
+    layers: Vec<Element<'a, Message>>,
+    width: f32,
+    content_w: f32,
+    panel_h: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let mut stack = iced::widget::Stack::new()
+        .width(Length::Fixed(content_w))
+        .height(Length::Fixed(panel_h));
+    for layer in layers {
+        stack = stack.push(layer);
+    }
+    channel_control_card(stack, width, panel_h, scale)
 }
 
 fn settings_popover(
@@ -26954,10 +26984,30 @@ fn settings_popover(
     // reference registers; a backend shows them when its preamps carry a
     // level reference (`caps.input_level`: UCX preamps 3/4 do, UC and
     // Babyface preamps do not — those keep reference levels in the
-    // device sheet's options word). The line-in 5-8 group register and
+    // device sheet's options word). The line-in 5–8 group register and
     // the output pairs' per-pair reference groups ride the same
     // capability: today only the UCX has any of them.
     let has_refs = caps.input_level;
+
+    // Slot geometry (GUI-SPEC §4): the channel-control slideout's rows
+    // centre on the channel strip's own slots, derived from the layout
+    // document by the strip grid's formulas (`channel_slots`), so a row
+    // stands centred on the strip element that defines its slot at
+    // every geometry. Rows are placed as absolute layers over the full
+    // panel height, the strip's own construction: a column could not
+    // centre a standard slideout knob on slots 28–30 px apart without
+    // drifting off them.
+    let geo = &state.layout.geometry;
+    let slots = crate::widgets::layout::channel_slots(geo);
+    let so = &state.layout.slideouts;
+    let panel_h = geo.strip_h * scale;
+    let content_w = width - (2.0 * theme::FLYOUT_PAD - 4.0) * scale;
+    let ctrl_h = SETTINGS_CONTROL_H * scale;
+    let knob_h = so.knob_box_h(&state.layout.visual) * scale;
+    let ds = scale * so.knob_scale;
+    let header_h = so.header_h * scale;
+    let centred = |centre: f32, h: f32| centre * scale - h / 2.0;
+    let mut layers: Vec<Element<'_, Message>> = Vec::new();
 
     // Stereo link/split — every channel kind has this (TotalMix shows the
     // button on every strip, not just AN1/2 or hardware outputs; see
@@ -26975,12 +27025,13 @@ fn settings_popover(
     let stereo = button(strip::centered_label("STEREO", theme::TEXT_SM * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
-            .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+            .height(Length::Fixed(header_h))
             .style(theme::stereo_button_state(p.stereo_linked || cr, cr))
             .on_press_maybe(
                 can_toggle.then_some(Message::StereoLinkChanged(cid, !p.stereo_linked)),
             )
             .into();
+    layers.push(settings_slot_layer(stereo, so.header_top(geo) * scale, content_w, panel_h));
 
     let send_knob = |send: f32| -> Element<'_, Message> {
         let modifiers = state.modifiers;
@@ -26999,7 +27050,7 @@ fn settings_popover(
             db_curve: true,
             log_scale: false,
             modifiers,
-            scale,
+            scale: ds,
             on_change: Box::new(move |v| Message::FxSendChanged(cid, v)),
             on_reset: Box::new(move || Message::FxSendChanged(cid, -65.0)),
         })
@@ -27007,37 +27058,14 @@ fn settings_popover(
     };
 
     if let ChannelId::Input(idx) = cid {
-        let mut col = column![]
-            .spacing(theme::SPACE_TIGHT * scale)
-            .width(Length::Fill);
-        col = col.push(settings_slot(Some(stereo), SETTINGS_ROW_CTRL, scale));
-
-        // Row 2 — the reference readout, only when the row below actually
-        // has a reference dropdown. A per-input Level Range list stands
-        // where the device offers one; the 5–8 group register stands
-        // only where no per-input list does (the UCX word pair).
+        // The 48 V/PAD/Inst and reference row, centred on the strip's
+        // mute/solo row. A button alone takes the whole row; when a
+        // dropdown shares it, the button shrinks to its label and the
+        // dropdown gets the rest. `dropdown_x` is the dropdown's left
+        // edge, for centring the `ref.` label over the dropdown alone.
         let level_options = state.device.input_level_options(idx);
         let has_dropdown =
             !level_options.is_empty() || (has_refs && (4..=7).contains(&idx));
-        let ref_label = has_dropdown.then_some("ref.");
-        col = col.push(settings_label_slot(
-            ref_label.map(|label| {
-                container(
-                    text(label)
-                        .size(theme::TEXT_SM * scale)
-                        .color(theme::text_sec()),
-                )
-                .width(Length::Fill)
-                .align_x(iced::Alignment::Center)
-                .into()
-            }),
-            SETTINGS_ROW_TEXT,
-            scale,
-        ));
-
-        // Row 3 — 48 V/PAD/Inst and the reference dropdown.  A button
-        // alone takes the whole row; when a dropdown shares it, the button
-        // shrinks to its label and the dropdown gets the rest.
         let button_width = if has_dropdown {
             Length::Shrink
         } else {
@@ -27047,40 +27075,57 @@ fn settings_popover(
             .spacing(SETTINGS_CTRL_GAP * scale)
             .width(Length::Fill);
         let mut pre_ctrl = false;
+        let mut pre_w = 0.0f32;
+        let mut n_pre = 0usize;
+        let mut shrink_w = |label: &'static str, pad_h: f32| {
+            if n_pre > 0 {
+                pre_w += SETTINGS_CTRL_GAP * scale;
+            }
+            pre_w += crate::widgets::dialog::text_width(label, theme::TEXT_SM * scale)
+                + 2.0 * pad_h * scale;
+            n_pre += 1;
+        };
         if p.has_48v {
+            shrink_w("48V", theme::SPACE_MD);
             pre = pre.push(
                 button(strip::centered_label("48V", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(button_width)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::phantom_button(p.phantom))
                     .on_press(Message::Phantom(idx, !p.phantom)),
             );
             pre_ctrl = true;
         }
         if p.has_pad {
+            shrink_w("PAD", theme::SPACE_MD);
             pre = pre.push(
                 button(strip::centered_label("PAD", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(button_width)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::stereo_button(p.pad))
                     .on_press(Message::Pad(idx, !p.pad)),
             );
             pre_ctrl = true;
         }
         if p.has_instrument {
+            shrink_w("INST", theme::SPACE_SM);
             pre = pre.push(
                 button(strip::centered_label("INST", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                     .width(button_width)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::stereo_button(p.instrument))
                     .on_press(Message::Instrument(idx, !p.instrument)),
             );
             pre_ctrl = true;
         }
+        let mut dropdown_x = 0.0f32;
         if !level_options.is_empty() {
+            if n_pre > 0 {
+                dropdown_x = pre_w + SETTINGS_CTRL_GAP * scale;
+            }
             let labels: Vec<&'static str> = level_options.iter().map(|(l, _)| *l).collect();
             let codes: Vec<u16> = level_options.iter().map(|(_, c)| *c).collect();
             pre = pre.push(settings_reference_pick(
@@ -27092,6 +27137,9 @@ fn settings_popover(
             ));
             pre_ctrl = true;
         } else if has_refs && (4..=7).contains(&idx) {
+            if n_pre > 0 {
+                dropdown_x = pre_w + SETTINGS_CTRL_GAP * scale;
+            }
             pre = pre.push(settings_reference_pick(
                 &InputLevel::ALL.map(|level| level.label()),
                 &InputLevel::ALL.map(|level| level.code()),
@@ -27101,13 +27149,33 @@ fn settings_popover(
             ));
             pre_ctrl = true;
         }
-        col = col.push(settings_slot(
-            pre_ctrl.then_some(pre.into()),
-            SETTINGS_ROW_PICK,
-            scale,
-        ));
 
-        // Row 4 — AutoSet (and the Babyface sensitivity switch).
+        // The `ref.` label stands above the dropdown it names, centred
+        // over the dropdown alone (not the full row).
+        if has_dropdown {
+            let label_h = so.knob_label_h * scale;
+            let label_row = row![
+                iced::widget::Space::new().width(Length::Fixed(dropdown_x)),
+                container(
+                    text("ref.")
+                        .size(theme::TEXT_SM * scale)
+                        .color(theme::text_sec()),
+                )
+                .width(Length::Fixed((content_w - dropdown_x).max(0.0)))
+                .align_x(iced::Alignment::Center),
+            ]
+            .width(Length::Fill)
+            .into();
+            layers.push(settings_slot_layer(label_row, centred(slots.buttons_centre, ctrl_h) - 2.0 * scale - label_h, content_w, panel_h));
+        }
+        if pre_ctrl {
+            layers.push(settings_slot_layer(pre.into(), centred(slots.buttons_centre, ctrl_h), content_w, panel_h));
+        }
+
+        // AutoSet (and the Babyface sensitivity switch), above the gain
+        // knob: knob rows step by one knob box (the RME settings law:
+        // standard-size knobs at box pitch), so AutoSet stands one
+        // control height above the gain knob's box.
         let mut auto = row![]
             .spacing(SETTINGS_CTRL_GAP * scale)
             .width(Length::Fill);
@@ -27116,7 +27184,7 @@ fn settings_popover(
             auto = auto.push(button(strip::centered_label("AUTOSET", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::stereo_button(p.autoset))
                     .on_press(Message::Autoset(idx, !p.autoset)));
             auto_ctrl = true;
@@ -27131,25 +27199,23 @@ fn settings_popover(
                 button(strip::centered_label(label, theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::plain_button)
                     .on_press(Message::Sensitivity(idx, !p.sensitivity_plus4)),
             );
             auto_ctrl = true;
         }
-        col = col.push(settings_slot(
-            auto_ctrl.then_some(auto.into()),
-            SETTINGS_ROW_CTRL,
-            scale,
-        ));
+        if auto_ctrl {
+            layers.push(settings_slot_layer(auto.into(), centred(slots.eq_centre, knob_h) - 2.0 * knob_h - ctrl_h - 2.0 * scale, content_w, panel_h));
+        }
 
-        // Row 5 — gain.
-        let gain = p.has_gain.then(|| {
+        // Gain knob, two knob pitches above the send FX knob.
+        if p.has_gain {
             let gain_max = p.gain_max;
             let linked_left = p.stereo_linked && idx % 2 == 0;
             let label = input_gain_knob_label(p.gain, p.gain_right, p.gain_half, linked_left);
             let right_gain = p.gain_right.unwrap_or(p.gain);
-            settings_knob_row(
+            let gain = settings_knob_row(
                 column![
                     text("gain")
                         .size(theme::TEXT_SM * scale)
@@ -27190,7 +27256,7 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers: p.modifiers,
-                    scale,
+                    scale: ds,
                     on_change: Box::new(move |v| {
                         let raw = (v.round() as u32).min(gain_max);
                         if linked_left {
@@ -27208,17 +27274,18 @@ fn settings_popover(
                     }),
                 })
                 .into(),
-            )
-        });
-        col = col.push(settings_slot(gain, SETTINGS_ROW_KNOB, scale));
+            );
+            layers.push(settings_slot_layer(gain, centred(slots.eq_centre, knob_h) - 2.0 * knob_h, content_w, panel_h));
+        }
 
-        // Row 6 — width.  A mono input pair has no stereo image to widen;
-        // the device rejects width on unlinked inputs.
+        // Width knob, one knob pitch above the send FX knob. A mono
+        // input pair has no stereo image to widen; the device rejects
+        // width on unlinked inputs.
         let is_stereo = p.stereo_linked;
-        let width_knob = (caps.channel_width && is_stereo).then(|| {
+        if caps.channel_width && is_stereo {
             let modifiers = state.modifiers;
             let value = state.device.inputs()[idx].width;
-            settings_knob_row(
+            let width_knob = settings_knob_row(
                 text("width")
                     .size(theme::TEXT_SM * scale)
                     .color(theme::text_sec())
@@ -27238,18 +27305,18 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers,
-                    scale,
+                    scale: ds,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
                 .into(),
-            )
-        });
-        col = col.push(settings_slot(width_knob, SETTINGS_ROW_KNOB, scale));
+            );
+            layers.push(settings_slot_layer(width_knob, centred(slots.eq_centre, knob_h) - knob_h, content_w, panel_h));
+        }
 
-        // Row 7 — send FX.
-        let send = caps.fx.then(|| {
-            settings_knob_row(
+        // Send FX knob, centred on the EQ tab slot.
+        if caps.fx {
+            let send = settings_knob_row(
                 column![
                     text("send")
                         .size(theme::TEXT_SM * scale)
@@ -27261,36 +27328,38 @@ fn settings_popover(
                 .spacing(0.0)
                 .into(),
                 send_knob(state.device.inputs()[idx].fx_send_db),
-            )
-        });
-        col = col.push(settings_slot(send, SETTINGS_ROW_KNOB, scale));
+            );
+            layers.push(settings_slot_layer(send, centred(slots.eq_centre, knob_h), content_w, panel_h));
+        }
 
-        // Row 8 — MS proc.  A mono input pair cannot process M/S.
+        // MS proc, centred on the Dynamics tab slot. A mono input pair
+        // cannot process M/S.
         let ms_on = state.device.inputs()[idx].ms_proc;
-        let ms = (caps.ms_proc && is_stereo).then(|| {
-            button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
+        if caps.ms_proc && is_stereo {
+            let ms = button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::stereo_button(ms_on))
                     .on_press(Message::InputMsProcChanged(idx, !ms_on))
-                    .into()
-        });
-        col = col.push(settings_slot(ms, SETTINGS_ROW_CTRL, scale));
+                    .into();
+            layers.push(settings_slot_layer(ms, centred(slots.dyn_centre, ctrl_h), content_w, panel_h));
+        }
 
-        // Row 9 — the phase pair.
-        let phase = p.has_phase.then(|| {
+        // Phase, centred on the strip's level-readout row (the collapse
+        // button slot); the submix slot below it stays empty.
+        if p.has_phase {
             let phase_button =
                 |label: &'static str, channel: usize, on: bool| -> Element<'_, Message> {
                     button(strip::centered_label(label, theme::TEXT_SM * scale))
                             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                             .width(Length::Fill)
-                            .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                            .height(Length::Fixed(ctrl_h))
                             .style(theme::phase_button(on))
                             .on_press(Message::PhaseChanged(ChannelId::Input(channel), !on))
                             .into()
                 };
-            if p.stereo_linked {
+            let phase = if p.stereo_linked {
                 let left = idx & !1;
                 let right = left + 1;
                 let left_on = state.device.inputs().get(left).is_some_and(|c| c.phase);
@@ -27304,28 +27373,20 @@ fn settings_popover(
                 row![phase_button("Ø", idx, p.phase)]
                     .width(Length::Fill)
                     .into()
-            }
-        });
-        col = col.push(settings_slot(phase, SETTINGS_ROW_CTRL, scale));
+            };
+            layers.push(settings_slot_layer(phase, centred(slots.level_centre, ctrl_h), content_w, panel_h));
+        }
 
-        return settings_card(col, width, scale);
+        return settings_stack(layers, width, content_w, panel_h, scale);
     }
 
     if let ChannelId::Playback(i) = cid {
-        let mut col = column![]
-            .spacing(theme::SPACE_TIGHT * scale)
-            .width(Length::Fill);
-        col = col.push(settings_slot(Some(stereo), SETTINGS_ROW_CTRL, scale));
-        // Rows 2–5 are empty on a playback strip.  Keeping them here puts
-        // Width at the same height as on every input channel.
-        col = col.push(settings_label_slot(None, SETTINGS_ROW_TEXT, scale));
-        col = col.push(settings_slot(None, SETTINGS_ROW_PICK, scale));
-        col = col.push(settings_slot(None, SETTINGS_ROW_CTRL, scale));
-        col = col.push(settings_slot(None, SETTINGS_ROW_KNOB, scale));
-        let width_knob = (caps.channel_width && p.stereo_linked).then(|| {
+        // Playback: the same slots below the gain row (width above send
+        // FX, MS proc, an empty phase slot); the rows above stay empty.
+        if caps.channel_width && p.stereo_linked {
             let modifiers = state.modifiers;
             let value = state.device.playbacks()[i].width;
-            settings_knob_row(
+            let width_knob = settings_knob_row(
                 text("width")
                     .size(theme::TEXT_SM * scale)
                     .color(theme::text_sec())
@@ -27345,16 +27406,16 @@ fn settings_popover(
                     db_curve: false,
                     log_scale: false,
                     modifiers,
-                    scale,
+                    scale: ds,
                     on_change: Box::new(move |v| Message::ChannelWidthChanged(cid, v)),
                     on_reset: Box::new(move || Message::ChannelWidthChanged(cid, 1.0)),
                 })
                 .into(),
-            )
-        });
-        col = col.push(settings_slot(width_knob, SETTINGS_ROW_KNOB, scale));
-        let send = caps.fx.then(|| {
-            settings_knob_row(
+            );
+            layers.push(settings_slot_layer(width_knob, centred(slots.eq_centre, knob_h) - knob_h, content_w, panel_h));
+        }
+        if caps.fx {
+            let send = settings_knob_row(
                 column![
                     text("send")
                         .size(theme::TEXT_SM * scale)
@@ -27373,28 +27434,27 @@ fn settings_popover(
                         .map(|c| c.fx_send_db)
                         .unwrap_or(-65.0),
                 ),
-            )
-        });
-        col = col.push(settings_slot(send, SETTINGS_ROW_KNOB, scale));
-        // Row 8 — MS proc.  The transform is per stereo pair.
+            );
+            layers.push(settings_slot_layer(send, centred(slots.eq_centre, knob_h), content_w, panel_h));
+        }
+        // MS proc, centred on the Dynamics tab slot. The transform is
+        // per stereo pair.
         let ms_on = state.device.playbacks()[i].ms_proc;
-        let ms = (caps.ms_proc && p.stereo_linked).then(|| {
-            button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
+        if caps.ms_proc && p.stereo_linked {
+            let ms = button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::stereo_button(ms_on))
                     .on_press(Message::PlaybackMsProcChanged(i, !ms_on))
-                    .into()
-        });
-        col = col.push(settings_slot(ms, SETTINGS_ROW_CTRL, scale));
-        // Row 9 — playback has no phase.
-        col = col.push(settings_slot(None, SETTINGS_ROW_CTRL, scale));
-        return settings_card(col, width, scale);
+                    .into();
+            layers.push(settings_slot_layer(ms, centred(slots.dyn_centre, ctrl_h), content_w, panel_h));
+        }
+        return settings_stack(layers, width, content_w, panel_h, scale);
     }
 
     let ChannelId::Output(out) = cid else {
-        return settings_card(column![], width, scale);
+        return settings_stack(layers, width, content_w, panel_h, scale);
     };
     let pair = out / 2;
     // The reference group is a per-pair register where the backend has
@@ -27407,44 +27467,36 @@ fn settings_popover(
             _ => None,
         })
         .flatten();
-    let mut col = column![]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .width(Length::Fill);
-    col = col.push(settings_slot(Some(stereo), SETTINGS_ROW_CTRL, scale));
-    col = col.push(settings_label_slot(
-        ref_group.map(|_| {
-            container(
+    if let Some((current, phones)) = ref_group {
+        // The `ref.` label stands above the dropdown it names, centred
+        // over it (the dropdown spans the full content width here).
+        let label_h = so.knob_label_h * scale;
+        let ref_label = container(
                 text("ref.")
                     .size(theme::TEXT_SM * scale)
                     .color(theme::text_sec()),
             )
             .width(Length::Fill)
             .align_x(iced::Alignment::Center)
-            .into()
-        }),
-        SETTINGS_ROW_TEXT,
-        scale,
-    ));
-    col = col.push(settings_slot(
-        ref_group.filter(|_| has_refs).map(|(current, phones)| {
-            settings_reference_pick(
-                &OutputLevel::ALL.map(|level| level.label()),
-                &OutputLevel::ALL.map(|level| level.code()),
-                current,
-                scale,
-                if phones {
-                    Message::PhonesRefSelected
-                } else {
-                    Message::LineOutRefSelected
-                },
-            )
-        }),
-        SETTINGS_ROW_PICK,
-        scale,
-    ));
+            .into();
+        layers.push(settings_slot_layer(ref_label, centred(slots.buttons_centre, ctrl_h) - 2.0 * scale - label_h, content_w, panel_h));
+        let dropdown = settings_reference_pick(
+            &OutputLevel::ALL.map(|level| level.label()),
+            &OutputLevel::ALL.map(|level| level.code()),
+            current,
+            scale,
+            if phones {
+                Message::PhonesRefSelected
+            } else {
+                Message::LineOutRefSelected
+            },
+        );
+        layers.push(settings_slot_layer(dropdown, centred(slots.buttons_centre, ctrl_h), content_w, panel_h));
+    }
 
-    // Row 4 — return FX.
-    let fx = caps.fx.then(|| {
+    // Return FX knob: its top aligns with the tops of the channel and
+    // FX faders (`middle_top`).
+    if caps.fx {
         let fx = state
             .device
             .outputs()
@@ -27452,7 +27504,7 @@ fn settings_popover(
             .map(|o| o.fx_return_db)
             .unwrap_or(-65.0);
         let modifiers = state.modifiers;
-        settings_knob_row(
+        let fx_row = settings_knob_row(
             column![
                 text("return")
                     .size(theme::TEXT_SM * scale)
@@ -27478,27 +27530,27 @@ fn settings_popover(
                 db_curve: true,
                 log_scale: false,
                 modifiers,
-                scale,
+                scale: ds,
                 on_change: Box::new(move |v| Message::FxReturnChanged(out, v)),
                 on_reset: Box::new(move || Message::FxReturnChanged(out, -65.0)),
             })
             .into(),
-        )
-    });
-    col = col.push(settings_slot(fx, SETTINGS_ROW_KNOB, scale));
+        );
+        layers.push(settings_slot_layer(fx_row, slots.middle_top * scale, content_w, panel_h));
+    }
 
-    // Row 5 — output phase pair.
-    let phase = caps.output_phase.then(|| {
+    // Output phase pair, centred on the Settings (gear) tab slot.
+    if caps.output_phase {
         let phase_button = |label: &'static str, idx: usize, on: bool| -> Element<'_, Message> {
             button(strip::centered_label(label, theme::TEXT_SM * scale))
                     .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                     .width(Length::Fill)
-                    .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                    .height(Length::Fixed(ctrl_h))
                     .style(theme::phase_button(on))
                     .on_press(Message::OutputPhaseChanged(idx, !on))
                     .into()
         };
-        if p.stereo_linked || cr {
+        let phase = if p.stereo_linked || cr {
             let left = out & !1;
             let right = left + 1;
             let left_on = state.device.outputs().get(left).is_some_and(|o| o.phase_l);
@@ -27515,11 +27567,11 @@ fn settings_popover(
                 state.device.outputs().get(out).is_some_and(|o| o.phase_r)
             };
             row![phase_button("Ø", out, on)].width(Length::Fill).into()
-        }
-    });
-    col = col.push(settings_slot(phase, SETTINGS_ROW_CTRL, scale));
+        };
+        layers.push(settings_slot_layer(phase, centred(slots.gear_centre, ctrl_h), content_w, panel_h));
+    }
 
-    // Row 6 — No Trim.
+    // No Trim, centred on the EQ tab slot.
     let no_trim_on = if p.stereo_linked {
         state
             .device
@@ -27529,21 +27581,21 @@ fn settings_popover(
     } else {
         state.device.outputs().get(out).is_some_and(|o| o.no_trim)
     };
-    let no_trim = caps.no_trim.then(|| {
-        button(strip::centered_label("no trim", theme::TEXT_SM * scale))
+    if caps.no_trim {
+        let no_trim = button(strip::centered_label("no trim", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                .height(Length::Fixed(ctrl_h))
                 .style(theme::stereo_button(no_trim_on))
                 .on_press(Message::NoTrimChanged(out, !no_trim_on))
-                .into()
-    });
-    col = col.push(settings_slot(no_trim, SETTINGS_ROW_CTRL, scale));
+                .into();
+        layers.push(settings_slot_layer(no_trim, centred(slots.eq_centre, ctrl_h), content_w, panel_h));
+    }
 
-    // Row 7 — reserved for the Talkback source/level rows.
-    col = col.push(settings_slot(None, SETTINGS_ROW_TEXT, scale));
+    // The Dynamics tab slot stays empty between No Trim and Talkback.
 
-    // Row 8 — Talkback receive.
+    // Talkback receive, centred on the strip's level-readout row. The
+    // Talkback receive row stays empty on Control Room channels.
     let talkback_on = if p.stereo_linked {
         state
             .device
@@ -27553,35 +27605,33 @@ fn settings_popover(
     } else {
         state.device.outputs().get(out).is_some_and(|o| o.talkback)
     };
-    // The Talkback receive row stays empty on Control Room channels.
     let is_control_room =
         state.assign.iter().flatten().any(|pair| *pair == out / 2);
-    let talkback = (caps.talkback && !is_control_room).then(|| {
-        button(strip::centered_label("talkback", theme::TEXT_SM * scale))
+    if caps.talkback && !is_control_room {
+        let talkback = button(strip::centered_label("talkback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                .height(Length::Fixed(ctrl_h))
                 .style(theme::stereo_button(talkback_on))
                 .on_press(Message::TalkbackReceiveChanged(out, !talkback_on))
-                .into()
-    });
-    col = col.push(settings_slot(talkback, SETTINGS_ROW_CTRL, scale));
+                .into();
+        layers.push(settings_slot_layer(talkback, centred(slots.level_centre, ctrl_h), content_w, panel_h));
+    }
 
-    // Row 9 — loopback.
-    let loopback = p.loopback_supported.then(|| {
-        button(strip::centered_label("loopback", theme::TEXT_SM * scale))
+    // Loopback sits at the very bottom of the panel.
+    if p.loopback_supported {
+        let loopback = button(strip::centered_label("loopback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
-                .height(Length::Fixed(SETTINGS_CONTROL_H * scale))
+                .height(Length::Fixed(ctrl_h))
                 .style(theme::stereo_button(p.loopback))
                 .on_press(Message::LoopbackChanged(out, !p.loopback))
-                .into()
-    });
-    col = col.push(settings_slot(loopback, SETTINGS_ROW_CTRL, scale));
+                .into();
+        layers.push(settings_slot_layer(loopback, panel_h - ctrl_h, content_w, panel_h));
+    }
 
-    flyout_card(col, width, scale)
+    settings_stack(layers, width, content_w, panel_h, scale)
 }
-
 /// The Dynamics flyout: Compressor, Expander, the shared CompEx gain/attack/
 /// release and Auto Level, in the order of the UCX manual (§25.3.3).
 /// The Dynamics flyout's content, built on the same four-stack
