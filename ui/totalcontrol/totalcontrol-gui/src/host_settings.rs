@@ -1,19 +1,23 @@
-//! Controller configuration types and the session unit cache.
+//! The session unit cache, plus re-exports of the controller
+//! configuration types (their one implementation lives in core).
 //!
 //! The GUI is a TCS client: operational settings (OSC, MIDI controllers,
 //! ARC, engine, OVR, startup policy, audio performance) live in TCS
 //! settings and arrive over the link.  Nothing in this module is
 //! persisted.  `HostSettings` here is only the in-memory cache of which
-//! unit is active this session and where its current workspace file is;
-//! the type name is kept because the controller types below share the
-//! module.
+//! unit is active this session and where its current workspace file is.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-
 use crate::prefs::SyncDirection;
+
+/// The controller configuration types. The one implementation lives in
+/// core (`totalcontrol_core::controllers::settings`); this re-export
+/// keeps the historical crate path.
+pub use totalcontrol_core::controllers::settings::{
+    ControllerSettings, ControllerValue,
+};
 
 /// Full-scale samples that trigger OVR, as exposed by TotalMix FX.
 pub const OVR_SAMPLES_MIN: u8 = 1;
@@ -33,53 +37,6 @@ pub struct UnitSettings {
     pub current_workspace: Option<PathBuf>,
     pub sync_direction: Option<SyncDirection>,
     pub always_init_device: bool,
-}
-
-/// One controller option value: a checkbox boolean or a choice string.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ControllerValue {
-    Bool(bool),
-    Choice(String),
-}
-
-/// One device's controller choice: input and output enable plus the
-/// protocol id. The key is `device:<i>` for the open unit's ports and
-/// `<card_id>:<i>` for a separate USB card.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DeviceChoice {
-    pub input: bool,
-    pub output: bool,
-    pub protocol: String,
-}
-
-/// The generic MIDI controller settings (Settings > MIDI and OSC, MIDI
-/// part). Option values are keyed by protocol id and option key;
-/// assignments by protocol id and control id.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ControllerSettings {
-    /// Master enable of the MIDI part.
-    pub enabled: bool,
-    pub show_log: bool,
-    pub devices: BTreeMap<String, DeviceChoice>,
-    pub values: BTreeMap<String, BTreeMap<String, ControllerValue>>,
-    pub assignments: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-impl ControllerSettings {
-    pub fn device(&self, key: &str) -> DeviceChoice {
-        self.devices.get(key).cloned().unwrap_or_default()
-    }
-
-    pub fn values_for(&self, protocol: &str) -> BTreeMap<String, ControllerValue> {
-        self.values.get(protocol).cloned().unwrap_or_default()
-    }
-
-    pub fn assignments_for(&self, protocol: &str) -> BTreeMap<String, String> {
-        self.assignments.get(protocol).cloned().unwrap_or_default()
-    }
 }
 
 /// The session unit cache: the active unit key and per-unit records.
@@ -137,7 +94,7 @@ mod tests {
         settings.enabled = true;
         settings.devices.insert(
             "device:0".into(),
-            DeviceChoice { input: true, output: true, protocol: "mackie_control".into() },
+            totalcontrol_core::controllers::settings::DeviceChoice { input: true, output: true, protocol: "mackie_control".into() },
         );
         settings.values.entry("mackie_control".into()).or_default().insert(
             "full_lcd".into(),

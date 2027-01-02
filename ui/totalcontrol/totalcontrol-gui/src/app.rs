@@ -3408,6 +3408,56 @@ pub enum Message {
     HostVolumeUnity,
 }
 
+impl From<totalcontrol_core::controllers::message::SurfaceMessage> for Message {
+    fn from(message: totalcontrol_core::controllers::message::SurfaceMessage) -> Message {
+        use totalcontrol_core::controllers::message::SurfaceMessage as S;
+        match message {
+        S::VolumeChanged(f0, f1, f2) => Message::VolumeChanged(f0, f1, f2),
+        S::PanChanged(f0, f1, f2) => Message::PanChanged(f0, f1, f2),
+        S::Mute(f0, f1) => Message::Mute(f0, f1),
+        S::Solo(f0, f1) => Message::Solo(f0, f1),
+        S::Gain(f0, f1) => Message::Gain(f0, f1),
+        S::RmeGainRight(f0, f1) => Message::RmeGainRight(f0, f1),
+        S::Phantom(f0, f1) => Message::Phantom(f0, f1),
+        S::LevelChanged(f0, f1) => Message::LevelChanged(f0, f1),
+        S::TrimChanged(f0, f1) => Message::TrimChanged(f0, f1),
+        S::EqBandType(f0, f1, f2) => Message::EqBandType(f0, f1, f2),
+        S::EqBandFreq(f0, f1, f2) => Message::EqBandFreq(f0, f1, f2),
+        S::EqBandQ(f0, f1, f2) => Message::EqBandQ(f0, f1, f2),
+        S::EqBandGain(f0, f1, f2) => Message::EqBandGain(f0, f1, f2),
+        S::EqLowCutFreq(f0, f1) => Message::EqLowCutFreq(f0, f1),
+        S::EqLowCutSlope(f0, f1) => Message::EqLowCutSlope(f0, f1),
+        S::FxReturnChanged(f0, f1) => Message::FxReturnChanged(f0, f1),
+        S::FxSendChanged(f0, f1) => Message::FxSendChanged(f0, f1),
+        S::ChannelWidthChanged(f0, f1) => Message::ChannelWidthChanged(f0, f1),
+        S::RmeRename(f0, f1) => Message::RmeRename(f0, f1),
+        S::RmeMasterVolume(f0) => Message::RmeMasterVolume(f0),
+        S::RmeToggle(f0) => Message::RmeToggle(f0),
+        S::RmeSelect(f0, f1) => Message::RmeSelect(f0, f1),
+        S::SelectOutput(f0) => Message::SelectOutput(f0),
+        S::CueChanged(f0, f1) => Message::CueChanged(f0, f1),
+        S::MackieAction(f0) => Message::MackieAction(f0),
+        S::MackiePanNudge(f0, f1, f2) => Message::MackiePanNudge(f0, f1, f2),
+        S::MackieHandshake(f0, f1) => Message::MackieHandshake(f0, f1),
+        S::ExternalInput(f0) => Message::ExternalInput(f0),
+        S::Dim(f0) => Message::Dim(f0),
+        S::SpeakerB(f0) => Message::SpeakerB(f0),
+        S::ControlRoomMono(f0) => Message::ControlRoomMono(f0),
+        S::TalkbackChanged(f0) => Message::TalkbackChanged(f0),
+        S::SnapshotClicked(f0) => Message::SnapshotClicked(f0),
+        S::LayoutClicked(f0) => Message::LayoutClicked(f0),
+        S::GroupLinkToggle(f0, f1) => Message::GroupLinkToggle(f0, f1),
+        S::RmeDynamicsField { channel, field, value } => Message::RmeDynamicsField { channel, field, value },
+        S::OscRmeFx { echo, field, value } => Message::OscRmeFx { echo, field, value },
+        S::RoomEqField { output, band, field, value } => Message::RoomEqField { output, band, field, value },
+        S::EncoderNudge { target, db } => Message::EncoderNudge { target, db },
+        S::ControlRoomRecall => Message::ControlRoomRecall,
+        S::Undo => Message::Undo,
+        S::Redo => Message::Redo,
+        }
+    }
+}
+
 /// The two inline text fields a strip can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditField {
@@ -13821,12 +13871,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 &ev,
             );
             for cev in &events {
-                dispatch.extend(crate::controllers::engine::dispatch(
-                    &map,
-                    &mut state.controller_instances[inst].state,
-                    &ctx,
-                    cev,
-                ));
+                dispatch.extend(
+                    crate::controllers::engine::dispatch(
+                        &map,
+                        &mut state.controller_instances[inst].state,
+                        &ctx,
+                        cev,
+                    )
+                    .into_iter()
+                    .map(Message::from),
+                );
             }
         }
         if loopback {
@@ -13891,7 +13945,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         match parsed {
             Some(messages) => {
                 for message in messages {
-                    let _ = update(state, message);
+                    let _ = update(state, Message::from(message));
                 }
             }
             None => log::debug!("OSC: unsupported classic path {addr} {args:?}"),

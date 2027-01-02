@@ -9,15 +9,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
-use totalcontrol_core::program_keys::{encoder_code_for_slot, ProgramKeysConfig};
-use totalcontrol_core::ChannelId;
+use crate::program_keys::{encoder_code_for_slot, ProgramKeysConfig};
+use crate::ChannelId;
 
-use crate::app::Message;
-use crate::host_settings::ControllerValue;
-use crate::mackie::{
+use super::message::SurfaceMessage as Message;
+use crate::controllers::settings::ControllerValue;
+use crate::controllers::mackie::{
     self, fader_to_gain, MackieAction, MackieNav, MidiEvent, StripFeedback, Window, STRIPS,
 };
-use crate::osc_rme::{fader_db, Bus, RmeToggle};
+use crate::controllers::osc_rme::{fader_db, Bus, RmeToggle};
 
 use super::expr::Vars;
 use super::map::{Argument, Class, ControllerMap, Expanded, Kind, Mode};

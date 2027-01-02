@@ -14,19 +14,27 @@ mod audio_perf;
 mod about;
 mod app;
 mod control_only;
-mod controllers;
+/// The shared controller engine lives in core; this re-export keeps
+/// the historical crate path for the surface code.
+mod controllers {
+    pub use totalcontrol_core::controllers::*;
+}
 mod device_service;
 mod gui_config;
 mod host_settings;
 mod icon;
 mod layouts;
 mod tc_client;
-mod mackie;
+mod mackie {
+    pub use totalcontrol_core::controllers::mackie::*;
+}
 mod matrix;
 mod midi;
 mod osc;
 mod osc_global;
-mod osc_rme;
+mod osc_rme {
+    pub use totalcontrol_core::controllers::osc_rme::*;
+}
 mod prefs;
 mod scenes;
 mod sidebar;

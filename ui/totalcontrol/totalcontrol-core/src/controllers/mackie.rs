@@ -22,10 +22,10 @@
 
 #![allow(dead_code)]
 
-use totalcontrol_core::ChannelId;
+use crate::ChannelId;
 
-use crate::app::Message;
-use crate::osc_rme::Bus;
+use super::message::SurfaceMessage as Message;
+use crate::controllers::osc_rme::Bus;
 
 /// Independent MIDI remotes in TotalMix FX.  This version exposes the
 /// device's own ports: up to two.
@@ -467,7 +467,7 @@ fn set_bus(nav: &mut MackieNav, strip_counts: [usize; 3], bus: Bus) {
 /// Fader position (normalized 0..1) to linear gain, through the RME fader
 /// curve.  Identical to the OSC scale.
 pub fn fader_to_gain(p: f32) -> f32 {
-    let db = crate::osc_rme::fader_db(p);
+    let db = crate::controllers::osc_rme::fader_db(p);
     if db <= -65.0 {
         0.0
     } else {
@@ -548,7 +548,7 @@ pub fn parse(
 fn fader_message(nav: &MackieNav, cid: ChannelId, p: f32) -> Message {
     if nav.trim && !matches!(cid, ChannelId::Output(_)) {
         // Trim mode: the fader writes the channel trim in dB.
-        Message::TrimChanged(cid, crate::osc_rme::fader_db(p))
+        Message::TrimChanged(cid, crate::controllers::osc_rme::fader_db(p))
     } else {
         let out = match cid {
             ChannelId::Output(i) => i,
@@ -568,7 +568,7 @@ fn parse_note(
     strip_counts: [usize; 3],
     submix_count: usize,
 ) -> Option<Vec<Message>> {
-    use crate::osc_rme::RmeToggle as T;
+    use crate::controllers::osc_rme::RmeToggle as T;
     let strip = |n: u8| -> Option<ChannelId> { window.get(n as usize).copied().flatten() };
     let mut msgs = Vec::new();
     match note {
@@ -734,7 +734,7 @@ fn parse_cc(
             _ => nav.submix,
         };
         return Some(vec![if nav.trim && row != 2 {
-            Message::TrimChanged(cid, crate::osc_rme::fader_db(p))
+            Message::TrimChanged(cid, crate::controllers::osc_rme::fader_db(p))
         } else {
             Message::VolumeChanged(cid, out, fader_to_gain(p))
         }]);
@@ -1211,7 +1211,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             msgs[0],
-            Message::RmeToggle(crate::osc_rme::RmeToggle::Mute(ChannelId::Input(2)))
+            Message::RmeToggle(crate::controllers::osc_rme::RmeToggle::Mute(ChannelId::Input(2)))
         ));
     }
 
@@ -1301,7 +1301,7 @@ mod tests {
 
     #[test]
     fn control_room_buttons_map_to_the_rme_toggles() {
-        use crate::osc_rme::RmeToggle as T;
+        use crate::controllers::osc_rme::RmeToggle as T;
         let mut nav = MackieNav::default();
         for (note, want) in [
             (NOTE_STOP, T::MainDim),

@@ -1,8 +1,8 @@
 //! Surface messages: the GUI `Message` subset the OSC and MIDI
 //! translators emit, translated to link records and actions against
-//! a projected scene.  Argument shapes mirror the GUI definitions so
-//! the copied parsers (osc_rme, controllers/engine, mackie) compile
-//! against this enum unchanged in structure.
+//! a projected scene. The translators live in core and emit
+//! `SurfaceMessage`; the `From` conversion below maps each variant
+//! into this enum.
 
 use totalcontrol_core::channel::{EqBandType, InputEq, InputLevel};
 use totalcontrol_core::{ChannelId, Dynamics, Echo, Reverb, Scene, Sensitivity};
@@ -13,12 +13,7 @@ use totalcontrol_link::record::Record;
 use crate::mackie::MackieAction;
 use crate::osc_rme::RmeToggle;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupLink {
-    Mute,
-    Solo,
-    Fader,
-}
+pub use totalcontrol_core::controllers::message::GroupLink;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -97,6 +92,56 @@ pub enum Message {
     LayoutClicked(u8),
     GroupLinkToggle(usize, GroupLink),
     SelectOutput(usize),
+}
+
+impl From<totalcontrol_core::controllers::message::SurfaceMessage> for Message {
+    fn from(message: totalcontrol_core::controllers::message::SurfaceMessage) -> Message {
+        use totalcontrol_core::controllers::message::SurfaceMessage as S;
+        match message {
+        S::VolumeChanged(f0, f1, f2) => Message::VolumeChanged(f0, f1, f2),
+        S::PanChanged(f0, f1, f2) => Message::PanChanged(f0, f1, f2),
+        S::Mute(f0, f1) => Message::Mute(f0, f1),
+        S::Solo(f0, f1) => Message::Solo(f0, f1),
+        S::Gain(f0, f1) => Message::Gain(f0, f1),
+        S::RmeGainRight(f0, f1) => Message::RmeGainRight(f0, f1),
+        S::Phantom(f0, f1) => Message::Phantom(f0, f1),
+        S::LevelChanged(f0, f1) => Message::LevelChanged(f0, f1),
+        S::TrimChanged(f0, f1) => Message::TrimChanged(f0, f1),
+        S::EqBandType(f0, f1, f2) => Message::EqBandType(f0, f1, f2),
+        S::EqBandFreq(f0, f1, f2) => Message::EqBandFreq(f0, f1, f2),
+        S::EqBandQ(f0, f1, f2) => Message::EqBandQ(f0, f1, f2),
+        S::EqBandGain(f0, f1, f2) => Message::EqBandGain(f0, f1, f2),
+        S::EqLowCutFreq(f0, f1) => Message::EqLowCutFreq(f0, f1),
+        S::EqLowCutSlope(f0, f1) => Message::EqLowCutSlope(f0, f1),
+        S::FxReturnChanged(f0, f1) => Message::FxReturnChanged(f0, f1),
+        S::FxSendChanged(f0, f1) => Message::FxSendChanged(f0, f1),
+        S::ChannelWidthChanged(f0, f1) => Message::ChannelWidthChanged(f0, f1),
+        S::RmeRename(f0, f1) => Message::RmeRename(f0, f1),
+        S::RmeMasterVolume(f0) => Message::RmeMasterVolume(f0),
+        S::RmeToggle(f0) => Message::RmeToggle(f0),
+        S::RmeSelect(f0, f1) => Message::RmeSelect(f0, f1),
+        S::SelectOutput(f0) => Message::SelectOutput(f0),
+        S::CueChanged(f0, f1) => Message::CueChanged(f0, f1),
+        S::MackieAction(f0) => Message::MackieAction(f0),
+        S::MackiePanNudge(f0, f1, f2) => Message::MackiePanNudge(f0, f1, f2),
+        S::MackieHandshake(f0, f1) => Message::MackieHandshake(f0, f1),
+        S::ExternalInput(f0) => Message::ExternalInput(f0),
+        S::Dim(f0) => Message::Dim(f0),
+        S::SpeakerB(f0) => Message::SpeakerB(f0),
+        S::ControlRoomMono(f0) => Message::ControlRoomMono(f0),
+        S::TalkbackChanged(f0) => Message::TalkbackChanged(f0),
+        S::SnapshotClicked(f0) => Message::SnapshotClicked(f0),
+        S::LayoutClicked(f0) => Message::LayoutClicked(f0),
+        S::GroupLinkToggle(f0, f1) => Message::GroupLinkToggle(f0, f1),
+        S::RmeDynamicsField { channel, field, value } => Message::RmeDynamicsField { channel, field, value },
+        S::OscRmeFx { echo, field, value } => Message::OscRmeFx { echo, field, value },
+        S::RoomEqField { output, band, field, value } => Message::RoomEqField { output, band, field, value },
+        S::EncoderNudge { target, db } => Message::EncoderNudge { target, db },
+        S::ControlRoomRecall => Message::ControlRoomRecall,
+        S::Undo => Message::Undo,
+        S::Redo => Message::Redo,
+        }
+    }
 }
 
 pub struct SurfaceState {
