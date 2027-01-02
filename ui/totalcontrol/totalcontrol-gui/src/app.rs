@@ -29053,16 +29053,19 @@ fn settings_popover(
 /// - row 2: the amplitude plot, full panel width, with the
 ///   expander (green), unity (blue) and compressor (red) segments
 ///   of the transfer curve;
-/// - row 3: the shared gain, attack and release knobs, each with
-///   its standard label under it;
+/// - row 3: the shared gain, attack and release knobs on the
+///   lighter band, each with its standard label under it, at the
+///   same distance from the knob as the Auto Level labels;
 /// - row 4: the section row — `compressor` over the compressor
 ///   column (aligned under Attack), `expander` over the expander
-///   column (aligned under Release);
+///   column (aligned under Release) — standing close over the
+///   threshold knobs on the standard panel surface;
 /// - rows 5-6: the threshold and ratio knobs, compressor red and
 ///   expander green, with the row labels in the label stack;
 /// - last row: the two-line `auto`/`level` button in the label
 ///   stack and the Auto Level knobs (max gain, headroom, rise),
-///   each with its standard label under it.
+///   each with its standard label under it, on the lighter
+///   section band running to the panel bottom.
 ///
 /// All labels take the standard secondary text colour; only the
 /// knob arcs carry the section colours, through the one
@@ -29097,11 +29100,11 @@ fn dynamics_popover(
     let plot_top_gap = so.plot_top_gap * scale;
     let plot_gap = so.plot_gap * scale;
     let knob_gap = so.knob_gap * scale;
-    let btn_h = so.section_row_h * scale;
     let header_h = so.header_h * scale;
     let top_pad = so.header_top(&state.layout.geometry) * scale;
     let panel_h = state.layout.geometry.strip_h * scale;
     let label_h = so.knob_label_h * scale;
+    let tight_gap = so.tight_gap * scale;
     // The plot takes the remainder of the panel budget.
     let plot_h = so.plot_height(
         crate::widgets::layout::SlideoutPanel::Dynamics,
@@ -29138,8 +29141,9 @@ fn dynamics_popover(
     };
 
     // One knob in its stack cell, optionally with the standard
-    // label under it (the label area is the grid's reserved
-    // `knob_label_h`, so labeled rows budget exactly).
+    // label under it in the grid's reserved `knob_label_h`, so
+    // labeled rows budget exactly and every label stands the
+    // same distance under its knob (GUI-SPEC §6).
     #[allow(clippy::too_many_arguments)]
     let cell = |label: Option<&'static str>,
                 unit: Option<&'static str>,
@@ -29254,7 +29258,10 @@ fn dynamics_popover(
     col = col.push(gap_row(plot_gap));
 
     // Row 3: shared gain, attack and release, standard labels
-    // under the knobs; the label stack stays empty in this row.
+    // under the knobs at the Auto Level labels' distance; the
+    // label stack stays empty in this row. The row stands on
+    // the lighter section band edge to edge, the same step the
+    // Auto Level band at the panel bottom takes (GUI-SPEC §6).
     let shared_color = theme::section_color(theme::text_primary(), d.on);
     let shared_row = row![
         blank_cell(),
@@ -29294,25 +29301,32 @@ fn dynamics_popover(
     ]
     .spacing(guard)
     .align_y(iced::Alignment::Start);
-    col = col.push(eq_guard_row(shared_row.into(), pad));
+    col = col.push(
+        container(eq_guard_row(shared_row.into(), pad))
+            .width(Length::Fill)
+            .style(theme::section_band),
+    );
     col = col.push(gap_row(row_gap));
 
     // Row 4: the section row. The compressor heading stands over
     // the compressor column, the expander heading over the
-    // expander column; the label and gain stacks stay empty.
+    // expander column; the label and gain stacks stay empty. The
+    // headings stand at the bottom of their label-height row,
+    // close over the threshold knobs under them, on the standard
+    // panel surface.
     let heading = |content: &'static str| {
         container(label_text(content))
             .width(Length::Fixed(knob_w))
             .center_x(Length::Fixed(knob_w))
-            .height(Length::Fixed(btn_h))
-            .align_y(iced::Alignment::Center)
+            .height(Length::Fixed(label_h))
+            .align_y(iced::Alignment::End)
     };
     let section_row = row![blank_cell(), blank_knob(), heading("compressor"), heading("expander"),]
         .spacing(guard)
         .align_y(iced::Alignment::Center)
-        .height(Length::Fixed(btn_h));
+        .height(Length::Fixed(label_h));
     col = col.push(eq_guard_row(section_row.into(), pad));
-    col = col.push(gap_row(knob_gap));
+    col = col.push(gap_row(tight_gap));
 
     // Row 5: thresholds. Compressor red, expander green, both
     // dimmed by the Dynamics section's desaturation law.
@@ -29457,7 +29471,11 @@ fn dynamics_popover(
     .align_y(iced::Alignment::Start);
     // The Auto Level row is its own section: it stands on the
     // lighter section band edge to edge, the panel surface behind
-    // the Dynamics section's rows (GUI-SPEC §4.5).
+    // the Dynamics section's rows (GUI-SPEC §4.5). The band runs
+    // to the panel bottom — the body below carries no bottom pad
+    // — so the Auto Level knobs stand at the EQ low-cut knob's
+    // height and their labels in the strip bottom band, where
+    // the submix selector stands (GUI-SPEC §6).
     col = col.push(
         container(eq_guard_row(auto_row.into(), pad))
             .width(Length::Fill)
@@ -29473,7 +29491,9 @@ fn dynamics_popover(
         container(col)
             .padding(iced::Padding {
                 top: top_pad,
-                bottom: pad,
+                // No bottom pad: the Auto Level band at the column's
+                // foot runs to the panel bottom.
+                bottom: 0.0,
                 left: 0.0,
                 right: 0.0,
             })
