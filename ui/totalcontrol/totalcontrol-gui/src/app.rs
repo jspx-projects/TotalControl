@@ -22398,8 +22398,7 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     // The four settings pages as tabs: each tab shows the same rows,
     // storing that controller's settings (GUI-SPEC §1.4). A rule runs
     // under the strip to the window's right edge: the shown tab
-    // determines everything below it. The selected tab's face covers
-    // the rule beneath it, one gap in the line.
+    // determines everything below it.
     let mut tab_row = row![].spacing(2).align_y(iced::Alignment::Center);
     for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
         let mut tab = button(arc_menu_label(
@@ -22419,15 +22418,9 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
             background: Some(iced::Background::Color(theme::border())),
             ..container::Style::default()
         });
-    let tab_strip: Element<'static, Message> = stack(vec![
-        column![iced::widget::Space::new().height(Length::Fill), tab_rule]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        tab_row.width(Length::Fill).into(),
-    ])
-    .width(Length::Fill)
-    .into();
+    let tab_strip: Element<'static, Message> = column![tab_row.width(Length::Fill), tab_rule]
+        .width(Length::Fill)
+        .into();
 
     let mut controller_items: Vec<DialogItem<'static>> = vec![
         DialogItem::Row(RowDef::full(tab_strip)),
