@@ -29054,8 +29054,8 @@ fn settings_popover(
 ///   expander (green), unity (blue) and compressor (red) segments
 ///   of the transfer curve;
 /// - row 3: the shared gain, attack and release knobs on the
-///   lighter section band, each with its label at the bottom of
-///   the knob, over the knob's bottom margin;
+///   lighter band, each with its standard label under it, at the
+///   same distance from the knob as the Auto Level labels;
 /// - row 4: the section row — `compressor` over the compressor
 ///   column (aligned under Attack), `expander` over the expander
 ///   column (aligned under Release) — standing close over the
@@ -29105,10 +29105,6 @@ fn dynamics_popover(
     let panel_h = state.layout.geometry.strip_h * scale;
     let label_h = so.knob_label_h * scale;
     let tight_gap = so.tight_gap * scale;
-    // The full knob box height (the unit knobs' canvas height):
-    // a shared label standing at the bottom of its knob overlays
-    // this height, so no label height is reserved under the knob.
-    let knob_full_h = so.knob_box(&state.layout.visual) * scale;
     // The plot takes the remainder of the panel budget.
     let plot_h = so.plot_height(
         crate::widgets::layout::SlideoutPanel::Dynamics,
@@ -29144,15 +29140,12 @@ fn dynamics_popover(
             .center_x(Length::Fixed(knob_w))
     };
 
-    // One knob in its stack cell, optionally with its label. A
-    // label in flow stands under the knob in the grid's reserved
-    // `knob_label_h`, so labeled rows budget exactly. A label at
-    // the knob's bottom overlays the knob cell instead — it
-    // stands over the knob's bottom margin, and the row reserves
-    // no label height (the shared row, GUI-SPEC §6).
+    // One knob in its stack cell, optionally with the standard
+    // label under it in the grid's reserved `knob_label_h`, so
+    // labeled rows budget exactly and every label stands the
+    // same distance under its knob (GUI-SPEC §6).
     #[allow(clippy::too_many_arguments)]
     let cell = |label: Option<&'static str>,
-                label_at_bottom: bool,
                 unit: Option<&'static str>,
                 colour: Color,
                 arc_from_center: bool,
@@ -29196,16 +29189,6 @@ fn dynamics_popover(
             knob_w,
         );
         match label {
-            Some(label) if label_at_bottom => iced::widget::Stack::new()
-                .push(knob_el)
-                .push(
-                    container(label_text(label))
-                        .width(Length::Fixed(knob_w))
-                        .height(Length::Fixed(knob_full_h))
-                        .center_x(Length::Fixed(knob_w))
-                        .align_y(iced::Alignment::End),
-                )
-                .into(),
             Some(label) => column![
                 knob_el,
                 container(label_text(label))
@@ -29274,17 +29257,16 @@ fn dynamics_popover(
     col = col.push(dynamics_plot(d, plot_h, scale));
     col = col.push(gap_row(plot_gap));
 
-    // Row 3: shared gain, attack and release, labels at the
-    // bottom of the knobs; the label stack stays empty in this
-    // row. The row stands on the lighter section band edge to
-    // edge, the same step the Auto Level band at the panel
-    // bottom takes (GUI-SPEC §6).
+    // Row 3: shared gain, attack and release, standard labels
+    // under the knobs at the Auto Level labels' distance; the
+    // label stack stays empty in this row. The row stands on
+    // the lighter section band edge to edge, the same step the
+    // Auto Level band at the panel bottom takes (GUI-SPEC §6).
     let shared_color = theme::section_color(theme::text_primary(), d.on);
     let shared_row = row![
         blank_cell(),
         cell(
             Some("gain"),
-            true,
             Some("dB"),
             shared_color,
             true,
@@ -29296,7 +29278,6 @@ fn dynamics_popover(
         ),
         cell(
             Some("attack"),
-            true,
             Some("ms"),
             shared_color,
             false,
@@ -29308,7 +29289,6 @@ fn dynamics_popover(
         ),
         cell(
             Some("release"),
-            true,
             Some("ms"),
             shared_color,
             false,
@@ -29355,7 +29335,6 @@ fn dynamics_popover(
         blank_knob(),
         cell(
             None,
-            false,
             None,
             theme::dyn_comp_color(d.on),
             false,
@@ -29367,7 +29346,6 @@ fn dynamics_popover(
         ),
         cell(
             None,
-            false,
             None,
             theme::dyn_exp_color(d.on),
             false,
@@ -29389,7 +29367,6 @@ fn dynamics_popover(
         blank_knob(),
         cell(
             None,
-            false,
             None,
             theme::dyn_comp_color(d.on),
             false,
@@ -29401,7 +29378,6 @@ fn dynamics_popover(
         ),
         cell(
             None,
-            false,
             None,
             theme::dyn_exp_color(d.on),
             false,
@@ -29459,7 +29435,6 @@ fn dynamics_popover(
             .align_y(iced::Alignment::Center),
         cell(
             Some("max gain"),
-            false,
             None,
             auto_color,
             false,
@@ -29471,7 +29446,6 @@ fn dynamics_popover(
         ),
         cell(
             Some("headroom"),
-            false,
             None,
             auto_color,
             false,
@@ -29483,7 +29457,6 @@ fn dynamics_popover(
         ),
         cell(
             Some("rise"),
-            false,
             None,
             auto_color,
             false,

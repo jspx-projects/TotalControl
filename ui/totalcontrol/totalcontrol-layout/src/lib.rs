@@ -1548,13 +1548,11 @@ impl Slideouts {
             // three bands (GUI-SPEC §6). The shared row's knobs are
             // unit knobs (full discs, one truncated segment taller
             // than a truncated knob box when truncation is on,
-            // funded here from the plot) and their labels stand at
-            // the bottom of the knobs, over the bottom margin: no
-            // label height is reserved for them. The heading row
-            // takes one label height close over the threshold
-            // knobs, and the Auto Level row keeps its reserved
-            // label height, its band running to the panel bottom
-            // with no bottom pad under it.
+            // funded here from the plot) with their labels under
+            // them, at the same distance as the Auto Level labels.
+            // The heading row takes one label height close over
+            // the threshold knobs, and the Auto Level band runs
+            // to the panel bottom with no bottom pad under it.
             SlideoutPanel::Dynamics => {
                 geometry.strip_h
                     - dyn_fixed
@@ -1564,7 +1562,7 @@ impl Slideouts {
                         + self.tight_gap
                         + self.knob_gap)
                     - 4.0 * knob
-                    - 2.0 * self.knob_label_h
+                    - 3.0 * self.knob_label_h
                     - unit_segment
             }
         }

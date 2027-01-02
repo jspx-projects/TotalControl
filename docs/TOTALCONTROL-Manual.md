@@ -1751,8 +1751,8 @@ The panel has:
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
   by both compressor and expander, on a lighter band across the top of
   the panel — these three knobs carry their unit (`dB`, `ms`, `ms`) just
-  inside the bottom of the knob's circle, and their name labels sit at
-  the bottom of the knobs;
+  inside the bottom of the knob's circle, with their name labels under
+  them;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
 - an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green),
   the two columns on the panel's standard surface between the bands;

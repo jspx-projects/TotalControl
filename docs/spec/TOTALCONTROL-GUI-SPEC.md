@@ -2753,7 +2753,7 @@ strips have no Dynamics.
 |---|---|
 | Header | `DYN` enable button at the left (hugging its label, like `EQ`), hamburger menu button in the fourth stack |
 | Plot | The amplitude graph, full panel width |
-| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label at the bottom of the knob, over the knob's bottom margin; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle. The row stands on the lighter section band edge to edge |
+| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob, at the same distance from the knob as the Auto Level labels; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle. The row stands on the lighter section band edge to edge |
 | Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour), standing close over the threshold knobs: a label-height row ending a tight gap above them |
 | Threshold | Compressor −60..0 dB (red arc), expander −99..−20 dB (green arc); row label `threshold` over `dB` in the label stack |
 | Ratio | Compressor 1..10 (red arc), expander 1..10 (green arc); row label `ratio` in the label stack |
@@ -2772,10 +2772,11 @@ scrolling; the plot takes the height the grid leaves over, so it is as
 high as the panel budget allows. Three bands carry the rows: the shared
 row on the lighter band at the top, compressor and expander on the
 standard panel surface, and Auto Level on the lighter band at the
-bottom, running to the panel bottom. The shared labels stand at the
-bottoms of their knobs and the headings close over the threshold
-knobs, so no label height is reserved under the shared knobs and the
-height freed goes to the plot.
+bottom, running to the panel bottom. The headings stand close over
+the threshold knobs and the Auto Level band has no bottom guard
+under it, so the height freed goes to the plot. Every knob label
+stands the same distance under its knob, shared and Auto Level
+rows alike.
 
 The graph has input level on the horizontal axis and output level on the
 vertical axis. Both display axes start at −75 dB, the TotalMix FX plot
