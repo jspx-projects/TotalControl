@@ -92,12 +92,8 @@ impl Panel {
 
 /// Which of a group's three independent links (`GroupLinkToggle`
 /// flips) a click on one of its `M1`/`S1`/`1`-style cells targets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GroupLink {
-    Mute,
-    Solo,
-    Fader,
-}
+/// The one definition lives in core.
+pub use totalcontrol_core::controllers::message::GroupLink;
 
 /// One of the 4 storage places, one row per kind: `M<i>` mute, `S<i>`
 /// solo and `<i>` fader are three independent memberships that share

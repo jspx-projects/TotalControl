@@ -8,14 +8,16 @@
 
 pub mod audio_path_service;
 pub mod audio_perf;
-pub mod controllers;
+/// The shared controller engine lives in core; these re-exports keep
+/// the historical crate paths for the surface code.
+pub use totalcontrol_core::controllers;
 pub mod host_settings;
-pub mod mackie;
+pub use totalcontrol_core::controllers::mackie;
 pub mod osc;
 pub mod osc_feedback;
 pub mod surfaces;
 pub mod osc_global;
-pub mod osc_rme;
+pub use totalcontrol_core::controllers::osc_rme;
 pub mod surface_msg;
 pub mod backend;
 pub mod core_backend;

@@ -17,6 +17,7 @@ pub mod audio_path;
 #[cfg(feature = "alsa")]
 pub mod babyface_classic;
 pub mod capabilities;
+pub mod controllers;
 pub mod channel;
 pub mod device;
 pub mod error;

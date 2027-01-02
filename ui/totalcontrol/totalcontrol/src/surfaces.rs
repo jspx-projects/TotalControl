@@ -1525,9 +1525,11 @@ fn midi_instance_loop(
                 };
                 let events = crate::controllers::engine::decode(&map, &mut state, &ev);
                 for cev in &events {
-                    messages.extend(crate::controllers::engine::dispatch(
-                        &map, &mut state, &ctx, cev,
-                    ));
+                    messages.extend(
+                        crate::controllers::engine::dispatch(&map, &mut state, &ctx, cev)
+                            .into_iter()
+                            .map(crate::surface_msg::Message::from),
+                    );
                 }
             }
             if loopback {
@@ -1826,7 +1828,10 @@ pub fn spawn(
                                 if let Some(msgs) =
                                     crate::osc_rme::parse(&msg.addr, &msg.args, &mut w.rme)
                                 {
-                                    messages.extend(msgs);
+                                    messages.extend(
+                                        msgs.into_iter()
+                                            .map(crate::surface_msg::Message::from),
+                                    );
                                 }
                             }
                             for m in &messages {
@@ -2252,9 +2257,11 @@ mod tests {
                 arc_device_online: true,
             };
             for cev in crate::controllers::engine::decode(&map, &mut state, &ev) {
-                messages.extend(crate::controllers::engine::dispatch(
-                    &map, &mut state, &ctx, &cev,
-                ));
+                messages.extend(
+                    crate::controllers::engine::dispatch(&map, &mut state, &ctx, &cev)
+                        .into_iter()
+                        .map(crate::surface_msg::Message::from),
+                );
             }
         }
         assert!(!messages.is_empty(), "mackie fader produced messages");
