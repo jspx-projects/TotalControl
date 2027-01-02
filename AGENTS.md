@@ -305,6 +305,7 @@ addresses, writes, mechanisms, returns, unsupported controls.
   permission for that action.
 - Contributor communication needs the user's approval first. Draft the
   message for approval. Do not send unprompted.
+- Do not use the question tool. Ask questions as plain text in the reply.
 - The UI is part of this repository. No external development remote; the
   imported upstream history is on `archive/tuxmix-upstream`.
 - Preserve the user scene and `~/.config/totalcontrol/gui.json`. Leave
