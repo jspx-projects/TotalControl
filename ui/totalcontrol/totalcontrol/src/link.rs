@@ -1984,6 +1984,7 @@ const AUDIO_DEVICE_KEYS: &[&str] = &[
     "optical1_spdif",
     "optical2_format",
     "word_clock_termination",
+    "standalone_midi",
     "word_clock_single_speed",
     "spdif_professional",
 ];

@@ -10323,6 +10323,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
+            .get("standalone_midi")
+            .and_then(|v| v.as_bool())
+        {
+            self.device.submit_now(WriteOp::StandaloneMidi(value))
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
             .get("word_clock_single_speed")
             .and_then(|v| v.as_bool())
         {
@@ -18212,6 +18219,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "current_rate": device.device_rate(),
         "sample_rates": device.sample_rates(),
         "word_clock_termination": settings.word_clock_termination,
+        "standalone_midi": settings.standalone_midi,
         "word_clock_single_speed": settings.word_clock_single_speed,
         "spdif_professional": settings.spdif_professional,
         "input_sync": input_sync_json(device),
@@ -18241,6 +18249,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
             "optical_out": caps.optical_out,
             "optical_out_fs": caps.optical_out_fs,
             "word_clock_termination": caps.word_clock_termination,
+            "standalone_midi": caps.standalone_midi,
         },
     })
 }

@@ -404,6 +404,11 @@ pub struct DeviceSettings {
     /// Word-clock input termination (UCX options bit 3).
     #[serde(default, skip_serializing)]
     pub word_clock_termination: bool,
+    /// Standalone-MIDI gate (UCX word `0x3d43`): the unit firmware
+    /// executes a Mackie surface on DIN itself. Device-owned; read
+    /// back from the unit at open.
+    #[serde(default, skip_serializing)]
+    pub standalone_midi: bool,
     /// Digital input-source selector value: `false` = the first
     /// option (UFX: AES input; Fireface 802: XLR input), `true` =
     /// the second (UFX: ADAT2; Fireface 802: Optical 2). Register
@@ -694,6 +699,15 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Set the standalone-MIDI gate: the unit firmware executes a
+    /// Mackie surface on DIN itself.
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "standalone MIDI is not supported on this backend".into(),
+        ))
+    }
+
     /// Set the digital input-source selector (`true` = the second
     /// option: UFX ADAT2, Fireface 802 Optical 2).
     fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
@@ -870,6 +884,7 @@ pub trait RmeDevice {
             word_clock_single_speed: false,
             global_line_refs: false,
             word_clock_termination: false,
+            standalone_midi: false,
             clock_writable: self.protocol_features(),
             phones_paths: self
                 .profile_id()

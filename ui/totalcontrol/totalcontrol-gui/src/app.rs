@@ -2100,6 +2100,24 @@ impl DeviceHandle {
         Ok(())
     }
 
+    pub fn set_standalone_midi(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
+        if let DeviceHandle::Mirror(d) = self {
+            d.set_standalone_midi(on);
+            return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_standalone_midi(on);
+        }
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Fireface(d) = self {
+            return d.set_standalone_midi(on);
+        }
+        if let DeviceHandle::Mock(d) = self {
+            return d.set_standalone_midi(on);
+        }
+        Ok(())
+    }
+
     pub fn set_input_ms_proc(
         &mut self,
         idx: usize,
@@ -2999,6 +3017,7 @@ pub enum Message {
     SpdifProfessionalChanged(bool),
     WordClockSingleSpeedChanged(bool),
     WordClockTerminationChanged(bool),
+    StandaloneMidiChanged(bool),
     InputSourceChanged(bool),
     WordClockOutputChanged(bool),
     /// The CUE button on an Output strip — exclusive across every
@@ -12688,6 +12707,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SpdifProfessionalChanged(_)
             | Message::WordClockSingleSpeedChanged(_)
             | Message::WordClockTerminationChanged(_)
+            | Message::StandaloneMidiChanged(_)
             | Message::InputSourceChanged(_)
             | Message::WordClockOutputChanged(_)
             | Message::OpenRepoUrl
@@ -12756,6 +12776,7 @@ fn keep_device_settings(scene: &mut Scene, current: &Scene) {
     s.spdif_professional = d.spdif_professional;
     s.word_clock_single_speed = d.word_clock_single_speed;
     s.word_clock_termination = d.word_clock_termination;
+    s.standalone_midi = d.standalone_midi;
     s.input_source_adat2 = d.input_source_adat2;
     s.word_clock_output = d.word_clock_output;
     s.eq_for_record = d.eq_for_record;
@@ -12872,6 +12893,7 @@ fn changes_mix(message: &Message) -> bool {
         | Message::SpdifProfessionalChanged(_)
         | Message::WordClockSingleSpeedChanged(_)
         | Message::WordClockTerminationChanged(_)
+        | Message::StandaloneMidiChanged(_)
         | Message::InputSourceChanged(_)
         | Message::WordClockOutputChanged(_)
         | Message::Dim(_) => true,
@@ -17065,6 +17087,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "set_word_clock_termination", &e);
             }
             notify_osc_bool(state, "/word_clock_termination", on);
+        }
+        Message::StandaloneMidiChanged(on) => {
+            if let Err(e) = state.device.set_standalone_midi(on) {
+                fail(state, "set_standalone_midi", &e);
+            }
+            notify_osc_bool(state, "/standalone_midi", on);
         }
         Message::InputSourceChanged(on) => {
             if let Err(e) = state.device.set_input_source(on) {
@@ -22783,14 +22811,16 @@ fn midi_master_section(state: &TotalControl) -> crate::widgets::dialog::DialogSe
         "",
         vec![
             // The firmware standalone gate (E32): it addresses the unit,
-            // not a controller instance, and stays grayed until the
-            // per-family backend write lands (decoded for the packed
-            // families; the classic family has no decoded word yet).
+            // not a controller instance. Enabled only where the
+            // backend reports a decoded gate word (UCX, Fireface 802);
+            // grayed elsewhere, the classic family included.
             DialogItem::Row(RowDef::check(midi_check_elem(
                 "Standalone MIDI",
-                false,
-                Message::SetControllersEnabled(midi_on),
-                false,
+                state.device.settings().standalone_midi,
+                Message::StandaloneMidiChanged(
+                    !state.device.settings().standalone_midi,
+                ),
+                state.device.capabilities().standalone_midi,
                 text_size,
             ))),
             DialogItem::Row(RowDef::check(midi_check_elem(
@@ -37377,10 +37407,16 @@ mod tests {
         // The option is not an undo step, and it changes the device.
         let _ = update(&mut state, Message::WordClockTerminationChanged(true));
         assert!(state.device.settings().word_clock_termination);
+        let _ = update(&mut state, Message::StandaloneMidiChanged(true));
+        assert!(state.device.settings().standalone_midi);
         let _ = update(&mut state, Message::Undo);
         assert!(
             state.device.settings().word_clock_termination,
             "undoing a mixer edit must not roll back a device setting"
+        );
+        assert!(
+            state.device.settings().standalone_midi,
+            "undoing a mixer edit must not roll back the standalone gate"
         );
         assert!(
             state
@@ -37389,6 +37425,9 @@ mod tests {
                 .unwrap()
                 .settings
                 .word_clock_termination
+        );
+        assert!(
+            state.host_scene.as_ref().unwrap().settings.standalone_midi
         );
     }
 
@@ -38699,15 +38738,18 @@ mod tests {
         let _ = update(&mut state, Message::WordClockTerminationChanged(true));
         let _ = update(&mut state, Message::SpdifProfessionalChanged(true));
         let _ = update(&mut state, Message::WordClockSingleSpeedChanged(true));
+        let _ = update(&mut state, Message::StandaloneMidiChanged(true));
 
         let settings = state.device.settings();
         assert!(settings.word_clock_termination);
         assert!(settings.spdif_professional);
         assert!(settings.word_clock_single_speed);
+        assert!(settings.standalone_midi);
         let saved = &state.host_scene.as_ref().unwrap().settings;
         assert!(saved.word_clock_termination);
         assert!(saved.spdif_professional);
         assert!(saved.word_clock_single_speed);
+        assert!(saved.standalone_midi);
     }
 
     #[test]

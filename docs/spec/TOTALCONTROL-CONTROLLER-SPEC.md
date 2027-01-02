@@ -125,9 +125,13 @@ The UCX has no unit menu for this word; the host sets it (reference:
 TotalMix FX `Options/Enable MIDI Control`, stored in the Setups).
 Display models also expose it in the unit menu. The reference persists
 it as `DeviceSettings/StandAloneMidi` and flushes it on change.
-TO-BE: TotalControl edits the gate on the `midi` settings page,
-persists it in TCS settings, and the backend writes the family gate
-word. TotalControl does not write it yet (E32). Whether DIN input still forwards to the host
+TotalControl edits the gate on the `midi` settings page (§9).
+The gate is device-owned: the backend writes the family gate word
+(UCX `0x3d43` through the word-pair backend; Fireface 802 product
+`0x0a` through packed word `0x3d43`), the model reads it back at
+open and from live mirror words, and a scene apply never moves it.
+The capability reports the gate only where the word is decoded;
+elsewhere the checkbox is grayed. Whether DIN input still forwards to the host
 while the gate is on, so one surface would execute twice, is the open
 item in §13.
 
@@ -602,7 +606,7 @@ The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
-| 1 | Standalone MIDI | checkbox, the unit firmware gate (TO-BE, E32); independent of row 2 |
+| 1 | Standalone MIDI | checkbox, the unit firmware gate (§2.1); independent of row 2 |
 | 2 | Enable MIDI Control | checkbox, the master switch of the MIDI part |
 | 3 | Show MIDI debug log | checkbox |
 | 4 | Controller tabs `1`–`4` | tab strip at the head of the Controller section, with the slot's `In Use` checkbox |
@@ -762,7 +766,7 @@ the slot bits and the assigned colours to their state at open time.
 | Host USB MIDI and ARC USB on the TCS host: enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the GUI on that host runs its host domain (§2.1) |
 | GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
-| Standalone-MIDI gate | TCS settings | device word; the backend writes the family gate word (§2.1); TO-BE, E32 |
+| Standalone-MIDI gate | the unit | device word `0x3d43` (UCX, Fireface 802); read back at open and from live mirror words; a scene apply keeps the device value (§2.1) |
 | Visibility mask, controller slot bits | TCS-state per unit (host document); a standalone GUI's GUI config | one mask document per unit, published by the editing GUI and adopted by every linked GUI (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |

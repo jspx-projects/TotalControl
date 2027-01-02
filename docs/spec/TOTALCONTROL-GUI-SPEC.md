@@ -624,7 +624,7 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 |---|---|
 | Enable MIDI Control | checkbox, master switch of the MIDI part; enables the Controller section |
 | Show MIDI debug log | checkbox |
-| Standalone MIDI | checkbox, master block (TO-BE, E32) |
+| Standalone MIDI | checkbox, master block; the unit firmware gate |
 | Master block | generic area on the page surface above the controller tabs (§16.10): `Standalone MIDI`, `Enable MIDI Control`, `Show MIDI debug log` |
 | Controller tabs `1`–`4` | inner tab strip in the second row under the top strip (§16.10): the settings page the Controller rows below configure, with its `In Use` checkbox |
 | MIDI In | listbox: `None` plus one entry per USB MIDI port and per port of the open unit |
@@ -662,9 +662,12 @@ Its feedback goes to the slot's MIDI Out port, which may differ from its MIDI In
 Several instances run at once.
 The Protocol listbox and the Protocol options section configure the selected slot; their stored values belong to that slot.
 The `Standalone MIDI` checkbox writes the unit firmware gate
-([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1;
-TO-BE, E32). It is independent of `Enable MIDI`: it addresses the unit
-firmware, not a controller instance. It is grayed out until the per-family backend write lands (E32): families without a decoded gate word, the classic family included, stay grayed.
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+It is independent of `Enable MIDI`: it addresses the unit
+firmware, not a controller instance. It is enabled only where the
+backend reports a decoded gate word (UCX, Fireface 802); families
+without one, the classic family included, stay grayed. A failed
+write reports the error and the checkbox keeps the device value.
 The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
 Every listbox entry names its hosting domain ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1): a unit port is a device-domain entry and a USB port is a host-domain entry.
 The menu always lists the full port set: the unit's ports (device domain) and this GUI host's USB MIDI (host domain).

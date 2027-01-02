@@ -757,6 +757,8 @@ pub struct ReadableState {
     pub spdif_professional: bool,
     /// UC word-clock termination (options bit 0).
     pub word_clock_termination: bool,
+    /// Standalone-MIDI gate (word `0x3d43`).
+    pub standalone_midi: bool,
     /// UC word-clock single speed (options bit 6).
     pub word_clock_single_speed: bool,
     /// UC reference codes from `0x17` bits 6–11.
@@ -4579,6 +4581,10 @@ impl Fireface {
                 self.settings.word_clock_termination = value != 0;
                 log::info!("UCX word-clock termination 0x3d40 = {value}");
             }
+            0x3d43 => {
+                self.settings.standalone_midi = value != 0;
+                log::info!("UCX standalone-MIDI gate 0x3d43 = {value}");
+            }
             0x3d41 => {
                 // The mirror follows options-word bit 10: 0 = ADAT,
                 // 1 = SPDIF.
@@ -4773,6 +4779,7 @@ impl Fireface {
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
             word_clock_termination: self.settings.word_clock_termination,
+            standalone_midi: self.settings.standalone_midi,
             word_clock_single_speed: self.settings.word_clock_single_speed,
             line_out_ref: self.settings.line_out_ref,
             line_in_ref: self.settings.line_in_ref,
@@ -4942,6 +4949,19 @@ impl Fireface {
         } else {
             self.ucx_write_options()
         }
+    }
+
+    /// Standalone-MIDI gate: word `0x3d43` on the UCX only. The unit
+    /// firmware then executes a Mackie surface on DIN itself.
+    pub fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        if self.model != Model::Ucx {
+            return Err(Error::InvalidChannel(
+                "standalone MIDI writes are not decoded for this backend".into(),
+            ));
+        }
+        self.write_word(0x3d43, u16::from(on))?;
+        self.settings.standalone_midi = on;
+        Ok(())
     }
 
     /// Mark one hardware output as a Talkback receiver.  The flag is
@@ -7690,6 +7710,10 @@ impl RmeDevice for Fireface {
 
     fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_word_clock_termination(self, on)
+    }
+
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_standalone_midi(self, on)
     }
 
     fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
@@ -10569,6 +10593,7 @@ impl RmeDevice for Fireface {
         let device_phones = self.settings.phones_ref;
         let device_wc_single = self.settings.word_clock_single_speed;
         let device_wc_term = self.settings.word_clock_termination;
+        let device_standalone = self.settings.standalone_midi;
         let device_eq_for_record = self.settings.eq_for_record;
         let device_reverb = self.settings.reverb;
         let device_echo = self.settings.echo;
@@ -10747,6 +10772,7 @@ impl RmeDevice for Fireface {
             self.settings.spdif_professional = device_spdif_pro;
             self.settings.word_clock_single_speed = device_wc_single;
             self.settings.word_clock_termination = device_wc_term;
+            self.settings.standalone_midi = device_standalone;
             self.settings.eq_for_record = device_eq_for_record;
         }
         if self.settings.reverb.is_none() {
@@ -16552,6 +16578,35 @@ mod tests {
             })
             .collect();
         assert_eq!(w, vec![0x0001, 0x0081, 0x0080, 0x0000]);
+    }
+
+    #[test]
+    fn ucx_standalone_midi_gate_is_word_0x3d43() {
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_standalone_midi(true).unwrap();
+        assert!(dev.settings().standalone_midi);
+        dev.set_standalone_midi(false).unwrap();
+        assert!(!dev.settings().standalone_midi);
+        assert!(writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| matches!(x, Write::Words(v) if v.contains(&(0x3d43, 1)))));
+        assert!(writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| matches!(x, Write::Words(v) if v.contains(&(0x3d43, 0)))));
+        // The gate word stands on the UCX only.
+        let (mut uc, _) = open(Model::Uc);
+        assert!(uc.set_standalone_midi(true).is_err());
+        assert!(!uc.settings().standalone_midi);
+        // The live mirror word reads back into the model.
+        dev.apply_ucx_state_word(0x3d43, 1);
+        assert!(dev.settings().standalone_midi);
+        dev.apply_ucx_state_word(0x3d43, 0);
+        assert!(!dev.settings().standalone_midi);
     }
 
     #[test]

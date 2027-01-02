@@ -497,6 +497,10 @@ impl Mirror {
         self.run_checked(move |d| d.set_word_clock_termination(on));
     }
 
+    pub fn set_standalone_midi(&self, on: bool) {
+        self.run_checked(move |d| d.set_standalone_midi(on));
+    }
+
     pub fn set_input_ms_proc(&self, idx: usize, on: bool) {
         self.run_checked(move |d| d.set_input_ms_proc(idx, on));
     }
@@ -1583,6 +1587,11 @@ impl RmeDevice for Mirror {
 
     fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_word_clock_termination(on));
+        Ok(())
+    }
+
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_standalone_midi(on));
         Ok(())
     }
 }

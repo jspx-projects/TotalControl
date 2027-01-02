@@ -151,6 +151,8 @@ pub enum WriteOp {
     Optical2Format(u16),
     /// Word clock termination switch.
     WordClockTermination(bool),
+    /// Standalone-MIDI gate switch.
+    StandaloneMidi(bool),
     /// Word clock single-speed switch.
     WordClockSingleSpeed(bool),
     /// SPDIF professional format switch.
@@ -303,6 +305,7 @@ impl WriteOp {
             | WriteOp::Optical1Spdif(..)
             | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
+            | WriteOp::StandaloneMidi(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..) => "SetDeviceSetting",
             WriteOp::ResetNames | WriteOp::ClearAllRoutings => "ResetStep",
@@ -440,6 +443,7 @@ impl WriteOp {
                 | WriteOp::Optical1Spdif(..)
                 | WriteOp::Optical2Format(..)
                 | WriteOp::WordClockTermination(..)
+            | WriteOp::StandaloneMidi(..)
                 | WriteOp::WordClockSingleSpeed(..)
                 | WriteOp::SpdifProfessional(..)
                 | WriteOp::Mute { .. }
@@ -525,6 +529,7 @@ impl WriteOp {
             WriteOp::Optical1Spdif(spdif) => device.set_optical1_format(*spdif),
             WriteOp::Optical2Format(format) => device.set_optical2_format(*format),
             WriteOp::WordClockTermination(on) => device.set_word_clock_termination(*on),
+            WriteOp::StandaloneMidi(on) => device.set_standalone_midi(*on),
             WriteOp::WordClockSingleSpeed(on) => device.set_word_clock_single_speed(*on),
             WriteOp::SpdifProfessional(on) => device.set_spdif_professional(*on),
             WriteOp::Mute { channel, on } => device.set_mute(*channel, *on),
@@ -681,6 +686,7 @@ impl WriteOp {
             | WriteOp::Optical1Spdif(..)
             | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
+            | WriteOp::StandaloneMidi(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..)
             | WriteOp::Mute { .. }
@@ -774,6 +780,7 @@ impl WriteOp {
             | WriteOp::Optical1Spdif(..)
             | WriteOp::Optical2Format(..)
             | WriteOp::WordClockTermination(..)
+            | WriteOp::StandaloneMidi(..)
             | WriteOp::WordClockSingleSpeed(..)
             | WriteOp::SpdifProfessional(..)
             | WriteOp::Mute { .. }
