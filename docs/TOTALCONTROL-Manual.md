@@ -3185,7 +3185,7 @@ Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
    `MIDI Out` for feedback. Changes take effect immediately. Up to four
    controllers can run at once.
 3. The `Protocol` list preselects the matching definition. The
-   `Controller options` heading names the definition file in its tooltip.
+   `Protocol options` heading names the definition file in its tooltip.
    The options below belong to the selected controller.
 4. Move a fader: the matching channel strip moves, and its name turns
    brown while it is in the surface's 8-channel window.

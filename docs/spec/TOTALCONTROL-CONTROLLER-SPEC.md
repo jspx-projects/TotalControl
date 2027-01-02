@@ -606,8 +606,8 @@ The rows, in order:
 | 5 | MIDI In | listbox: `None` plus one entry per device of §5.1, for the selected slot |
 | 6 | MIDI Out | listbox: `None` plus the same entries, the selected slot's feedback port |
 | 7 | Protocol | listbox: the Mackie Control definition, preselected by §5.3, for the selected slot's bound controller |
-| 8 | Controller options | section: the presentation of the selected definition, §4.6, when one is loaded |
-| 9 | Assignment | the assignment table of §4.5, inside the Controller options section when present |
+| 8 | Protocol options | section: the presentation of the selected definition, §4.6, when one is loaded |
+| 9 | Assignment | the assignment table of §4.5, inside the Protocol options section when present |
 
 Each slot is an independent settings page.
 Its `In Use` state, MIDI In port, MIDI Out port, protocol, option values and key assignments are stored per slot; selecting another slot recalls that slot's stored rows.
@@ -615,7 +615,7 @@ An active slot with MIDI In `None` runs no instance.
 An active slot with MIDI Out `None` runs its instance without feedback, and its channel block is not marked as the remote target.
 Choosing a MIDI In port already assigned to another slot moves that port to the selected slot, leaving the other slot active with MIDI In `None`.
 
-The Controller options heading carries a tooltip naming the definition file.
+The Protocol options heading carries a tooltip naming the definition file.
 No row shows a file and version line.
 `Enable MIDI Control` switches the whole MIDI part and enables the Controller section. With it off the engine opens no
 port. The device, protocol and option choices stay stored while it is off.

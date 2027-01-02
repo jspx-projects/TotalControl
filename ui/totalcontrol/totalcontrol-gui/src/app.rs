@@ -22525,7 +22525,7 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
                     .tip("Use a MIDI controller to control the mixer."),
             );
             sections.push(
-                DialogSection::new("Controller options", items)
+                DialogSection::new("Protocol options", items)
                     .tip(&format!("Defined in {}", loaded.file_name)),
             );
         }

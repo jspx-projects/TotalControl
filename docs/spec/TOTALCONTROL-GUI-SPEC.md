@@ -603,7 +603,7 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 | MIDI Out | listbox: `None` plus the same entries, for the selected slot's feedback |
 | Protocol | listbox: the Mackie Control definition, for the selected slot |
 
-While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Controller options sections.
+While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Protocol options sections.
 The page configures up to four MIDI controllers, one per slot.
 Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
 The tab strip selects the slot; the rows below it show and edit that slot's stored settings.
@@ -624,7 +624,7 @@ The GUI matches its discovered unit ports against the served card id.
 With `Enable MIDI` on, each active slot with a MIDI In port runs one controller instance with its own protocol and options.
 Its feedback goes to the slot's MIDI Out port, which may differ from its MIDI In port.
 Several instances run at once.
-The Protocol listbox and the Controller options section configure the selected slot; their stored values belong to that slot.
+The Protocol listbox and the Protocol options section configure the selected slot; their stored values belong to that slot.
 The `Standalone MIDI` checkbox writes the unit firmware gate
 ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1;
 TO-BE, E32). It is independent of `Enable MIDI`: it addresses the unit
@@ -637,7 +637,7 @@ The GUI presents and edits every entry.
 Device-domain choices are TCS settings (STATE-SPEC §7.1).
 A remote or standalone GUI's own-host choices are this GUI's GUI config (§6).
 
-The Controller options section carries the selected definition's presentation.
+The Protocol options section carries the selected definition's presentation.
 Its heading carries a tooltip naming the definition file: `Defined in <filename>`.
 The section carries the definition's `options` array in file order: checkboxes, radio pairs, listboxes, headings and buttons, with group headings and `requires` gray-out.
 Group headings inside the section are subsection headings (§16.11, level 3).
