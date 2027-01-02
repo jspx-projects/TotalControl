@@ -132,9 +132,15 @@ page-1 navigation. The page-2 paths carry no channel index.
 and pans are sends into that submix. Output faders are the submix masters.
 
 The classic session holds one output channel word for the selected
-submix.  A pan send reads the addressed cell's pan leaf.  At a split
-destination pair the word carries the pair's even channel, so the
-send reads the even block's leaf.
+submix.  `/setSubmix` carries an output channel number.  At a joined
+destination pair the word resolves to the pair's even channel; at a
+split pair the addressed channel stands, odd included.  A pan send
+reads the addressed cell's pan leaf.
+
+TotalControl's surface word is the output pair: a channel number
+selects its pair.  A joined pair and a split pair's even channel
+select that pair's submix; a split pair's odd channel selects the
+pair's even submix only (§15).
 
 ## 4. Navigation
 
@@ -142,7 +148,7 @@ These paths have no page prefix.
 
 | Path | Value | Effect |
 |---|---|---|
-| `/setSubmix` | `0 … submix_count-1` | Selects the hardware output submix |
+| `/setSubmix` | `0 … output_count-1` | Selects the hardware output submix by channel number |
 | `/setBankStart` | `0 … channel_count-1` | Selects a page-2 channel; on page 1 sets the first channel of the bank |
 | `/setOffsetInBank` | `0 … bank_size-1` | Selects the page-2 channel relative to the page-1 bank start |
 | `/loadQuickWorkspace` | `1 … 30` | Loads a configured Quick Workspace |
@@ -980,3 +986,9 @@ uses the host audio path.  TotalControl currently feeds UC meters from the host 
 path and does not start the UC `0x85`/`0x8d` streams; that is an implementation
 gap, not evidence that the device lacks meters.  The `0x8b` endpoint carries
 no status payload in the captured connects.
+
+## 15. Open items
+
+| Status | Item |
+|---|---|
+| open | Split-pair odd-channel submix addressing: the reference word carries either channel of a split pair (§3); TotalControl's pair word reaches only the even submix of a split pair. Deciding change: a channel word in the surface state |

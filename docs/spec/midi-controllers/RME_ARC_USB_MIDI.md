@@ -408,6 +408,10 @@ the search order are in
 
 Packed mode is selected by the host SysEx `F0 00 00 D2 70 12 F7`.
 TotalControl never sends the selector.
+The reference session opener sends the selector with the last-but-one
+byte `0x12` or `0x13` depending on an internal mode flag, and installs
+the packed receive callback only in the `0x12` arm; the `0x13` arm's
+consumer is an open item (§12).
 The unit therefore stays in note mode under TotalControl.
 A unit left in packed mode by another host is still decoded.
 
@@ -439,6 +443,7 @@ The vendor direction is native (packed) mode, not SysEx mode.
 | Status | Item |
 |---|---|
 | needs-capture | SysEx mode message format |
+| open | The `0x13` selector arm: which consumer receives input in that mode, and what sets the mode flag (§11) |
 | open | Second unit behaviour on one host |
 | open | Standard-step curve, calibrated against a unit |
 | open | Momentary talkback behaviour on a unit |

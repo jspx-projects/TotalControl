@@ -133,9 +133,16 @@ never both: configuring a TotalControl controller on a port whose
 gate is on would execute one surface twice. The gate is a device word (UCX `0x3d43`, products 6 and 10;
 [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)).
 The UCX has no unit menu for this word; the host sets it (reference:
-TotalMix FX `Options/Enable MIDI Control`, stored in the Setups).
-Display models also expose it in the unit menu. The reference persists
-it as `DeviceSettings/StandAloneMidi` and flushes it on change.
+TotalMix FX `Options/Enable Stand Alone MIDI`). On products 6 and 10
+the reference stores the value in the device word only: its settings
+object caches the value (default on), marks it dirty on change and
+flushes the word, and the upload decode reads the word back into the
+cache. The FF800 family instead persists `DeviceSettings/StandAloneMidi`
+in its settings file and packs the value into its device call; that key
+does not apply to products 6 and 10. No other family in the reference
+carries the gate: the USBH19, classic, UFXP, HM and CDF settings
+classes have no standalone field.
+Display models also expose it in the unit menu.
 TotalControl edits the gate on the `midi` settings page (§9).
 The gate is device-owned: the backend writes the family gate word
 (UCX `0x3d43` through the word-pair backend; Fireface 802 product
@@ -852,7 +859,7 @@ action, a new state or a new behaviour.
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | implemented, verification open | DIN bridge forwarding while a controller runs (§2.1): the driver fans DIN input out to every open input substream and merges every triggered output substream (MIDI-SPEC §4). Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | implemented, verification open | Rawmidi port coexistence (§2.1): several clients open substreams of one unit port side by side (MIDI-SPEC §4), so no exclusive capture stands between the engine, the bridge and a DAW. Deciding test: a second-opener open against a DAW-held unit port |
-| open | Standalone-MIDI gate forwarding (§2.1): the echo law — DIN forwards to the host with the gate on and off — is the assumed behaviour; verify on hardware. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present on the host port, and a fader move from the surface moves the mixer once (firmware only, no host controller on that port). The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |
+| implemented, verification open | Standalone-MIDI gate forwarding (§2.1): the gate word law for products 6 and 10 is verified in the reference binary (one write site and one read-back site for `0x3d43`, device-owned, default on; §2.1). The echo law — DIN forwards to the host with the gate on and off — is the assumed behaviour; verify on hardware. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present on the host port, and a fader move from the surface moves the mixer once (firmware only, no host controller on that port). The UCX II family has no gate in the reference (`0x307c` is refuted there; a device-side word, if any, needs a unit-menu capture, FIREFFACE-UCX-II-PROTOCOL-SPEC.md §10) |
 
 ## 14. Code map
 
