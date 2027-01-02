@@ -21693,7 +21693,10 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
     }
     let page = container(
         scrollable(settings_tab_page(state, tab))
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            .direction(scrollable::Direction::Both {
+                vertical: theme::thin_scrollbar(),
+                horizontal: theme::thin_scrollbar(),
+            })
             .style(theme::scrollable)
             .width(Length::Fill)
             .height(Length::Fill),
@@ -21729,7 +21732,7 @@ fn settings_tab_page(state: &TotalControl, tab: SettingsTab) -> Element<'_, Mess
     match tab {
         SettingsTab::Audio => device_panel_columns(state).0,
         SettingsTab::Osc => dialog_content(state, osc_sections(state)),
-        SettingsTab::Midi => dialog_content(state, midi_sections(state)),
+        SettingsTab::Midi => midi_tab_page(state),
         SettingsTab::TotalControl => dialog_content(state, settings_sections(state)),
         SettingsTab::Remote => dialog_content(state, remote_sections(state)),
         SettingsTab::ControlRoom => {
@@ -21871,7 +21874,10 @@ fn centered_dialog<'a>(
     let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
     let max_h = (window_h - top - theme::SPACE_XL * scale).max(200.0 * scale);
     let scroller = scrollable(card)
-        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .direction(scrollable::Direction::Both {
+            vertical: theme::thin_scrollbar(),
+            horizontal: theme::thin_scrollbar(),
+        })
         .style(theme::scrollable);
     let bounded = container(scroller).max_height(max_h);
     // A modal dialog captures every click and wheel over the
@@ -22397,25 +22403,11 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
         }
     };
 
-    // The four settings pages as tabs: each tab shows the same rows,
-    // storing that controller's settings (GUI-SPEC §1.4). A rule runs
-    // under the strip to the window's right edge: the shown tab
-    // determines everything below it.
-    let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
-    for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
-        tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
-    }
-    let tab_strip: Element<'static, Message> = crate::widgets::dialog::tab_strip(
-        tab_labels,
-        slot,
-        midi_on,
-        [theme::SPACE_SM * f, theme::SPACE_XL * 2.0 * f],
-        true,
-        Rc::new(Message::SelectControllerSlot),
-    );
+    // The tab strip stands at the head of this section in the page
+    // rendering (midi_tab_page): the sections carry only the rows the
+    // shown tab determines, framed by the strip's hairline.
 
     let mut controller_items: Vec<DialogItem<'static>> = vec![
-        DialogItem::Row(RowDef::full(tab_strip)),
         DialogItem::Row(RowDef::check(check_elem(
             "In Use",
             choice.in_use,
@@ -22533,6 +22525,125 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     sections
 }
 
+/// The MIDI page (GUI-SPEC §1.4): the master block, then the shown
+/// controller tab's whole page framed by one hairline. The rule under
+/// the tab strip runs left to the frame line and right past the rows
+/// below (the tabs are wider than the section they select); the line
+/// runs down the left side around everything the shown tab determines
+/// — In Use, the port and protocol rows, Protocol options and the
+/// assignment table. The rest of the sections renders as its own
+/// definition column, indented inside the frame.
+fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
+    use std::rc::Rc;
+    let text_size = state.dialog_text_size;
+    let f = text_size / 14.0;
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
+    let mut sections = midi_sections(state);
+    if sections.len() < 2 {
+        return dialog_content(state, sections);
+    }
+    let master = vec![sections.remove(0)];
+    let (master_body, _) = crate::widgets::dialog::render_dialog(
+        master,
+        text_size,
+        state.open_pick,
+        window_bottom,
+    );
+    let mut rest = sections;
+    let heading_title = rest
+        .first_mut()
+        .and_then(|section| section.title.take())
+        .unwrap_or_else(|| "Controller".to_string());
+    let heading_tip = rest.first_mut().and_then(|section| section.tip.take());
+    let (rest_body, rest_w) = crate::widgets::dialog::render_dialog(
+        rest,
+        text_size,
+        state.open_pick,
+        window_bottom,
+    );
+
+    let (pad_left, desired) = midi_frame_widths(rest_w, text_size);
+    let slot = state
+        .controller_slot
+        .min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
+    let midi_on = state.controller_settings.enabled;
+    let digit_w = crate::widgets::dialog::text_width("4", text_size);
+    let pad_h = (((desired - 6.0) / crate::host_settings::MIDI_CONTROLLER_SLOTS as f32
+        - digit_w)
+        / 2.0)
+        .max(theme::SPACE_XL * 2.0 * f);
+    let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
+    for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
+        tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
+    }
+    let tab_strip: Element<'static, Message> = crate::widgets::dialog::tab_strip(
+        tab_labels,
+        slot,
+        midi_on,
+        [theme::SPACE_SM * f, pad_h],
+        true,
+        Rc::new(Message::SelectControllerSlot),
+    );
+    let frame_line = container(iced::widget::Space::new().height(Length::Fill))
+        .width(1.0)
+        .height(Length::Fill)
+        .style(|_theme: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(theme::border())),
+            ..container::Style::default()
+        });
+    let framed: Element<'_, Message> = row![
+        frame_line,
+        column![
+            tab_strip,
+            iced::widget::Space::new().height(theme::DIALOG_ROW_GAP_EM * text_size),
+            container(rest_body)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: pad_left,
+                })
+                .align_x(iced::Alignment::Start),
+        ]
+        .spacing(0),
+    ]
+    .spacing(0)
+    .align_y(iced::Alignment::Start)
+    .into();
+
+    let mut heading: Element<'static, Message> = text(heading_title.to_uppercase())
+        .color(theme::text_sec())
+        .size(text_size)
+        .into();
+    if let Some(tip) = heading_tip {
+        heading = strip::hint_at(heading, tip, f, text_size);
+    }
+    let page_w = (desired + 1.0).max(rest_w + pad_left + 1.0);
+    let body = crate::widgets::dialog::Body::new(f)
+        .push(
+            container(master_body)
+                .width(Length::Fixed(page_w))
+                .align_x(iced::Alignment::Start)
+                .into(),
+        )
+        .section_row(heading)
+        .push(framed);
+    container(body.into_element())
+        .width(Length::Fixed(page_w))
+        .align_x(iced::Alignment::Start)
+        .into()
+}
+
+/// The frame's left inset and the framed width for the MIDI page: the
+/// tab strip runs wider than the section below it by a small margin.
+/// Shared by the page rendering and the settings-window width estimate
+/// so the window opens wide enough for the frame.
+fn midi_frame_widths(rest_w: f32, text_size: f32) -> (f32, f32) {
+    let f = text_size / 14.0;
+    let pad_left = theme::SPACE_LG * f;
+    (pad_left, (rest_w + pad_left) * 1.12 + theme::SPACE_XL * f)
+}
+
 /// The option presentation and assignment table of one definition,
 /// as definition items (GUI-SPEC §16.11, levels 4-5).
 fn controller_options_items(
@@ -22634,13 +22745,17 @@ fn controller_options_items(
                         );
                     }
                 }
-                items.push(DialogItem::Row(RowDef::labelled(
+                let mut radio_row = RowDef::labelled(
                     &opt.label,
                     PrimaryDef::Elem {
                         elem: r.into(),
                         width: width.max(1.0),
                     },
-                )));
+                );
+                if !enabled {
+                    radio_row = radio_row.label_dimmed();
+                }
+                items.push(DialogItem::Row(radio_row));
             }
             Form::Listbox => {
                 let current = map.option_choice(&values, &opt.key);
@@ -24214,7 +24329,13 @@ fn settings_tab_height(state: &TotalControl, tab: SettingsTab) -> f32 {
     match tab {
         SettingsTab::Audio => device_panel_columns(state).1,
         SettingsTab::Osc => sections_height(&osc_sections(state), text_size),
-        SettingsTab::Midi => sections_height(&midi_sections(state), text_size),
+        // The tab strip row and its row gap stand outside the sections
+        // (midi_tab_page frames them around the section rows).
+        SettingsTab::Midi => {
+            sections_height(&midi_sections(state), text_size)
+                + pick_h
+                + theme::DIALOG_ROW_GAP_EM * text_size
+        }
         SettingsTab::TotalControl => sections_height(&settings_sections(state), text_size),
         SettingsTab::Remote => sections_height(&remote_sections(state), text_size),
         SettingsTab::ControlRoom => {
@@ -24269,7 +24390,11 @@ fn settings_tab_width(state: &TotalControl, tab: SettingsTab) -> f32 {
     match tab {
         SettingsTab::Audio => device_panel_columns(state).2,
         SettingsTab::Osc => sections_width(&osc_sections(state), text_size),
-        SettingsTab::Midi => sections_width(&midi_sections(state), text_size),
+        SettingsTab::Midi => midi_frame_widths(
+            sections_width(&midi_sections(state), text_size),
+            text_size,
+        )
+        .1 + 1.0,
         SettingsTab::TotalControl => sections_width(&settings_sections(state), text_size),
         SettingsTab::Remote => sections_width(&remote_sections(state), text_size),
         SettingsTab::ControlRoom => sections_width(&control_room_sections(state), text_size),

@@ -556,6 +556,11 @@ pub struct RowDef<'a> {
     pub span: bool,
     /// The label stands above the primary, in the second stack.
     pub label_above: bool,
+    /// The label takes the grayed colour with its row. A row whose
+    /// primary is a disabled listbox dims its label by that alone; an
+    /// opaque primary element (its enabled state is not visible to the
+    /// renderer) sets this instead.
+    pub label_dimmed: bool,
     /// Declared width of a full-width row, for the column width.
     /// Full rows (a table) carry content no stack measures.
     pub full_width: f32,
@@ -571,6 +576,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            label_dimmed: false,
             full_width: 0.0,
         }
     }
@@ -584,6 +590,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            label_dimmed: false,
             full_width: 0.0,
         }
     }
@@ -597,6 +604,7 @@ impl<'a> RowDef<'a> {
             attached: Vec::new(),
             span: false,
             label_above: false,
+            label_dimmed: false,
             full_width: 0.0,
         }
     }
@@ -623,6 +631,12 @@ impl<'a> RowDef<'a> {
 
     pub fn label_above(mut self) -> Self {
         self.label_above = true;
+        self
+    }
+
+    /// Dim the label with its grayed row (see [`RowDef::label_dimmed`]).
+    pub fn label_dimmed(mut self) -> Self {
+        self.label_dimmed = true;
         self
     }
 
@@ -816,6 +830,16 @@ fn render_row<'a>(
         RowPrimary::Field(primary) => {
             let span = row.span;
             let label_above = row.label_above;
+            // A grayed row dims its label with its control: a disabled
+            // listbox primary says so itself, an opaque primary sets
+            // label_dimmed at its call site.
+            let label_color = if row.label_dimmed
+                || matches!(&primary, PrimaryDef::Pick(pick) if !pick.enabled)
+            {
+                theme::disabled_text()
+            } else {
+                theme::text_primary()
+            };
             let primary_w = primary.measured_width(text_size);
             // The width the primary element itself takes in this row.
             let cell_w = if span {
@@ -836,7 +860,7 @@ fn render_row<'a>(
             let primary_elem = primary.build(build_w, text_size, open_pick, window_bottom);
             let primary_elem = if label_above {
                 let label_text = text(row.label.clone().unwrap_or_default())
-                    .color(theme::text_primary())
+                    .color(label_color)
                     .size(text_size);
                 column![label_text, primary_elem]
                     .spacing(theme::SPACE_SM * (text_size / 14.0))
@@ -855,7 +879,7 @@ fn render_row<'a>(
                     let label_elem: Element<'a, Message> = match &row.label {
                         Some(label) => {
                             let label_text = text(label.clone())
-                                .color(theme::text_primary())
+                                .color(label_color)
                                 .size(text_size)
                                 .into();
                             let label_elem = match &row.tip {

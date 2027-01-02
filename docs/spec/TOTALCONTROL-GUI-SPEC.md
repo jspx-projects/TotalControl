@@ -431,7 +431,10 @@ below its enable switch is disabled and rendered muted, and only the
 enable switch stays active. The gray-out effect is defined once, in
 `theme::disabled_text`; a control is disabled by having no interaction
 handler, which iced reports as its `Disabled` status, and every widget
-style renders that status with the one shared appearance. The shared
+style renders that status with the one shared appearance.
+A grayed labelled row dims its label with its control.
+The settings dialog body and every settings-window page scroll in both directions.
+A horizontal scrollbar appears only when the content is wider than the viewport, and the content then scrolls instead of clipping. The shared
 primitives in `widgets/dialog.rs` (`section`, `check`, `radio_choice`,
 `help`, `footer`, `guarded_footer`, `header`, the action buttons) build
 this behaviour, so dialogs do not re-implement it.
@@ -604,6 +607,10 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 | Protocol | listbox: the Mackie Control definition, for the selected slot |
 
 While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Protocol options sections.
+Their row labels (`MIDI In`, `MIDI Out`, `Protocol`) dim with their controls.
+The tab strip stands at the head of a hairline frame.
+The strip is wider than the section below it, and its rule runs past the rows below to the right.
+The rule extends left to the frame line, which runs down the left side around everything the shown tab determines: `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
 The page configures up to four MIDI controllers, one per slot.
 Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
 The tab strip selects the slot; the rows below it show and edit that slot's stored settings.
