@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | specified; the shared engine library is implemented in core, TCS host-USB discovery and the co-hosted deferral are pending implementation |
+| Hosting domains (§2.1) | specified; the shared engine library is implemented in core, executor-by-attachment hosting and the DIN bridge are pending implementation |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -86,31 +86,33 @@ the executor. Editing always happens in a GUI.
 |---|---|---|---|
 | The unit's own MIDI ports | device | TCS | TCS settings (the `midi` settings page) |
 | The unit itself, no MIDI: ARC on the unit's remote-control socket (UCX mini-DIN) or ARC USB on a unit USB host port | device | TCS, through the device key channel (the unit forwards the key/encoder words) | TCS settings (the `arc` settings page); assignments per unit |
-| A USB MIDI port or ARC USB on the TCS host | host | TCS | TCS settings |
-| A USB MIDI port or ARC USB on a GUI's own host, when that GUI's TCS is remote or absent | host | that GUI | that GUI's GUI config |
+| A USB MIDI port or ARC USB on any host — the TCS host included | host | the GUI on that host | that GUI's GUI config |
 | The network (OSC) | network | TCS | TCS settings (the `osc` settings page) |
 | The MIDI bridge (unit DIN ↔ host CC) | transport | TCS | TCS settings |
 
-The device domain, the TCS-host controllers, OSC and the bridge run in TCS
-with or without a GUI. A controller on the unit's ports keeps working
-while no GUI runs. A GUI-owned controller runs only while that GUI runs.
-It is silent while no GUI is connected on its machine.
-One owning process per port. Ownership is decided before any port is
-opened, so two processes never open the same port.
+The device domain and OSC run in TCS with or without a GUI. A controller
+on the unit's ports keeps working while no GUI runs. A host-domain
+controller runs only while the GUI on its host runs; on the TCS host that
+GUI process runs for the server's lifetime, window shown or hidden
+(SERVER-SPEC, GUI supervisor). On a remote host the GUI is started by hand
+and the controller is silent while it does not run.
+One owning process per port. Ownership follows attachment, so two
+processes never open the same port.
 
-#### Co-hosting detection
+The executor follows the attachment host. TCS opens the unit's own ports
+and nothing else. The GUI on a host opens that host's USB MIDI ports —
+Mackie surfaces, generic MIDI controllers and the ARC USB — whether its
+TCS is on the same host or remote. A standalone GUI with no TCS runs
+every domain locally. No co-hosting derivation decides ownership.
 
-A GUI derives whether its TCS is on the same host from the link transport
-([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §2):
-
-| Link transport | Meaning | Host USB MIDI ownership |
-|---|---|---|
-| Unix stream socket, or loopback TCP | same host (co-hosted) | the GUI defers to TCS; TCS owns and stores that host's controllers |
-| Non-loopback TCP | remote | the GUI owns and stores its own host's controllers |
-| No TCS (standalone) | absent | the GUI owns its own host's controllers |
-
-A co-hosted GUI opens no host USB MIDI port. TCS already owns it. A remote
-or standalone GUI owns its own host's ports. TCS cannot reach those ports.
+The driver forwards each unit DIN port to a host rawmidi device
+(MIDI-SPEC §3, §4), so host software sees the DIN ports as ordinary MIDI
+ports. The bridge law: DIN input also reaches host MIDI consumers while
+TCS runs a controller on that port, and host writes to that port merge
+with the controller's feedback writes on DIN out. A DIN port with no
+controller configured is not opened by TCS; host software uses it
+directly. Whether the configured case forwards in addition to executing
+is the open item in §13.
 
 One GUI runs per host. Several GUIs may connect to one TCS, each on a
 different host. Their controllers attach to different hosts, so ownership
@@ -121,11 +123,8 @@ never overlaps and no GUI-versus-GUI port arbitration is needed.
 The GUI always presents the full port menu and every controller option.
 The GUI is the surface the user sees. Ownership and hosting are invisible
 to the user. Two discovery sources feed the one menu: TCS-derived ports
-(the unit MIDI ports plus the TCS host's USB MIDI) and GUI-local ports
-(the GUI's own host USB MIDI, only when remote or standalone). When
-co-hosted, the GUI-local source is empty because TCS already discovers
-that host's ports. The menu still lists the TCS-derived unit and host-USB
-ports.
+(the unit MIDI ports) and GUI-local ports (the GUI host's own USB MIDI,
+the ARC USB included).
 
 One unified controller menu lists every port and states the domain of
 every entry. A device-domain entry is marked as a unit port. A host-domain
@@ -770,7 +769,7 @@ action, a new state or a new behaviour.
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
-| open | MIDI bridge semantics (§2.1): which port pairs, thru vs merge, feedback direction, and a hardware CC device vs a virtual application port. Deciding evidence: a capture of the reference DIN↔host-CC forwarding |
+| open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
 
 ## 14. Code map
