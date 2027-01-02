@@ -1441,10 +1441,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         // A centred field centres its entry between the two pads;
         // the handle keeps the right pad. A left field starts at
         // the left pad, as the dialog listboxes always have.
+        // `fill_text` treats the position as the alignment anchor
+        // (centre alignment starts half the text width left of
+        // it), so a centred field anchors at the field's centre —
+        // anchoring at the left pad would draw the entry half its
+        // width to the left, over whatever stands before the field.
         let (text_bounds_w, text_x, text_align) = if self.centered {
             (
                 (bounds.width - 2.0 * self.pad_x()).max(0.0),
-                bounds.x + self.pad_x(),
+                bounds.center_x(),
                 core_text::Alignment::Center,
             )
         } else {
@@ -1598,24 +1603,44 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
             (space_below - 2.0 * card_pad).max(super::menu::item_height(self.menu_text_size, menu_scale));
         let menu_height = (full_inner > avail_inner).then_some(avail_inner);
         let selected_idx = self.choices.iter().position(|c| c == &self.selected);
-        let items: Vec<super::menu::MenuItem> = self
+        // The card's content width is the central menu law's:
+        // widest entry plus item padding and slack
+        // (`menu::menu_card`), so this card and every other menu
+        // card measure alike. The items themselves are drawn by
+        // `PickerList`, not by button widgets: a button's face
+        // status is set only in its `update`, and overlay content
+        // is rebuilt fresh at draw time, after that frame's update
+        // phase, so button items here would always draw in the
+        // disabled face. `PickerList` draws the same faces from
+        // its own tree state instead.
+        let widest = self
             .choices
             .iter()
-            .map(|choice| {
-                super::menu::MenuItem::new(
-                    choice.clone(),
-                    (self.on_select)(choice.clone()),
-                )
-            })
-            .collect();
-        let (card, card_w) = super::menu::menu_card(
-            items,
-            self.menu_text_size,
-            menu_scale,
+            .map(|choice| text_width(choice, self.menu_text_size))
+            .fold(0.0f32, f32::max);
+        let content_w = widest + 3.0 * theme::SPACE_MD * menu_scale;
+        let list = PickerList {
+            choices: self.choices.clone(),
             selected_idx,
-            menu_height,
-        );
-        let content: Element<'b, Message> = card;
+            on_select: self.on_select.clone(),
+            text_size: self.menu_text_size,
+            scale: menu_scale,
+            content_w,
+        };
+        let inner: Element<'b, Message> = match menu_height {
+            Some(height) => scrollable(Element::new(list))
+                .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
+                .style(theme::scrollable)
+                .width(Length::Fixed(content_w))
+                .height(Length::Fixed(height))
+                .into(),
+            None => Element::new(list),
+        };
+        let card_w = content_w + 2.0 * card_pad;
+        let content: Element<'b, Message> = container(inner)
+            .style(theme::dialog)
+            .padding(card_pad)
+            .into();
         let state = tree.state.downcast_mut::<PickState>();
         state.overlay_tree.diff(content.as_widget());
         Some(overlay::Element::new(Box::new(PickOverlay {
@@ -1731,6 +1756,208 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
             &bounds,
             renderer,
         )
+    }
+}
+
+/// The picker menu's item list: one row per choice, drawn and
+/// hit-tested by the widget itself, with the central menu card's
+/// faces (`theme::menu_item_button` — the hover and selected law
+/// every menu shares) taken from the face status the widget
+/// computes from its own hover state. Button widgets cannot be
+/// used here: their face status is set only during `update`, and
+/// overlay content is rebuilt fresh in `overlay()` at draw time,
+/// after the frame's update phase, so every button item would
+/// draw with no status — the disabled face — even though its
+/// press still worked. Rows publish the select message on press.
+struct PickerList<'a> {
+    choices: Vec<String>,
+    selected_idx: Option<usize>,
+    on_select: Rc<dyn Fn(String) -> Message + 'a>,
+    text_size: f32,
+    /// The menu's padding scale: `text_size / DIALOG_TEXT_DEFAULT`.
+    scale: f32,
+    /// The list's content width: the widest entry plus item
+    /// padding and slack (the `menu_card` width law).
+    content_w: f32,
+}
+
+#[derive(Default)]
+struct PickerListState {
+    hovered: Option<usize>,
+}
+
+impl<'a> PickerList<'a> {
+    fn item_h(&self) -> f32 {
+        super::menu::item_height(self.text_size, self.scale)
+    }
+
+    fn pad_x(&self) -> f32 {
+        theme::SPACE_MD * self.scale
+    }
+
+    /// The item at a window position, if it stands over the list.
+    fn item_at(&self, bounds: Rectangle, pos: Point) -> Option<usize> {
+        if pos.x < bounds.x
+            || pos.x >= bounds.x + bounds.width
+            || pos.y < bounds.y
+            || pos.y >= bounds.y + bounds.height
+        {
+            return None;
+        }
+        let idx = ((pos.y - bounds.y) / self.item_h()) as usize;
+        (idx < self.choices.len()).then_some(idx)
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for PickerList<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<PickerListState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(PickerListState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size {
+            width: Length::Fixed(self.content_w),
+            height: Length::Shrink,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let intrinsic = Size::new(
+            self.content_w,
+            self.choices.len() as f32 * self.item_h(),
+        );
+        layout::Node::new(limits.resolve(
+            Length::Fixed(self.content_w),
+            Length::Shrink,
+            intrinsic,
+        ))
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let hovered = tree.state.downcast_ref::<PickerListState>().hovered;
+        let item_h = self.item_h();
+        let pad_x = self.pad_x();
+        let font = iced::Font::DEFAULT;
+        for (index, choice) in self.choices.iter().enumerate() {
+            let row_y = bounds.y + index as f32 * item_h;
+            let status = if hovered == Some(index) {
+                button::Status::Hovered
+            } else {
+                button::Status::Active
+            };
+            let style = theme::menu_item_button(self.selected_idx == Some(index))(
+                theme, status,
+            );
+            renderer.fill_quad(
+                core_renderer::Quad {
+                    bounds: Rectangle {
+                        x: bounds.x,
+                        y: row_y,
+                        width: bounds.width,
+                        height: item_h,
+                    },
+                    border: Border {
+                        radius: theme::RADIUS_SM.into(),
+                        ..Border::default()
+                    },
+                    ..core_renderer::Quad::default()
+                },
+                style
+                    .background
+                    .unwrap_or(Background::Color(Color::TRANSPARENT)),
+            );
+            renderer.fill_text(
+                CoreText {
+                    content: choice.clone(),
+                    bounds: Size::new(
+                        (bounds.width - 2.0 * pad_x).max(0.0),
+                        self.text_size * 1.3,
+                    ),
+                    size: iced::Pixels(self.text_size),
+                    line_height: core_text::LineHeight::default(),
+                    font,
+                    align_x: core_text::Alignment::Default,
+                    align_y: iced::alignment::Vertical::Center,
+                    shaping: core_text::Shaping::Basic,
+                    wrapping: core_text::Wrapping::None,
+                },
+                Point::new(bounds.x + pad_x, row_y + item_h / 2.0),
+                style.text_color,
+                *viewport,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let Some(pos) = cursor.position() else {
+                    return;
+                };
+                let at = self.item_at(bounds, pos);
+                let state = tree.state.downcast_mut::<PickerListState>();
+                if state.hovered != at {
+                    state.hovered = at;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(pos) = cursor.position() else {
+                    return;
+                };
+                if let Some(idx) = self.item_at(bounds, pos) {
+                    shell.publish((self.on_select)(self.choices[idx].clone()));
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        match cursor.position() {
+            Some(pos) if self.item_at(layout.bounds(), pos).is_some() => {
+                mouse::Interaction::Pointer
+            }
+            _ => mouse::Interaction::default(),
+        }
     }
 }
 
