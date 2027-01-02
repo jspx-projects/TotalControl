@@ -4127,7 +4127,7 @@ The GUI owns one settings window, a second window of the mixer process. It is
 the single settings surface inside the GUI. It has
 eight tabs in this order: Audio, OSC, MIDI, TotalControl, Remote,
 Control Room, Channel Layout and ARC. The tabs sit at the top. The selected tab shares the page surface
-and joins the page below it; an unselected tab is a darker face with an outline.
+and joins the page below it; an unselected tab is a slightly lightened tab face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
 edits the live GUI state and writes each change over the TCS link immediately.
 The window has one size, calculated when it opens from every tab's measured
@@ -4360,7 +4360,7 @@ nor overlays it.
   The Close action stands the standard dialog edge distance from the right and bottom edges.
   The selected tab shares the page surface.
   The selected tab sits directly on the page below it.
-  An unselected tab carries the darker tab face and a visible outline.
+  An unselected tab carries a slightly lightened tab face and a visible outline.
   The selected tab carries no press action.
   A single-page window shows no tab strip.
 - Level 2, column: a settings page is a grid of columns and rows.
