@@ -103,7 +103,7 @@ applies stayed below 100 ms.
 | Wine prefix | `~/.wine`, `win64` |
 | Client | `~/.wine/drive_c/Program Files/RME/TotalMixRemote/TotalMixRemote.exe` |
 | Client build | TotalMix Remote 2.0, 64-bit (`PE32+`) |
-| Graphics | vkd3d-proton `d3d12.dll` + `d3d12core.dll` via `winetricks -q vkd3d` |
+| Graphics | Wine built-in `dxgi.dll` + built-in `d3d12.dll` (launcher `d3d12=b`); on Fedora select the `wine-dxgi` alternatives provider |
 | MFC runtime | `mfc42.dll` + `mfc42u.dll` in `syswow64` via `winetricks -q mfc42` |
 | Server | `ui/totalcontrol/target/debug/totalcontrol-server`, built with `--features alsa` |
 | Shim | `scripts/tm-remote-bind.c`, built to a `.so` and preloaded |
@@ -129,12 +129,14 @@ chmod 755 "$DEST/TotalMixRemote.exe"
 file "$DEST/TotalMixRemote.exe"    # must report PE32+
 ```
 
-The client needs Direct3D 12. Wine's built-in `d3d12.dll` cannot satisfy the
-feature-level query; the prefix needs vkd3d-proton:
-
-```sh
-WINEPREFIX=$HOME/.wine winetricks -q vkd3d
-```
+The client needs Direct3D 12. The working stack is Wine's built-in
+`dxgi.dll` plus built-in `d3d12.dll`, forced by the launcher (`d3d12=b`).
+The built-in dxgi must be Wine's own build; DXVK's adapters fail the
+builtin d3d12 loader's adapter check and the client stops with the
+adapter-not-suitable warning. Native vkd3d-proton crashes the client after
+swapchain creation once the configured host answers. Do not install
+vkd3d-proton or DXVK for this client. On Fedora, select Wine's dxgi
+provider as documented in `../DEVELOPMENT-TOOLS.md`.
 
 `mfc42`/`mfc42u` are also present in `syswow64`. They are 32-bit, while the
 2.0 client is 64-bit and imports no MFC; they belong to the installer attempt
@@ -300,16 +302,17 @@ launcher will update them atomically.
 There is no VC++ runtime import and no CLR header, so the 2.0 client is not a
 .NET application.
 
-In the working prefix the system DLLs are Wine built-ins. Two native pairs are
-added:
+In the working prefix the system DLLs are Wine built-ins. No native pair is
+used by the launcher:
 
 | Pair | Origin | Role |
 |---|---|---|
-| `d3d12.dll`, `d3d12core.dll` (system32) | vkd3d-proton, `winetricks -q vkd3d` | Direct3D 12 for the 2.0 client; required |
+| `d3d12.dll`, `d3d12core.dll` (system32) | vkd3d-proton, `winetricks -q vkd3d` | Not used; the launcher forces builtin `d3d12`, and a manual launch without the override can crash |
 | `mfc42.dll`, `mfc42u.dll` (syswow64) | Microsoft, `winetricks -q mfc42` | 32-bit MFC runtime; the 2.0 client is 64-bit and imports no MFC, so this pair belongs to the installer attempt or the 1.43 client |
 
-The Wine overrides are `*d3d12` = native and `*d3d12core` = native, set by
-winetricks for this prefix only.
+A prefix may carry `*d3d12` = native and `*d3d12core` = native overrides
+from winetricks. The launcher's environment override takes precedence over
+them.
 
 The 2.0 client's own import set needs no Microsoft DLLs. The prefix still
 contains the Microsoft MFC pair from the setup. Do not copy a Windows
@@ -483,8 +486,7 @@ launcher and a package.
 - a systemd user unit for the server, or a documented manual start;
 - the manual chapter.
 
-Dependencies: `wine`; `bubblewrap` optional; `vkd3d`/`vkd3d-proton` where the
-distribution provides it. No `gcc` at runtime.
+Dependencies: `wine`; `bubblewrap` optional. No `gcc` at runtime.
 
 ### 5.2 Robust launcher rules
 
@@ -585,10 +587,9 @@ From a clean machine:
 
 1. Install Wine (the working setup uses 11.21 staging).
 2. Create a 64-bit prefix: `WINEARCH=win64 WINEPREFIX=$HOME/.wine wineboot`.
-3. Install DirectX 12 support:
-   `WINEPREFIX=$HOME/.wine winetricks -q vkd3d`.
-   The built-in `d3d12` fails the client's feature-level query; vkd3d-proton
-   provides `d3d12.dll`/`d3d12core.dll` and the native overrides.
+3. DirectX 12 comes from Wine itself: built-in `dxgi.dll` (Wine's own
+   provider; see section 2.2) plus built-in `d3d12.dll` via the launcher's
+   `d3d12=b`. Do not install vkd3d-proton or DXVK for this client.
 4. Build the Cabinet proxy and install the official client in the prefix:
 
    ```sh

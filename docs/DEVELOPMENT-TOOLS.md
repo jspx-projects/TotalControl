@@ -299,16 +299,31 @@ imports no MFC, so they belong to the installer attempt or the 1.43 client.
 #### DirectX 12 requirement
 
 TotalMix Remote 2.x renders through Direct3D 12. The working combination on
-Wine 11.23 with Mesa 26.3.3 (verified 2027-01-02) is DXVK's `dxgi.dll` and
-`d3d11.dll` in the prefix plus Wine's built-in `d3d12.dll`. The launcher
-script forces the built-in `d3d12` (`WINEDLLOVERRIDES` `d3d12=b` in
-`scripts/tm-remote-client.sh`); an environment override takes precedence over
-any native `DllOverrides` a prefix carries. In that combination the client
-runs against both the local daemon and the VM host.
+Wine 11.23 with Mesa 26.3.3 is Wine's built-in `dxgi.dll` plus Wine's
+built-in `d3d12.dll`, verified 2027-01-02 in three consecutive launches
+against the local daemon. The launcher script forces the built-in `d3d12`
+(`WINEDLLOVERRIDES` `d3d12=b` in `scripts/tm-remote-client.sh`); an
+environment override takes precedence over any native `DllOverrides` a
+prefix carries.
 
-The other combinations do not work. The all-built-in stack (`dxgi`, `d3d11`
-and `d3d12` all built-in) exits with `The Graphics Adapter of this machine is
-not suitable for requested DirectX 12 feature level`. Loading the native
+The built-in `dxgi.dll` must be Wine's own build. Wine's builtin d3d12
+loader rejects DXGI adapters that do not implement Wine's internal adapter
+interface, which DXVK's adapters do not; the client then stops with the
+adapter-not-suitable DirectX 12 warning. On Fedora, `dxgi.dll` resolves
+through `/etc/alternatives`, and the DXVK provider wins by default when the
+`wine-dxvk-dxgi` package is installed. Select Wine's provider instead:
+
+```sh
+sudo alternatives --set 'wine-dxgi(x86-64)' /usr/lib64/wine-wow64/wine/x86_64-windows/wine-dxgi.dll
+```
+
+A vanilla Wine install already defaults to Wine's own dxgi. A DXVK
+`dxgi.dll` copy inside the prefix does not change the builtin load.
+
+The other combinations do not work. With DXVK's dxgi providing the builtin
+adapters, device creation fails and the client exits with `The Graphics
+Adapter of this machine is not suitable for requested DirectX 12 feature
+level`. Loading the native
 vkd3d-proton `d3d12` makes the client crash as soon as the configured host
 answers: page fault on read access to `0xAC` on the main thread, right after
 swapchain creation, with both the Intel and the llvmpipe Vulkan drivers.
