@@ -397,7 +397,7 @@ truncates toward zero. Example, the simple CC row faders:
 
 | State | Value |
 |---|---|
-| `action_state` | the state of the action bound to the addressed control: a toggle's model value, a snapshot slot's currency, an encoder-target match, a strip mute/solo/select, a submix-select match |
+| `action_state` | the state of the action bound to the addressed control: a toggle's model value, a snapshot slot's currency, an encoder-target match, a strip mute/solo/select, a submix-select match. A snapshot slot's currency is true while it is the current slot and the mixer is not dirty against it: selected and matching. Any edit that diverges from the slot clears the currency on every executor (TCS, GUI, OSC) through the one shared law |
 | `strip.mute`, `strip.solo`, `strip.select`, `strip.rec` | the window strip's state; `strip.rec` is true while the strip's output pair is the selected submix |
 | `strip.fader`, `master.fader` | normalized position 0–1 |
 | `strip.pan` | pan −64..63 |
@@ -831,7 +831,6 @@ action, a new state or a new behaviour.
 | open | Option tooltips (`help`) and multi-column rows (`break`) |
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
-| open | Snapshot currency for the `action_state` LED of a snapshot key |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |

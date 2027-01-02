@@ -1188,6 +1188,18 @@ fn pair_linked_scene(scene: &Scene, cid: ChannelId) -> bool {
     }
 }
 
+/// The snapshot slot whose key lights on the surface: the current
+/// slot while the mixer still matches it. Currency is selected and
+/// not dirty — once any edit diverges from the slot, no key lights
+/// (CONTROLLER-SPEC §4 `action_state`).
+fn snapshot_current_of(backend: &SharedBackend) -> Option<u8> {
+    let guard = backend.lock().unwrap();
+    crate::controllers::engine::snapshot_currency(
+        guard.active_snapshot(),
+        guard.snapshot_dirty(),
+    )
+}
+
 /// One visibility snapshot under one backend lock: the TCS-state
 /// masks by (block, channel) — empty while no GUI has published,
 /// which reads as all-visible — and the served main-hidden set.
@@ -1339,6 +1351,7 @@ fn build_feedback_ctx<'a>(
     masks: &BTreeMap<(u8, usize), u16>,
     hidden: &HashSet<ChannelId>,
     slot_bit: Option<u8>,
+    snapshot_current: Option<u8>,
 ) -> FeedbackCtx<'a> {
     use crate::mackie::StripFeedback;
     let window = window_for(scene, nav, stereo_to_mono, masks, hidden, slot_bit);
@@ -1459,7 +1472,7 @@ fn build_feedback_ctx<'a>(
             RBus::Output => "Out",
         },
         first_channel,
-        snapshot_current: None,
+        snapshot_current,
         values,
         arc_pc,
     }
@@ -1534,6 +1547,7 @@ fn midi_instance_loop(
     let stereo_to_mono = map.behaviour_on(&values, "stereo_to_mono");
     let slot_bit = slot_bit_for_key(&key);
     let mut state = InstanceState::default();
+    let mut last_snapshot_current = snapshot_current_of(&backend);
     let mut surf = SurfaceState::default();
     let mut last_meter = std::time::Instant::now();
     let send_bytes = |output: &mut Option<Rawmidi>, bytes: &[u8], log: &crate::osc::LogRing| {
@@ -1640,13 +1654,19 @@ fn midi_instance_loop(
                 );
             }
         }
+        // The snapshot LED follows recalls and edits issued outside
+        // this instance too: read the currency every tick and let a
+        // change trigger the same refresh as a navigation change.
+        let snapshot_current = snapshot_current_of(&backend);
+        let snapshot_changed = snapshot_current != last_snapshot_current;
+        last_snapshot_current = snapshot_current;
         // Feedback refresh on navigation change or new messages.
-        if nav_changed || !chunk.is_empty() {
+        if nav_changed || !chunk.is_empty() || snapshot_changed {
             let (scene, words, _seq, _model, _version) = project_scene(&backend);
             let (mi, mp, mo) = meter_levels(&scene, &words);
             let _ = (mi, mp, mo);
             let (masks, hidden) = visibility_snapshot(&backend);
-            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"), &masks, &hidden, slot_bit);
+            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"), &masks, &hidden, slot_bit, snapshot_current);
             publish_surface_window(
                 &backend,
                 &key,
@@ -1671,7 +1691,7 @@ fn midi_instance_loop(
                 let mut ctx = build_feedback_ctx(
                     &scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on,
                     arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"),
-                    &masks, &hidden, slot_bit,
+                    &masks, &hidden, slot_bit, snapshot_current_of(&backend),
                 );
                 let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
                 publish_surface_window(
@@ -2082,7 +2102,9 @@ pub fn spawn(
                 // Feedback.
                 let (scene, words, seq, model, version) = project_scene(&backend);
                 let group_flags = backend.lock().unwrap().group_flags();
-                let active_snapshot = backend.lock().unwrap().active_snapshot();
+                // Snapshot currency is selected and not dirty, on
+                // this plane too (0 lights no slot).
+                let active_snapshot = snapshot_current_of(&backend).unwrap_or(0);
                 let reverb_fifteen = backend.lock().unwrap().reverb_fifteen_name();
                 match w.cfg.dialect {
                     OscDialect::Classic => {

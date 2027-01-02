@@ -1101,6 +1101,19 @@ pub struct MainFlags {
     pub rude_solo: bool,
 }
 
+/// The snapshot slot a surface lights: the current slot (`slot`,
+/// one-based; 0 = none selected) while the mixer still matches it.
+/// Currency is selected and not dirty — once any edit diverges from
+/// the slot, no key lights. One law for every executor (TCS, GUI,
+/// OSC feedback) feeding [`FeedbackCtx::snapshot_current`].
+pub fn snapshot_currency(slot: u8, dirty: bool) -> Option<u8> {
+    if slot == 0 || dirty {
+        None
+    } else {
+        Some(slot)
+    }
+}
+
 /// Everything the feedback encoder needs for one refresh, built by the app.
 pub struct FeedbackCtx<'a> {
     pub strips: [StripFeedback; STRIPS],
@@ -1493,5 +1506,17 @@ fn refresh_lcd(
         } else {
             i += 1;
         }
+    }
+}
+#[cfg(test)]
+mod snapshot_currency_tests {
+    use super::snapshot_currency;
+
+    #[test]
+    fn currency_is_selected_and_not_dirty() {
+        assert_eq!(snapshot_currency(0, false), None, "no slot selected");
+        assert_eq!(snapshot_currency(3, false), Some(3), "selected, mix matches");
+        assert_eq!(snapshot_currency(3, true), None, "selected but edited");
+        assert_eq!(snapshot_currency(0, true), None);
     }
 }

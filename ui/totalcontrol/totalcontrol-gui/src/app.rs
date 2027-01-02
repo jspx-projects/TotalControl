@@ -12247,7 +12247,10 @@ fn controller_feedback_ctx<'a>(
             Bus::Output => "Out",
         },
         first_channel,
-        snapshot_current: state.active_snapshot.map(|n| n as u8),
+        snapshot_current: crate::controllers::engine::snapshot_currency(
+            state.active_snapshot.map(|n| n as u8).unwrap_or(0),
+            state.snapshot_dirty,
+        ),
         values,
         arc_pc,
     }
