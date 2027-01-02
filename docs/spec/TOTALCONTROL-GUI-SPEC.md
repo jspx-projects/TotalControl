@@ -581,8 +581,14 @@ Option rows use the wider dialog spacing.
 
 The MIDI page carries a master block and two sections.
 The master block has no section heading.
-It carries `Enable MIDI` and `Show MIDI debug log`.
+It carries `Standalone MIDI`, `Enable MIDI Control` and `Show MIDI debug log`.
 The first heading carries no extra space above it (§16.11, level 3).
+Each debug log is a floating window of its own, movable outside the mixer window; neither log is docked into a mixer window.
+`Show MIDI debug log` is checked while the MIDI log window is open.
+Closing the log window, by its Close button or its window close, unchecks the box.
+The OSC log follows the same law with `Show OSC debug log`.
+Each log window carries `Clear`, `Copy` and `Close` buttons; `Copy` puts the log lines on the clipboard, newest first.
+Switching OSC or the MIDI part off stops its traffic; the log window stays open until closed.
 
 The MIDI controller section carries the controller selection.
 Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.

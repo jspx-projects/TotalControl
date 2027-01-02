@@ -3090,6 +3090,7 @@ pub enum Message {
     /// Toggles the OSC debug log panel from the settings sheet.
     ToggleOscLog,
     ClearOscLog,
+    CopyOscLog,
     /// Settings sheet: start/stop the OSC surface.
     SetOscEnabled(bool),
     SetArcEnabled(bool),
@@ -3132,6 +3133,7 @@ pub enum Message {
     MackieHandshake(usize, [u8; 4]),
     ToggleControllerLog,
     ClearControllerLog,
+    CopyControllerLog,
     /// Settings: master enable of the MIDI part.
     SetControllersEnabled(bool),
     /// Settings: the device the dialog configures.
@@ -4022,6 +4024,8 @@ pub struct TotalControl {
     /// opening the panel after a burst of activity isn't a blank page.
     pub osc_log: VecDeque<String>,
     pub show_osc_log: bool,
+    /// The floating OSC log window, while open.
+    pub osc_log_window: Option<window::Id>,
     /// The generic MIDI controllers: one instance per enabled input port,
     /// each with its own protocol. Option values are shared per protocol;
     /// navigation, feedback state and the worker queue are per instance.
@@ -4039,6 +4043,8 @@ pub struct TotalControl {
     pub controller_instances: Vec<ControllerInstance>,
     pub controller_log: VecDeque<String>,
     pub show_controller_log: bool,
+    /// The floating MIDI log window, while open.
+    pub midi_log_window: Option<window::Id>,
     /// The inner tab the ARC tab opens on, by index
     /// into the menu definition's tabs. Kept across closes this session.
     pub arc_tab: usize,
@@ -5058,6 +5064,7 @@ fn new_with_device_handle(
         osc_tx: None,
         osc_log: VecDeque::new(),
         show_osc_log: false,
+        osc_log_window: None,
         controller_settings: crate::host_settings::ControllerSettings::default(),
         ovr_samples: crate::host_settings::OVR_SAMPLES_DEFAULT,
         controller_protocols,
@@ -5067,6 +5074,7 @@ fn new_with_device_handle(
         controller_instances: Vec::new(),
         controller_log: VecDeque::new(),
         show_controller_log: false,
+        midi_log_window: None,
         arc_tab: 0,
         arc_page: serde_json::json!({}),
         arc_pending_change: None,
@@ -8129,6 +8137,12 @@ fn finish_params<'a>(
 pub fn title(state: &TotalControl, window: window::Id) -> String {
     if state.settings_window == Some(window) {
         return "TotalControl Settings".to_string();
+    }
+    if state.midi_log_window == Some(window) {
+        return "MIDI Debug Log".to_string();
+    }
+    if state.osc_log_window == Some(window) {
+        return "OSC Debug Log".to_string();
     }
     // A TC client with no served unit names no model: the mirror
     // still carries the placeholder profile, and claiming that model
@@ -14753,6 +14767,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.settings_window = None;
                 return Task::none();
             }
+            if state.midi_log_window == Some(id) {
+                state.midi_log_window = None;
+                state.show_controller_log = false;
+                state.controller_settings.show_log = false;
+                return Task::none();
+            }
+            if state.osc_log_window == Some(id) {
+                state.osc_log_window = None;
+                state.show_osc_log = false;
+                return Task::none();
+            }
             // Our own hide already forgot the id; this is a close we did not
             // ask for. Where the process has a lifetime of its own the
             // app lives on hidden; a standalone GUI with no window
@@ -14776,6 +14801,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // the mixer keeps running.
             if Some(id) == state.settings_window {
                 return close_settings_window(state);
+            }
+            if state.midi_log_window == Some(id) {
+                state.midi_log_window = None;
+                state.show_controller_log = false;
+                state.controller_settings.show_log = false;
+                return window::close(id);
+            }
+            if state.osc_log_window == Some(id) {
+                state.osc_log_window = None;
+                state.show_osc_log = false;
+                return window::close(id);
             }
             let saved = update(state, Message::SaveNow);
             if close_hides_window(state) {
@@ -17104,13 +17140,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::OscRmeIn(_, _) | Message::OscGlobalIn(_) | Message::ControllerIn(_, _) => {}
         // The legacy codec's handshake request; the engine replies directly.
         Message::MackieHandshake(_, _) => {}
-        Message::ToggleOscLog => state.show_osc_log = !state.show_osc_log,
+        Message::ToggleOscLog => return toggle_log_window(state, false),
         Message::ClearOscLog => state.osc_log.clear(),
+        Message::CopyOscLog => {
+            return iced::clipboard::write(
+                state.osc_log.iter().cloned().collect::<Vec<_>>().join("\n"),
+            );
+        }
         Message::SetOscEnabled(on) => {
             state.osc_enabled = on;
-            if !on {
-                state.show_osc_log = false;
-            }
             rebuild_osc_config(state);
         }
         Message::SetArcEnabled(on) => {
@@ -17254,10 +17292,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SetControllersEnabled(on) => {
             state.controller_settings.enabled = on;
-            if !on {
-                state.show_controller_log = false;
-                state.controller_settings.show_log = false;
-            }
             rebuild_controller_workers(state);
         }
         Message::SelectControllerDevice(index) => {
@@ -17414,11 +17448,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 .remove(&crate::host_settings::ControllerSettings::slot_scope(slot, &protocol));
             notify_controllers(state);
         }
-        Message::ToggleControllerLog => {
-            state.show_controller_log = !state.show_controller_log;
-            state.controller_settings.show_log = state.show_controller_log;
-        }
+        Message::ToggleControllerLog => return toggle_log_window(state, true),
         Message::ClearControllerLog => state.controller_log.clear(),
+        Message::CopyControllerLog => {
+            return iced::clipboard::write(
+                state
+                    .controller_log
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
         Message::OptionsMidi => {
             state.options_menu = OptionsMenu::Closed;
             refresh_controller_devices(state);
@@ -19872,6 +19913,12 @@ pub fn view(state: &TotalControl, window: window::Id) -> Element<'_, Message> {
     if state.settings_window == Some(window) {
         return settings_window_view(state);
     }
+    if state.midi_log_window == Some(window) {
+        return midi_log_window_view(state);
+    }
+    if state.osc_log_window == Some(window) {
+        return osc_log_window_view(state);
+    }
     let started = Instant::now();
     let (element, preset_anchor) = view_inner(state, window);
     if profiling() {
@@ -20060,12 +20107,6 @@ fn view_inner(
         .height(Length::Fill)
         .into();
     main = main.push(content);
-    if state.show_osc_log {
-        main = main.push(osc_log_panel(state));
-    }
-    if state.show_controller_log {
-        main = main.push(controller_log_panel(state));
-    }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
     // strip. Both the mixer and quick views stack their right block
@@ -20174,30 +20215,57 @@ fn disconnected_banner(state: &TotalControl) -> Element<'_, Message> {
     .into()
 }
 
-/// A fixed-height drawer docked under the main view, listing raw OSC
-/// traffic in both directions — the same idea as oscmix's own OSC debug
-/// log window, just docked into the single-window layout instead of a
-/// separate floating one (`totalcontrol-gui` doesn't use multi-window at all
-/// elsewhere, so this stays consistent rather than being the one exception).
-/// Newest line first, so the most recent activity is always visible at the
-/// top without needing scroll-follow logic.
-fn osc_log_panel(state: &TotalControl) -> Element<'_, Message> {
+/// Open or close one floating debug-log window (GUI-SPEC §1.4): the
+/// traffic log lives in its own movable window, never docked into the
+/// mixer window. `midi` picks the MIDI log over the OSC log.
+fn toggle_log_window(state: &mut TotalControl, midi: bool) -> Task<Message> {
+    let slot = if midi {
+        &mut state.midi_log_window
+    } else {
+        &mut state.osc_log_window
+    };
+    if let Some(id) = slot.take() {
+        if midi {
+            state.show_controller_log = false;
+            state.controller_settings.show_log = false;
+        } else {
+            state.show_osc_log = false;
+        }
+        return window::close(id);
+    }
+    if midi {
+        state.show_controller_log = true;
+        state.controller_settings.show_log = true;
+    } else {
+        state.show_osc_log = true;
+    }
+    let (id, open) = window::open(crate::settings_window_settings(
+        iced::Size::new(720.0, 480.0),
+        None,
+    ));
+    *slot = Some(id);
+    open.then(|_| Task::none())
+}
+
+fn osc_log_window_view(state: &TotalControl) -> Element<'_, Message> {
     debug_log_panel(
         "OSC DEBUG LOG",
         "No OSC traffic yet.",
         &state.osc_log,
         Message::ClearOscLog,
+        Message::CopyOscLog,
         Message::ToggleOscLog,
         state.ui_scale,
     )
 }
 
-fn controller_log_panel(state: &TotalControl) -> Element<'_, Message> {
+fn midi_log_window_view(state: &TotalControl) -> Element<'_, Message> {
     debug_log_panel(
         "MIDI DEBUG LOG",
         "No MIDI traffic yet.",
         &state.controller_log,
         Message::ClearControllerLog,
+        Message::CopyControllerLog,
         Message::ToggleControllerLog,
         state.ui_scale,
     )
@@ -20208,6 +20276,7 @@ fn debug_log_panel<'a>(
     empty: &'static str,
     log: &'a VecDeque<String>,
     clear: Message,
+    copy: Message,
     toggle: Message,
     scale: f32,
 ) -> Element<'a, Message> {
@@ -20223,6 +20292,10 @@ fn debug_log_panel<'a>(
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::plain_button)
             .on_press(clear),
+        iced::widget::button(strip::centered_label_auto("Copy", theme::TEXT_XS * scale))
+            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+            .style(theme::plain_button)
+            .on_press(copy),
         iced::widget::button(strip::centered_label_auto("Close", theme::TEXT_XS * scale))
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::plain_button)
@@ -22323,23 +22396,41 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     };
 
     // The four settings pages as tabs: each tab shows the same rows,
-    // storing that controller's settings (GUI-SPEC §1.4).
+    // storing that controller's settings (GUI-SPEC §1.4). A rule runs
+    // under the strip to the window's right edge: the shown tab
+    // determines everything below it. The selected tab's face covers
+    // the rule beneath it, one gap in the line.
     let mut tab_row = row![].spacing(2).align_y(iced::Alignment::Center);
     for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
         let mut tab = button(arc_menu_label(
             ["1", "2", "3", "4"][n],
             text_size,
         ))
-        .padding([theme::SPACE_SM * f, theme::SPACE_XL * f])
+        .padding([theme::SPACE_SM * f, theme::SPACE_XL * 2.0 * f])
         .style(theme::settings_tab(n == slot));
         if midi_on && n != slot {
             tab = tab.on_press(Message::SelectControllerSlot(n));
         }
         tab_row = tab_row.push(tab);
     }
+    let tab_rule = container(iced::widget::Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(|_theme: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(theme::border())),
+            ..container::Style::default()
+        });
+    let tab_strip: Element<'static, Message> = stack(vec![
+        column![iced::widget::Space::new().height(Length::Fill), tab_rule]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        tab_row.width(Length::Fill).into(),
+    ])
+    .width(Length::Fill)
+    .into();
 
     let mut controller_items: Vec<DialogItem<'static>> = vec![
-        DialogItem::Row(RowDef::full(tab_row.into())),
+        DialogItem::Row(RowDef::full(tab_strip)),
         DialogItem::Row(RowDef::check(check_elem(
             "In Use",
             choice.in_use,
@@ -40665,12 +40756,21 @@ mod tests {
     }
 
     #[test]
-    fn disabling_osc_hides_the_debug_log() {
+    fn disabling_osc_keeps_the_log_window_and_closing_it_unchecks() {
+        // The log is a floating window of its own: disabling OSC stops
+        // the traffic, not the window. Closing the window is what
+        // removes the settings checkbox.
         let mut state = new(true, None, None);
         state.osc_enabled = true;
         state.show_osc_log = true;
+        let id = iced::window::Id::unique();
+        state.osc_log_window = Some(id);
         let _ = update(&mut state, Message::SetOscEnabled(false));
+        assert!(state.show_osc_log);
+        assert_eq!(state.osc_log_window, Some(id));
+        let _ = update(&mut state, Message::WindowClosed(id));
         assert!(!state.show_osc_log);
+        assert_eq!(state.osc_log_window, None);
     }
 
     #[test]

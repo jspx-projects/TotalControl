@@ -3213,7 +3213,9 @@ Input/Playback Row`, `Disable MIDI in background`, `Send level messages`
 and `Peak hold`. Leave `MIDI Out` on `None` when no feedback is needed;
 the controller still works, but its channel block is not marked as the
 remote target.
-`Show MIDI debug log` opens the traffic panel.
+`Show MIDI debug log` opens the MIDI traffic in its own floating window,
+which you can move outside the mixer window; it carries `Clear`, `Copy`
+and `Close`, and closing it unchecks the box.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
 the `ARC USB Settings` tab of `Options > ARC`, not in the
@@ -3353,8 +3355,10 @@ the socket binds on all interfaces so the controller can reach the
 TotalControl computer. Allow the ports through the firewall. Do not run
 two controllers on the same feedback port.
 
-`Show OSC debug log` below the enable switch opens the traffic panel; it
-is greyed out until OSC is enabled and closes when OSC is switched off.
+`Show OSC debug log` below the enable switch opens the OSC traffic in its
+own floating window; it is greyed out until OSC is enabled. The window stays
+open when OSC is switched off; close it from its header or its window
+close, which unchecks the box.
 
 `RME 1.96` is the banked RME 1.96 address space. The older 1.90
 classic surface is not supported. `RME Global` is the absolute-channel RME
