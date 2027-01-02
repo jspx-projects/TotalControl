@@ -14639,12 +14639,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 return Task::none();
             }
             // Our own hide already forgot the id; this is a close we did not
-            // ask for. With a tray the app lives on hidden, without one a
-            // daemon with no window would run unseen: quit.
+            // ask for. Where the process has a lifetime of its own the
+            // app lives on hidden; a standalone GUI with no window
+            // would run unseen: quit.
             if state.window_id == Some(id) {
                 state.window_id = None;
                 state.window_minimized = None;
-                if state.tray_active && state.keep_in_tray {
+                if close_hides_window(state) {
                     save_current_workspace(state);
                     state.window_hidden = true;
                 } else {
@@ -14662,7 +14663,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 return close_settings_window(state);
             }
             let saved = update(state, Message::SaveNow);
-            if state.tray_active && state.keep_in_tray {
+            if close_hides_window(state) {
                 // Keep running: the DIM button and the saved mix's restore
                 // after a replug are this app's job (see `tray`).
                 return Task::batch([saved, hide_window(state)]);
@@ -19303,6 +19304,14 @@ fn fail(state: &mut TotalControl, what: &str, error: &dyn std::fmt::Display) {
     let text = format!("Could not apply {what}: {error}");
     log::warn!("{text}");
     state.notice = Some((text, Instant::now()));
+}
+
+/// Whether closing the window hides it instead of quitting: when the
+/// GUI lives in the tray by choice, and when the server owns this
+/// GUI's lifetime (`--served-by`), whose process runs until the
+/// server ends. Only a standalone GUI quits on close.
+fn close_hides_window(state: &TotalControl) -> bool {
+    (state.tray_active && state.keep_in_tray) || state.served_by
 }
 
 /// Hides the window in the tray by closing it: the process, and with it the

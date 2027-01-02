@@ -96,12 +96,12 @@ fn serve(listener: UnixListener) {
 fn supervise() {
     if let Err(error) = daemon::ensure_server() {
         eprintln!("{error}");
-    } else if totalcontrol_core::tray_config::run_gui_enabled(
+    } else if totalcontrol_core::tray_config::show_gui_enabled(
         &totalcontrol_core::tray_config::load(),
     ) && !launcher::mixer_running()
     {
         // Starting TotalControl shows the GUI, unless the user
-        // turned it off in the tray (the persisted choice). The
+        // turned it off in the tray (the persisted show choice). The
         // server supervisor spawns its own GUI child on adoption;
         // the GUI's single instance shows that window instead of a
         // second one, and this launch covers the no-adoption wait.

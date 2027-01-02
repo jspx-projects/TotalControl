@@ -273,16 +273,16 @@ fn socket_path(mock: bool) -> PathBuf {
 }
 
 /// Claims the session's single instance. A second launch connects to the
-/// first one's socket, asks it to show its window and reports `Secondary`
-/// (the caller exits). A stale socket left by a crash refuses the
-/// connection and is taken over.
-pub fn claim(mock: bool) -> Instance {
+/// first one's socket, asks it to show its window (or hide it, when
+/// `minimized`) and reports `Secondary` (the caller exits). A stale
+/// socket left by a crash refuses the connection and is taken over.
+pub fn claim(mock: bool, minimized: bool) -> Instance {
     if std::env::var_os("TOTALCONTROL_MULTIPLE_INSTANCES").is_some() {
         return Instance::Primary;
     }
     let path = socket_path(mock);
     if let Ok(mut stream) = UnixStream::connect(&path) {
-        let _ = stream.write_all(b"show\n");
+        let _ = stream.write_all(if minimized { b"hide\n" } else { b"show\n" });
         return Instance::Secondary;
     }
     let _ = std::fs::remove_file(&path);

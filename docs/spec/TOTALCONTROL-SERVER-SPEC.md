@@ -81,16 +81,21 @@ exited server on its own: a killed or crashed TotalControl stays stopped until t
 acts. Quit sends the stop request, waits for TotalControl to release the unit and close
 its listeners, then exits.
 
-The server process owns the same-host GUI. On every new device adoption, TotalControl
-launches `TotalControl-GUI` as its child with the local link endpoint (a switch or a
-replug is a new adoption). While a startup mismatch question pends it launches the GUI
-as well, because the GUI presents that dialog. While no unit is served and no question
-pends it launches nothing automatically.
-Closing the GUI does not relaunch it for the same adoption; the next adoption does. The
-GUI exits when the server process exits, however it dies. A manually started GUI is a
-pure client on any host: it neither starts nor stops the server, and it survives server
-restarts. `--no-gui` (or `TOTALCONTROL_NO_GUI`) suppresses the same-host launch for
-headless serving.
+The server process owns the same-host GUI for the server's lifetime on this host. On
+every new device adoption, TotalControl launches `TotalControl-GUI` as its child with
+the local link endpoint (a switch or a replug is a new adoption). While a startup
+mismatch question pends it launches the GUI as well, because the GUI presents that
+dialog. While no unit is served and no question pends it launches nothing automatically.
+The GUI process runs while the server runs: closing its window hides the window, and
+the supervisor relaunches its own child with backoff after the child ends or a launch
+fails. Launch failures and crashes are reported in a `gui_error` field beside
+`sync_error` in the settings answers, for the tray popup to present. The persisted
+Show GUI preference (§STATE-SPEC 7.3) governs the window only: off launches the child
+minimized, and a pending mismatch always shows the window. The GUI exits when the
+server process exits, however it dies. A manually started GUI is a pure client on any
+host: it neither starts nor stops the server, and it survives server restarts.
+`--no-gui` (or `TOTALCONTROL_NO_GUI`) suppresses the same-host launch for headless
+serving.
 
 ## 3. States
 

@@ -298,12 +298,12 @@ window of its own.
 
 The tray is the app you start. At login it appears in the panel and starts the
 engine behind it. From then on the engine stays in charge: it waits when no
-unit is present, and as soon as a unit is served it opens the mixer window as
-its own child window. With no unit connected no mixer opens on its own; tick
-the mixer's checkbox in the tray popup to open one anyway. Closing the mixer
-window leaves the tray and the engine running, and the window stays closed
-until you tick the checkbox again. Remote, OSC and MIDI control keep working
-while the mixer window is closed. Minimizing the mixer keeps it checked.
+unit is present, and as soon as a unit is served it starts the mixer as its own
+child process and opens its window. The mixer process then runs for as long as
+the engine runs on this computer: closing the mixer window hides it, and the
+engine restarts it if it ends. Tick the mixer's checkbox in the tray popup to
+show or hide the window. Remote, OSC and MIDI control keep working while the
+mixer window is hidden.
 
 Quitting the tray stops everything: the engine shuts down cleanly and the
 mixer window closes with it. Killing the engine by hand also closes the
@@ -329,15 +329,18 @@ line. The device list holds every present supported unit. With none it says
 in a bordered, scrollable list. A unit whose driver does not match the
 installed build is listed with a warning and cannot be selected. The Remote
 line shows the endpoint TotalMix Remote connects to and the addresses of the
-connected clients, with a copy action. The mixer line is a **Run TotalControl
-GUI** checkbox: checked while the mixer runs (visible or minimized), empty
-when it does not. Checking it opens the mixer or shows its window; unchecking
-it closes the mixer. When a unit becomes connected on this computer, the
-engine also opens the mixer automatically — on every new connection, like
-plugging the unit in raises TotalMix. Closing the mixer stays closed until
-the next connection or until you tick the checkbox. Stopping the engine
-closes the automatically opened mixer with it. A GUI you open yourself while
-no server runs stays open across a TotalControl restart and reconnects.
+connected clients, with a copy action. The mixer line is a **Show TotalControl
+GUI** checkbox holding your saved choice (on by default): checking it saves the
+choice and opens the mixer or shows its window; unchecking it saves the choice
+and hides the window. The choice governs the window only. When a unit becomes
+connected on this computer, the engine starts the mixer automatically — on every
+new connection, like plugging the unit in raises TotalMix — shown or hidden
+according to the choice. Closing the mixer window hides it; the mixer process
+keeps running until the engine stops. Stopping the engine closes the
+automatically started mixer with it. A GUI you open yourself while no server
+runs stays open across a TotalControl restart and reconnects. If the mixer
+process fails to start or ends unexpectedly, the tray popup reports it and the
+engine restarts it.
 
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
@@ -2734,7 +2737,7 @@ expected and are not counted against the new stream.
   audio engine, the OVR full-scale sample count and the per-unit startup
   policy.
 - Tray config: `tray.json` in the same directory. It holds autostart,
-  keep-in-tray and the last requested unit.
+  keep-in-tray, the show-GUI choice and the last requested unit.
 - GUI config per unit: `gui/current-<unit-key>.tcgui` in the data directory;
   owned by the TotalControl GUI, saved automatically and restored on the next
   start. It holds presentation state and, on a remote or standalone GUI,

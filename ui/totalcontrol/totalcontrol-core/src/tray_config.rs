@@ -31,10 +31,14 @@ pub struct Config {
     /// `None` while the default (keep) applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_in_tray: Option<bool>,
-    /// Whether the GUI runs when TotalControl starts. `None` while
-    /// the default (run) applies: starting TotalControl shows the
-    /// GUI unless the user turned it off in the tray.
+    /// Whether the GUI window shows. `None` while the default (show)
+    /// applies. The GUI process runs regardless while TCS runs on
+    /// this host; this preference governs visibility only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_gui: Option<bool>,
+    /// The retired run-at-start preference, read once and migrated
+    /// into `show_gui` on load. Never written back.
+    #[serde(default, skip_serializing)]
     pub run_gui: Option<bool>,
 }
 
@@ -45,20 +49,31 @@ impl Default for Config {
             serial: None,
             port: None,
             keep_in_tray: None,
+            show_gui: None,
             run_gui: None,
         }
     }
 }
 
-/// Whether the GUI runs at start: the saved choice, default on.
-pub fn run_gui_enabled(config: &Config) -> bool {
-    config.run_gui.unwrap_or(true)
+/// Fold the retired run-at-start preference into the show preference.
+fn migrate(mut config: Config) -> Config {
+    if config.show_gui.is_none() {
+        config.show_gui = config.run_gui;
+    }
+    config.run_gui = None;
+    config
 }
 
-/// Remember whether the GUI runs at start, keeping the rest.
-pub fn save_run_gui(on: bool) -> Result<(), String> {
+/// Whether the GUI window shows: the saved choice, default on.
+pub fn show_gui_enabled(config: &Config) -> bool {
+    config.show_gui.or(config.run_gui).unwrap_or(true)
+}
+
+/// Remember whether the GUI window shows, keeping the rest.
+pub fn save_show_gui(show: bool) -> Result<(), String> {
     let mut config = load();
-    config.run_gui = Some(on);
+    config.show_gui = Some(show);
+    config.run_gui = None;
     save(&config)
 }
 
@@ -86,7 +101,7 @@ pub fn load() -> Config {
     for path in [path(), legacy_path()].into_iter().flatten() {
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(config) = serde_json::from_str(&text) {
-                return config;
+                return migrate(config);
             }
         }
     }
@@ -97,6 +112,7 @@ pub fn load_from(path: &Path) -> Config {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
+        .map(migrate)
         .unwrap_or_default()
 }
 
@@ -169,14 +185,18 @@ mod tests {
     use super::{parse_port, Config};
 
     #[test]
-    fn a_legacy_show_gui_key_is_ignored() {
-        // Documents written with the retired show-GUI preference load
-        // with the key ignored, and saves drop it.
+    fn a_run_gui_choice_migrates_to_the_show_choice() {
+        // The retired run-at-start key folds into show_gui on load
+        // and is never written back.
         let config: Config =
-            serde_json::from_str(r#"{"model":"Fireface UCX","show_gui":true}"#).expect("parse");
-        assert_eq!(config.model.as_deref(), Some("Fireface UCX"));
+            serde_json::from_str(r#"{"model":"Fireface UCX","run_gui":false}"#).expect("parse");
+        assert!(!super::show_gui_enabled(&config));
+        let config = super::migrate(config);
+        assert_eq!(config.show_gui, Some(false));
+        assert_eq!(config.run_gui, None);
         let text = serde_json::to_string(&config).unwrap();
-        assert!(!text.contains("show_gui"), "{text}");
+        assert!(text.contains("\"show_gui\":false"), "{text}");
+        assert!(!text.contains("run_gui"), "{text}");
     }
 
     #[test]
@@ -214,20 +234,20 @@ mod tests {
     }
 
     #[test]
-    fn the_gui_runs_by_default_and_the_choice_round_trips() {
+    fn the_gui_shows_by_default_and_the_choice_round_trips() {
         let empty: Config = serde_json::from_str("{}").expect("parse empty");
-        assert!(super::run_gui_enabled(&empty));
+        assert!(super::show_gui_enabled(&empty));
         let config: Config =
-            serde_json::from_str(r#"{"model":"Fireface UCX","run_gui":false}"#).expect("parse");
-        assert!(!super::run_gui_enabled(&config));
+            serde_json::from_str(r#"{"model":"Fireface UCX","show_gui":false}"#).expect("parse");
+        assert!(!super::show_gui_enabled(&config));
         let on = Config {
-            run_gui: Some(true),
+            show_gui: Some(true),
             ..Config::default()
         };
         let text = serde_json::to_string(&on).unwrap();
-        assert!(text.contains("\"run_gui\":true"), "{text}");
+        assert!(text.contains("\"show_gui\":true"), "{text}");
         let text = serde_json::to_string(&empty).unwrap();
-        assert!(!text.contains("run_gui"), "{text}");
+        assert!(!text.contains("show_gui"), "{text}");
     }
 
     #[test]
