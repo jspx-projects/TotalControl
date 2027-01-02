@@ -531,10 +531,13 @@ STOP = Dim, EQ = master mute, mute/select/rec per channel, F1–F6 =
 Setup 1–6), plus channel-1 notes (`0x5d` Dim, `0x36`–`0x3b` Setup 1–6),
 and sends LED/display feedback and notes to the surface. The firmware
 always operates in View Submix mode in this state. Gate off: the DIN
-ports forward to the host only. The unit menu (`Options,
-Hardware/Diagnosis, Standalone MIDI`) and a host write set the same
-word. A gate change sends word `0x3d43` with value 0 or 1 on products
-6 and 10. Product 4 has no such word (receive law, Appendix).
+ports forward to the host only. The UCX has no unit menu for this word. The host sets it: the
+reference control is TotalMix FX `Options/Enable MIDI Control`, whose
+state is stored in the Setups and kept when changing from online to
+offline. Display models also expose the same word in the unit menu
+(`Options, Hardware/Diagnosis, Standalone MIDI`). A gate change sends
+word `0x3d43` with value 0 or 1 on products 6 and 10. Product 4 has
+no such word (receive law, Appendix).
 
 Mono Main Out writes `0x3f9e` bit 1 and `0x3f98 = 0x83ff`; switching it off
 writes `0x3f9e` bit 1 clear and `0x3f98 = 0xffff`. It mixes the assigned

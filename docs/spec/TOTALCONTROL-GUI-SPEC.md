@@ -591,6 +591,7 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 |---|---|
 | Enable MIDI | checkbox, master switch of the MIDI part |
 | Show MIDI debug log | checkbox |
+| Standalone MIDI | checkbox, master block (TO-BE, E32) |
 | Controller | listbox: one entry per USB MIDI port and per port of the open unit |
 | MIDI In / MIDI Out | two checkboxes for the selected controller |
 | Protocol | listbox: the Mackie Control definition |
@@ -608,12 +609,17 @@ TCS serves the served unit's ALSA card id on the `midi` settings page ([`TOTALCO
 The GUI matches its discovered unit ports against the served card id.
 With `Enable MIDI` on, each checked MIDI In port runs one controller instance with its own protocol; its feedback goes to the same port's MIDI Out when that is checked.
 Several instances run at once.
+The `Standalone MIDI` checkbox writes the unit firmware gate
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1;
+TO-BE, E32). It is independent of `Enable MIDI`: it addresses the unit
+firmware, not a controller instance. It is grayed out while no unit is
+served.
 The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
 Every listbox entry names its hosting domain ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1): a unit port is a device-domain entry and a USB port is a host-domain entry.
-The menu always lists the full port set: the unit's ports and the TCS host's USB MIDI, plus this GUI's own-host USB MIDI when its TCS is remote or absent.
+The menu always lists the full port set: the unit's ports (device domain) and this GUI host's USB MIDI (host domain).
 Ownership is invisible.
 The GUI presents and edits every entry.
-Device-domain and TCS-host choices are TCS settings (STATE-SPEC §7.1).
+Device-domain choices are TCS settings (STATE-SPEC §7.1).
 A remote or standalone GUI's own-host choices are this GUI's GUI config (§6).
 
 The Controller options section carries the selected definition's presentation.

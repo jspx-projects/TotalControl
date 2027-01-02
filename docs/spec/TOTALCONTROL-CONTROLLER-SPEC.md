@@ -121,10 +121,13 @@ LED/display feedback and notes, with no host software interpreting.
 Gate off: DIN input reaches the host only, and host software executes
 it. The gate is a device word (UCX `0x3d43`, products 6 and 10;
 [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)).
-The unit menu (`Options, Hardware/Diagnosis, Standalone MIDI`) and a
-host write set the same word. The reference persists it as
-`DeviceSettings/StandAloneMidi` and flushes it on change. TotalControl
-does not write it yet. Whether DIN input still forwards to the host
+The UCX has no unit menu for this word; the host sets it (reference:
+TotalMix FX `Options/Enable MIDI Control`, stored in the Setups).
+Display models also expose it in the unit menu. The reference persists
+it as `DeviceSettings/StandAloneMidi` and flushes it on change.
+TO-BE: TotalControl edits the gate on the `midi` settings page,
+persists it in TCS settings, and the backend writes the family gate
+word. TotalControl does not write it yet (E32). Whether DIN input still forwards to the host
 while the gate is on, so one surface would execute twice, is the open
 item in §13.
 
@@ -719,6 +722,7 @@ the slot bits and the assigned colours to their state at open time.
 | Host USB MIDI and ARC USB on the TCS host: enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the GUI on that host runs its host domain (§2.1) |
 | GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
+| Standalone-MIDI gate | TCS settings | device word; the backend writes the family gate word (§2.1); TO-BE, E32 |
 | Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |

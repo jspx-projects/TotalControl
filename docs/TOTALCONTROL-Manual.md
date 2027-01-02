@@ -3315,9 +3315,22 @@ input. TotalControl sends a detection note every 500 ms; if it hears it
 back, it disables that controller until you re-enable it. A surface whose
 faders snap back by themselves is usually in such a loop.
 
-The unit's own stand-alone MIDI control (the unit acts as the host when
-no computer is connected) is a device mode, not a TotalControl feature;
-see the device protocol specifications.
+**Stand-alone MIDI control.** The unit can execute a Mackie surface at
+its DIN ports itself, with no computer interpreting the MIDI: the
+surface then controls the mixer even with no host software running.
+TotalControl controls this mode with the `Standalone MIDI` switch on
+the MIDI settings page. With the switch on, the firmware interprets
+the Mackie subset — channel faders and V-Pots 1–8 (pressing a V-Pot
+centers pan), channel/bank/row moves, STOP = Dim, EQ = master mute,
+mute/select/rec per channel, F1–F6 = Setup 1–6 — and the channel-1
+notes Dim (`0x5D`) and Setup 1–6 (`0x36`–`0x3B`), always in View
+Submix mode, and it sends LED/display feedback to the surface.
+Talkback, Mono, Solo, relative fader ganging and monitor switching
+are not available in this mode. Leave the switch off when you do not
+need it: with it on, the unit reacts to MIDI notes after power-on and
+sends notes itself. With the switch on, the firmware executes the
+surface, so do not also configure the same DIN port as a TotalControl
+controller.
 
 ### OSC
 
