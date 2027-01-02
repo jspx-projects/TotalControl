@@ -233,9 +233,8 @@ pub(crate) const EQ_FLYOUT_W: f32 =
 pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 
 /// Height of the EQ slideout's row 3 (the band type buttons) at
-/// scale 1: their text at the default line height (`1.3 ×
-/// TEXT_XS`) plus tight vertical padding — the buttons carry no
-/// fixed height, so this is their natural height. Budgeted in
+/// scale 1: the one slideout button height (`BUTTON_H`, §2.5),
+/// the fixed height the type buttons take. Budgeted in
 /// `eq_plot::PLOT_H` and in the type dropdown's anchor, so the
 /// panel fits its fixed height exactly instead of overflowing it
 /// by the line-height excess and scrolling.
@@ -247,9 +246,9 @@ pub(crate) const EQ_TYPE_ROW_H: f32 = totalcontrol_layout::SLIDEOUTS.section_row
 pub(crate) const EQ_PLOT_TOP_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_top_gap;
 
 /// Gap between the response plot and the type row below it at
-/// scale 1: a third of the former plot gap, so the plot stands
-/// close over the first knob row under it and takes the saved
-/// height itself.
+/// scale 1: the standard slideout row gap, so the type selector
+/// buttons keep at least the minimum button distance (§2.5) from
+/// the plot over them. The plot takes the saved height itself.
 pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 
 /// Gap between successive knob rows (gain, freq, Q, low cut) at
@@ -260,8 +259,9 @@ pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// Gap below the EQ panel's type row, before the gain row, at
-/// scale 1. The low-cut frequency knob's `Hz` label row under it
-/// is funded by this gap and the EQ plot (`eq_plot::PLOT_H`).
+/// scale 1. The low-cut frequency knob is a unit knob (`Hz` inside
+/// its disc): no label row stands under it, and the EQ plot
+/// (`eq_plot::PLOT_H`) funds its full-disc segment.
 pub(crate) const EQ_TYPE_GAP: f32 = totalcontrol_layout::SLIDEOUTS.type_gap;
 
 /// The EQ panel's six inter-row gaps at scale 1, in row order:
@@ -2174,11 +2174,9 @@ mod tests {
         let close = |a: f32, b: f32, what: &str| {
             assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}")
         };
-        // The header row is the nameplate text at its default line
-        // height, centred on the channel title row: same centre,
-        // so the baseline matches the strip name's while the
-        // glyphs centre on the taller button faces.
-        close(EQ_HEADER_H, 1.3 * TITLE_H, "header height");
+        // The header row takes the one slideout button height
+        // (BUTTON_H, §2.5), centred on the channel title row.
+        close(EQ_HEADER_H, totalcontrol_layout::BUTTON_H, "header height");
         close(
             EQ_TOP + EQ_HEADER_H / 2.0,
             TITLE_TOP + TITLE_H / 2.0,
@@ -2186,7 +2184,7 @@ mod tests {
         );
         close(
             EQ_TYPE_ROW_H,
-            1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT,
+            totalcontrol_layout::BUTTON_H,
             "type row height",
         );
         // The plot stands close in the grid (one rule for both
@@ -2196,7 +2194,7 @@ mod tests {
         close(EQ_PLOT_TOP_GAP, theme::SPACE_TIGHT, "plot top gap");
         close(
             EQ_PLOT_GAP,
-            2.0 * theme::SPACE_SM / 3.0,
+            totalcontrol_layout::SLIDEOUTS.row_gap,
             "plot gap",
         );
         // Successive knob rows step by one full knob box: the
@@ -2219,7 +2217,7 @@ mod tests {
                 + EQ_GAPS_TOTAL
                 + EQ_TYPE_ROW_H
                 + 4.0 * EQ_KNOB_BOX_H
-                + totalcontrol_layout::SLIDEOUTS.knob_label_h
+                + (EQ_KNOB_BOX - EQ_KNOB_BOX_H)
                 + crate::widgets::eq_plot::PLOT_H
                 + theme::FLYOUT_PAD,
             STRIP_H,

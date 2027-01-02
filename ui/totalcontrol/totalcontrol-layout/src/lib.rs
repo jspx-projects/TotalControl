@@ -1516,17 +1516,27 @@ impl Slideouts {
     ) -> f32 {
         let knob = self.knob_box_h(visual);
         let fixed = self.header_top(geometry) + self.pad + self.header_h + self.section_row_h;
+        // A unit knob draws the full disc: when the slideout knob is
+        // truncated, its row stands one truncated segment taller
+        // than a truncated knob box, funded here from the plot.
+        let unit_segment = if self.knob_truncated {
+            (visual.knob_diameter / 2.0)
+                * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+                * self.knob_scale
+        } else {
+            0.0
+        };
         match panel {
             // Header, six gaps, the type row and four knob rows.
-            // The low-cut frequency knob carries an "Hz" label row
-            // under it (`knob_label_h`), funded here from the plot
-            // less the saving in `type_gap`.
+            // The low-cut frequency knob is a unit knob (`Hz` inside
+            // its disc, no label row under it): its row carries the
+            // unit segment, funded here from the plot.
             SlideoutPanel::Eq => {
                 geometry.strip_h
                     - fixed
                     - (self.plot_top_gap + self.type_gap + self.plot_gap + 3.0 * self.knob_gap)
                     - 4.0 * knob
-                    - self.knob_label_h
+                    - unit_segment
             }
             // Header, six gaps, the shared and Auto Level labeled
             // knob rows, the section row and the threshold and
@@ -1536,13 +1546,6 @@ impl Slideouts {
             // segment taller than a truncated knob box, funded
             // here from the plot.
             SlideoutPanel::Dynamics => {
-                let unit_segment = if self.knob_truncated {
-                    (visual.knob_diameter / 2.0)
-                        * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
-                        * self.knob_scale
-                } else {
-                    0.0
-                };
                 geometry.strip_h
                     - fixed
                     - (self.plot_top_gap + 2.0 * self.row_gap + self.plot_gap + 2.0 * self.knob_gap)
@@ -1568,7 +1571,7 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     ham_w: 23.66,
     section_row_h: BUTTON_H,
     plot_top_gap: 2.0,
-    plot_gap: 8.0 / 3.0,
+    plot_gap: 4.0,
     knob_gap: 5.5357,
     row_gap: 4.0,
     type_gap: 2.5,

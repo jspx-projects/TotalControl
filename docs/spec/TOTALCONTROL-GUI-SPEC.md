@@ -2630,10 +2630,12 @@ natural heights), and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits its fixed
 height exactly and the bottom guard stays inside the panel. The
 plot stands close in the grid: the header-to-plot gap
-(`plot_top_gap`) and the gap below the plot (`plot_gap`, plot to
-the first row under it) are their own grid constants, both
-tighter than the standard row gap, in the Dynamics panel exactly
-as in the EQ panel (one rule, §6). Successive knob rows
+(`plot_top_gap`) is its own grid constant, tighter than the
+standard row gap. The gap below the plot (`plot_gap`, plot to
+the first row under it) is the standard slideout row gap, in the
+Dynamics panel exactly as in the EQ panel (one rule, §6): the
+type selector buttons in the EQ panel keep at least the minimum
+button distance (§2.5) from the plot over them. Successive knob rows
 (gain, freq, Q, low cut) step by one full knob box:
 the gap between successive truncated knob boxes is the truncated
 segment (`knob_gap`, 5.54 px at the defaults). The panel lays
@@ -2641,9 +2643,11 @@ out upward from its bottom knob rows at that pitch. The
 type-to-gain gap is its own grid constant (`type_gap`): the type
 row's centre stands 32.5 px over the gain row's centre at the
 defaults. The plot takes the height that remains over the type
-row. The low-cut frequency knob carries an `Hz` label row under
-it, funded by the plot height: the plot, the gap and the label
-row together keep the panel at its fixed height.
+row. The low-cut frequency knob is a unit knob: its readout
+carries the unit `Hz` inside the disc, and no label row stands
+under it. Its full disc stands one truncated segment taller than
+a truncated knob box, funded by the plot height, so the plot and
+the segment together keep the panel at its fixed height.
 
 The type dropdown and the hamburger menu are overlay layers over the
 knob rows, anchored under the button that opened them from the row

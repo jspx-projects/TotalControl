@@ -30089,6 +30089,10 @@ fn eq_popover(
     // frequency knob beside them, not on the taller knob-plus-Hz
     // column: their cells take the knob's height and centre in it.
     let knob_h = so.knob_box_h(&state.layout.visual) * scale;
+    // The low-cut frequency knob is a unit knob: it draws the full
+    // disc (one truncated segment taller than `knob_h`), and its
+    // row mates centre on that full height.
+    let lc_knob_h = so.knob_box(&state.layout.visual) * scale;
     let slope_cell = |slopes: [u8; 2]| {
         let mut cell = row![].spacing(theme::SPACE_TIGHT * scale);
         for slope in slopes {
@@ -30116,15 +30120,14 @@ fn eq_popover(
         }
         container(cell)
             .width(Length::Fixed(knob_w))
-            .height(Length::Fixed(knob_h))
+            .height(Length::Fixed(lc_knob_h))
             .align_y(iced::Alignment::Center)
     };
 
-    // The "Hz" unit under the low-cut frequency knob: a label row
-    // of `knob_label_h` under the knob cell, funded by the reduced
-    // type gap and the EQ plot (`Slideouts::plot_height`).
-    let lc_freq_cell = column![
-        eq_knob_cell(knob(Knob {
+    // The low-cut frequency knob carries its `Hz` unit inside the
+    // disc (a unit knob); no label row stands under it, and the EQ
+    // plot funds the full disc's segment (`Slideouts::plot_height`).
+    let lc_freq_cell = eq_knob_cell(knob(Knob {
             value: eq.low_cut_freq_hz as f32,
             range: (20.0, 500.0),
             label: freq_text(eq.low_cut_freq_hz),
@@ -30153,26 +30156,16 @@ fn eq_popover(
             scale: eq_scale,
             font_scale: eq_scale,
             label_pt_delta: 0.0,
-            unit: None,
+            unit: Some("Hz".into()),
             on_change: Box::new(move |v| {
                 Message::EqLowCutFreq(cid, v.round().clamp(20.0, 500.0) as u16)
             }),
             on_reset: Box::new(move || Message::EqLowCutFreq(cid, 20)),
-        }), knob_w),
-        // Top-aligned in the label row: the "Hz" sits just below
-        // the knob, in the space the truncated arc frees under it.
-        container(text("Hz").size(text_xs).color(theme::text_sec()))
-            .width(Length::Fixed(knob_w))
-            .center_x(Length::Fixed(knob_w))
-            .height(Length::Fixed(so.knob_label_h * scale)),
-    ]
-    .spacing(0.0)
-    .align_x(iced::Alignment::Center)
-    .width(Length::Fixed(knob_w));
+        }), knob_w);
     let low_cut_row = row![
         container(lc_cell)
             .width(Length::Fixed(label_cell_w))
-            .height(Length::Fixed(knob_h))
+            .height(Length::Fixed(lc_knob_h))
             .align_y(iced::Alignment::Center),
         lc_freq_cell,
         slope_cell([6, 12]),
