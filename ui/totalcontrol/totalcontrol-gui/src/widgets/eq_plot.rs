@@ -92,6 +92,7 @@ pub fn eq_plot<'a, Message: 'a>(
     scale: f32,
     height: f32,
     modifiers: Modifiers,
+    q_limits: (f32, f32),
     actions: EqPlotActions<Message>,
 ) -> iced::Element<'a, Message> {
     canvas::Canvas::new(EqPlot {
@@ -99,6 +100,7 @@ pub fn eq_plot<'a, Message: 'a>(
         sample_rate,
         scale,
         modifiers,
+        q_limits,
         actions,
     })
     .width(iced::Length::Fill)
@@ -130,6 +132,10 @@ struct EqPlot<Message> {
     sample_rate: u32,
     scale: f32,
     modifiers: Modifiers,
+    /// The admitted band-Q range for this unit's generation
+    /// (`presets::eq_q_range` at the caller, the one funnel every
+    /// other Q clamp routes through). Scroll changes Q inside it.
+    q_limits: (f32, f32),
     actions: EqPlotActions<Message>,
 }
 
@@ -344,7 +350,8 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                         } else {
                             state.scroll_q.unwrap_or(self.eq.bands[band].q)
                         };
-                        let q = (base * 2f32.powf(dy * base_step * mult)).clamp(0.7, 5.0);
+                        let q =
+                            (base * 2f32.powf(dy * base_step * mult)).clamp(self.q_limits.0, self.q_limits.1);
                         state.scroll_q = Some(q);
                         state.scroll_band = Some(band);
                         state.scroll_low_cut = None;
@@ -1132,6 +1139,7 @@ mod tests {
             sample_rate: 48_000,
             scale: 1.0,
             modifiers: Modifiers::default(),
+            q_limits: (0.7, 5.0),
             actions: EqPlotActions {
                 on_band: Box::new(|_, _, _| ()),
                 on_band_reset: Box::new(|_| ()),

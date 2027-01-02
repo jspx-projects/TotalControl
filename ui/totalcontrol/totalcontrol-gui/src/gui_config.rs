@@ -18,7 +18,7 @@ pub const EXTENSION: &str = "tcgui";
 /// The current `.tcgui` format version. Files written before
 /// versioning carry no `format_version` field; they read as
 /// version 1.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The version a missing `format_version` field reads as. This
 /// stays 1 forever: a file without the field predates every
@@ -69,9 +69,13 @@ pub struct GuiView {
     pub channel_colours: Vec<(ChannelId, u8)>,
     /// Per-channel controller visibility masks (Channel Layout dialog),
     /// as channel/value pairs: bit n set means the channel is visible
-    /// to controller slot n; bits 0..3 are MIDI Controller 1..4, bits
-    /// 4..7 OSC Controller 1..4, bits 8..9 carry no column and stay
-    /// set. Absent means the default all-visible mask.
+    /// to controller slot n. The slot bits interleave the domains:
+    /// even bits 0, 2, 4, 6 are MIDI Controller 1..4 and odd bits
+    /// 1, 3, 5, 7 are OSC Controller 1..4; bits 8..9 carry no column
+    /// and stay set. Absent means the default all-visible mask.
+    /// Format version 1 stored the blocked numbering (MIDI in bits
+    /// 0..3, OSC in bits 4..7); the version-2 migration step in
+    /// [`migrate`] permutes each stored mask to this numbering.
     pub channel_visibility: Vec<(ChannelId, u16)>,
     /// Open channel panels and flyouts.
     pub flyouts: Vec<(ChannelId, FlyoutKind)>,
@@ -187,6 +191,29 @@ impl Default for GuiConfig {
 fn migrate(config: &mut GuiConfig) {
     while config.format_version < FORMAT_VERSION {
         match config.format_version {
+            // Version 1 stored controller visibility masks in blocked
+            // numbering (MIDI Controller 1..4 in bits 0..3, OSC
+            // Controller 1..4 in bits 4..7). Version 2 stores the
+            // interleaved numbering the reference leaf 0x31 uses
+            // (MIDI k in bit 2(k-1), OSC k in bit 2(k-1)+1). The step
+            // permutes each stored mask so every column keeps the
+            // user's choice; bits 8 and above carry no column and
+            // pass through unchanged.
+            1 => {
+                for (_, mask) in &mut config.view.channel_visibility {
+                    let old = *mask;
+                    let mut next = old & !0x00ffu16;
+                    for k in 0..4u16 {
+                        if old & (1u16 << k) != 0 {
+                            next |= 1u16 << (2 * k);
+                        }
+                        if old & (1u16 << (4 + k)) != 0 {
+                            next |= 1u16 << (2 * k + 1);
+                        }
+                    }
+                    *mask = next;
+                }
+            }
             _ => {}
         }
         config.format_version += 1;
@@ -256,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn unversioned_file_reads_as_version_1() {
+    fn unversioned_file_reads_as_version_1_and_migrates() {
         let dir = std::env::temp_dir().join(format!(
             "totalcontrol-gui-config-unversioned-{}",
             std::process::id()
@@ -265,8 +292,31 @@ mod tests {
         let path = dir.join("unversioned-test.tcgui");
         std::fs::write(&path, "{}").unwrap();
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded.format_version, 1);
+        assert_eq!(loaded.format_version, FORMAT_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_1_migration_permutes_visibility_masks_to_interleaved_bits() {
+        // Version 1 blocked numbering: MIDI 1..4 in bits 0..3, OSC
+        // 1..4 in bits 4..7. Version 2 interleaves: MIDI k in bit
+        // 2(k-1), OSC k in bit 2(k-1)+1. Each column's choice is
+        // preserved; bits 8..9 carry no column and pass through.
+        let mut config = GuiConfig::default();
+        config.format_version = 1;
+        config.view.channel_visibility = vec![
+            // MIDI 1 and OSC 1 set, every other column clear.
+            (ChannelId::Input(0), 0b0001_0001u16 | 0x0300),
+            (ChannelId::Input(2), 0x03ff),
+        ];
+        migrate(&mut config);
+        assert_eq!(config.format_version, FORMAT_VERSION);
+        let masks: std::collections::HashMap<_, _> =
+            config.view.channel_visibility.iter().copied().collect();
+        // MIDI1 -> bit0, OSC1 -> bit1, MIDI3 (bit2) clear stays at
+        // bit4, OSC4 (bit7) clear stays at bit7.
+        assert_eq!(masks[&ChannelId::Input(0)], 0b0000_0011u16 | 0x0300);
+        assert_eq!(masks[&ChannelId::Input(2)], 0x03ff);
     }
 
     #[test]

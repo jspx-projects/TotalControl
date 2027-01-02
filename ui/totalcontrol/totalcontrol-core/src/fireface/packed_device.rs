@@ -2132,6 +2132,14 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         delegate_flush!(self, self.inner.set_dynamics(channel, dynamics))
     }
 
+    fn set_room_eq(
+        &mut self,
+        idx: usize,
+        room: &crate::channel::RoomEq,
+    ) -> Result<(), Error> {
+        delegate_flush!(self, self.inner.set_room_eq(idx, room))
+    }
+
     fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
         delegate_flush!(self, self.inner.set_mute(channel, mute))
     }

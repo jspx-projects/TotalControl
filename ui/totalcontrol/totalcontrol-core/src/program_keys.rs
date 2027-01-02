@@ -468,22 +468,20 @@ impl ProgramKeys {
             -45 => {
                 // Room EQ on the main output: resolve the mode
                 // against the main pair's Room EQ enable and write
-                // the resolved state back to that output. Outputs
-                // without a Room EQ block carry no such state.
+                // the resolved state back through the device setter,
+                // like every sibling arm. Outputs without a Room EQ
+                // block carry no such state and stay untouched.
                 let left = main_pair(device).map(|pair| pair * 2);
-                let current = left
-                    .and_then(|left| device.outputs().get(left))
-                    .and_then(|output| output.roomeq.as_ref())
-                    .map(|room| room.enabled);
-                if let (Some(left), Some(current)) = (left, current) {
-                    if let Some(on) = self.resolve_bool(code, mode, rising, current) {
-                        if let Some(room) = device
-                            .outputs_mut()
-                            .get_mut(left)
-                            .and_then(|output| output.roomeq.as_mut())
-                        {
-                            room.enabled = on;
-                        }
+                let room = left.and_then(|left| {
+                    device
+                        .outputs()
+                        .get(left)
+                        .and_then(|output| output.roomeq.map(|room| (left, room)))
+                });
+                if let Some((left, mut room)) = room {
+                    if let Some(on) = self.resolve_bool(code, mode, rising, room.enabled) {
+                        room.enabled = on;
+                        log_result(device.set_room_eq(left, &room), "Room EQ");
                     }
                 }
             }

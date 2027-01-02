@@ -11583,8 +11583,9 @@ fn controller_counts(state: &TotalControl) -> [usize; 3] {
 }
 
 /// The default per-channel controller visibility mask (Channel Layout
-/// dialog): every slot visible. Bits 0..3 are MIDI Controller 1..4,
-/// bits 4..7 are OSC Controller 1..4; bits 8 and 9 carry no column and
+/// dialog): every slot visible. The slot bits interleave the domains:
+/// even bits 0, 2, 4, 6 are MIDI Controller 1..4 and odd bits
+/// 1, 3, 5, 7 are OSC Controller 1..4; bits 8 and 9 carry no column and
 /// stay set (CONTROLLER-SPEC §9.1).
 pub const CHANNEL_VISIBILITY_DEFAULT: u16 = 0x03ff;
 
@@ -11644,8 +11645,9 @@ fn channel_layout_remote_text(mask: u16) -> String {
     let mut slots: Vec<String> = Vec::new();
     for bit in 0..8u16 {
         if mask & (1u16 << bit) != 0 {
-            let kind = if bit < 4 { 'M' } else { 'O' };
-            slots.push(format!("{kind}{}", bit % 4 + 1));
+            // Interleaved numbering: even bits are MIDI, odd bits OSC.
+            let kind = if bit % 2 == 0 { 'M' } else { 'O' };
+            slots.push(format!("{kind}{}", bit / 2 + 1));
         }
     }
     if slots.is_empty() {
@@ -23616,12 +23618,12 @@ fn channel_layout_side_sections(
     )];
     for (bit, label) in [
         (0u8, "MIDI Controller 1"),
-        (1, "MIDI Controller 2"),
-        (2, "MIDI Controller 3"),
-        (3, "MIDI Controller 4"),
-        (4, "OSC Controller 1"),
-        (5, "OSC Controller 2"),
-        (6, "OSC Controller 3"),
+        (1, "OSC Controller 1"),
+        (2, "MIDI Controller 2"),
+        (3, "OSC Controller 2"),
+        (4, "MIDI Controller 3"),
+        (5, "OSC Controller 3"),
+        (6, "MIDI Controller 4"),
         (7, "OSC Controller 4"),
     ] {
         hide_items.push(hide_check(
@@ -29092,6 +29094,7 @@ fn eq_popover(
         scale,
         plot_h,
         modifiers,
+        q_limits,
         EqPlotActions {
             on_band: Box::new(move |band, freq, gain| Message::EqBandPoint(cid, band, freq, gain)),
             on_band_reset: Box::new(move |band| Message::EqBandReset(cid, band)),
@@ -33267,6 +33270,19 @@ mod tests {
         // Back at the default, the stored entry is gone.
         assert_eq!(super::channel_visibility_mask(&state, cid), 0x03ff);
         assert!(state.channel_visibility.is_empty());
+    }
+
+    #[test]
+    fn channel_layout_remote_text_reads_the_interleaved_bits() {
+        // Even bits are MIDI, odd bits are OSC: bit 0 = M1, bit 1 = O1,
+        // bit 6 = M4, bit 7 = O4.
+        assert_eq!(super::channel_layout_remote_text(0b0000_0011), "M1, O1");
+        assert_eq!(super::channel_layout_remote_text(0b1100_0000), "M4, O4");
+        assert_eq!(super::channel_layout_remote_text(0), "-");
+        assert_eq!(
+            super::channel_layout_remote_text(0x03ff),
+            "M1, O1, M2, O2, M3, O3, M4, O4"
+        );
     }
 
     #[test]

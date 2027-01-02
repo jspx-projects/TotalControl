@@ -634,8 +634,9 @@ In TotalMix Remote the main column is display-only: that dialog never
 writes the main hide state.
 
 The eight controller columns hide the channel from one controller slot.
-Slot n reads bit n of the channel's visibility mask. MIDI Controller 1..4
-are bits 0..3. OSC Controller 1..4 are bits 4..7. Bits 8 and 9 carry no
+Slot n reads bit n of the channel's visibility mask. The slot bits
+interleave the domains: even bits 0, 2, 4, 6 are MIDI Controller 1..4
+and odd bits 1, 3, 5, 7 are OSC Controller 1..4. Bits 8 and 9 carry no
 column and stay set.
 The reference leaf is `0x31`: a 10-bit mask per channel, default all bits
 set. It is never served on the Remote wire. A TotalMix Remote keeps its
