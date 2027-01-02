@@ -1029,8 +1029,9 @@ No channel strip control and no slideout control carries a tooltip.
   part.  The channel minimize button follows the same right-edge rule: its
   glyph is centred on its face and the face reaches the channel's right edge.
 - The T, EQ and D tabs keep their glyph only, in orange, while their setting
-  is active and the slideout is closed: trim below 0 dB, EQ enabled, or
-  any Dynamics slideout section active (Dynamics on or Auto Level on).
+  is active and the slideout is closed: trim below 0 dB, any EQ slideout
+  section active (EQ on or low cut on), or any Dynamics slideout section
+  active (Dynamics on or Auto Level on).
   While the slideout is open the tab carries no orange; the
   panel's own on/off control is the single indication. That control uses the
   orange highlight while it is active: the EQ button when EQ is enabled and
@@ -1060,6 +1061,10 @@ Every button face in a slideout panel takes the front button height and font:
 `M`/`S`/`CUE` face size.
 Header buttons, section-row buttons and panel buttons and dropdowns
 alike take both.
+A button's label stands centred on both axes inside its face: the
+button widget places content at its padding corner, so every button
+carries a centred-label helper (fill box, centred, line height equal
+to the font size), never a raw text element.
 Exceptions: the collapse (minimize) button, lower, occupying its slot;
 a button with two text rows, two rows tall;
 the control strip buttons, scaled-up versions of the front buttons (§2.5 table, sidebar Control Room panel).

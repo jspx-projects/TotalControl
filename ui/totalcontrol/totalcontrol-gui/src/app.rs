@@ -26453,7 +26453,7 @@ fn strip_params<'a>(
         has_dynamics: false,
         dynamics_active: false,
         has_eq: false,
-        eq_enabled: false,
+        eq_active: false,
         has_trim: false,
         trim: 0.0,
         has_phase: false,
@@ -26621,7 +26621,7 @@ fn strip_params<'a>(
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
                 dynamics_active: ch.dynamics.is_some_and(|d| d.on || d.auto_level),
                 has_eq: ch.eq.is_some(),
-                eq_enabled: ch.eq.is_some_and(|e| e.enabled),
+                eq_active: ch.eq.is_some_and(|e| e.enabled || e.low_cut_enabled),
                 has_trim: true,
                 trim: ch.trim,
                 // The UC now stores phase as the sign of every routed
@@ -26778,7 +26778,7 @@ fn strip_params<'a>(
                     .copied()
                     .unwrap_or([None, None]),
                 has_eq: ch.eq.is_some(),
-                eq_enabled: ch.eq.is_some_and(|e| e.enabled),
+                eq_active: ch.eq.is_some_and(|e| e.enabled || e.low_cut_enabled),
                 has_dynamics: caps.dynamics && ch.dynamics.is_some(),
                 dynamics_active: ch.dynamics.is_some_and(|d| d.on || d.auto_level),
                 loopback: ch.loopback,
@@ -28652,13 +28652,6 @@ fn dynamics_popover(
     // the fourth stack — the EQ header's construction.
     let menu_open = matches!(state.dyn_menu, Some((c, _)) if c == cid);
     let strip_name_text = theme::TEXT_STRIP_BUTTON * scale;
-    let dyn_text = text("DYN")
-        .size(strip_name_text)
-        .color(if d.on {
-            theme::PHANTOM
-        } else {
-            theme::text_sec()
-        });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
         ham_text = ham_text.color(theme::ON_ACTIVE);
@@ -28667,7 +28660,15 @@ fn dynamics_popover(
         crate::widgets::dialog::text_width("DYN", strip_name_text) + 2.0 * theme::SPACE_MD * scale;
     let header = row![
         container(
-            button(dyn_text)
+            button(strip::centered_label_colored(
+                "DYN",
+                strip_name_text,
+                if d.on {
+                    theme::PHANTOM
+                } else {
+                    theme::text_sec()
+                },
+            ))
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
@@ -29735,20 +29736,11 @@ fn eq_popover(
     // highlighted-button text colour on its lit face (`ON_ACTIVE`),
     // as before; only the placement changed.
     let menu_open = matches!(state.eq_menu, Some((c, _)) if c == cid);
-    // The strip header's own text construction: the nameplate size
-    // at the default line height. The faces are that line box's
-    // height (`EQ_HEADER_H`), centred on the title row by
-    // `EQ_TOP`, so the glyphs centre on their faces and the
-    // baseline matches the channel title's by construction,
-    // whatever the font metrics do.
+    // The header faces are `EQ_HEADER_H` tall and centred on the
+    // title row by `EQ_TOP`; the label inside each face is centred
+    // on both axes by the shared centred-label helper (a raw button
+    // parks its content at the padding corner).
     let strip_name_text = theme::TEXT_STRIP_BUTTON * scale;
-    let eq_text = text("EQ")
-        .size(strip_name_text)
-        .color(if eq.enabled {
-            theme::PHANTOM
-        } else {
-            theme::text_sec()
-        });
     let mut ham_text = text("☰").size(strip_name_text);
     if menu_open {
         ham_text = ham_text.color(theme::ON_ACTIVE);
@@ -29763,7 +29755,15 @@ fn eq_popover(
         + 2.0 * theme::SPACE_MD * scale;
     let header = row![
         container(
-            button(eq_text)
+            button(strip::centered_label_colored(
+                "EQ",
+                strip_name_text,
+                if eq.enabled {
+                    theme::PHANTOM
+                } else {
+                    theme::text_sec()
+                },
+            ))
                 .padding([0.0, theme::SPACE_MD * scale])
                 .height(Length::Fixed(header_h))
                 .width(Length::Fill)
@@ -42885,10 +42885,12 @@ mod tests {
 
     #[test]
     fn simple_text_buttons_use_a_centred_label() {
-        // Raw `button(text(..))` content sits at the padding corner: the
-        // button does not centre it on either axis.  Keep text buttons on
-        // the shared helpers so a new control cannot regress.
-        let needle = concat!("button(", " text(");
+        // Raw text content in a button sits at the padding corner: the
+        // button does not centre it on either axis.  Keep text buttons
+        // on the shared helpers so a new control cannot regress.  The
+        // scan covers a variable-bound text element too (`button(x)`
+        // for a `let x = text(..)`), which a literal needle misses;
+        // this test's own source is excluded from the scan.
         for (name, source) in [
             ("app.rs", include_str!("app.rs")),
             ("sidebar.rs", include_str!("sidebar.rs")),
@@ -42896,11 +42898,22 @@ mod tests {
             ("sync_dialog.rs", include_str!("sync_dialog.rs")),
             ("widgets/strip.rs", include_str!("widgets/strip.rs")),
         ] {
-            let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(
-                !compact.contains(needle),
-                "{name} has a raw text button; use a centred label helper"
-            );
+            let own = source
+                .split("fn simple_text_buttons_use_a_centred_label")
+                .next()
+                .unwrap_or(source);
+            let compact = own.split_whitespace().collect::<Vec<_>>().join(" ");
+            for (at, _) in compact.match_indices("button(") {
+                let rest = compact[at + "button(".len()..].trim_start();
+                let ident: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    ident != "text" && !ident.ends_with("_text"),
+                    "{name} has a raw text button ({ident}); use a centred label helper"
+                );
+            }
         }
     }
 

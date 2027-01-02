@@ -503,9 +503,11 @@ pub struct StripParams<'a> {
     /// Whether this input has an EQ strip at all (the 4 analog inputs
     /// only — see `InputChannel::eq`).
     pub has_eq: bool,
-    /// Whether the EQ is currently engaged — lights up the trigger button
-    /// even when its flyout isn't open, like the 48V/PAD toggles.
-    pub eq_enabled: bool,
+    /// Whether any EQ slideout section is active (the EQ section or
+    /// low cut): lights the strip's EQ tab while the slideout is
+    /// closed, under the same one lighting law as `dynamics_active`.
+    /// The tab itself suppresses the light while its slideout is open.
+    pub eq_active: bool,
     /// Whether this channel has a Trim control — every hardware input
     /// (analog and digital alike, unlike `has_gain`); Playback and Output
     /// keep an empty tab slot instead.
@@ -694,6 +696,26 @@ pub(crate) fn centered_label_colored_auto<'a>(
         )))
         .center()
         .into()
+}
+
+/// A coloured label that fills its button's content box and centres
+/// on both axes: the coloured form of [`centered_label`], for buttons
+/// whose text colour is state-dependent (the EQ/DYN header toggles).
+pub(crate) fn centered_label_colored<'a>(
+    s: &'a str,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    container(
+        text(s)
+            .size(size)
+            .color(color)
+            .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+                size,
+            ))),
+    )
+    .center(Length::Fill)
+    .into()
 }
 
 /// A row label for an opened menu or listbox: fill the row width, but keep
@@ -1734,7 +1756,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         slideout_tab(
             "EQ",
             eq_open,
-            p.eq_enabled,
+            p.eq_active,
             Message::ToggleFlyout(cid, FlyoutKind::Eq),
             scale,
             tabs[2].width,
