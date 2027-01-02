@@ -608,9 +608,10 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 
 While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Protocol options sections.
 Their row labels (`MIDI In`, `MIDI Out`, `Protocol`) dim with their controls.
-The tab strip stands at the head of a hairline frame.
-The strip is wider than the section below it, and its rule runs past the rows below to the right.
-The rule extends left to the frame line, which runs down the left side around everything the shown tab determines: `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
+The tab strip stands on a hairline frame around the complete Controller and Protocol options sections.
+The strip is wider than the section below it.
+The frame's top hairline runs at the tabs' bottom, breaks at the selected tab (no line passes under it) and resumes after it.
+The hairline continues down both sides and across the bottom around `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
 The page configures up to four MIDI controllers, one per slot.
 Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
 The tab strip selects the slot; the rows below it show and edit that slot's stored settings.

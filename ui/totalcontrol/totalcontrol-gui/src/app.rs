@@ -21670,7 +21670,6 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
         selected,
         true,
         [theme::SPACE_LG * scale, theme::SPACE_XL * scale],
-        false,
         std::rc::Rc::new(move |index| Message::SettingsWindowTab(available[index])),
     );
 
@@ -22526,13 +22525,13 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
 }
 
 /// The MIDI page (GUI-SPEC §1.4): the master block, then the shown
-/// controller tab's whole page framed by one hairline. The rule under
-/// the tab strip runs left to the frame line and right past the rows
-/// below (the tabs are wider than the section they select); the line
-/// runs down the left side around everything the shown tab determines
-/// — In Use, the port and protocol rows, Protocol options and the
-/// assignment table. The rest of the sections renders as its own
-/// definition column, indented inside the frame.
+/// controller tab's whole page in the generic tabbed panel
+/// (`widgets::dialog::tabbed_panel`): the tabs protrude above the
+/// panel, the top hairline runs at their bottom and breaks at the
+/// selected tab, and the frame runs around everything the shown tab
+/// determines — In Use, the port and protocol rows, Protocol
+/// options and the assignment table. The rest of the sections renders
+/// as its own definition column, indented inside the frame.
 fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
     use std::rc::Rc;
     let text_size = state.dialog_text_size;
@@ -22568,48 +22567,37 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
         .min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
     let midi_on = state.controller_settings.enabled;
     let digit_w = crate::widgets::dialog::text_width("4", text_size);
-    let pad_h = (((desired - 6.0) / crate::host_settings::MIDI_CONTROLLER_SLOTS as f32
-        - digit_w)
-        / 2.0)
+    // The tabs fill the frame's inner width (less the left inset and
+    // the three 2 px gaps between tabs), so the strip runs wider
+    // than the section below it.
+    let tabs_w = desired - pad_left - 6.0;
+    let pad_h = ((tabs_w / crate::host_settings::MIDI_CONTROLLER_SLOTS as f32 - digit_w) / 2.0)
         .max(theme::SPACE_XL * 2.0 * f);
     let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
     for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
         tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
     }
-    let tab_strip: Element<'static, Message> = crate::widgets::dialog::tab_strip(
+    // The generic tabbed panel frames the complete section: its top
+    // hairline runs at the tabs' bottom and breaks at the selected
+    // tab, then down both sides and across the bottom (dialog.rs).
+    let content: Element<'static, Message> = container(rest_body)
+        .padding(iced::Padding {
+            top: theme::SPACE_SM * f,
+            right: 0.0,
+            bottom: theme::SPACE_LG * f,
+            left: pad_left,
+        })
+        .align_x(iced::Alignment::Start)
+        .into();
+    let framed: Element<'static, Message> = crate::widgets::dialog::tabbed_panel(
         tab_labels,
         slot,
         midi_on,
         [theme::SPACE_SM * f, pad_h],
-        true,
+        pad_left,
+        content,
         Rc::new(Message::SelectControllerSlot),
     );
-    let frame_line = container(iced::widget::Space::new().height(Length::Fill))
-        .width(1.0)
-        .height(Length::Fill)
-        .style(|_theme: &iced::Theme| container::Style {
-            background: Some(iced::Background::Color(theme::border())),
-            ..container::Style::default()
-        });
-    let framed: Element<'_, Message> = row![
-        frame_line,
-        column![
-            tab_strip,
-            iced::widget::Space::new().height(theme::DIALOG_ROW_GAP_EM * text_size),
-            container(rest_body)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: pad_left,
-                })
-                .align_x(iced::Alignment::Start),
-        ]
-        .spacing(0),
-    ]
-    .spacing(0)
-    .align_y(iced::Alignment::Start)
-    .into();
 
     let mut heading: Element<'static, Message> = text(heading_title.to_uppercase())
         .color(theme::text_sec())
@@ -22618,7 +22606,7 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
     if let Some(tip) = heading_tip {
         heading = strip::hint_at(heading, tip, f, text_size);
     }
-    let page_w = (desired + 1.0).max(rest_w + pad_left + 1.0);
+    let page_w = (desired + 2.0).max(rest_w + pad_left + 2.0);
     let body = crate::widgets::dialog::Body::new(f)
         .push(
             container(master_body)
@@ -22634,10 +22622,11 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
         .into()
 }
 
-/// The frame's left inset and the framed width for the MIDI page: the
-/// tab strip runs wider than the section below it by a small margin.
-/// Shared by the page rendering and the settings-window width estimate
-/// so the window opens wide enough for the frame.
+/// The frame's left inset and inner width (between the frame lines)
+/// for the MIDI page: the tab strip runs wider than the section below
+/// it by a small margin. Shared by the page rendering and the
+/// settings-window width estimate so the window opens wide enough for
+/// the frame.
 fn midi_frame_widths(rest_w: f32, text_size: f32) -> (f32, f32) {
     let f = text_size / 14.0;
     let pad_left = theme::SPACE_LG * f;
@@ -23967,7 +23956,6 @@ fn channel_layout_strip(state: &TotalControl) -> Element<'_, Message> {
         state.channel_layout_tab,
         true,
         [theme::SPACE_LG * f, theme::SPACE_XL * f],
-        false,
         std::rc::Rc::new(Message::ChannelLayoutTab),
     )
 }
@@ -24244,7 +24232,6 @@ fn arc_strip(state: &TotalControl) -> Option<Element<'_, Message>> {
         active,
         true,
         [theme::SPACE_LG * f, theme::SPACE_XL * f],
-        false,
         std::rc::Rc::new(Message::ArcTabSelected),
     ))
 }
@@ -24329,12 +24316,15 @@ fn settings_tab_height(state: &TotalControl, tab: SettingsTab) -> f32 {
     match tab {
         SettingsTab::Audio => device_panel_columns(state).1,
         SettingsTab::Osc => sections_height(&osc_sections(state), text_size),
-        // The tab strip row and its row gap stand outside the sections
+        // The tab strip row and the frame's inner top/bottom padding
+        // and bottom hairline stand outside the sections
         // (midi_tab_page frames them around the section rows).
         SettingsTab::Midi => {
             sections_height(&midi_sections(state), text_size)
                 + pick_h
-                + theme::DIALOG_ROW_GAP_EM * text_size
+                + theme::SPACE_SM * f
+                + theme::SPACE_LG * f
+                + 1.0
         }
         SettingsTab::TotalControl => sections_height(&settings_sections(state), text_size),
         SettingsTab::Remote => sections_height(&remote_sections(state), text_size),
@@ -24394,7 +24384,7 @@ fn settings_tab_width(state: &TotalControl, tab: SettingsTab) -> f32 {
             sections_width(&midi_sections(state), text_size),
             text_size,
         )
-        .1 + 1.0,
+        .1 + 2.0,
         SettingsTab::TotalControl => sections_width(&settings_sections(state), text_size),
         SettingsTab::Remote => sections_width(&remote_sections(state), text_size),
         SettingsTab::ControlRoom => sections_width(&control_room_sections(state), text_size),
