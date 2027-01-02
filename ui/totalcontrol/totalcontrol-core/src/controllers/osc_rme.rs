@@ -11,10 +11,10 @@
 
 use rosc::OscType;
 
-use totalcontrol_core::channel::{EqBandType, InputLevel};
-use totalcontrol_core::ChannelId;
+use crate::channel::{EqBandType, InputLevel};
+use crate::ChannelId;
 
-use crate::app::Message;
+use super::message::SurfaceMessage as Message;
 
 /// Which row the banked page-1 commands address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1236,9 +1236,9 @@ fn group_toggle(arg: &OscType, n: &str, kind: GroupKind) -> Option<Vec<Message>>
     }
     let idx = 4 - n;
     let link = match kind {
-        GroupKind::Mute => crate::sidebar::GroupLink::Mute,
-        GroupKind::Solo => crate::sidebar::GroupLink::Solo,
-        GroupKind::Fader => crate::sidebar::GroupLink::Fader,
+        GroupKind::Mute => crate::controllers::message::GroupLink::Mute,
+        GroupKind::Solo => crate::controllers::message::GroupLink::Solo,
+        GroupKind::Fader => crate::controllers::message::GroupLink::Fader,
     };
     Some(vec![Message::GroupLinkToggle(idx, link)])
 }
@@ -1408,7 +1408,7 @@ mod tests {
         ));
         assert!(matches!(
             parse("/3/muteGroups/4/1", &[OscType::Float(1.0)], &mut st).as_deref(),
-            Some([Message::GroupLinkToggle(0, crate::sidebar::GroupLink::Mute)])
+            Some([Message::GroupLinkToggle(0, crate::controllers::message::GroupLink::Mute)])
         ));
     }
 

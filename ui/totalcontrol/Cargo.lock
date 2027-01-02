@@ -3918,6 +3918,7 @@ dependencies = [
  "libc",
  "log",
  "rand",
+ "rosc",
  "serde",
  "serde_json",
  "strum",

@@ -860,7 +860,7 @@ impl ControllerMap {
     /// file default when no stored value exists.
     pub fn behaviour_on(
         &self,
-        values: &BTreeMap<String, crate::host_settings::ControllerValue>,
+        values: &BTreeMap<String, crate::controllers::settings::ControllerValue>,
         behaviour: &str,
     ) -> bool {
         let Some(opt) = self.options.iter().find(|o| o.maps_to.as_deref() == Some(behaviour))
@@ -868,7 +868,7 @@ impl ControllerMap {
             return false;
         };
         match values.get(&opt.key) {
-            Some(crate::host_settings::ControllerValue::Bool(b)) => *b,
+            Some(crate::controllers::settings::ControllerValue::Bool(b)) => *b,
             _ => matches!(opt.default, Some(DefaultValue::Bool(true))),
         }
     }
@@ -877,7 +877,7 @@ impl ControllerMap {
     /// `protocol_support` option runs its full protocol.
     pub fn protocol_on(
         &self,
-        values: &BTreeMap<String, crate::host_settings::ControllerValue>,
+        values: &BTreeMap<String, crate::controllers::settings::ControllerValue>,
     ) -> bool {
         if !self
             .options
@@ -892,10 +892,10 @@ impl ControllerMap {
     /// The choice value of an option, with the file default.
     pub fn option_choice(
         &self,
-        values: &BTreeMap<String, crate::host_settings::ControllerValue>,
+        values: &BTreeMap<String, crate::controllers::settings::ControllerValue>,
         key: &str,
     ) -> String {
-        if let Some(crate::host_settings::ControllerValue::Choice(v)) = values.get(key) {
+        if let Some(crate::controllers::settings::ControllerValue::Choice(v)) = values.get(key) {
             return v.clone();
         }
         match self.option(key).and_then(|o| o.default.as_ref()) {
@@ -907,11 +907,11 @@ impl ControllerMap {
     /// The boolean value of an option, with the file default.
     pub fn option_bool(
         &self,
-        values: &BTreeMap<String, crate::host_settings::ControllerValue>,
+        values: &BTreeMap<String, crate::controllers::settings::ControllerValue>,
         key: &str,
     ) -> bool {
         match values.get(key) {
-            Some(crate::host_settings::ControllerValue::Bool(b)) => *b,
+            Some(crate::controllers::settings::ControllerValue::Bool(b)) => *b,
             _ => self
                 .option(key)
                 .map(|o| matches!(o.default, Some(DefaultValue::Bool(true))))

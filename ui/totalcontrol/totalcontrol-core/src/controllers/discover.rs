@@ -33,8 +33,8 @@ impl MidiDevice {
         self.card_id == "ARC"
     }
 
-    pub fn port(&self) -> crate::mackie::MidiPort {
-        crate::mackie::MidiPort { card: self.card, device: self.midi }
+    pub fn port(&self) -> crate::controllers::mackie::MidiPort {
+        crate::controllers::mackie::MidiPort { card: self.card, device: self.midi }
     }
 }
 

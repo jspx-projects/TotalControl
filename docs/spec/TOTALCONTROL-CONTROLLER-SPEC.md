@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | specified; the shared engine library, TCS host-USB discovery and the co-hosted deferral are pending implementation |
+| Hosting domains (§2.1) | specified; the shared engine library is implemented in core, TCS host-USB discovery and the co-hosted deferral are pending implementation |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -777,13 +777,16 @@ action, a new state or a new behaviour.
 
 | Concern | Source |
 |---|---|
-| Definition types, validation, decode table | `ui/totalcontrol/totalcontrol-gui/src/controllers/map.rs` |
-| Argument expressions | `ui/totalcontrol/totalcontrol-gui/src/controllers/expr.rs` |
-| Loader, search order, embedded fallback | `ui/totalcontrol/totalcontrol-gui/src/controllers/load.rs` |
-| Device discovery and preselection | `ui/totalcontrol/totalcontrol-gui/src/controllers/discover.rs` |
-| Decode, dispatch, feedback, handshake | `ui/totalcontrol/totalcontrol-gui/src/controllers/engine.rs` |
-| Parity tests against the Mackie codec | `ui/totalcontrol/totalcontrol-gui/src/controllers/parity.rs` |
-| Mackie codec primitives and parity oracle | `ui/totalcontrol/totalcontrol-gui/src/mackie.rs` |
+| Definition types, validation, decode table | `ui/totalcontrol/totalcontrol-core/src/controllers/map.rs` |
+| Argument expressions | `ui/totalcontrol/totalcontrol-core/src/controllers/expr.rs` |
+| Loader, search order, embedded fallback | `ui/totalcontrol/totalcontrol-core/src/controllers/load.rs` |
+| Device discovery and preselection | `ui/totalcontrol/totalcontrol-core/src/controllers/discover.rs` |
+| Decode, dispatch, feedback, handshake | `ui/totalcontrol/totalcontrol-core/src/controllers/engine.rs` |
+| Parity tests against the Mackie codec | `ui/totalcontrol/totalcontrol-core/src/controllers/parity.rs` |
+| Mackie codec primitives and parity oracle | `ui/totalcontrol/totalcontrol-core/src/controllers/mackie.rs` |
+| Shared surface message and group-link kind | `ui/totalcontrol/totalcontrol-core/src/controllers/message.rs` |
+| RME OSC translator | `ui/totalcontrol/totalcontrol-core/src/controllers/osc_rme.rs` |
+| Controller configuration types | `ui/totalcontrol/totalcontrol-core/src/controllers/settings.rs` |
 | Rawmidi worker | `ui/totalcontrol/totalcontrol-gui/src/midi.rs` |
 | Instances, settings dialog, dispatch wiring | `ui/totalcontrol/totalcontrol-gui/src/app.rs` |
 | Settings persistence and migration | `ui/totalcontrol/totalcontrol-gui/src/host_settings.rs` |

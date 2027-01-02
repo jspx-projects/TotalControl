@@ -8,15 +8,15 @@
 
 use std::collections::BTreeMap;
 
-use totalcontrol_core::program_keys::{KeyAssignment, ProgramKeysConfig};
-use totalcontrol_core::ChannelId;
+use crate::program_keys::{KeyAssignment, ProgramKeysConfig};
+use crate::ChannelId;
 
-use crate::app::Message;
-use crate::host_settings::ControllerValue;
-use crate::mackie::{
+use super::message::SurfaceMessage as Message;
+use crate::controllers::settings::ControllerValue;
+use crate::controllers::mackie::{
     self, MackieConfig, MackieNav, MidiEvent, StripFeedback, Window, STRIPS,
 };
-use crate::osc_rme::Bus;
+use crate::controllers::osc_rme::Bus;
 
 use super::engine::{self, ControlEvent, DispatchCtx, FeedbackCtx, InstanceState, MainFlags};
 use super::map::ControllerMap;
@@ -462,7 +462,7 @@ fn an_assignment_overrides_the_shipped_action() {
     let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
     assert_eq!(
         format!("{msgs:?}"),
-        format!("{:?}", vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainDim)])
+        format!("{:?}", vec![Message::RmeToggle(crate::controllers::osc_rme::RmeToggle::MainDim)])
     );
 }
 
@@ -654,7 +654,7 @@ fn the_arc_talkback_key_is_momentary_when_the_option_says_so() {
     let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
     assert_eq!(
         format!("{msgs:?}"),
-        format!("{:?}", vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainTalkback)])
+        format!("{:?}", vec![Message::RmeToggle(crate::controllers::osc_rme::RmeToggle::MainTalkback)])
     );
 }
 
@@ -691,7 +691,7 @@ fn the_arc_leds_mirror_the_action_state() {
 
 #[test]
 fn stored_pc_assignments_drive_arc_usb_keys_and_encoder() {
-    use totalcontrol_core::program_keys::ProgramKeysConfig;
+    use crate::program_keys::ProgramKeysConfig;
     let map = arc_map();
     let values = BTreeMap::new();
     let assignments = BTreeMap::new();
@@ -717,7 +717,7 @@ fn stored_pc_assignments_drive_arc_usb_keys_and_encoder() {
         format!("{:?}", press(62, &mut state, &ctx)),
         format!(
             "{:?}",
-            vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainDim)]
+            vec![Message::RmeToggle(crate::controllers::osc_rme::RmeToggle::MainDim)]
         )
     );
     // Encoder: 0.1 dB steps on Main from the stored default slot.
@@ -766,7 +766,7 @@ fn stored_pc_usage_gates_arc_usb_execution() {
         format!("{:?}", engine::dispatch(&map, &mut state, &ctx, &events[0])),
         format!(
             "{:?}",
-            vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainMono)]
+            vec![Message::RmeToggle(crate::controllers::osc_rme::RmeToggle::MainMono)]
         )
     );
 }
