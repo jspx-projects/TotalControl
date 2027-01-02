@@ -531,9 +531,13 @@ pub struct StripParams<'a> {
     /// the Settings flyout for every channel kind.
     pub stereo_linked: bool,
     /// Which flyout (if any) is currently open *for this strip* — lights
-    /// up the matching trigger (gear icon for `Settings`, the route
-    /// button for `Route`); `app.rs` owns the actual popover content.
+    /// up the matching trigger (gear icon for `Settings`); `app.rs`
+    /// owns the actual popover content.
     pub open_flyout: Option<FlyoutKind>,
+    /// Whether this strip's submix selector menu (the central menu
+    /// card over the bottom selector button) is the open one —
+    /// lights the selector face.
+    pub submix_menu_open: bool,
     pub mute: bool,
     /// First mute group (1-based) holding this channel, if any.
     /// Set by `app::finish_params`.
@@ -1068,8 +1072,12 @@ fn minimize_button(
         .into()
 }
 
-/// Full-width submix selector.  The label stays centred on the channel while
-/// the arrow sits at the right edge.
+/// Full-width submix selector: the strip-bottom button showing the
+/// selected submix bus. The label stays centred on the channel while
+/// the arrow sits at the right edge. Pressing it toggles the
+/// central menu card (`widgets::menu`, drawn by `app.rs` over the
+/// row) listing the output buses — the Control Room Assign
+/// button's law: a triangle marks that a menu opens.
 fn submix_button<'a>(
     cid: ChannelId,
     label: String,
@@ -1102,7 +1110,7 @@ fn submix_button<'a>(
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .style(theme::toggle_button(open, theme::ACCENT))
-            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route))
+            .on_press(Message::ToggleSubmixMenu(cid))
         .into()
 }
 
@@ -1913,7 +1921,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         submix_button(
             cid,
             p.bus_label.clone(),
-            p.open_flyout == Some(FlyoutKind::Route),
+            p.submix_menu_open,
             scale,
             rect.width,
             rect.height,
@@ -2096,7 +2104,11 @@ mod tests {
                     "expand top",
                 );
                 close(geo.expand_h, level.height, "expand h");
-                let bottom = level.y + geo.expand_h + geo.gap + geo.submix_h;
+                // Rendered stack: the content box is fixed at
+                // STRIP_H − submix_h and the footer follows with no
+                // spacing, so the card bottom is the expand bottom
+                // plus the footer height (no gap between them).
+                let bottom = level.y + geo.expand_h + geo.submix_h;
                 close(bottom, STRIP_H * scale, "card bottom");
             }
         }
@@ -2234,7 +2246,7 @@ mod tests {
             .rect(ElementPlacement::Level)
             .expect("the built-in layout has a level readout");
         assert!((plus_y - level.y).abs() < 1e-4);
-        let bottom = plus_y + geo.expand_h + geo.gap + geo.submix_h;
+        let bottom = plus_y + geo.expand_h + geo.submix_h;
         assert!((bottom - STRIP_H).abs() < 1e-4);
     }
 

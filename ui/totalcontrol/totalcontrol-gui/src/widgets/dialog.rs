@@ -23,6 +23,10 @@
 //!   distance (`theme::DIALOG_EDGE_PAD`) from the right and bottom
 //!   edges. A dialog whose card already pads its body gets the same
 //!   distance from the card padding and uses [`footer`] plain.
+//! - [`MenuPick`] — the one picker field for every list-alike
+//!   selector (§1.1): its open menu is the central menu card
+//!   (`super::menu`), at the dialog text size, whatever the host
+//!   surface's face size or alignment.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -512,17 +516,24 @@ impl<'a> PrimaryDef<'a> {
         window_bottom: f32,
     ) -> Element<'a, Message> {
         match self {
-            PrimaryDef::Pick(pick) => Element::new(DialogPick {
+            PrimaryDef::Pick(pick) => MenuPick {
                 id: pick.id,
-                width,
                 choices: pick.choices,
                 selected: pick.selected,
+                width: Length::Fixed(width),
+                width_hint: width,
                 text_size,
+                menu_text_size: text_size,
                 enabled: pick.enabled,
+                centered: false,
+                height: None,
+                pending: false,
+                wheel_step: true,
                 open: pick.enabled && open_pick == Some(pick.id),
-                on_select: pick.on_select,
                 window_bottom,
-            }),
+                on_select: pick.on_select,
+            }
+            .build(),
             PrimaryDef::Elem { elem, .. } => elem,
         }
     }
@@ -1204,24 +1215,100 @@ fn Space_height(height: f32) -> Element<'static, Message> {
 // extending to the window bottom edge and scrolling inside itself.
 // It never opens upward.
 
-/// The listbox widget. The open state is the pick id in the
-/// application state (`TotalControl::open_pick`); the widget state
-/// holds the open menu's tree, diffed afresh against the current
-/// menu content each time the overlay is built, as the stock
-/// pick-list menu does, so the menu's scrollable state persists
-/// across frames.
+/// The one picker widget: a closed field showing the selected
+/// entry, opening the central menu card (`widgets::menu`) below it.
+/// Every list-alike selector in the app is this widget — the
+/// settings-dialog listboxes, the device-panel fields, the channel
+/// panels' reference picks, the Quick view pickers and the FX type
+/// picks — so the face, the wheel law, the open/close state and the
+/// menu itself have one construction. The open state is the pick id
+/// in the application state (`TotalControl::open_pick`); the widget
+/// state holds the open menu's tree, diffed afresh against the
+/// current menu content each time the overlay is built, as the
+/// stock pick-list menu does, so the menu's scrollable state
+/// persists across frames.
 pub struct DialogPick<'a> {
     id: u64,
     choices: Vec<String>,
     selected: String,
-    width: f32,
+    width: Length,
+    /// The width the field reports where its `Length` cannot: a
+    /// `Fill` field's intrinsic width, and the width the dialog
+    /// stack measuring laws assume.
+    width_hint: f32,
     text_size: f32,
+    /// The menu card's glyph size: the font setting of the window
+    /// the picker stands in, whatever the face's size is (the
+    /// `widgets::menu` law: menu text follows the font setting,
+    /// never the surface zoom).
+    menu_text_size: f32,
     enabled: bool,
+    /// Centre the selected entry in the field (the mixer-surface
+    /// fields: slideout reference picks, Quick pickers, FX type
+    /// picks) instead of the dialog listboxes' left alignment.
+    centered: bool,
+    /// A fixed field height, where the surface's button law sets
+    /// one (the slideout button height, the FX type-row height);
+    /// `None` derives it from the text line and padding.
+    height_override: Option<f32>,
+    /// Show the selected entry in the pending colour while its
+    /// change is still being applied by the unit.
+    pending: bool,
+    /// Wheel over the closed field steps the selection (the
+    /// settings-dialog law). Mixer-surface fields leave it off so
+    /// the wheel keeps scrolling the page beneath them.
+    wheel_step: bool,
     open: bool,
     on_select: Rc<dyn Fn(String) -> Message + 'a>,
     /// The window's bottom edge in surface coordinates, or
     /// infinity while unknown. The open menu extends to it.
     window_bottom: f32,
+}
+
+/// One picker field, as its callers state it: the choices, the
+/// selected entry, the face and menu text sizes, the field width
+/// and height laws, and the select message per entry. The caller
+/// owns the open state (`open_pick == Some(id)`) and the window
+/// bottom, exactly as the dialog stack states them for its
+/// listboxes.
+pub struct MenuPick<'a> {
+    pub id: u64,
+    pub choices: Vec<String>,
+    pub selected: String,
+    pub width: Length,
+    pub width_hint: f32,
+    pub text_size: f32,
+    pub menu_text_size: f32,
+    pub enabled: bool,
+    pub centered: bool,
+    pub height: Option<f32>,
+    pub pending: bool,
+    pub wheel_step: bool,
+    pub open: bool,
+    pub window_bottom: f32,
+    pub on_select: Rc<dyn Fn(String) -> Message + 'a>,
+}
+
+impl<'a> MenuPick<'a> {
+    pub fn build(self) -> Element<'a, Message> {
+        Element::new(DialogPick {
+            id: self.id,
+            choices: self.choices,
+            selected: self.selected,
+            width: self.width,
+            width_hint: self.width_hint,
+            text_size: self.text_size,
+            menu_text_size: self.menu_text_size,
+            enabled: self.enabled,
+            centered: self.centered,
+            height_override: self.height,
+            pending: self.pending,
+            wheel_step: self.wheel_step,
+            open: self.open,
+            on_select: self.on_select,
+            window_bottom: self.window_bottom,
+        })
+    }
 }
 
 impl<'a> DialogPick<'a> {
@@ -1238,7 +1325,8 @@ impl<'a> DialogPick<'a> {
     }
 
     fn height(&self) -> f32 {
-        self.line_height() + 2.0 * self.pad_y()
+        self.height_override
+            .unwrap_or_else(|| self.line_height() + 2.0 * self.pad_y())
     }
 }
 
@@ -1291,7 +1379,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
 
     fn size(&self) -> Size<Length> {
         Size {
-            width: Length::Fixed(self.width),
+            width: self.width,
             height: Length::Shrink,
         }
     }
@@ -1302,12 +1390,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         _renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let intrinsic = Size::new(self.width, self.height());
-        layout::Node::new(limits.resolve(
-            Length::Fixed(self.width),
-            Length::Shrink,
-            intrinsic,
-        ))
+        let intrinsic = Size::new(self.width_hint, self.height());
+        layout::Node::new(limits.resolve(self.width, Length::Shrink, intrinsic))
     }
 
     fn draw(
@@ -1341,7 +1425,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
             },
             Background::Color(theme::surface()),
         );
-        let text_color = if self.enabled {
+        let text_color = if self.pending {
+            theme::ysim()
+        } else if self.enabled {
             theme::text_primary()
         } else {
             theme::disabled_text()
@@ -1352,22 +1438,35 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
             theme::disabled_text()
         };
         let font = iced::Font::DEFAULT;
+        // A centred field centres its entry between the two pads;
+        // the handle keeps the right pad. A left field starts at
+        // the left pad, as the dialog listboxes always have.
+        let (text_bounds_w, text_x, text_align) = if self.centered {
+            (
+                (bounds.width - 2.0 * self.pad_x()).max(0.0),
+                bounds.x + self.pad_x(),
+                core_text::Alignment::Center,
+            )
+        } else {
+            (
+                (bounds.width - self.pad_x()).max(0.0),
+                bounds.x + self.pad_x(),
+                core_text::Alignment::Default,
+            )
+        };
         renderer.fill_text(
             CoreText {
                 content: self.selected.clone(),
-                bounds: Size::new(
-                    (bounds.width - self.pad_x()).max(0.0),
-                    self.line_height(),
-                ),
+                bounds: Size::new(text_bounds_w, self.line_height()),
                 size: iced::Pixels(self.text_size),
                 line_height: core_text::LineHeight::default(),
                 font,
-                align_x: core_text::Alignment::Default,
+                align_x: text_align,
                 align_y: iced::alignment::Vertical::Center,
                 shaping: core_text::Shaping::Basic,
                 wrapping: core_text::Wrapping::default(),
             },
-            Point::new(bounds.x + self.pad_x(), bounds.center_y()),
+            Point::new(text_x, bounds.center_y()),
             text_color,
             *viewport,
         );
@@ -1409,7 +1508,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         // ends, and the dialog does not scroll. The open menu
         // scrolls inside itself instead.
         if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
-            if self.open || !cursor.is_over(layout.bounds()) {
+            if !self.wheel_step || self.open || !cursor.is_over(layout.bounds()) {
                 return;
             }
             shell.capture_event();
@@ -1487,232 +1586,59 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DialogPick<'_> {
         } else {
             viewport_below.max(1.0)
         };
-        let item_h = self.height();
-        let content_h = (self.choices.len() as f32 * item_h).min(space_below);
-        let list = MenuList {
-            choices: self.choices.clone(),
-            selected: self.selected.clone(),
-            on_select: self.on_select.clone(),
-            text_size: self.text_size,
-        };
-        let content: Element<'b, Message> = container(
-            scrollable(Element::new(list))
-                .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .style(theme::dialog_pick_menu)
-        .width(Length::Fixed(anchor.width))
-        .height(Length::Fixed(content_h))
-        .into();
+        // The open menu is the central menu card, at the font
+        // setting's size, its width measured from its widest entry
+        // like every other menu's. It extends to the window bottom
+        // edge and scrolls inside itself past that.
+        let menu_scale = self.menu_text_size / theme::DIALOG_TEXT_DEFAULT;
+        let card_pad = super::menu::card_padding(menu_scale);
+        let full_inner =
+            self.choices.len() as f32 * super::menu::item_height(self.menu_text_size, menu_scale);
+        let avail_inner =
+            (space_below - 2.0 * card_pad).max(super::menu::item_height(self.menu_text_size, menu_scale));
+        let menu_height = (full_inner > avail_inner).then_some(avail_inner);
+        let selected_idx = self.choices.iter().position(|c| c == &self.selected);
+        let items: Vec<super::menu::MenuItem> = self
+            .choices
+            .iter()
+            .map(|choice| {
+                super::menu::MenuItem::new(
+                    choice.clone(),
+                    (self.on_select)(choice.clone()),
+                )
+            })
+            .collect();
+        let (card, card_w) = super::menu::menu_card(
+            items,
+            self.menu_text_size,
+            menu_scale,
+            selected_idx,
+            menu_height,
+        );
+        let content: Element<'b, Message> = card;
         let state = tree.state.downcast_mut::<PickState>();
         state.overlay_tree.diff(content.as_widget());
         Some(overlay::Element::new(Box::new(PickOverlay {
             content,
             tree: &mut state.overlay_tree,
             position: Point::new(anchor.x, anchor.y + anchor.height),
-            width: anchor.width,
+            width: card_w,
+            field_width: anchor.width,
             max_height: space_below,
         })))
     }
 }
 
-/// The menu's choice list: one row per choice, drawn and hit-tested
-/// by the widget itself, as the stock pick-list menu's list does.
-/// Rows publish the select message on press; no button widgets are
-/// involved, so no button layout can mismatch its content.
-struct MenuList<'a> {
-    choices: Vec<String>,
-    selected: String,
-    on_select: Rc<dyn Fn(String) -> Message + 'a>,
-    text_size: f32,
-}
-
-struct MenuListState {
-    hovered: Option<usize>,
-}
-
-impl<'a> MenuList<'a> {
-    fn pad_x(&self) -> f32 {
-        theme::DIALOG_PICK_PAD_EM * self.text_size
-    }
-
-    fn pad_y(&self) -> f32 {
-        theme::SPACE_SM * (self.text_size / 14.0)
-    }
-
-    fn line_height(&self) -> f32 {
-        self.text_size * 1.3
-    }
-
-    fn item_h(&self) -> f32 {
-        self.line_height() + 2.0 * self.pad_y()
-    }
-
-    fn index_at(&self, cursor: mouse::Cursor, bounds: Rectangle) -> Option<usize> {
-        let position = cursor.position_in(bounds)?;
-        let index = (position.y / self.item_h()) as usize;
-        (index < self.choices.len()).then_some(index)
-    }
-}
-
-impl Widget<Message, iced::Theme, iced::Renderer> for MenuList<'_> {
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<MenuListState>()
-    }
-
-    fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(MenuListState { hovered: None })
-    }
-
-    fn size(&self) -> Size<Length> {
-        Size {
-            width: Length::Fill,
-            height: Length::Shrink,
-        }
-    }
-
-    fn layout(
-        &mut self,
-        _tree: &mut Tree,
-        _renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let intrinsic = Size::new(0.0, self.choices.len() as f32 * self.item_h());
-        layout::Node::new(limits.resolve(Length::Fill, Length::Shrink, intrinsic))
-    }
-
-    fn draw(
-        &self,
-        _tree: &Tree,
-        renderer: &mut iced::Renderer,
-        _theme: &iced::Theme,
-        _style: &iced::advanced::renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let hovered = self.index_at(cursor, bounds);
-        let pad_x = self.pad_x();
-        let item_h = self.item_h();
-        for (index, choice) in self.choices.iter().enumerate() {
-            let row = Rectangle {
-                x: bounds.x,
-                y: bounds.y + index as f32 * item_h,
-                width: bounds.width,
-                height: item_h,
-            };
-            let is_selected = *choice == self.selected;
-            let background = if is_selected {
-                Some(theme::ACCENT_DIM)
-            } else if hovered == Some(index) {
-                // The menu container face is surface() itself, so the
-                // hover row needs the SURFACE_HI hover tone to read.
-                Some(theme::SURFACE_HI)
-            } else {
-                None
-            };
-            if let Some(background) = background {
-                renderer.fill_quad(
-                    core_renderer::Quad {
-                        bounds: row,
-                        ..core_renderer::Quad::default()
-                    },
-                    Background::Color(background),
-                );
-            }
-            // The selected entry is bold. It carries no mark.
-            let font = if is_selected {
-                iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                }
-            } else {
-                iced::Font::DEFAULT
-            };
-            renderer.fill_text(
-                CoreText {
-                    content: choice.clone(),
-                    bounds: Size::new(
-                        (bounds.width - pad_x).max(0.0),
-                        self.line_height(),
-                    ),
-                    size: iced::Pixels(self.text_size),
-                    line_height: core_text::LineHeight::default(),
-                    font,
-                    align_x: core_text::Alignment::Default,
-                    align_y: iced::alignment::Vertical::Center,
-                    shaping: core_text::Shaping::Basic,
-                    wrapping: core_text::Wrapping::default(),
-                },
-                Point::new(bounds.x + pad_x, row.center_y()),
-                theme::text_primary(),
-                *viewport,
-            );
-        }
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        _renderer: &iced::Renderer,
-        _clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<MenuListState>();
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let index = self.index_at(cursor, bounds);
-                if state.hovered != index {
-                    state.hovered = index;
-                    shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(index) = self.index_at(cursor, bounds) {
-                    state.hovered = Some(index);
-                    shell.publish((self.on_select)(self.choices[index].clone()));
-                    shell.capture_event();
-                }
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                if state.hovered.take().is_some() {
-                    shell.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        _tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-        _renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
-    }
-}
-
-/// The open listbox menu: the choice list placed below its closed
-/// box, clamped to the space to the window bottom edge.
+/// The open picker menu: the central menu card placed below its
+/// closed field, clamped to the space to the window bottom edge.
+/// `width` is the card's own measured width; `field_width` is the
+/// closed field's, for the right-edge flip law below.
 struct PickOverlay<'a> {
     content: Element<'a, Message>,
     tree: &'a mut Tree,
     position: Point,
     width: f32,
+    field_width: f32,
     max_height: f32,
 }
 
@@ -1738,7 +1664,7 @@ impl Overlay<Message, iced::Theme, iced::Renderer> for PickOverlay<'_> {
         let x = if self.position.x + size.width <= bounds.width {
             self.position.x
         } else {
-            (self.position.x + self.width - size.width)
+            (self.position.x + self.field_width - size.width)
                 .clamp(0.0, (bounds.width - size.width).max(0.0))
         };
         node.move_to(Point::new(x, self.position.y))

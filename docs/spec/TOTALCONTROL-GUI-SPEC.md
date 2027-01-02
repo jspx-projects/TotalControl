@@ -325,8 +325,17 @@ Menu text uses the one font setting (the dialog text size), never the
 GUI scale. This covers every menu: the Options menu (including its
 Workspace and Reset Mix submenus), the EQ hamburger menu and its
 submenus, the EQ type dropdown, the Assign menu, the device picker's
-popup, and the startup sync dialog's text (defined by its parity with
-the menus). The Options menu and its submenus, the device menu, the
+popup, every picker field's open menu (below), and the startup sync
+dialog's text (defined by its parity with the menus). Every
+list-alike selector is the one picker widget
+(`widgets::dialog::MenuPick`): the settings-dialog listboxes, the
+device-panel fields, the slideout reference dropdowns, the Quick
+view pickers and the FX type and high-cut picks. A picker's closed
+face shows the selected entry at the host surface's own size,
+height and alignment; its open menu is the central menu card at the
+dialog text size, with the current entry selected. The strip-bottom
+submix selector keeps its strip toggle face and opens the same
+central card (§8.1). The Options menu and its submenus, the device menu, the
 EQ hamburger menu and its submenus, the EQ type dropdown and both
 levels of the Assign menu are cards from the one central menu widget
 (`widgets::menu`) at that size. The device picker's button shows the
@@ -425,6 +434,13 @@ field's left edge, so it expands rightward. When its right edge would pass
 the window's right edge, the menu's right edge right-aligns with the field's
 right edge instead. A menu wider than the window starts at the window's left
 edge.
+
+A picker field's menu (§16.11.1) is the central card below the field:
+it extends to the window bottom edge and scrolls inside itself past
+that edge. Wheel over a closed picker field steps its selection
+only where the surface states that law (the settings-dialog and
+device-panel fields); on mixer surfaces the wheel keeps scrolling
+the page beneath the field.
 
 A settings section that is not enabled is **grayed out**: every control
 below its enable switch is disabled and rendered muted, and only the
@@ -827,7 +843,8 @@ The tray settings binary's Remote tab is report-only (§16.10).
 ### 1.5 Quick view
 
 Quick view shows one source strip and one destination strip at a larger
-strip scale, with a picker above each.  The strips use the same
+strip scale, with a picker above each. Each picker is the central
+picker (§1.1) with a centred face at the strip width.  The strips use the same
 `strip_params`, channel templates and titles as the Mixer, including a
 linked pair's combined name and split meter.  A strip's slideouts in
 Quick view are the same slideouts as in the Mixer, scaled with the
@@ -1859,8 +1876,9 @@ is omitted on Control Room channels.
   return FX share a vertical centre line. `send`/`FX` and
   `return`/`FX` break over two lines to keep the label column narrow.
 - Button labels and dropdown values are centred.
-- A reference dropdown reserves the handle's width, so its label
-  clips at the sides and the arrow stays visible.
+- A reference dropdown is the central picker (§1.1) at the slideout
+  button height with a centred entry. It reserves the handle's width,
+  so its label clips at the sides and the arrow stays visible.
 - Input reference values are `-10 dBV`, `+4 dBu`, `Lo Gain`; output
   reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference
   levels follow register groups: the three line-output pairs share
@@ -2894,6 +2912,8 @@ pitch is deliberate: both panels together fit the two-row height
 with no scrolling.
 The echo band extends to fill the column exactly.
 No slack shows below the echo panel.
+The type row and the echo high-cut box are the central picker (§1.1)
+with centred faces.
 Reverb's volume fader occupies the right-hand column across the first
 two knob rows.
 Echo's volume fader sits beside its first two knob rows.
@@ -3054,7 +3074,12 @@ The Options panel carries a `routing` selector — `submix` or `free` — matchi
 the host application's View Options > Routing Mode (UC manual §26.5.1). The same
 selector appears in the Matrix header. There is no submix selector in the top
 bar in any view: the selected submix is chosen on the hardware output strips
-themselves, from each strip's routing field at its foot.
+themselves, from each strip's routing field at its foot. The routing
+field is the strip-bottom selector: its face is the strip toggle
+button showing the selected bus, lit while open, and it opens the
+central menu card (§1.1) above the button with the current bus
+selected. Selecting an entry closes the card and applies the
+selection; a press anywhere else closes it without applying.
 
 | Mode | What a channel's fader edits | Submix selection |
 |---|---|---|
@@ -4471,7 +4496,10 @@ The chrome constant is a multiple of the dialog text size.
 A listbox carries no minimum width beyond its chrome.
 A listbox never fills the width of its stack.
 A spanning listbox takes the width of its longest entry plus the chrome constant.
-The open menu takes the closed listbox width.
+The open menu is the central menu card (§1.1), measured from its
+widest entry. Its left edge stands at the field's left edge; when
+its right edge would pass the window's right edge, it flips by the
+field's width.
 The selected entry is bold.
 The selected entry carries no mark in front of it.
 A listbox opens downward.

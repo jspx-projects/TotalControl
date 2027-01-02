@@ -1,7 +1,6 @@
 //! Color palette shared across the whole GUI.
 
 use iced::gradient::Linear;
-use iced::widget::overlay::menu;
 use iced::widget::slider::{self, Handle, HandleShape, Rail};
 use iced::widget::{button, container, progress_bar};
 use iced::{Background, Border, Color, Shadow};
@@ -1978,51 +1977,6 @@ pub fn radio(
     }
 }
 
-pub fn pick_list(
-    _theme: &iced::Theme,
-    status: iced::widget::pick_list::Status,
-) -> iced::widget::pick_list::Style {
-    use iced::widget::pick_list::Status;
-    let border_color = match status {
-        Status::Opened { .. } | Status::Hovered => FADER,
-        Status::Active => border(),
-    };
-    iced::widget::pick_list::Style {
-        text_color: text_primary(),
-        placeholder_color: text_sec(),
-        handle_color: text_sec(),
-        background: Background::Color(surface()),
-        border: Border {
-            color: border_color,
-            width: 1.0,
-            radius: RADIUS_SM.into(),
-        },
-    }
-}
-
-/// The same pick list surface with the selected label hidden: the Settings
-/// panel draws its own centred label on top, so long values can clip
-/// symmetrically without running under the handle.
-pub fn pick_list_no_text(
-    theme: &iced::Theme,
-    status: iced::widget::pick_list::Status,
-) -> iced::widget::pick_list::Style {
-    let mut style = pick_list(theme, status);
-    style.text_color = Color::TRANSPARENT;
-    style
-}
-
-/// A pick list whose selected text is shown in the pending (orange) color,
-/// used while a device rate switch has not yet been accepted by the unit.
-pub fn pick_list_pending(
-    theme: &iced::Theme,
-    status: iced::widget::pick_list::Status,
-) -> iced::widget::pick_list::Style {
-    let mut style = pick_list(theme, status);
-    style.text_color = ysim();
-    style
-}
-
 /// The pick-list surface as a read-only field: a grayed control keeps the
 /// field shape (surface, border, radius) but opens no menu. Used for a value
 /// an external owner controls (GUI spec §3.3, gray-when-owned).
@@ -2124,36 +2078,3 @@ pub fn scrollable(
     }
 }
 
-/// The container face of the definition-dialog listbox menu
-/// (GUI-SPEC §16.11.1): the same surface and outline as the stock
-/// pick-list menu (`menu`).
-pub fn dialog_pick_menu(_theme: &iced::Theme) -> container::Style {
-    container::Style {
-        // A menu is never transparent.
-        background: Some(Background::Color(Color { a: 1.0, ..surface() })),
-        border: Border {
-            color: border(),
-            width: 1.0,
-            radius: RADIUS_SM.into(),
-        },
-        text_color: Some(text_primary()),
-        shadow: Shadow::default(),
-        snap: false,
-    }
-}
-
-pub fn menu(_theme: &iced::Theme) -> menu::Style {
-    menu::Style {
-        // A menu is never transparent.
-        background: Background::Color(Color { a: 1.0, ..surface() }),
-        border: Border {
-            color: border(),
-            width: 1.0,
-            radius: RADIUS_SM.into(),
-        },
-        text_color: text_primary(),
-        selected_text_color: text_primary(),
-        selected_background: Background::Color(ACCENT_DIM),
-        shadow: Shadow::default(),
-    }
-}

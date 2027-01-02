@@ -2502,13 +2502,15 @@ mod tests {
             // Capabilities are the profile row's, narrowed only by the
             // documented class-compliant personality switch: the
             // protocol answer follows the personality flag, and a
-            // non-protocol personality loses eq/low_cut/loopback/
-            // phase/stereo_split.
+            // narrowed protocol profile loses eq/low_cut/loopback/
+            // phase/stereo_split. A profile with no protocol features
+            // by nature (the UC) keeps its own caps, like the real
+            // backend (`MockDevice::capabilities`).
             let caps = dev.capabilities();
             let mut expected = profile.capabilities();
             expected.protocol_features = dev.protocol_features();
             expected.class_compliant = !dev.protocol_features();
-            if !dev.protocol_features() {
+            if !dev.protocol_features() && profile.capabilities().protocol_features {
                 expected.eq = false;
                 expected.low_cut = false;
                 expected.loopback = false;

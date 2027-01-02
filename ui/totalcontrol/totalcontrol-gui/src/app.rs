@@ -1,7 +1,7 @@
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key};
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, opaque, pick_list, progress_bar, radio,
+    button, checkbox, column, container, mouse_area, opaque, progress_bar, radio,
     responsive, rich_text, row, scrollable, slider, span, stack, text, text_input,
 };
 use iced::{window, Background, Color, Element, Length, Subscription, Task};
@@ -3221,6 +3221,9 @@ pub enum Message {
     ToggleFxPanel,
     /// Opens the Assign menu at its first level, or closes it.
     ToggleAssign,
+    /// Opens the submix selector menu (the central menu card) for
+    /// this channel's bottom selector, or closes it.
+    ToggleSubmixMenu(ChannelId),
     /// Opens a workspace file.
     WorkspaceOpen,
     /// Saves the current workspace, prompting for a path when it has none.
@@ -4123,6 +4126,9 @@ pub struct TotalControl {
     pub assign: [Option<usize>; 7],
     /// Which level of the Assign menu is open.
     pub assign_menu: AssignMenu,
+    /// Which channel's submix selector menu is open, if any: the
+    /// central menu card over that strip's bottom selector.
+    pub submix_menu: Option<ChannelId>,
     /// A click on a first-level destination pins its second level open.
     /// Hovering switches an unpinned second level; it never closes it.
     pub assign_pinned: bool,
@@ -5139,6 +5145,7 @@ fn new_with_device_handle(
             assign
         },
         assign_menu: AssignMenu::Closed,
+        submix_menu: None,
         assign_pinned: false,
         assign_anim: None,
         show_about: false,
@@ -13973,6 +13980,59 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         state.assign_menu = AssignMenu::Closed;
         state.assign_pinned = false;
     }
+    // The submix selector card closes the same way: on its own
+    // toggle, on selecting a bus (the selection messages close it
+    // before their handlers run), or on an actual click elsewhere —
+    // never on hover, polls, ticks or resizes.
+    if state.submix_menu.is_some()
+        && !matches!(
+            message,
+            Message::ToggleSubmixMenu(_)
+                | Message::PointerPressed
+                | Message::Tick
+                | Message::DeviceUpdated
+                | Message::MeterWake
+                | Message::ModifiersChanged(_)
+                | Message::StripHovered(_)
+                | Message::CollapseTick
+                | Message::EnginePoll
+                | Message::EngineRead(..)
+                | Message::OscLog(_)
+                | Message::OscRmeIn(_, _)
+                | Message::OscGlobalIn(_)
+                | Message::WindowResized(_)
+                | Message::WindowSize(..)
+        )
+    {
+        state.submix_menu = None;
+    }
+    // The one central picker (`widgets::dialog::MenuPick`, open state
+    // `open_pick`) closes the same way: a selection message closes it
+    // before its handler runs, and so does any other actual click's
+    // message — never a hover, poll, tick or resize. Its own toggle
+    // is allowlisted so the toggle handler decides.
+    if state.open_pick.is_some()
+        && !matches!(
+            message,
+            Message::DialogPickToggle(_)
+                | Message::PointerPressed
+                | Message::Tick
+                | Message::DeviceUpdated
+                | Message::MeterWake
+                | Message::ModifiersChanged(_)
+                | Message::StripHovered(_)
+                | Message::CollapseTick
+                | Message::EnginePoll
+                | Message::EngineRead(..)
+                | Message::OscLog(_)
+                | Message::OscRmeIn(_, _)
+                | Message::OscGlobalIn(_)
+                | Message::WindowResized(_)
+                | Message::WindowSize(..)
+        )
+    {
+        state.open_pick = None;
+    }
 
     // MIDI controllers: parse on this thread so toggles resolve against the
     // confirmed model, dispatch the resulting ordinary messages, then
@@ -17851,6 +17911,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             };
             state.assign_pinned = false;
         }
+        Message::ToggleSubmixMenu(cid) => {
+            state.submix_menu = if state.submix_menu == Some(cid) {
+                None
+            } else {
+                Some(cid)
+            };
+        }
         Message::AssignDestinations(dest) => {
             if !assign_dests_for(&state.device.capabilities()).contains(&dest) {
                 return Task::none();
@@ -20761,14 +20828,39 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         .max(checkbox_floor)
         + theme::SPACE_MD * scale;
 
-    let field = |p: iced::widget::PickList<'static, String, Vec<String>, String, Message>| {
-        p.style(theme::pick_list)
-            .menu_style(theme::menu)
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .text_size(text_size)
-            .width(Length::Fixed(stack_pick_w))
+    // Every field in this panel is the central picker at the
+    // shared listbox width: the dialog listbox law (wheel steps a
+    // closed field, the menu extends to the window bottom) holds
+    // here too, since this panel is a settings-dialog page.
+    let open_pick = state.open_pick;
+    let win_bottom = pick_window_bottom(state);
+    let listbox = |id: u64,
+                   choices: Vec<String>,
+                   selected: String,
+                   pending: bool,
+                   on_select: std::rc::Rc<dyn Fn(String) -> Message>|
+     -> Element<'static, Message> {
+        crate::widgets::dialog::MenuPick {
+            id,
+            choices,
+            selected,
+            width: Length::Fixed(stack_pick_w),
+            width_hint: stack_pick_w,
+            text_size,
+            menu_text_size: text_size,
+            enabled: true,
+            centered: false,
+            height: None,
+            pending,
+            wheel_step: true,
+            open: open_pick == Some(id),
+            window_bottom: win_bottom,
+            on_select,
+        }
+        .build()
     };
     let ref_row = |label: &'static str,
+                   id: u64,
                    options: [&'static str; 3],
                    codes: [u16; 3],
                    current: u16,
@@ -20784,10 +20876,16 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         let opts_for_pick = opts.clone();
         row![
             caption(label, true),
-            field(pick_list(opts, Some(selected), move |s| {
-                let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
-                message(codes[idx])
-            })),
+            listbox(
+                id,
+                opts,
+                selected,
+                false,
+                std::rc::Rc::new(move |s: String| {
+                    let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
+                    message(codes[idx])
+                }),
+            ),
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center)
@@ -20812,6 +20910,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             .on_toggle(move |_| message.clone())
     };
     let choice_row = |label: &'static str,
+                      id: u64,
                       options: [&'static str; 2],
                       current: bool,
                       message: fn(bool) -> Message|
@@ -20821,9 +20920,13 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         let second = options[1];
         row![
             caption(label, true),
-            field(pick_list(list, Some(selected), move |s| {
-                message(s == second)
-            })),
+            listbox(
+                id,
+                list,
+                selected,
+                false,
+                std::rc::Rc::new(move |s: String| message(s == second)),
+            ),
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center)
@@ -20853,12 +20956,13 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     let clock_control: Element<'static, Message> = if let Some(hint) = clock_readonly {
         readonly_field(settings.clock_source.clone(), hint, scale, text_size, stack_pick_w)
     } else {
-        field(pick_list(
+        listbox(
+            9_700,
             settings.clock_sources.clone(),
-            Some(settings.clock_source.clone()),
-            Message::ClockSourceSelected,
-        ))
-        .into()
+            settings.clock_source.clone(),
+            false,
+            std::rc::Rc::new(Message::ClockSourceSelected),
+        )
     };
     if device_controls {
         left = left.push(
@@ -20885,26 +20989,28 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     };
     match rate_picker {
         audio_path::PickerState::Active => {
+            let rates = device_rates(state);
+            let current_rate = settings.sample_rate;
+            let rate_labels_for_pick: Vec<String> =
+                rates.iter().map(|r| rate_label(*r)).collect();
             let device_rate_row = row![
                 caption("Rate", true),
                 strip::hint(
-                    pick_list(
-                        device_rates(state)
-                            .into_iter()
-                            .map(NominalRate)
-                            .collect::<Vec<_>>(),
-                        Some(NominalRate(settings.sample_rate)),
-                        |NominalRate(rate)| Message::SampleRateSelected(rate),
-                    )
-                    .style(if device_rate_pending(state) {
-                        theme::pick_list_pending
-                    } else {
-                        theme::pick_list
-                    })
-                    .menu_style(theme::menu)
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                    .text_size(text_size)
-                    .width(Length::Fixed(stack_pick_w)),
+                    listbox(
+                        9_701,
+                        rate_labels_for_pick.clone(),
+                        rate_label(settings.sample_rate),
+                        device_rate_pending(state),
+                        std::rc::Rc::new(move |label: String| {
+                            let idx = rate_labels_for_pick
+                                .iter()
+                                .position(|l| *l == label)
+                                .unwrap_or(0);
+                            Message::SampleRateSelected(
+                                rates.get(idx).copied().unwrap_or(current_rate),
+                            )
+                        }),
+                    ),
                     match state.device.device_rate().filter(|rate| *rate > 0) {
                         Some(actual) if actual != settings.sample_rate => format!(
                             "Device reports {}; applying {}\u{2026}",
@@ -21028,12 +21134,14 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         left = left
             .push(choice_row(
                 "Optical 1",
+                9_702,
                 ["ADAT", "SPDIF"],
                 settings.optical1_spdif,
                 Message::Optical1FormatChanged,
             ))
             .push(ref_row(
                 "Optical 2",
+                9_703,
                 ["AES", "ADAT", "SPDIF"],
                 [1, 0, 2],
                 settings.optical2_format,
@@ -21042,6 +21150,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     } else if caps.optical_out {
         left = left.push(choice_row(
             "Optical",
+            9_704,
             ["ADAT", optical_spdif_label],
             settings.optical_out_spdif,
             Message::OpticalOutFormatChanged,
@@ -21050,6 +21159,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
     if caps.spdif_professional {
         left = left.push(choice_row(
             "SPDIF",
+            9_705,
             ["Consumer", "Professional"],
             settings.spdif_professional,
             Message::SpdifProfessionalChanged,
@@ -21060,6 +21170,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             if options.len() == 2 {
                 left = left.push(choice_row(
                     "Input source",
+                    9_706,
                     [options[0], options[1]],
                     settings.input_source_adat2,
                     Message::InputSourceChanged,
@@ -21150,6 +21261,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
         left = left
             .push(ref_row(
                 "Line In",
+                9_710,
                 ["Lo Gain", "+4 dBu", "-10 dBV"],
                 [0, 1, 3],
                 settings.line_in_ref,
@@ -21157,6 +21269,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             ))
             .push(ref_row(
                 "Line Out",
+                9_711,
                 ["Hi Gain", "+4 dBu", "-10 dBV"],
                 [2, 3, 1],
                 settings.line_out_ref,
@@ -21164,6 +21277,7 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             ))
             .push(ref_row(
                 "Phones",
+                9_712,
                 ["Hi Gain", "+4 dBu", "-10 dBV"],
                 [1, 3, 2],
                 settings.phones_ref,
@@ -21331,21 +21445,17 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
             });
         let quantum_list = quantum_opts.clone();
         let quanta_for_pick = quanta.clone();
-        let quantum_style = if quantum_pending(state) {
-            theme::pick_list_pending
-        } else {
-            theme::pick_list
-        };
-        let quantum_pick = pick_list(quantum_opts, Some(quantum_sel), move |label| {
-            let idx = quantum_list.iter().position(|l| *l == label).unwrap_or(0);
-            let q = quanta_for_pick.get(idx).copied().unwrap_or(0);
-            Message::EngineQuantum(q)
-        })
-        .style(quantum_style)
-        .menu_style(theme::menu)
-        .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-        .text_size(text_size)
-        .width(Length::Fixed(stack_pick_w));
+        let quantum_pick = listbox(
+            9_713,
+            quantum_opts,
+            quantum_sel,
+            quantum_pending(state),
+            std::rc::Rc::new(move |label: String| {
+                let idx = quantum_list.iter().position(|l| *l == label).unwrap_or(0);
+                let q = quanta_for_pick.get(idx).copied().unwrap_or(0);
+                Message::EngineQuantum(q)
+            }),
+        );
         let quantum_control: Element<'static, Message> = if audio_path::quantum_picker_state(
             detected_path(state),
             quantum_is_forced(state),
@@ -26527,6 +26637,7 @@ fn strip_params<'a>(
             .iter()
             .find(|(c, _)| *c == cid)
             .map(|(_, k)| *k),
+        submix_menu_open: state.submix_menu == Some(cid),
         mute: false,
         pfl: state.control_room.pfl_replaces_solo
             && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)),
@@ -27413,30 +27524,21 @@ fn fx_slot(state: &TotalControl, now: Instant) -> Option<f32> {
     }
 }
 
-/// Route is rendered as a Stack overlay, so its row needs the strip's
-/// right edge while it is open *or* still sliding out.
-fn route_visible(state: &TotalControl, cid: ChannelId, now: Instant) -> bool {
-    state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
-        || state
-            .flyout_anim
-            .get(&(cid, strip::FlyoutKind::Route))
-            .is_some_and(|a| a.is_settling(now))
-}
-
 // Each mixer row is its own horizontal scroll area (`mixer_row_block`);
 // the page scrolls vertically only, so no row can be squeezed out by a
 // narrow window.
 
-/// The route flyout's content — one button per output bus, current
-/// selection highlighted. `width` is the caller's animated tween value;
-/// `.clip(true)` keeps the list from spilling out past it mid-animation.
-fn route_popover(
+/// The submix selector's menu card: the central menu
+/// (`widgets::menu`, the one menu every menu in the app uses) over
+/// the output buses, in display order, at the font setting's size
+/// like every other menu. Returns the card, its outer width and
+/// its height — hosts place it (flipped inside their visible
+/// bound by `menu::place_cards`) above the strip's bottom
+/// selector button, and its press catcher closes it outside.
+fn submix_menu_card(
     state: &TotalControl,
     cid: ChannelId,
-    width: f32,
-    scale: f32,
-) -> Element<'_, Message> {
-    let mut list = column![].spacing(theme::SPACE_TIGHT);
+) -> (Element<'_, Message>, f32, f32) {
     let labels = state.display_pair_labels();
     let display_to_internal = state.device.output_display_order();
     // Submix: every channel's field shows the one selected output.  Free:
@@ -27456,6 +27558,8 @@ fn route_popover(
         RoutingMode::Free => free_target_element(state, cid).unwrap_or(current_pair * 2),
     };
     let mono_entries = state.routing_mode == RoutingMode::Free && !pair_linked(state, cid);
+    let mut items: Vec<crate::widgets::menu::MenuItem> = Vec::new();
+    let mut selected: Option<usize> = None;
     for (display, label) in labels.iter().enumerate() {
         let internal = display_to_internal.get(display).copied().unwrap_or(display);
         // (entry label, destination element) rows for this pair.
@@ -27481,33 +27585,26 @@ fn route_popover(
                 RoutingMode::Submix => Message::SelectOutput(internal),
                 RoutingMode::Free => Message::SetFreeTarget(cid, element),
             };
-            let selected = match state.routing_mode {
+            let row_selected = match state.routing_mode {
                 RoutingMode::Submix => display == current_display,
                 RoutingMode::Free => element == current_element,
             };
-            list = list.push(
-                button(strip::left_label_wide(
-                    entry_label,
-                    theme::TEXT_DIALOG * scale,
-                ))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                // The bus a channel routes to is a position, not an "on"
-                // state: the graphite thumb, not the white fill.
-                .style(theme::segment_button(selected))
-                .on_press(message),
-            );
+            if row_selected {
+                selected = Some(items.len());
+            }
+            items.push(crate::widgets::menu::MenuItem::new(entry_label, message));
         }
     }
-    // Floats over the next strips, so it is a raised card with a shadow,
-    // like the device popover; it used to be the top bar's flat fill and
-    // read as painted onto the strips under it.
-    container(list)
-        .padding(theme::SPACE_SM * scale)
-        .width(Length::Fixed(width))
-        .clip(true)
-        .style(theme::dialog)
-        .into()
+    // The current bus carries the selected face (`menu_card`'s one
+    // selected index), like every other menu's current value.
+    let text_size = state.dialog_text_size;
+    let font_scale = text_size / theme::DIALOG_TEXT_DEFAULT;
+    let count = items.len() as f32;
+    let card_h = count * crate::widgets::menu::item_height(text_size, font_scale)
+        + 2.0 * crate::widgets::menu::card_padding(font_scale);
+    let (card, outer_w) =
+        crate::widgets::menu::menu_card(items, text_size, font_scale, selected, None);
+    (card, outer_w, card_h)
 }
 
 /// The card a strip's settings / trim / EQ panel sits in: the strip's own
@@ -27601,13 +27698,28 @@ fn settings_pair<'a>(
         .into()
 }
 
-/// One reference-level dropdown for the channel panels.  The option order
-/// is the panel's, the codes are the register's.
+/// The window's bottom edge a central picker's menu extends to:
+/// the recorded window height, or infinity while unknown (the
+/// overlay then bounds by the viewport it receives).
+fn pick_window_bottom(state: &TotalControl) -> f32 {
+    state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY)
+}
+
+/// One reference-level dropdown for the channel panels: the central
+/// picker (`widgets::dialog::MenuPick`) at the slideout button
+/// height and face font, its menu at the dialog font setting like
+/// every menu. The option order is the panel's, the codes are the
+/// register's. `id` is this field's `open_pick` id (unique per
+/// rendered panel: the callers encode the channel), `width_hint`
+/// the width the row allots it.
 fn settings_reference_pick(
+    state: &TotalControl,
+    id: u64,
     options: &[&'static str],
     codes: &[u16],
     current: u16,
     scale: f32,
+    width_hint: f32,
     message: impl Fn(u16) -> Message + 'static,
 ) -> Element<'static, Message> {
     let opts: Vec<String> = options.iter().map(|s| s.to_string()).collect();
@@ -27619,57 +27731,27 @@ fn settings_reference_pick(
         .map(|(s, _)| s.to_string())
         .unwrap_or_else(|| options[0].to_string());
     let opts_for_pick = opts.clone();
-    let codes_for_pick = codes.clone();
-    let selected_label = selected.clone();
-    let pick = pick_list(opts, Some(selected), move |s| {
-        let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
-        message(codes_for_pick[idx])
-    })
-    .style(theme::pick_list_no_text)
-    .menu_style(theme::menu)
-    // Reserve the handle's width in the text bounds; the centred label is
-    // drawn below and clips at both sides in the reserved area.
-    .padding(iced::Padding {
-        top: 1.0 * scale,
-        right: 10.0 * scale,
-        bottom: 1.0 * scale,
-        left: 1.0 * scale,
-    })
-    .text_size(theme::TEXT_STRIP_BUTTON * scale)
-    .text_line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-        (totalcontrol_layout::BUTTON_H - 2.0) * scale,
-    )))
-    .width(Length::Fill)
-    .handle(iced::widget::pick_list::Handle::None);
-    let label = container(
-        text(selected_label)
-            .size(theme::TEXT_STRIP_BUTTON * scale)
-            .color(theme::text_primary()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::Center)
-    .align_y(iced::Alignment::Center)
-    .clip(true)
-    .padding(iced::Padding {
-        right: 10.0 * scale,
-        left: 1.0 * scale,
-        ..iced::Padding::ZERO
-    });
-    let arrow = container(
-        text("▾")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::End)
-    .align_y(iced::Alignment::Center)
-    .padding(iced::Padding {
-        right: theme::SPACE_SM * scale,
-        ..iced::Padding::ZERO
-    });
-    iced::widget::stack![pick, label, arrow].into()
+    crate::widgets::dialog::MenuPick {
+        id,
+        choices: opts,
+        selected,
+        width: Length::Fill,
+        width_hint,
+        text_size: theme::TEXT_STRIP_BUTTON * scale,
+        menu_text_size: state.dialog_text_size,
+        enabled: true,
+        centered: true,
+        height: Some(totalcontrol_layout::BUTTON_H * scale),
+        pending: false,
+        wheel_step: false,
+        open: state.open_pick == Some(id),
+        window_bottom: pick_window_bottom(state),
+        on_select: std::rc::Rc::new(move |s: String| {
+            let idx = opts_for_pick.iter().position(|o| *o == s).unwrap_or(0);
+            message(codes[idx])
+        }),
+    }
+    .build()
 }
 
 /// The Settings card.  Its right padding is a little smaller than the
@@ -28033,10 +28115,13 @@ fn settings_popover(
             let labels: Vec<&'static str> = level_options.iter().map(|(l, _)| *l).collect();
             let codes: Vec<u16> = level_options.iter().map(|(_, c)| *c).collect();
             pre = pre.push(settings_reference_pick(
+                state,
+                9_800 + idx as u64,
                 &labels,
                 &codes,
                 p.level_code,
                 scale,
+                (content_w - dropdown_x).max(0.0),
                 move |code| Message::LevelCodeChanged(idx, code),
             ));
             pre_ctrl = true;
@@ -28045,10 +28130,13 @@ fn settings_popover(
                 dropdown_x = pre_w + SETTINGS_CTRL_GAP * scale;
             }
             pre = pre.push(settings_reference_pick(
+                state,
+                9_900 + idx as u64,
                 &InputLevel::ALL.map(|level| level.label()),
                 &InputLevel::ALL.map(|level| level.code()),
                 state.device.settings().line_in_ref_58,
                 scale,
+                (content_w - dropdown_x).max(0.0),
                 Message::LineInRef58Selected,
             ));
             pre_ctrl = true;
@@ -28396,10 +28484,13 @@ fn settings_popover(
             .into();
         layers.push(settings_slot_layer(ref_label, centred(slots.buttons_centre, ctrl_h) - 2.0 * scale - label_h, content_w, panel_h));
         let dropdown = settings_reference_pick(
+            state,
+            10_000 + pair as u64,
             &OutputLevel::ALL.map(|level| level.label()),
             &OutputLevel::ALL.map(|level| level.code()),
             current,
             scale,
+            content_w,
             if phones {
                 Message::PhonesRefSelected
             } else {
@@ -30389,7 +30480,7 @@ fn mixer_row_block<'a>(
     row: MixerRow,
     strips: Element<'a, Message>,
     content_w: f32,
-    route: Option<(ChannelId, f32)>,
+    route: Option<(ChannelId, f32, f32)>,
     view_w: f32,
 ) -> Element<'a, Message> {
     let scale = state.ui_scale;
@@ -30422,42 +30513,39 @@ fn mixer_row_block<'a>(
         .height(Length::Fixed(row_h))
         .style(theme::scrollable);
     let mut layers: Vec<Element<'a, Message>> = vec![scroll.into()];
-    if let Some((cid, x)) = route {
-        let open = state.flyout_open.contains(&(cid, strip::FlyoutKind::Route));
-        let now = Instant::now();
-        if let Some(width) =
-            flyout_slot(state, cid, strip::FlyoutKind::Route, strip::FLYOUT_W, now)
-        {
-            if open || width > 0.0 {
-                // The catcher covers the scrollable area only, never
-                // the channel band: a press on the band must reach the
-                // row scrollbar, not close the flyout.
-                layers.push(
-                    mouse_area(
-                        iced::widget::Space::new()
-                            .width(Length::Fill)
-                            .height(Length::Fill),
-                    )
-                    .on_press(Message::CloseFlyout)
-                    .into(),
-                );
-                // `opaque` captures clicks across its *own* widget's
-                // bounds — the small popover itself, not the Fill
-                // positioning container around it, which would swallow
-                // every click in the row and starve the catcher above.
-                let content = route_popover(state, cid, width, scale);
-                layers.push(
-                    container(opaque(content))
-                        .padding(iced::Padding {
-                            left: x - state.row_scroll[row.index()].x,
-                            ..iced::Padding::ZERO
-                        })
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_bottom(Length::Fill)
-                        .into(),
-                );
-            }
+    // The submix selector's menu card: the central menu over the
+    // strip whose bottom selector is open, hung above its button
+    // face and flipped inside the row's visible width by the one
+    // placement law. The layer's press catcher covers the
+    // scrollable area only, never the channel band: a press on
+    // the band must reach the row scrollbar (and the update
+    // loop's close law closes the card for that press's message).
+    if let Some((cid, left_x, right_x)) = route {
+        if state.submix_menu == Some(cid) {
+            let (card, card_w, card_h) = submix_menu_card(state, cid);
+            let slots = totalcontrol_layout::channel_slots(&state.layout.geometry);
+            let button_top = SECTION_HEADER_H * scale
+                + theme::SPACE_LG
+                + (slots.submix_centre - state.layout.geometry.submix_h / 2.0) * scale;
+            let top = (button_top - theme::SPACE_TIGHT * scale - card_h).max(0.0);
+            let scroll_x = state.row_scroll[row.index()].x;
+            let placement = crate::widgets::menu::place_cards(
+                left_x - scroll_x,
+                right_x - scroll_x,
+                card_w,
+                None,
+                0.0,
+                0.0,
+                view_w,
+            );
+            layers.push(crate::widgets::menu::overlay_layer(
+                card,
+                None,
+                0.0,
+                placement,
+                top,
+                Message::ToggleSubmixMenu(cid),
+            ));
         }
     }
     // The EQ hamburger cards are not drawn here: a menu opens
@@ -30620,62 +30708,39 @@ fn fx_header_row(
     .into()
 }
 
-/// The `type` row: a caption at the left edge, then the algorithm pick list
-/// filling the rest of the row.
+/// The `type` row picker: the central picker (`MenuPick`) with a
+/// centred label, filling the rest of its row — one construction
+/// for the reverb type, the echo type and the echo high-cut picks.
+/// `id` is its `open_pick` id; the menu opens at the dialog font
+/// setting like every menu, and the wheel keeps scrolling the FX
+/// column (no wheel step on the mixer surface).
 fn fx_centered_pick(
+    state: &TotalControl,
+    id: u64,
     options: Vec<String>,
     selected: String,
     on_select: impl Fn(String) -> Message + 'static,
     height: f32,
     scale: f32,
 ) -> Element<'static, Message> {
-    let selected_label = selected.clone();
-    let pick = pick_list(options, Some(selected), on_select)
-        .style(theme::pick_list_no_text)
-        .menu_style(theme::menu)
-        .padding(iced::Padding {
-            top: 1.0 * scale,
-            right: 10.0 * scale,
-            bottom: 1.0 * scale,
-            left: 1.0 * scale,
-        })
-        .text_size(theme::TEXT_XS * scale)
-        .text_line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-            (height - 2.0) * scale,
-        )))
-        .width(Length::Fill)
-        .handle(iced::widget::pick_list::Handle::None);
-    let label = container(
-        text(selected_label)
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_primary()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::Center)
-    .align_y(iced::Alignment::Center)
-    .clip(true)
-    .padding(iced::Padding {
-        right: 10.0 * scale,
-        left: 1.0 * scale,
-        ..iced::Padding::ZERO
-    });
-    let arrow = container(
-        text("▾")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::Alignment::End)
-    .align_y(iced::Alignment::Center)
-    .padding(iced::Padding {
-        right: theme::SPACE_SM * scale,
-        ..iced::Padding::ZERO
-    });
-    iced::widget::stack![pick, label, arrow]
-        .height(Length::Fixed(height * scale))
-        .into()
+    crate::widgets::dialog::MenuPick {
+        id,
+        choices: options,
+        selected,
+        width: Length::Fill,
+        width_hint: 120.0 * scale,
+        text_size: theme::TEXT_XS * scale,
+        menu_text_size: state.dialog_text_size,
+        enabled: true,
+        centered: true,
+        height: Some(height * scale),
+        pending: false,
+        wheel_step: false,
+        open: state.open_pick == Some(id),
+        window_bottom: pick_window_bottom(state),
+        on_select: std::rc::Rc::new(on_select),
+    }
+    .build()
 }
 
 fn fx_type_row(picker: Element<'static, Message>, scale: f32) -> Element<'static, Message> {
@@ -31050,9 +31115,11 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         REVERB_TYPES_7.iter().map(|n| n.to_string()).collect()
     };
     let type_row = fx_type_row(
-        pick_list(
+        fx_centered_pick(
+            state,
+            10_200,
             type_names,
-            Some(reverb_type_name(r.kind, fifteen_name).to_string()),
+            reverb_type_name(r.kind, fifteen_name).to_string(),
             move |name| {
                 let kind = if fifteen_name {
                     // Wire-order table: convert through the permutation.
@@ -31067,13 +31134,9 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 };
                 Message::ReverbChanged(Reverb { kind, ..r })
             },
-        )
-        .style(theme::pick_list)
-        .menu_style(theme::menu)
-        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-        .text_size(theme::TEXT_XS * scale)
-        .width(Length::Fill)
-        .into(),
+            24.0,
+            scale,
+        ),
         scale,
     );
 
@@ -31357,6 +31420,8 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     };
     let type_row = fx_type_row(
         fx_centered_pick(
+            state,
+            10_201,
             ECHO_TYPES.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
             echo_type.to_string(),
             move |name| {
@@ -31453,6 +31518,8 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
             container(fx_centered_pick(
+                state,
+                10_202,
                 ECHO_HIGH_CUTS
                     .iter()
                     .map(|value| value.to_string())
@@ -32533,7 +32600,7 @@ fn mixer_view(
     let mut input_strips = row![].spacing(strip_gap);
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
-    let mut input_open_x: Option<(ChannelId, f32)> = None;
+    let mut input_open_x: Option<(ChannelId, f32, f32)> = None;
     let mut input_menu_x: Option<(PresetMenuFamily, ChannelId, f32)> = None;
     let n_input_pairs = state.device.inputs().len() / 2;
     for pair in 0..n_input_pairs {
@@ -32578,6 +32645,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
+            let strip_only_w = item_width;
             let mut menu_panel: Option<PresetMenuFamily> = None;
             // Settings/EQ push the row instead of overlaying it — done
             // here, by widening this loop iteration's own item, since
@@ -32671,16 +32739,14 @@ fn mixer_view(
                         - state.layout.slideouts.ham_w * state.ui_scale,
                 ));
             }
-            if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
-                || route_visible(state, cid, anim_now)
-            {
+            if state.submix_menu == Some(cid) {
                 // Gaps placed so far (`item_count - 1`, spacing is between
                 // items) plus the content accumulated up to and including this
-                // strip is exactly its right edge on screen.
-                input_open_x = Some((
-                    cid,
-                    input_width + (input_item_count - 1) as f32 * strip_gap,
-                ));
+                // strip is exactly its right edge on screen; the left edge
+                // is its own strip width back from there (the item may
+                // also carry an open slideout panel after the strip).
+                let right = input_width + (input_item_count - 1) as f32 * strip_gap;
+                input_open_x = Some((cid, right - strip_only_w, right));
             }
         }
     }
@@ -32690,7 +32756,7 @@ fn mixer_view(
     let mut pb_strips = row![].spacing(strip_gap);
     let mut pb_width = 0.0f32;
     let mut pb_item_count = 0usize;
-    let mut pb_open_x: Option<(ChannelId, f32)> = None;
+    let mut pb_open_x: Option<(ChannelId, f32, f32)> = None;
     let n_pb_pairs = state.device.playbacks().len() / 2;
     for pair in 0..n_pb_pairs {
         let l = pair * 2;
@@ -32725,6 +32791,7 @@ fn mixer_view(
             } else {
                 rendered_strip_width(state, cid)
             };
+            let strip_only_w = item_width;
             if right_anim {
                 pb_strips = pb_strips.push(strip_widget);
             } else if let Some(panel_w) = flyout_slot(
@@ -32762,10 +32829,9 @@ fn mixer_view(
             }
             pb_width += item_width;
             pb_item_count += 1;
-            if state.flyout_open.contains(&(cid, strip::FlyoutKind::Route))
-                || route_visible(state, cid, anim_now)
-            {
-                pb_open_x = Some((cid, pb_width + (pb_item_count - 1) as f32 * strip_gap));
+            if state.submix_menu == Some(cid) {
+                let right = pb_width + (pb_item_count - 1) as f32 * strip_gap;
+                pb_open_x = Some((cid, right - strip_only_w, right));
             }
         }
     }
@@ -33413,7 +33479,7 @@ const QUICK_CHROME: f32 = 110.0;
 const QUICK_STRIP_UNIT: f32 = 330.0;
 
 /// A Quick block: the picker over the strip, with the panel the strip has
-/// open (Settings, EQ, Trim or the route list) to the strip's right. The
+/// open (Settings, EQ or Trim) to the strip's right. The
 /// panel is drawn at the strips' own scale and fills the strip's height, so
 /// it stays proportional to them; the picker keeps the strip's width.
 fn quick_block<'a>(
@@ -33424,7 +33490,7 @@ fn quick_block<'a>(
     strip_w: f32,
     big_scale: f32,
 ) -> Element<'a, Message> {
-    use strip::FlyoutKind::{Dynamics, Eq, Route, Settings, Trim};
+    use strip::FlyoutKind::{Dynamics, Eq, Settings, Trim};
     let now = Instant::now();
     let mut panel: Option<(Element<'a, Message>, f32, Option<PresetMenuFamily>)> = None;
     let candidates = [
@@ -33432,7 +33498,6 @@ fn quick_block<'a>(
         (Eq, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Eq) * big_scale),
         (Dynamics, strip::slideout_width(&state.layout, crate::widgets::layout::SlideoutPanel::Dynamics) * big_scale),
         (Trim, strip::FLYOUT_W * big_scale),
-        (Route, strip::FLYOUT_W * big_scale),
     ];
     for (kind, full_view) in candidates {
         let full_state = flyout_width(state, cid, kind);
@@ -33453,7 +33518,11 @@ fn quick_block<'a>(
             Eq => eq_popover(state, cid, panel_w, big_scale, false),
             Dynamics => dynamics_popover(state, cid, panel_w, big_scale, false),
             Trim => trim_popover(state, cid, panel_w, big_scale),
-            Route => route_popover(state, cid, panel_w, big_scale),
+            // The candidates above never offer Route: its selector
+            // is the strip-bottom central menu card, not a panel.
+            strip::FlyoutKind::Route => {
+                unreachable!("Route is not a Quick panel candidate")
+            }
         };
         let menu_family = match kind {
             Eq => Some(PresetMenuFamily::Eq),
@@ -33529,9 +33598,73 @@ fn quick_block<'a>(
                     ));
                 }
             }
+            // The strip-bottom submix selector's central menu card,
+            // hung above its button face within the body (the
+            // picker's row above is outside the body, so a tall
+            // card clamps at the strip's top), flipped inside the
+            // body's width by the one placement law.
+            if state.submix_menu == Some(cid) {
+                let (card, card_w, card_h) = submix_menu_card(state, cid);
+                let slots = totalcontrol_layout::channel_slots(&state.layout.geometry);
+                let button_top = (slots.submix_centre
+                    - state.layout.geometry.submix_h / 2.0)
+                    * big_scale;
+                let top =
+                    (button_top - theme::SPACE_TIGHT * big_scale - card_h).max(0.0);
+                let placement = crate::widgets::menu::place_cards(
+                    0.0,
+                    strip_w,
+                    card_w,
+                    None,
+                    0.0,
+                    0.0,
+                    strip_w + gap + panel_w,
+                );
+                layers.push(crate::widgets::menu::overlay_layer(
+                    card,
+                    None,
+                    0.0,
+                    placement,
+                    top,
+                    Message::ToggleSubmixMenu(cid),
+                ));
+            }
             iced::widget::Stack::with_children(layers).into()
         }
-        None => strip_widget,
+        None => {
+            if state.submix_menu == Some(cid) {
+                let (card, card_w, card_h) = submix_menu_card(state, cid);
+                let slots = totalcontrol_layout::channel_slots(&state.layout.geometry);
+                let button_top = (slots.submix_centre
+                    - state.layout.geometry.submix_h / 2.0)
+                    * big_scale;
+                let top =
+                    (button_top - theme::SPACE_TIGHT * big_scale - card_h).max(0.0);
+                let placement = crate::widgets::menu::place_cards(
+                    0.0,
+                    strip_w,
+                    card_w,
+                    None,
+                    0.0,
+                    0.0,
+                    strip_w,
+                );
+                iced::widget::Stack::with_children(vec![
+                    strip_widget,
+                    crate::widgets::menu::overlay_layer(
+                        card,
+                        None,
+                        0.0,
+                        placement,
+                        top,
+                        Message::ToggleSubmixMenu(cid),
+                    ),
+                ])
+                .into()
+            } else {
+                strip_widget
+            }
+        }
     };
     column![head, body].spacing(gap).into()
 }
@@ -33584,38 +33717,57 @@ fn quick_view(
         let labels_for_pick = labels.clone();
         let cids = cids.clone();
         let strip_w = strip::STRIP_W * big_scale;
-        fn styled<'p>(
-            p: iced::widget::PickList<'p, String, Vec<String>, String, Message>,
-            scale: f32,
-            width: f32,
-        ) -> iced::widget::PickList<'p, String, Vec<String>, String, Message> {
-            p.style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(theme::TEXT_MD * scale)
-                .width(Length::Fixed(width))
-        }
-        let picker_style = |p| styled(p, scale, strip_w);
-        let source_picker = picker_style(
-            pick_list(labels.clone(), current.clone(), move |label| {
+        // The block pickers are the central picker: a centred face
+        // at the strip width opening the central menu card at the
+        // dialog font setting. No wheel step here: the wheel keeps
+        // scrolling the Quick page.
+        let source_picker = crate::widgets::dialog::MenuPick {
+            id: 10_100,
+            choices: labels.clone(),
+            selected: current.clone().unwrap_or_else(|| "select...".to_string()),
+            width: Length::Fixed(strip_w),
+            width_hint: strip_w,
+            text_size: theme::TEXT_MD * scale,
+            menu_text_size: state.dialog_text_size,
+            enabled: true,
+            centered: true,
+            height: None,
+            pending: false,
+            wheel_step: false,
+            open: state.open_pick == Some(10_100),
+            window_bottom: pick_window_bottom(state),
+            on_select: std::rc::Rc::new(move |label: String| {
                 let idx = labels_for_pick
                     .iter()
                     .position(|l| *l == label)
                     .unwrap_or(0);
                 Message::QuickChannelSelected(cids[idx])
-            })
-            .placeholder("select..."),
-        );
+            }),
+        }
+        .build();
         let dest_for_pick = dest_labels.clone();
         let dest_cids = dest_cids.clone();
-        let dest_picker = picker_style(pick_list(
-            dest_labels.clone(),
-            dest_current.clone(),
-            move |label| {
+        let dest_picker = crate::widgets::dialog::MenuPick {
+            id: 10_101,
+            choices: dest_labels.clone(),
+            selected: dest_current.clone().unwrap_or_default(),
+            width: Length::Fixed(strip_w),
+            width_hint: strip_w,
+            text_size: theme::TEXT_MD * scale,
+            menu_text_size: state.dialog_text_size,
+            enabled: true,
+            centered: true,
+            height: None,
+            pending: false,
+            wheel_step: false,
+            open: state.open_pick == Some(10_101),
+            window_bottom: pick_window_bottom(state),
+            on_select: std::rc::Rc::new(move |label: String| {
                 let idx = dest_for_pick.iter().position(|l| *l == label).unwrap_or(0);
                 Message::QuickDestination(dest_cids[idx])
-            },
-        ));
+            }),
+        }
+        .build();
 
         // `sel_out` indexes the 6 *submix pairs* (`OUT_LABELS`), but
         // `device.outputs()` is a flat list of individual physical
@@ -36490,15 +36642,15 @@ mod tests {
 
     #[test]
     fn mixer_fit_scale_fills_the_window_height() {
-        // Three rows at scale 1: 3 headers 51 + 3 strips 1050 = 1101
+        // Three rows at scale 1: 3 headers 51 + 3 strips 1080 = 1131
         // scaled units, plus the fixed top bar (48) and 64 fixed
         // gap/padding units and 3 channel bands of 6.
-        assert!((mixer_fit_scale(1231.0, RowMode::Three, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
-        assert!((mixer_fit_scale(2332.0, RowMode::Three, top_bar_height(14.0)) - 2.0).abs() < 1e-6);
-        // Two rows at scale 1: 34 + 700 = 734 scaled, the fixed top
+        assert!((mixer_fit_scale(1261.0, RowMode::Three, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2392.0, RowMode::Three, top_bar_height(14.0)) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 34 + 720 = 754 scaled, the fixed top
         // bar 48, 48 fixed gap/padding units and 2 channel bands of 6
         // (the side-by-side source rows share one vertical band slot).
-        assert!((mixer_fit_scale(842.0, RowMode::Two, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(862.0, RowMode::Two, top_bar_height(14.0)) - 1.0).abs() < 1e-6);
         assert_eq!(mixer_fit_scale(420.0, RowMode::Three, top_bar_height(14.0)), theme::SCALE_MIN);
         assert_eq!(mixer_fit_scale(9000.0, RowMode::Two, top_bar_height(14.0)), theme::SCALE_MAX);
     }
@@ -36506,10 +36658,10 @@ mod tests {
     #[test]
     fn window_resize_sets_the_fit_scale() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1261.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
         let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
-        let want = (1231.0 - 108.0) / 734.0;
+        let want = (1261.0 - 108.0) / 754.0;
         assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
         assert_eq!(state.window_width, 1600.0);
     }
@@ -36536,7 +36688,7 @@ mod tests {
 
     fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1261.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
         // Plain wheel does not zoom. The Ctrl state is passed in
         // explicitly: the live handler also reads the X keymap, which
@@ -36553,7 +36705,7 @@ mod tests {
         assert_eq!(state.zoom_floor, 0.0);
         // A growing window absorbs the zoom once fit reaches the floor.
         super::apply_wheel_zoom(&mut state, 1.0, true);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2392.0));
         assert_eq!(state.zoom_floor, 0.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
         // Zooming out at fit changes nothing.
@@ -36565,38 +36717,38 @@ mod tests {
     #[test]
     fn resize_follows_fit_and_zoom_is_a_floor() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1261.0));
         // Unzoomed: the fit scale follows the window live, up and down.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2392.0));
         assert_eq!(state.zoom_floor, 0.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1261.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
         // Zoom in past fit so the content overflows.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2392.0));
         super::apply_wheel_zoom(&mut state, 1.0, true);
         let zoomed = state.ui_scale;
         assert!((zoomed - 2.1).abs() < 1e-6, "{zoomed}");
         assert!((state.zoom_floor - zoomed).abs() < 1e-6);
         // A width-only resize keeps the content size; only the scrollbars
         // adjust.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2332.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2392.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Shrinking never scales zoomed content down.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 1261.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Growing while fit stays below the floor keeps the content size.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2332.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2392.0));
         assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
         // Growing past the floor absorbs the zoom: fit takes over and the
         // floor clears.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2500.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 2600.0));
         assert_eq!(state.zoom_floor, 0.0);
-        let fit = super::mixer_fit_scale(2500.0, state.row_mode, super::top_bar_height(14.0));
+        let fit = super::mixer_fit_scale(2600.0, state.row_mode, super::top_bar_height(14.0));
         assert!(fit > zoomed);
         assert!((state.ui_scale - fit).abs() < 1e-6, "{}", state.ui_scale);
         // After absorption a shrink follows fit down again.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 2000.0, 1261.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
     }
 
@@ -39596,8 +39748,8 @@ mod tests {
         // at scale 1, in every row mode: beside the sources in
         // three-row mode, spanning sources and outputs in two-row
         // mode.
-        assert!((super::fx_panel_height(1.0) - 770.0).abs() < 1e-6);
-        assert!((super::fx_panel_height(2.0) - 1504.0).abs() < 1e-6);
+        assert!((super::fx_panel_height(1.0) - 790.0).abs() < 1e-6);
+        assert!((super::fx_panel_height(2.0) - 1544.0).abs() < 1e-6);
         // The echo band absorbs the remainder, so the panels fill
         // the height exactly and no slack shows below the echo panel.
         let content = 2.0 * (FX_HEADER_H + FX_TYPE_H)
@@ -40083,7 +40235,7 @@ mod tests {
         config.view.ui_scale = 1.0;
         apply_gui_config(&mut saved, &config);
         assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
-        let _ = update(&mut saved, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2332.0));
+        let _ = update(&mut saved, Message::WindowSize(iced::window::Id::unique(), 1600.0, 2392.0));
         assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 
@@ -40119,7 +40271,7 @@ mod tests {
         assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
         // A window resize keeps the sidebar zoom; the unzoomed mixer
         // follows the fit scale live.
-        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1231.0));
+        let _ = update(&mut state, Message::WindowSize(iced::window::Id::unique(), 1600.0, 1261.0));
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
     }

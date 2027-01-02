@@ -1458,7 +1458,9 @@ This is the same model as the host application:
   and before the sends; the meter on an output shows the finished bus.
 
 Selecting an output is done on that output's strip, from the routing field
-at its foot. Its Main entry selects the Main display instead of a
+at its foot. The field shows the selected output and opens a menu
+above it listing every output; the current output is marked in the
+menu. Its Main entry selects the Main display instead of a
 hardware output. Input and playback strips then show the loudest routed
 send, and moving a fader shifts every routed send of that channel together.
 The Control Room's Main Out is a hardware output like any other: selecting
