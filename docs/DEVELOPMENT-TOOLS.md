@@ -298,18 +298,25 @@ imports no MFC, so they belong to the installer attempt or the 1.43 client.
 
 #### DirectX 12 requirement
 
-TotalMix Remote 2.x renders through Direct3D 12. Wine's built-in `d3d12.dll`
-cannot satisfy the feature-level query and the client exits with
-`The Graphics Adapter of this machine is not suitable for requested DirectX 12
-feature level`. Install vkd3d-proton into that prefix:
+TotalMix Remote 2.x renders through Direct3D 12. The launcher script forces
+Wine's built-in `d3d12.dll` (`WINEDLLOVERRIDES` `d3d12=b` in
+`scripts/tm-remote-client.sh`); an environment override takes precedence over
+any native `DllOverrides` a prefix carries. On Wine 11.23 with Mesa 26.3.3
+(verified 2027-01-02) the built-in satisfies the client's feature-level query
+and the client runs against both the local daemon and the VM host.
 
-```sh
-WINEPREFIX=$HOME/.wine winetricks -q vkd3d
-```
-
-It writes `d3d12.dll` and `d3d12core.dll` into `system32` and `syswow64` and
-sets native overrides for that prefix only. Delete those two files and the
-`DllOverrides` entries to revert. No system package and no root are needed.
+Loading the native vkd3d-proton `d3d12` instead makes the client crash as
+soon as the configured host answers: page fault on read access to `0xAC` on
+the main thread, right after swapchain creation, with both the Intel and the
+llvmpipe Vulkan drivers. Older Wine exited with `The Graphics Adapter of this
+machine is not suitable for requested DirectX 12 feature level` on the
+built-in and led to installing vkd3d-proton into the prefix
+(`winetricks -q vkd3d`, writing `d3d12.dll`/`d3d12core.dll` into `system32`
+and `syswow64` plus native overrides). That install is not needed by the
+launcher any more. A manual launch inside such a prefix without the
+launcher's override still takes the native path and can crash the same way;
+delete those two files and the `DllOverrides` entries, or launch through the
+script.
 
 #### Launch and preferences
 
