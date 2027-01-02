@@ -792,7 +792,7 @@ Sections and settings of both tabs:
 `SysEx only` is a writable checkbox.
 TCS stores writes of `sys_ex_only` with the `arc` page values.
 The ARC USB session forces packed mode while it is on
-([`../midi-controllers/RME_ARC_USB_MIDI.md`](../midi-controllers/RME_ARC_USB_MIDI.md) §11.2).
+([`RME_ARC_USB_MIDI.md`](midi-controllers/RME_ARC_USB_MIDI.md) §11.2).
 
 The usage setting gates the PC-connected ARC USB of the owning process.
 `Always` processes it unconditionally. `Ignore PC connected ARC USB` never
