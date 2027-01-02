@@ -1749,13 +1749,17 @@ The panel has:
 
 - a `DYN` switch at the top left and a menu button at the top right;
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
-  by both compressor and expander — these three knobs carry their unit
-  (`dB`, `ms`, `ms`) just inside the bottom of the knob's circle;
+  by both compressor and expander, on a lighter band across the top of
+  the panel — these three knobs carry their unit (`dB`, `ms`, `ms`) just
+  inside the bottom of the knob's circle, and their name labels sit at
+  the bottom of the knobs;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
-- an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green);
+- an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green),
+  the two columns on the panel's standard surface between the bands;
 - an **auto level** row: an `auto`/`level` button, maximum gain 0–18 dB,
   headroom 3–12 dB and rise time 0.1–9.9 s, standing on a lighter band
-  across the panel so the row reads as its own section.
+  across the panel so the row reads as its own section. The band runs
+  to the bottom of the panel, level with the strip's submix selector.
 
 The `DYN` button is orange while dynamics is on. While dynamics is off,
 the plot and the shared, compressor and expander knobs are muted. Auto

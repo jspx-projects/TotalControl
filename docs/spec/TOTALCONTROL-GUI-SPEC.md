@@ -2650,7 +2650,9 @@ bottom guard is `FLYOUT_PAD`, the six inter-row gaps, the
 header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
 natural heights), and the four knob rows fit inside it; the plot
 height is solved from the remainder, so the panel fits its fixed
-height exactly and the bottom guard stays inside the panel. The
+height exactly and the bottom guard stays inside the panel.
+The Dynamics panel has no bottom guard: its Auto Level band
+runs to the panel bottom (§6). The
 plot stands close in the grid: the header-to-plot gap
 (`plot_top_gap`) is its own grid constant, tighter than the
 standard row gap. The gap below the plot (`plot_gap`, plot to
@@ -2726,7 +2728,11 @@ The laws, for every slideout:
   and the Auto Level row each stand edge to edge on the section
   band: the panel surface lifted one step, the lighter tone the
   Reverb panel's tail band takes against its controls band. The
-  band changes no row height or position.
+  band changes no row height or position. The Dynamics panel
+  carries three bands (§6): the shared row on the lighter band at
+  the top, the compressor and expander rows on the standard
+  panel surface between them, and the Auto Level row on the
+  lighter band at the bottom, running to the panel bottom.
 - **Dropdowns list the selectable set.** A type or mode dropdown
   lists every member the control can take, each member once. The EQ
   type dropdown omits the member the button already shows (§4.2);
@@ -2747,11 +2753,11 @@ strips have no Dynamics.
 |---|---|
 | Header | `DYN` enable button at the left (hugging its label, like `EQ`), hamburger menu button in the fourth stack |
 | Plot | The amplitude graph, full panel width |
-| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label under the knob; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle |
-| Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour) |
+| Shared | Gain −30..+30 dB, Attack 0..200 ms, Release 100..999 ms, each with its standard label at the bottom of the knob, over the knob's bottom margin; the three are unit knobs (§2.8.8): full disc, `dB`/`ms`/`ms` just inside the bottom of the circle. The row stands on the lighter section band edge to edge |
+| Section | `compressor` heading over the compressor column, `expander` heading over the expander column (standard text colour), standing close over the threshold knobs: a label-height row ending a tight gap above them |
 | Threshold | Compressor −60..0 dB (red arc), expander −99..−20 dB (green arc); row label `threshold` over `dB` in the label stack |
 | Ratio | Compressor 1..10 (red arc), expander 1..10 (green arc); row label `ratio` in the label stack |
-| Auto Level | Two-line `auto`/`level` button in the label stack, max gain 0..18 dB, headroom 3..12 dB, rise 0.1..9.9 s, each knob with its standard label under it |
+| Auto Level | Two-line `auto`/`level` button in the label stack, max gain 0..18 dB, headroom 3..12 dB, rise 0.1..9.9 s, each knob with its standard label under it. The lighter band runs to the panel bottom, with no bottom guard under it: the knobs stand at the EQ low-cut knob's height, and their labels in the strip's bottom band, level with the submix selector |
 
 Gain, attack and release are shared between compressor and expander.
 
@@ -2763,7 +2769,13 @@ tightly spaced block to show that they belong together; the ratio row is
 labelled `ratio` in the label stack. The panel is built on the shared
 slideout grid (§4.4, §4.5) at the EQ panel's width and height, with no
 scrolling; the plot takes the height the grid leaves over, so it is as
-high as the panel budget allows.
+high as the panel budget allows. Three bands carry the rows: the shared
+row on the lighter band at the top, compressor and expander on the
+standard panel surface, and Auto Level on the lighter band at the
+bottom, running to the panel bottom. The shared labels stand at the
+bottoms of their knobs and the headings close over the threshold
+knobs, so no label height is reserved under the shared knobs and the
+height freed goes to the plot.
 
 The graph has input level on the horizontal axis and output level on the
 vertical axis. Both display axes start at −75 dB, the TotalMix FX plot

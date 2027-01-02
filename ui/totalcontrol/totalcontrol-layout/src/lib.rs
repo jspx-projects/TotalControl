@@ -1516,6 +1516,11 @@ impl Slideouts {
     ) -> f32 {
         let knob = self.knob_box_h(visual);
         let fixed = self.header_top(geometry) + self.pad + self.header_h + self.section_row_h;
+        // The Dynamics panel's own fixed terms, without the EQ
+        // panel's bottom pad and type row: its Auto Level band runs
+        // to the panel bottom, and the compressor/expander heading
+        // row takes one label height over the threshold knobs.
+        let dyn_fixed = self.header_top(geometry) + self.header_h;
         // A unit knob draws the full disc: when the slideout knob is
         // truncated, its row stands one truncated segment taller
         // than a truncated knob box, funded here from the plot.
@@ -1538,17 +1543,26 @@ impl Slideouts {
                     - 4.0 * knob
                     - unit_segment
             }
-            // Header, six gaps, the shared and Auto Level labeled
-            // knob rows, the section row and the threshold and
-            // ratio knob rows. The shared row's knobs are unit
-            // knobs (full discs, GUI-SPEC §6): when the slideout
-            // knob is truncated, their row stands one truncated
-            // segment taller than a truncated knob box, funded
-            // here from the plot.
+            // Header, the shared row, the heading row, the
+            // threshold and ratio rows and the Auto Level row, in
+            // three bands (GUI-SPEC §6). The shared row's knobs are
+            // unit knobs (full discs, one truncated segment taller
+            // than a truncated knob box when truncation is on,
+            // funded here from the plot) and their labels stand at
+            // the bottom of the knobs, over the bottom margin: no
+            // label height is reserved for them. The heading row
+            // takes one label height close over the threshold
+            // knobs, and the Auto Level row keeps its reserved
+            // label height, its band running to the panel bottom
+            // with no bottom pad under it.
             SlideoutPanel::Dynamics => {
                 geometry.strip_h
-                    - fixed
-                    - (self.plot_top_gap + 2.0 * self.row_gap + self.plot_gap + 2.0 * self.knob_gap)
+                    - dyn_fixed
+                    - (self.plot_top_gap
+                        + self.plot_gap
+                        + 2.0 * self.row_gap
+                        + self.tight_gap
+                        + self.knob_gap)
                     - 4.0 * knob
                     - 2.0 * self.knob_label_h
                     - unit_segment
