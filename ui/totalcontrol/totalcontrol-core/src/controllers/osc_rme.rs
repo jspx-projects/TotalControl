@@ -423,12 +423,22 @@ pub fn parse(addr: &str, args: &[OscType], st: &mut RmeState) -> Option<Vec<Mess
     match parts.as_slice() {
         // ---- non-paged navigation -------------------------------------
         ["setSubmix"] => {
-            let idx = arg_f32(first)?.max(0.0) as usize;
-            if idx >= st.submix_count.max(1) {
+            // The argument is an output channel number (reference law:
+            // the session word resolves to the pair's even channel at a
+            // joined pair and keeps the addressed channel at a split
+            // pair). The surface word is the output pair, so channel 2k
+            // and 2k+1 select pair k here.
+            let raw = arg_f32(first)?;
+            if raw < 0.0 {
                 return None;
             }
-            st.submix = idx;
-            Some(vec![Message::SelectOutput(idx)])
+            let channel = raw as usize;
+            if channel >= row_len(st, Bus::Output).max(1) {
+                return None;
+            }
+            let pair = channel / 2;
+            st.submix = pair;
+            Some(vec![Message::SelectOutput(pair)])
         }
         ["setBankStart"] => {
             // OSC 1.96: the value selects a channel inside the current bus.
@@ -1389,10 +1399,18 @@ mod tests {
 
     #[test]
     fn submix_selects_the_output() {
+        // The argument is a channel number; the surface word is the pair.
         let mut st = RmeState::default();
         let msgs = parse("/setSubmix", &[OscType::Int(3)], &mut st).unwrap();
-        assert!(matches!(msgs.as_slice(), [Message::SelectOutput(3)]));
-        assert_eq!(st.submix, 3);
+        assert!(matches!(msgs.as_slice(), [Message::SelectOutput(1)]));
+        assert_eq!(st.submix, 1);
+        let msgs = parse("/setSubmix", &[OscType::Int(4)], &mut st).unwrap();
+        assert!(matches!(msgs.as_slice(), [Message::SelectOutput(2)]));
+        assert_eq!(st.submix, 2);
+        let msgs = parse("/setSubmix", &[OscType::Int(17)], &mut st).unwrap();
+        assert!(matches!(msgs.as_slice(), [Message::SelectOutput(8)]));
+        assert!(parse("/setSubmix", &[OscType::Int(18)], &mut st).is_none());
+        assert!(parse("/setSubmix", &[OscType::Int(-1)], &mut st).is_none());
     }
 
     #[test]

@@ -76,7 +76,6 @@ pub const BEHAVIOURS: &[&str] = &[
     "encoder_follows_selection",
     "recall_double_press",
     "enable_diag_leds",
-    "snapshot_blink_store",
 ];
 
 /// The feedback state vocabulary (§4.9.2).
@@ -351,6 +350,7 @@ pub const NUMERIC_ENCODINGS: &[&str] = &[
     "absolute_14bit",
     "relative_7bit",
     "relative_signed_bit",
+    "relative_low_nibble",
     "ring_position",
     "mackie_meter_nibble",
     "ascii",

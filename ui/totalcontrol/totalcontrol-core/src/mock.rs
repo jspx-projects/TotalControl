@@ -469,6 +469,7 @@ impl MockDevice {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                standalone_midi: false,
                 input_source_adat2: false,
                 word_clock_output: false,
                 input_link: true,
@@ -548,6 +549,7 @@ impl MockDevice {
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
             word_clock_termination: self.settings.word_clock_termination,
+            standalone_midi: self.settings.standalone_midi,
             word_clock_single_speed: self.settings.word_clock_single_speed,
             line_out_ref: self.settings.line_out_ref,
             line_in_ref: self.settings.line_in_ref,
@@ -655,6 +657,11 @@ impl MockDevice {
 
     pub fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
+    pub fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.standalone_midi = on;
         Ok(())
     }
 
@@ -923,6 +930,11 @@ impl RmeDevice for MockDevice {
 
     fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.standalone_midi = on;
         Ok(())
     }
 

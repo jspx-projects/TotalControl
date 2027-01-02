@@ -362,6 +362,10 @@ impl RmeDevice for Recorder {
         self.audio("word_clock_termination", on);
         self.inner.set_word_clock_termination(on)
     }
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("standalone_midi", on);
+        self.inner.set_standalone_midi(on)
+    }
     fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
         self.audio("spdif_professional", on);
         self.inner.set_spdif_professional(on)

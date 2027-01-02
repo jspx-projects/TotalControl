@@ -1282,7 +1282,8 @@ pub fn tab_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> butt
 /// One tab of a settings tab strip, as in the tray settings window
 /// (`totalcontrol-settings`): the selected tab has the page's own
 /// surface and a square bottom edge, so it joins the page below.
-/// An unselected tab is a darker face with a visible outline.
+/// An unselected tab is a slightly lightened tab face with a
+/// visible outline; hover lightens it further.
 /// Menu dialogs use this strip, not `tab_toggle` (GUI-SPEC §16.11).
 pub fn settings_tab(
     selected: bool,
@@ -1292,9 +1293,9 @@ pub fn settings_tab(
         let background = if selected {
             surface()
         } else if hovered {
-            blend(tab_face(), surface(), 0.45)
+            blend(tab_face(), text_primary(), 0.1125)
         } else {
-            tab_face()
+            blend(tab_face(), text_primary(), 0.0525)
         };
         button::Style {
             background: Some(Background::Color(background)),

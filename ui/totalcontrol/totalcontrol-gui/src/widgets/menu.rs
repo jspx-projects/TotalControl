@@ -235,15 +235,53 @@ pub fn menu_card<'a>(
     (card, content_w + 2.0 * card_pad)
 }
 
+/// Where a triggering control stands for placement (`place_cards`).
+/// The anchor owns both edges a card can align to, and the caller
+/// names which kind it is at the call site — it never passes two
+/// bare coordinates positioned by convention:
+///
+/// - [`MenuAnchor::span`]: the normal trigger. The card's left edge
+///   aligns with the trigger's left edge and expands right; flipped,
+///   its right edge aligns with the trigger's right edge.
+/// - [`MenuAnchor::trailing_edge`]: a trigger whose marker sits
+///   inside its face (the strip-bottom submix selector's triangle).
+///   The card's left edge aligns with that marker's right edge, so
+///   the card opens right beside the marker instead of a trigger
+///   width away; flipped, its right edge aligns with the trigger's
+///   right edge. The widget that paints the marker owns the
+///   marker's edge and supplies the anchor (see
+///   `strip::submix_menu_anchor`); hosts never recompute it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuAnchor {
+    /// Where the main card's left edge stands when it opens right.
+    open_left: f32,
+    /// Where the main card's right edge stands when the pair flips.
+    flip_right: f32,
+}
+
+impl MenuAnchor {
+    /// The trigger's whole span: open at its left edge, flip to its
+    /// right edge.
+    pub fn span(left: f32, right: f32) -> Self {
+        Self { open_left: left, flip_right: right }
+    }
+
+    /// An interior trailing edge: open at `open_left` (the marker's
+    /// right edge), flip to the trigger's right edge `flip_right`.
+    pub fn trailing_edge(open_left: f32, flip_right: f32) -> Self {
+        Self { open_left, flip_right }
+    }
+}
+
 /// Where a main card and its open submenu stand, from one law for
-/// every host: the main card's left edge at its anchor's left edge
-/// (`anchor_l`), expanding right, the submenu beside it on the
+/// every host: the main card's left edge at its anchor's open edge
+/// (`anchor`), expanding right, the submenu beside it on the
 /// right; when the pair would pass `right_bound`, the pair flips —
-/// the main card right-aligned with the anchor's right edge
-/// (`anchor_r`), the submenu to its left. Neither card's left edge
-/// passes `left_bound`. `right_bound` is the host's visible right
-/// edge (the window's, a block's, a panel's): flipping inside it
-/// is the only response to overflow. A menu never widens a host's
+/// the main card right-aligned with the anchor's flip edge, the
+/// submenu to its left. Neither card's left edge passes
+/// `left_bound`. `right_bound` is the host's visible right edge
+/// (the window's, a block's, a panel's): flipping inside it is the
+/// only response to overflow. A menu never widens a host's
 /// allocation, so there is no unbounded mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuPlacement {
@@ -256,12 +294,10 @@ pub struct MenuPlacement {
 }
 
 /// Place a main card (outer width `main_w`) and its open submenu
-/// (outer width `sub_w`, when open) beside an anchor spanning
-/// `anchor_l..anchor_r`, under the one law above. `gap` stands
-/// between the cards.
+/// (outer width `sub_w`, when open) beside `anchor`, under the one
+/// law above. `gap` stands between the cards.
 pub fn place_cards(
-    anchor_l: f32,
-    anchor_r: f32,
+    anchor: MenuAnchor,
     main_w: f32,
     sub_w: Option<f32>,
     gap: f32,
@@ -269,9 +305,9 @@ pub fn place_cards(
     right_bound: f32,
 ) -> MenuPlacement {
     let pair_w = main_w + sub_w.map_or(0.0, |w| gap + w);
-    let flipped = anchor_l + pair_w > right_bound;
+    let flipped = anchor.open_left + pair_w > right_bound;
     if flipped {
-        let main_left = (anchor_r - main_w).max(left_bound);
+        let main_left = (anchor.flip_right - main_w).max(left_bound);
         let sub_left = sub_w.map(|w| (main_left - gap - w).max(left_bound));
         MenuPlacement {
             main_left,
@@ -279,7 +315,7 @@ pub fn place_cards(
             flipped: true,
         }
     } else {
-        let main_left = anchor_l.max(left_bound);
+        let main_left = anchor.open_left.max(left_bound);
         let sub_left = sub_w.map(|w| main_left + main_w + gap);
         MenuPlacement {
             main_left,
@@ -428,13 +464,27 @@ mod tests {
     fn cards_open_right_of_the_anchor_and_flip_at_the_bound() {
         // The pair fits before the bound: the main card at the
         // anchor's left edge, the submenu right of it.
-        let p = place_cards(100.0, 124.0, 90.0, Some(120.0), 2.0, 0.0, 400.0);
+        let p = place_cards(
+            MenuAnchor::span(100.0, 124.0),
+            90.0,
+            Some(120.0),
+            2.0,
+            0.0,
+            400.0,
+        );
         assert_eq!(p.main_left, 100.0);
         assert_eq!(p.sub_left, Some(192.0));
         assert!(!p.flipped);
         // The pair passes the bound: the main card right-aligned
         // with the anchor's right edge, the submenu to its left.
-        let p = place_cards(300.0, 324.0, 90.0, Some(120.0), 2.0, 0.0, 400.0);
+        let p = place_cards(
+            MenuAnchor::span(300.0, 324.0),
+            90.0,
+            Some(120.0),
+            2.0,
+            0.0,
+            400.0,
+        );
         assert_eq!(p.main_left, 234.0);
         assert_eq!(p.sub_left, Some(112.0));
         assert!(p.flipped);
@@ -442,14 +492,43 @@ mod tests {
         // past it flips instead of widening anything (there is no
         // growth mode to widen with).
         // No submenu: the main card alone flips at the bound.
-        let p = place_cards(350.0, 374.0, 90.0, None, 2.0, 0.0, 400.0);
+        let p = place_cards(
+            MenuAnchor::span(350.0, 374.0),
+            90.0,
+            None,
+            2.0,
+            0.0,
+            400.0,
+        );
         assert_eq!(p.main_left, 284.0);
         assert_eq!(p.sub_left, None);
         assert!(p.flipped);
         // Left edges never pass the left bound.
-        let p = place_cards(30.0, 54.0, 90.0, Some(120.0), 2.0, 0.0, 100.0);
+        let p = place_cards(
+            MenuAnchor::span(30.0, 54.0),
+            90.0,
+            Some(120.0),
+            2.0,
+            0.0,
+            100.0,
+        );
         assert_eq!(p.main_left, 0.0);
         assert_eq!(p.sub_left, Some(0.0));
+    }
+
+    #[test]
+    fn a_trailing_edge_anchor_opens_at_the_marker_and_flips_to_the_trigger() {
+        // A trigger spanning 100..200 whose marker ends at 190: the
+        // card opens at 190 (beside the marker, not a trigger width
+        // away at 100) and, flipped, its right edge aligns with the
+        // trigger's right edge at 200.
+        let anchor = MenuAnchor::trailing_edge(190.0, 200.0);
+        let p = place_cards(anchor, 90.0, None, 2.0, 0.0, 400.0);
+        assert_eq!(p.main_left, 190.0);
+        assert!(!p.flipped);
+        let p = place_cards(anchor, 90.0, None, 2.0, 0.0, 250.0);
+        assert_eq!(p.main_left, 110.0);
+        assert!(p.flipped);
     }
 
     #[test]

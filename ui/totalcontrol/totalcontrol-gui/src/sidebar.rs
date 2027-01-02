@@ -595,9 +595,9 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     )
 }
 
-/// The device card's third line: clock source, sample rate and buffer.
-/// While a stream is open, use the card's own rate and period. Idle, fall
-/// back to the sound server's graph rate/quantum, then the model rate.
+/// The device card's third line: clock source and sample rate.
+/// While a stream is open, use the card's own rate. Idle, fall back to
+/// the sound server's graph rate, then the model rate.
 pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
     let rate = state
         .card_stream
@@ -607,18 +607,9 @@ pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
             let r = state.device.settings().sample_rate;
             (r > 0).then_some(r)
         });
-    let buffer = state
-        .card_stream
-        .map(|c| c.period)
-        .or_else(|| state.engine.map(|e| e.effective_quantum()))
-        .filter(|q| *q > 0);
-    match (rate, buffer) {
-        (Some(rate), Some(buffer)) => {
-            format!("{clock_source}, {}, {buffer}", crate::app::rate_label(rate))
-        }
-        (Some(rate), None) => format!("{clock_source}, {}", crate::app::rate_label(rate)),
-        (None, Some(buffer)) => format!("{clock_source}, {buffer}"),
-        (None, None) => clock_source.to_string(),
+    match rate {
+        Some(rate) => format!("{clock_source}, {}", crate::app::rate_label(rate)),
+        None => clock_source.to_string(),
     }
 }
 

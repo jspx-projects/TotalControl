@@ -9,7 +9,7 @@
 //! `arc` pages; the manager polls the shared settings document and
 //! respawns workers when it changes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -1188,38 +1188,130 @@ fn pair_linked_scene(scene: &Scene, cid: ChannelId) -> bool {
     }
 }
 
-fn row_strips(scene: &Scene, bus: RBus, stereo_to_mono: bool) -> Vec<ChannelId> {
+/// The snapshot slot whose key lights on the surface: the current
+/// slot while the mixer still matches it. Currency is selected and
+/// not dirty — once any edit diverges from the slot, no key lights
+/// (CONTROLLER-SPEC §4 `action_state`).
+fn snapshot_current_of(backend: &SharedBackend) -> Option<u8> {
+    let guard = backend.lock().unwrap();
+    crate::controllers::engine::snapshot_currency(
+        guard.active_snapshot(),
+        guard.snapshot_dirty(),
+    )
+}
+
+/// One visibility snapshot under one backend lock: the TCS-state
+/// masks by (block, channel) — empty while no GUI has published,
+/// which reads as all-visible — and the served main-hidden set.
+fn visibility_snapshot(
+    backend: &SharedBackend,
+) -> (BTreeMap<(u8, usize), u16>, HashSet<ChannelId>) {
+    let guard = backend.lock().unwrap();
+    let masks = guard
+        .channel_visibility()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(block, channel, mask)| ((block, channel), mask))
+        .collect();
+    let hidden = guard.main_hidden_channels().into_iter().collect();
+    (masks, hidden)
+}
+
+/// Publish this instance's current surface window for the status
+/// plane, or clear it. A window counts only for a surface-shaped
+/// definition that is online with an output port open: without
+/// MIDI Out the instance runs without feedback and its block is
+/// not marked remote (§9). Shape-remote instances (ARC synthetic)
+/// never publish.
+fn publish_surface_window(
+    backend: &SharedBackend,
+    key: &str,
+    is_surface: bool,
+    online: bool,
+    output_open: bool,
+    window: Option<crate::mackie::Window>,
+) {
+    let members = if is_surface && online && output_open {
+        window.map(|w| w.iter().flatten().copied().collect::<Vec<ChannelId>>())
+    } else {
+        None
+    };
+    if let Ok(mut guard) = backend.lock() {
+        guard.set_surface_window(key, members);
+    }
+}
+
+/// The visibility-mask bit of the slot page behind a desired
+/// instance key (`slot{n}`); the ARC synthetic key (`<device>#arc`)
+/// has no slot page and filters by the main hide only.
+fn slot_bit_for_key(key: &str) -> Option<u8> {
+    let slot: usize = key.strip_prefix("slot")?.parse().ok()?;
+    Some(totalcontrol_core::controllers::strip_filter::slot_bit(slot))
+}
+
+/// The strip list of one row through the shared core filter
+/// (`controllers::strip_filter`): linked pairs collapse, the
+/// served main hide removes channels from every list, and the
+/// TCS-state mask bit of `slot_bit` removes them from this
+/// instance's list.
+fn row_strips(
+    scene: &Scene,
+    bus: RBus,
+    stereo_to_mono: bool,
+    masks: &BTreeMap<(u8, usize), u16>,
+    hidden: &HashSet<ChannelId>,
+    slot_bit: Option<u8>,
+) -> Vec<ChannelId> {
     let count = match bus {
         RBus::Input => scene.inputs.len(),
         RBus::Playback => scene.playbacks.len(),
         RBus::Output => scene.outputs.len(),
     }
     .min(crate::osc_rme::CHANNELS);
-    let mut strips = Vec::new();
-    let mut idx = 0;
-    while idx < count {
-        let cid = match bus {
+    let pair_linked = |cid: ChannelId| pair_linked_scene(scene, cid);
+    let main_hidden = |cid: ChannelId| hidden.contains(&cid);
+    let slot_visible = |cid: ChannelId| match slot_bit {
+        Some(bit) => totalcontrol_core::controllers::strip_filter::visible_to_bit(
+            totalcontrol_core::controllers::strip_filter::visibility_mask_for(
+                masks,
+                cid,
+                pair_linked(cid),
+            ),
+            bit,
+        ),
+        None => true,
+    };
+    totalcontrol_core::controllers::strip_filter::row_strips(
+        count,
+        |idx| match bus {
             RBus::Input => ChannelId::Input(idx),
             RBus::Playback => ChannelId::Playback(idx),
             RBus::Output => ChannelId::Output(idx),
-        };
-        strips.push(cid);
-        if !stereo_to_mono && pair_linked_scene(scene, cid) && idx + 1 < count {
-            idx += 2;
-        } else {
-            idx += 1;
-        }
-    }
-    strips
+        },
+        &pair_linked,
+        &main_hidden,
+        &slot_visible,
+        stereo_to_mono,
+    )
 }
 
 fn window_for(
     scene: &Scene,
     nav: &crate::mackie::MackieNav,
     stereo_to_mono: bool,
+    masks: &BTreeMap<(u8, usize), u16>,
+    hidden: &HashSet<ChannelId>,
+    slot_bit: Option<u8>,
 ) -> crate::mackie::Window {
-    let strips = row_strips(scene, nav.bus, stereo_to_mono);
-    std::array::from_fn(|i| strips.get(nav.bank + i).copied())
+    let strips = row_strips(scene, nav.bus, stereo_to_mono, masks, hidden, slot_bit);
+    // A bank past the filtered end (a channel was just hidden)
+    // shows the last window instead of an empty one.
+    let bank = if strips.is_empty() {
+        0
+    } else {
+        nav.bank.min(strips.len() - 1)
+    };
+    std::array::from_fn(|i| strips.get(bank + i).copied())
 }
 
 fn channel_level_scene(scene: &Scene, cid: ChannelId, out: usize) -> f32 {
@@ -1256,9 +1348,13 @@ fn build_feedback_ctx<'a>(
     meters: &[f32],
     talkback_on: bool,
     arc_pc: Option<&'a totalcontrol_core::program_keys::ProgramKeysConfig>,
+    masks: &BTreeMap<(u8, usize), u16>,
+    hidden: &HashSet<ChannelId>,
+    slot_bit: Option<u8>,
+    snapshot_current: Option<u8>,
 ) -> FeedbackCtx<'a> {
     use crate::mackie::StripFeedback;
-    let window = window_for(scene, nav, stereo_to_mono);
+    let window = window_for(scene, nav, stereo_to_mono, masks, hidden, slot_bit);
     let mut strips: [StripFeedback; crate::mackie::STRIPS] =
         std::array::from_fn(|_| StripFeedback::default());
     for (i, cid) in window.iter().enumerate() {
@@ -1376,7 +1472,7 @@ fn build_feedback_ctx<'a>(
             RBus::Output => "Out",
         },
         first_channel,
-        snapshot_current: None,
+        snapshot_current,
         values,
         arc_pc,
     }
@@ -1449,7 +1545,13 @@ fn midi_instance_loop(
         });
     }
     let stereo_to_mono = map.behaviour_on(&values, "stereo_to_mono");
+    let slot_bit = slot_bit_for_key(&key);
+    // The ARC USB session runs only here (the synthetic instance);
+    // the poll drives its selector and timeouts at ~10 ms cadence.
+    let is_arc = map.id == "rme_arc_usb";
+    let mut last_arc_poll = std::time::Instant::now() - Duration::from_millis(10);
     let mut state = InstanceState::default();
+    let mut last_snapshot_current = snapshot_current_of(&backend);
     let mut surf = SurfaceState::default();
     let mut last_meter = std::time::Instant::now();
     let send_bytes = |output: &mut Option<Rawmidi>, bytes: &[u8], log: &crate::osc::LogRing| {
@@ -1466,14 +1568,37 @@ fn midi_instance_loop(
         let chunk = match byte_rx.recv_timeout(Duration::from_millis(10)) {
             Ok(c) => c,
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if is_arc && state.arc_session.is_started() {
+                    send_bytes(
+                        &mut output,
+                        &crate::controllers::engine::arc_close_bytes(),
+                        &log,
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                publish_surface_window(&backend, &key, false, false, false, None);
+                return;
+            }
         };
+        if is_arc && last_arc_poll.elapsed() >= Duration::from_millis(10) {
+            last_arc_poll = std::time::Instant::now();
+            let sys_ex_only = arc_config.as_ref().is_some_and(|c| c.sys_ex_only);
+            match state.arc_session.poll(sys_ex_only) {
+                crate::controllers::engine::ArcAction::Open(bytes)
+                | crate::controllers::engine::ArcAction::Restart(bytes) => {
+                    send_bytes(&mut output, &bytes, &log);
+                }
+                crate::controllers::engine::ArcAction::None => {}
+            }
+        }
         let mut messages: Vec<crate::surface_msg::Message> = Vec::new();
         let mut nav_changed = false;
         if !chunk.is_empty() {
             let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
             log.push(format!("IN {hex}", hex = hex.join(" ")));
             let (scene, _words, _seq, _model, _version) = project_scene(&backend);
+            let (masks, hidden) = visibility_snapshot(&backend);
             let before = state.nav.nav();
             let mut loopback = false;
             for &b in &chunk {
@@ -1489,26 +1614,35 @@ fn midi_instance_loop(
                     state.feedback = Default::default();
                 }
                 if let crate::mackie::MidiEvent::SysEx(data) = &ev {
-                    match crate::controllers::engine::sysex(&map, &mut state, data) {
-                        crate::controllers::engine::SysexOutcome::Reply(bytes) => {
-                            send_bytes(&mut output, &bytes, &log);
+                    // Packed ARC reports are input, not handshake:
+                    // they fall through to decode below.
+                    if !crate::controllers::engine::is_arc_packed_report(&map, data) {
+                        match crate::controllers::engine::sysex(&map, &mut state, data) {
+                            crate::controllers::engine::SysexOutcome::Reply(bytes) => {
+                                send_bytes(&mut output, &bytes, &log);
+                            }
+                            crate::controllers::engine::SysexOutcome::Online => {
+                                state.feedback = Default::default();
+                            }
+                            crate::controllers::engine::SysexOutcome::Ignored => {}
                         }
-                        crate::controllers::engine::SysexOutcome::Online => {
-                            state.feedback = Default::default();
-                        }
-                        crate::controllers::engine::SysexOutcome::Ignored => {}
+                        continue;
                     }
-                    continue;
                 }
-                let window = window_for(&scene, &state.nav, stereo_to_mono);
-                let out_strips = row_strips(&scene, RBus::Output, stereo_to_mono);
+                let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
+                let out_strips = row_strips(&scene, RBus::Output, stereo_to_mono, &masks, &hidden, slot_bit);
                 let bank = state.nav.bank;
+                let bank = if out_strips.is_empty() {
+                    0
+                } else {
+                    bank.min(out_strips.len() - 1)
+                };
                 let out_window = std::array::from_fn(|i| out_strips.get(bank + i).copied());
                 let counts = scene_counts(&scene);
                 let strip_counts = [
-                    row_strips(&scene, RBus::Input, stereo_to_mono).len(),
-                    row_strips(&scene, RBus::Playback, stereo_to_mono).len(),
-                    row_strips(&scene, RBus::Output, stereo_to_mono).len(),
+                    row_strips(&scene, RBus::Input, stereo_to_mono, &masks, &hidden, slot_bit).len(),
+                    row_strips(&scene, RBus::Playback, stereo_to_mono, &masks, &hidden, slot_bit).len(),
+                    row_strips(&scene, RBus::Output, stereo_to_mono, &masks, &hidden, slot_bit).len(),
                 ];
                 let ctx = DispatchCtx {
                     window,
@@ -1535,6 +1669,15 @@ fn midi_instance_loop(
             if loopback {
                 log::warn!("MIDI instance {key}: loopback detected, stopping");
                 log.push("Loopback detected — instance stopped".into());
+                if is_arc && state.arc_session.is_started() {
+                    send_bytes(
+                        &mut output,
+                        &crate::controllers::engine::arc_close_bytes(),
+                        &log,
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                publish_surface_window(&backend, &key, false, false, false, None);
                 return;
             }
             nav_changed = state.nav.nav() != before;
@@ -1546,12 +1689,50 @@ fn midi_instance_loop(
                 );
             }
         }
+        // VPOT detents flush once per poll as one pan write of the
+        // extreme candidate per strip.
+        if state.vpot_cache.iter().any(|&c| c != 0) {
+            let (scene, _w, _s, model, _version) = project_scene(&backend);
+            let (masks, hidden) = visibility_snapshot(&backend);
+            let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
+            let msgs: Vec<crate::surface_msg::Message> =
+                crate::controllers::engine::flush_vpot_cache(&mut state, &window)
+                    .into_iter()
+                    .map(crate::surface_msg::Message::from)
+                    .collect();
+            if !msgs.is_empty() {
+                apply_translated(
+                    &backend, &remote, OriginTag::Midi, &engine, &scene, &model,
+                    msgs, &mut surf, state.nav.submix,
+                );
+            }
+        }
+        // The snapshot LED follows recalls and edits issued outside
+        // this instance too: read the currency every tick and let a
+        // change trigger the same refresh as a navigation change.
+        let snapshot_current = snapshot_current_of(&backend);
+        let snapshot_changed = snapshot_current != last_snapshot_current;
+        last_snapshot_current = snapshot_current;
         // Feedback refresh on navigation change or new messages.
-        if nav_changed || !chunk.is_empty() {
+        // A lingering ARC LED (none-assigned key counter) also ticks
+        // the refresh so its 20-tick decay runs at the poll cadence.
+        if nav_changed
+            || !chunk.is_empty()
+            || snapshot_changed
+            || (is_arc && state.arc_led_counters.iter().any(|&c| c > 0)) {
             let (scene, words, _seq, _model, _version) = project_scene(&backend);
             let (mi, mp, mo) = meter_levels(&scene, &words);
             let _ = (mi, mp, mo);
-            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"));
+            let (masks, hidden) = visibility_snapshot(&backend);
+            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"), &masks, &hidden, slot_bit, snapshot_current);
+            publish_surface_window(
+                &backend,
+                &key,
+                map.shape == totalcontrol_core::controllers::map::Shape::Surface,
+                state.nav.online,
+                output.is_some(),
+                Some(window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit)),
+            );
             let mut out = Vec::new();
             if state.nav.online {
                 crate::controllers::engine::refresh(&map, &mut state, &ctx, &mut out);
@@ -1564,11 +1745,21 @@ fn midi_instance_loop(
             if state.nav.online && map.behaviour_on(&values, "send_level_messages") {
                 let (scene, words, _seq, _model, _version) = project_scene(&backend);
                 let (mi, mp, mo) = meter_levels(&scene, &words);
+                let (masks, hidden) = visibility_snapshot(&backend);
                 let mut ctx = build_feedback_ctx(
                     &scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on,
                     arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"),
+                    &masks, &hidden, slot_bit, snapshot_current_of(&backend),
                 );
-                let window = window_for(&scene, &state.nav, stereo_to_mono);
+                let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
+                publish_surface_window(
+                    &backend,
+                    &key,
+                    map.shape == totalcontrol_core::controllers::map::Shape::Surface,
+                    state.nav.online,
+                    output.is_some(),
+                    Some(window),
+                );
                 let peak_hold = map.behaviour_on(&values, "peak_hold");
                 for (i, cid) in window.iter().enumerate() {
                     let Some(cid) = *cid else { continue };
@@ -1600,6 +1791,15 @@ fn midi_instance_loop(
             }
         }
     }
+    if is_arc && state.arc_session.is_started() {
+        send_bytes(
+            &mut output,
+            &crate::controllers::engine::arc_close_bytes(),
+            &log,
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    publish_surface_window(&backend, &key, false, false, false, None);
 }
 
 #[cfg(not(feature = "alsa"))]
@@ -1968,10 +2168,16 @@ pub fn spawn(
                 // Feedback.
                 let (scene, words, seq, model, version) = project_scene(&backend);
                 let group_flags = backend.lock().unwrap().group_flags();
-                let active_snapshot = backend.lock().unwrap().active_snapshot();
+                // Snapshot currency is selected and not dirty, on
+                // this plane too (0 lights no slot).
+                let active_snapshot = snapshot_current_of(&backend).unwrap_or(0);
                 let reverb_fifteen = backend.lock().unwrap().reverb_fifteen_name();
                 match w.cfg.dialect {
                     OscDialect::Classic => {
+                        // Main-hidden channels leave classic OSC
+                        // feedback (no slot bit: one listener).
+                        let (_masks, hidden_set) = visibility_snapshot(&backend);
+                        let hidden_list: Vec<ChannelId> = hidden_set.into_iter().collect();
                         let nav = w.rme.nav();
                         let nav_changed = nav != w.last_nav;
                         let seq_changed = seq != w.last_seq;
@@ -1988,6 +2194,7 @@ pub fn spawn(
                                 meters_in: &mi,
                                 meters_pb: &mp,
                                 meters_out: &mo,
+                                hidden: &hidden_list,
                                 out: Vec::new(),
                             };
                             crate::osc_feedback::page(&mut ctx, w.rme.page, &group_flags, active_snapshot);
@@ -2006,6 +2213,7 @@ pub fn spawn(
                                 meters_in: &mi,
                                 meters_pb: &mp,
                                 meters_out: &mo,
+                                hidden: &hidden_list,
                                 out: Vec::new(),
                             };
                             crate::osc_feedback::meters(&mut ctx);

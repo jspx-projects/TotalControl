@@ -1894,6 +1894,13 @@ impl DeviceProfile {
             // and 33: FIREFFACE-USB-SETTINGS-PROTOCOL-SPEC
             // sections 3 and 6).
             word_clock_output: matches!(self.id, ProfileId::UcxIi | ProfileId::UcIi),
+            // The standalone-MIDI gate word `0x3d43` stands on the
+            // UCX (word-pair backend) and the Fireface 802 (packed
+            // product `0x0a`) only.
+            standalone_midi: matches!(
+                self.id,
+                ProfileId::UcxIf0 | ProfileId::UcxIf5 | ProfileId::Fireface802
+            ),
         }
     }
 

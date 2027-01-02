@@ -258,7 +258,7 @@ window's scroll, always in its output row.
 The device card reads:
 
 ```text
-Internal, <sample rate>, <buffer>
+Internal, <sample rate>
 ```
 
 ## 2. Channel strip
@@ -390,7 +390,8 @@ least amount that keeps it inside, and it scrolls only when the list
 alone is taller than the area that can paint it. A menu's left edge
 stands at its button's left edge, expanding right at full width;
 only when that would carry it past the window's right edge do the
-right edges align and it expands left instead. Dialog body text uses
+right edges align and it expands left instead. The strip-bottom
+submix selector's anchor is its triangle's right edge (§8.1). Dialog body text uses
 the same font setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
 buttons, and buttons are reserved for actions.
@@ -623,7 +624,7 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 |---|---|
 | Enable MIDI Control | checkbox, master switch of the MIDI part; enables the Controller section |
 | Show MIDI debug log | checkbox |
-| Standalone MIDI | checkbox, master block (TO-BE, E32) |
+| Standalone MIDI | checkbox, master block; the unit firmware gate |
 | Master block | generic area on the page surface above the controller tabs (§16.10): `Standalone MIDI`, `Enable MIDI Control`, `Show MIDI debug log` |
 | Controller tabs `1`–`4` | inner tab strip in the second row under the top strip (§16.10): the settings page the Controller rows below configure, with its `In Use` checkbox |
 | MIDI In | listbox: `None` plus one entry per USB MIDI port and per port of the open unit |
@@ -661,9 +662,12 @@ Its feedback goes to the slot's MIDI Out port, which may differ from its MIDI In
 Several instances run at once.
 The Protocol listbox and the Protocol options section configure the selected slot; their stored values belong to that slot.
 The `Standalone MIDI` checkbox writes the unit firmware gate
-([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1;
-TO-BE, E32). It is independent of `Enable MIDI`: it addresses the unit
-firmware, not a controller instance. It is grayed out until the per-family backend write lands (E32): families without a decoded gate word, the classic family included, stay grayed.
+([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+It is independent of `Enable MIDI`: it addresses the unit
+firmware, not a controller instance. It is enabled only where the
+backend reports a decoded gate word (UCX, Fireface 802); families
+without one, the classic family included, stay grayed. A failed
+write reports the error and the checkbox keeps the device value.
 The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
 Every listbox entry names its hosting domain ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1): a unit port is a device-domain entry and a USB port is a host-domain entry.
 The menu always lists the full port set: the unit's ports (device domain) and this GUI host's USB MIDI (host domain).
@@ -749,7 +753,7 @@ Offline assignments store in TCS and restore on the next serve.
 The tab renders from the `arc` settings page's menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
 Element look and grey-out follow §16.11.
-The `SysEx only` checkbox is greyed.
+The `SysEx only` checkbox is writable.
 The `ARC USB Settings` tab carries `Enable ARC` and `Device key` above its assignment columns.
 `Enable ARC` is the switch of the host-USB ARC surface.
 `Device key` names the ARC device for that surface.
@@ -3076,10 +3080,15 @@ selector appears in the Matrix header. There is no submix selector in the top
 bar in any view: the selected submix is chosen on the hardware output strips
 themselves, from each strip's routing field at its foot. The routing
 field is the strip-bottom selector: its face is the strip toggle
-button showing the selected bus, lit while open, and it opens the
-central menu card (§1.1) above the button with the current bus
-selected. Selecting an entry closes the card and applies the
-selection; a press anywhere else closes it without applying.
+button showing the selected bus, lit while open, with a downward
+triangle at the button's right edge. It opens the central menu
+card (§1.1) above the button with the current bus selected. The
+card's left edge aligns with the triangle's right edge and the
+card opens to the right over the neighbouring strips; at the
+host's visible right bound the placement law flips it to the
+button's right edge instead (§1.1). Selecting an entry closes the
+card and applies the selection; a press anywhere else closes it
+without applying.
 
 | Mode | What a channel's fader edits | Submix selection |
 |---|---|---|
@@ -4127,7 +4136,7 @@ The GUI owns one settings window, a second window of the mixer process. It is
 the single settings surface inside the GUI. It has
 eight tabs in this order: Audio, OSC, MIDI, TotalControl, Remote,
 Control Room, Channel Layout and ARC. The tabs sit at the top. The selected tab shares the page surface
-and joins the page below it; an unselected tab is a darker face with an outline.
+and joins the page below it; an unselected tab is a slightly lightened tab face with an outline.
 The window keeps the selected tab until the user chooses another. Every tab
 edits the live GUI state and writes each change over the TCS link immediately.
 The window has one size, calculated when it opens from every tab's measured
@@ -4360,7 +4369,7 @@ nor overlays it.
   The Close action stands the standard dialog edge distance from the right and bottom edges.
   The selected tab shares the page surface.
   The selected tab sits directly on the page below it.
-  An unselected tab carries the darker tab face and a visible outline.
+  An unselected tab carries a slightly lightened tab face and a visible outline.
   The selected tab carries no press action.
   A single-page window shows no tab strip.
 - Level 2, column: a settings page is a grid of columns and rows.

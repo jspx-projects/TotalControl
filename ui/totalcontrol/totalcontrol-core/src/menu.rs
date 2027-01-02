@@ -473,7 +473,6 @@ fn arc_menu_masked(mask: Option<u32>, product: u32, generation: u8) -> (Value, V
         "label": "SysEx only",
         "element": "checkbox",
         "value": "sys_ex_only",
-        "enabled": false,
     });
     let import_export = vec![
         json!({
@@ -789,6 +788,9 @@ pub fn arc_assignments_from_values_masked(
     if let Some(usage) = values.get("usage").and_then(Value::as_str) {
         config.usage = usage.to_string();
     }
+    if let Some(sys_ex_only) = values.get("sys_ex_only").and_then(Value::as_bool) {
+        config.sys_ex_only = sys_ex_only;
+    }
     config
 }
 
@@ -903,13 +905,13 @@ mod tests {
         // The usage listbox carries no caption in front of it; the
         // section title above it says it. It starts in the first
         // stack and spans the first two stacks. SysEx only sits
-        // beside it, greyed out.
+        // beside it as a writable checkbox.
         let usage = &pc_sections[3]["settings"][0];
         assert_eq!(usage["label"], "");
         assert_eq!(usage["span_label_stack"], json!(true));
         assert_eq!(usage["action_checkbox"]["value"], "sys_ex_only");
         assert_eq!(usage["action_checkbox"]["element"], "checkbox");
-        assert_eq!(usage["action_checkbox"]["enabled"], json!(false));
+        assert!(usage["action_checkbox"].get("enabled").is_none());
 
         let mode_values = |setting: &Value| -> Vec<String> {
             setting["mode_choices"]
@@ -1097,6 +1099,12 @@ mod tests {
         let mut sysex = defaults.clone();
         sysex["sys_ex_only"] = json!(true);
         let invalid = validate_menu_values(&menu, &sysex, Some(&defaults));
-        assert!(invalid.iter().any(|id| id == "sys_ex_only"));
+        assert!(
+            !invalid.iter().any(|id| id == "sys_ex_only"),
+            "sys_ex_only is a writable checkbox"
+        );
+        let mut stored = defaults.clone();
+        stored["sys_ex_only"] = json!(true);
+        assert!(arc_assignments_from_values(&stored).sys_ex_only);
     }
 }

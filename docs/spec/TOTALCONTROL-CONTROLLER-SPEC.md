@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is pending implementation |
+| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is implemented in the kernel driver (multi-substream fan-out/merge), hardware verification open (§13) |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -107,29 +107,52 @@ every domain locally. No co-hosting derivation decides ownership.
 
 The driver forwards each unit DIN port to a host rawmidi device
 (MIDI-SPEC §3, §4), so host software sees the DIN ports as ordinary MIDI
-ports. The bridge law: DIN input also reaches host MIDI consumers while
-TCS runs a controller on that port, and host writes to that port merge
-with the controller's feedback writes on DIN out. A DIN port with no
-controller configured is not opened by TCS; host software uses it
-directly. Whether the configured case forwards in addition to executing
-is the open item in §13.
+ports. The bridge law: whenever MIDI is enabled — with or without a
+TotalControl controller on the port, and with or without the unit
+firmware executing there — DIN input echoes to the host and host
+writes echo to DIN, per the port selection. DIN input also reaches
+host MIDI consumers while TCS runs a controller on that port, and
+host writes to that port merge with the controller's feedback writes
+on DIN out. A DIN port with no controller configured is not opened
+by TCS; host software uses it directly. The driver implements the
+configured case by fan-out and merge: each unit port carries several
+input and output substreams (MIDI-SPEC §4), so a host consumer beside
+a running TCS controller receives the same DIN input and its writes
+merge with feedback. Hardware verification of that behaviour is the
+open item in §13.
 
 The unit firmware can execute a Mackie surface on DIN itself. The
-standalone-MIDI gate enables that firmware execution. Gate on: the unit
-interprets the Mackie subset and the channel-1 notes at DIN and sends
-LED/display feedback and notes, with no host software interpreting.
-Gate off: DIN input reaches the host only, and host software executes
-it. The gate is a device word (UCX `0x3d43`, products 6 and 10;
+standalone-MIDI gate enables that firmware execution in addition to
+the echo law above: forwarding to the host happens with the gate on
+and with it off. Gate on: the unit interprets the Mackie subset and
+the channel-1 notes at DIN and sends LED/display feedback and notes,
+and the same DIN traffic still reaches the host. Gate off: DIN input
+reaches the host only, and host software executes it. A DIN port
+therefore runs either the firmware execution or a host controller,
+never both: configuring a TotalControl controller on a port whose
+gate is on would execute one surface twice. The gate is a device word (UCX `0x3d43`, products 6 and 10;
 [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)).
 The UCX has no unit menu for this word; the host sets it (reference:
-TotalMix FX `Options/Enable MIDI Control`, stored in the Setups).
-Display models also expose it in the unit menu. The reference persists
-it as `DeviceSettings/StandAloneMidi` and flushes it on change.
-TO-BE: TotalControl edits the gate on the `midi` settings page,
-persists it in TCS settings, and the backend writes the family gate
-word. TotalControl does not write it yet (E32). Whether DIN input still forwards to the host
-while the gate is on, so one surface would execute twice, is the open
-item in §13.
+TotalMix FX `Options/Enable Stand Alone MIDI`). On products 6 and 10
+the reference stores the value in the device word only: its settings
+object caches the value (default on), marks it dirty on change and
+flushes the word, and the upload decode reads the word back into the
+cache. The FF800 family instead persists `DeviceSettings/StandAloneMidi`
+in its settings file and packs the value into its device call; that key
+does not apply to products 6 and 10. No other family in the reference
+carries the gate: the USBH19, classic, UFXP, HM and CDF settings
+classes have no standalone field.
+Display models also expose it in the unit menu.
+TotalControl edits the gate on the `midi` settings page (§9).
+The gate is device-owned: the backend writes the family gate word
+(UCX `0x3d43` through the word-pair backend; Fireface 802 product
+`0x0a` through packed word `0x3d43`), the model reads it back at
+open and from live mirror words, and a scene apply never moves it.
+The capability reports the gate only where the word is decoded;
+elsewhere the checkbox is grayed. The echo law above settles the
+forwarding question: DIN input forwards to the host with the gate
+on. Hardware verification (one fader move executing once with the
+gate on and no host controller configured) is the open item in §13.
 
 One GUI runs per host. Several GUIs may connect to one TCS, each on a
 different host. Their controllers attach to different hosts, so ownership
@@ -305,11 +328,14 @@ Every option is one object. The order of the array is the order on screen.
 | `text`, `button` | `null` | nothing |
 
 A `radio` or `listbox` default outside its `choices` is rejected at load. A
-reset restores every entry to its `default`. Schema 1 renders one entry per
-row; the choices of a `radio` sit side by side on its row. A `text` entry is
-a heading. A `button` runs its behaviour and stores nothing. `help` and
-`break` are accepted and reserved: tooltips and multi-column rows are open
-items (§13).
+reset restores every entry to its `default`. Entries pack two per
+presentation row: a `break` entry starts a new row, a group change starts
+a new row under its group label, a `text` entry always stands alone as a
+heading, and the second entry stands in the row's peer stack under its
+own label. The choices of a `radio` sit side by side on its row. A
+`button` runs its behaviour and stores nothing. `help` is the entry's
+tooltip: it rides the entry's label, or the element itself where the
+element carries its label (a checkbox, a button).
 
 ### 4.7 Numeric encodings
 
@@ -322,7 +348,8 @@ feedback.
 | `absolute_14bit` | absolute | `v / 16383`; `order` is `low_first` (default) or `high_first` |
 | `relative_7bit` | relative | 1–63 up, 65–127 down, magnitude as reported |
 | `relative_signed_bit` | relative | bit 6 is the direction bit, magnitude in the low bits; `max_step` clamps it |
-| `ring_position` | absolute | 0–11 dot position, bit 6 the centre LED |
+| `relative_low_nibble` | relative | bit 6 is the direction bit, magnitude in the low nibble |
+| `ring_position` | absolute | single-dot position `trunc(pan*5/100 + 6) & 0x0f`; no mode or centre bits |
 | `mackie_meter_nibble` | absolute | the meter scale of the Mackie document |
 | `ascii` | text | SysEx payload text |
 | `constant` | constant | `{ "value": n }`; the same byte every time |
@@ -397,7 +424,7 @@ truncates toward zero. Example, the simple CC row faders:
 
 | State | Value |
 |---|---|
-| `action_state` | the state of the action bound to the addressed control: a toggle's model value, a snapshot slot's currency, an encoder-target match, a strip mute/solo/select, a submix-select match |
+| `action_state` | the state of the action bound to the addressed control: a toggle's model value, a snapshot slot's currency, an encoder-target match, a strip mute/solo/select, a submix-select match. A snapshot slot's currency is true while it is the current slot and the mixer is not dirty against it: selected and matching. Any edit that diverges from the slot clears the currency on every executor (TCS, GUI, OSC) through the one shared law |
 | `strip.mute`, `strip.solo`, `strip.select`, `strip.rec` | the window strip's state; `strip.rec` is true while the strip's output pair is the selected submix |
 | `strip.fader`, `master.fader` | normalized position 0–1 |
 | `strip.pan` | pan −64..63 |
@@ -440,7 +467,6 @@ rejects a `maps_to` value outside it.
 | `encoder_follows_selection` | the encoder changes the selected output |
 | `recall_double_press` | a second recall press restores the pre-Dim volume |
 | `enable_diag_leds` | the startup indicator on the first LED write |
-| `snapshot_blink_store` | blink the snapshot key while a store is pending |
 
 A behaviour that is specific to one protocol is listed as such in that
 protocol's document.
@@ -599,7 +625,7 @@ The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
-| 1 | Standalone MIDI | checkbox, the unit firmware gate (TO-BE, E32); independent of row 2 |
+| 1 | Standalone MIDI | checkbox, the unit firmware gate (§2.1); independent of row 2 |
 | 2 | Enable MIDI Control | checkbox, the master switch of the MIDI part |
 | 3 | Show MIDI debug log | checkbox |
 | 4 | Controller tabs `1`–`4` | tab strip at the head of the Controller section, with the slot's `In Use` checkbox |
@@ -667,32 +693,50 @@ set. It is never served on the Remote wire. A TotalMix Remote keeps its
 own local copy for its local controllers and ignores incoming records for
 it.
 
-In TotalControl the mask is GUI-local presentation state, one value
-per channel in the editing GUI's workspace view, in every mode. TCS
-stores no field for it and never serves it as a Remote record. An
-inbound Remote set of leaf `0x31` is consumed and dropped: the mask
-has no TCS representation. A TC GUI dialog edit changes only that
-GUI's mask and is sent nowhere.
+In TotalControl the mask document is TCS-state, one value per
+channel in the served unit's host document. A dialog edit in a
+linked GUI publishes the whole document to TCS over the settings
+plane, and every linked GUI adopts the published document. TCS
+marks the document published on the first publish only. A linked
+GUI whose local masks are non-empty seeds TCS exactly once, when
+TCS has never published; an empty local document publishes nothing
+and never blocks a later seed. A standalone GUI keeps its mask
+document in its GUI config and publishes nowhere. The document is
+never served as a Remote record: an inbound Remote set of leaf
+`0x31` is consumed and dropped.
+
+Masks are stored per channel. A linked pair is edited on its even
+representative, and the edit mirrors the mask to the odd sibling,
+so a later split keeps the pair's shared mask on both channels.
+While the pair is linked the odd sibling reads the representative's
+entry. A split pair's channels carry independent masks.
 
 Storage in TotalControl:
 
 | Mask part | Store |
 |---|---|
 | Main hide state | the editing GUI's workspace view (collapsed presentation); bridged into TCS-state at layout store |
-| Controller slot bits (MIDI 1..4, OSC 1..4) | the editing GUI's workspace view, in every mode |
+| Controller slot bits (MIDI 1..4, OSC 1..4) | TCS-state per unit when the GUI is linked to TCS; the standalone GUI's GUI config otherwise |
 
 A layout slot holds, per channel, one hide value. A store copies
 the current hide values. A recall copies them back in the GUI that
-asked. A snapshot does not carry the mask: a recall leaves every
-GUI's masks unchanged.
+asked. A snapshot does not carry the mask: a recall preserves the
+published mask document.
 
-The engine applies the main hide state when it builds a controller's
-channel list: a main-hidden channel is in no controller's list, and
-navigation, banks and windows count visible channels only. Feedback
-uses the same list: a hidden channel receives no feedback.
-Instances are bound to slot pages (§2.1): TCS runs the device-domain
-pages, and the GUI on each host runs that host's host-domain pages.
-Filtering a controller's channel list by its slot bits is open (§13).
+One shared strip filter builds every controller's channel list.
+A linked pair is one strip unless stereo-to-mono mapping is on.
+A main-hidden channel is in no controller's list: the GUI passes
+its collapsed presentation as the main-hidden predicate, and TCS
+passes the served hide state. A slot-bound instance then applies
+its slot bit: MIDI slot k reads bit 2(k−1) and OSC slot k reads
+bit 2(k−1)+1. Navigation, banks and windows count visible
+channels only. Feedback uses the same list: a hidden channel
+receives no feedback. Instances are bound to slot pages (§2.1):
+TCS runs the device-domain pages, and the GUI on each host runs
+that host's host-domain pages. The TCS OSC service is not
+slot-bound: it runs one listener, so it applies the main hide
+state only and keeps wire numbering over the full channel set,
+leaving a numbering gap at each hidden channel.
 
 The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
@@ -709,8 +753,18 @@ preset or a snapshot.
 The brown name field of a channel under Mackie control is a separate,
 dynamic marking. The GUI paints the name field of every channel in the
 active surface window in the remote tint while the surface controls it.
-The marking is computed from the window membership. It is not stored,
-not served and not the assigned colour.
+The marking is computed from the window membership. It is not stored
+and not the assigned colour.
+A window a GUI runs counts from that GUI's own instance state. A
+window TCS runs (a device-domain surface instance) counts through the
+membership TCS serves on the status plane (§8 of the client
+specification): TCS publishes the current window of every running
+surface instance that is online with an output port open, and the GUI
+adopts the union wholesale. The served membership is runtime state:
+TCS persists none of it, and a surface that stops or goes offline
+leaves the union on the next status. TCS surfaces have no window
+focus, so a TCS-run window always counts as foreground; a GUI-run
+window counts only while its instance is active (§9).
 The assigned colour takes no part in the name field. A channel with
 an assigned colour shows the remote tint in the surface window like
 every other channel there.
@@ -731,8 +785,8 @@ the slot bits and the assigned colours to their state at open time.
 | Host USB MIDI and ARC USB on the TCS host: enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the GUI on that host runs its host domain (§2.1) |
 | GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
-| Standalone-MIDI gate | TCS settings | device word; the backend writes the family gate word (§2.1); TO-BE, E32 |
-| Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
+| Standalone-MIDI gate | the unit | device word `0x3d43` (UCX, Fireface 802); read back at open and from live mirror words; a scene apply keeps the device value (§2.1) |
+| Visibility mask, controller slot bits | TCS-state per unit (host document); a standalone GUI's GUI config | one mask document per unit, published by the editing GUI and adopted by every linked GUI (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
 
@@ -800,16 +854,12 @@ action, a new state or a new behaviour.
 |---|---|
 | open | Whether the TUI gets the controller engine |
 | open | The layout text syntax, deferred from schema 1 |
-| open | Option tooltips (`help`) and multi-column rows (`break`) |
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
-| open | Snapshot currency for the `action_state` LED of a snapshot key |
-| open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
-| open | Applying the visibility slot bits in controller channel lists (§9.1): instances are bound to slot pages, and no instance reads the slot bits yet. The mask is GUI-local (§9.1); TCS-run instances read it once it is served in TCS-state |
-| open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
-| open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
-| open | Standalone-MIDI gate forwarding (§2.1): with the firmware gate on, DIN Mackie input executes in the unit and must not also execute in TCS. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present or absent on the host port, and a fader move from the surface moves the mixer once or twice. The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |
+| implemented, verification open | DIN bridge forwarding while a controller runs (§2.1): the driver fans DIN input out to every open input substream and merges every triggered output substream (MIDI-SPEC §4). Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
+| implemented, verification open | Rawmidi port coexistence (§2.1): several clients open substreams of one unit port side by side (MIDI-SPEC §4), so no exclusive capture stands between the engine, the bridge and a DAW. Deciding test: a second-opener open against a DAW-held unit port |
+| implemented, verification open | Standalone-MIDI gate forwarding (§2.1): the gate word law for products 6 and 10 is verified in the reference binary (one write site and one read-back site for `0x3d43`, device-owned, default on; §2.1). The echo law — DIN forwards to the host with the gate on and off — is the assumed behaviour; verify on hardware. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present on the host port, and a fader move from the surface moves the mixer once (firmware only, no host controller on that port). The UCX II family has no gate in the reference (`0x307c` is refuted there; a device-side word, if any, needs a unit-menu capture, FIREFFACE-UCX-II-PROTOCOL-SPEC.md §10) |
 
 ## 14. Code map
 
@@ -823,6 +873,7 @@ action, a new state or a new behaviour.
 | Parity tests against the Mackie codec | `ui/totalcontrol/totalcontrol-core/src/controllers/parity.rs` |
 | Mackie codec primitives and parity oracle | `ui/totalcontrol/totalcontrol-core/src/controllers/mackie.rs` |
 | Shared surface message and group-link kind | `ui/totalcontrol/totalcontrol-core/src/controllers/message.rs` |
+| Shared controller strip filter (pair, main-hide, slot bit) | `ui/totalcontrol/totalcontrol-core/src/controllers/strip_filter.rs` |
 | RME OSC translator | `ui/totalcontrol/totalcontrol-core/src/controllers/osc_rme.rs` |
 | Controller configuration types | `ui/totalcontrol/totalcontrol-core/src/controllers/settings.rs` |
 | Rawmidi worker | `ui/totalcontrol/totalcontrol-gui/src/midi.rs` |

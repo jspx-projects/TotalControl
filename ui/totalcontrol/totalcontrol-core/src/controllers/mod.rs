@@ -19,6 +19,7 @@ pub mod map;
 pub mod message;
 pub mod osc_rme;
 pub mod settings;
+pub mod strip_filter;
 
 #[cfg(test)]
 mod parity;

@@ -635,7 +635,7 @@ internet.
 ### Check the device
 
 1. Open the device card in the sidebar.
-2. Confirm the model, sample rate and buffer.
+2. Confirm the model and sample rate.
 3. Confirm that the input meters move when a source is connected.
 
 From a terminal, `aplay -l` lists the card and
@@ -712,7 +712,7 @@ Every row carries an uppercase header. A **Control Room** section closes the
 Hardware Outputs row; it holds your monitoring destinations (see
 [section 10](#10-control-room)).
 
-The right sidebar holds the device card (rate, buffer), Undo/Redo, global
+The right sidebar holds the device card (rate), Undo/Redo, global
 mute and solo, the Show FX button with the DSP load percentage beside it,
 group and snapshot controls and
 layout. Its face matches an unfocused output strip, and its M/S/F
@@ -746,7 +746,7 @@ choices are this GUI's own and do not change other clients.
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
-The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
+The device card in the sidebar reads `Internal, <sample rate>` and
 opens the settings window on the **Audio Config** tab, which carries clock
 source, sample rate, pitch, the digital input formats, the word clock options
 and firmware and serial information. The device card's border and gear light
@@ -2407,10 +2407,13 @@ columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
 4 — may see the channel). Edits apply at once; closing the settings
 window keeps them.
 
-Controller visibility belongs to the window that sets it. It is saved
-with that window's own settings on its own computer, whether or not it
-is connected to TCS. A change in one window does not appear in any
-other window.
+Controller visibility is shared. When the window is connected to TCS,
+the visibility settings are stored by TCS for the unit, and a change
+in one window appears in every other connected window and in the
+controllers TCS runs. A window running without TCS keeps its own
+visibility settings on its own computer. A linked pair of channels
+is set on its left channel and applies to both channels until you
+separate the pair.
 
 Recalling a layout shows or hides strips in the window that asked for
 it. Other windows keep their own strips as they are. Press a layout
@@ -3199,9 +3202,11 @@ Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
    controllers can run at once.
 3. The `Protocol` list preselects the matching definition. The
    `Protocol options` heading names the definition file in its tooltip.
-   The options below belong to the selected controller.
+   The options below belong to the selected controller. Options pack
+   two per row; hovering an option with help text shows that help.
 4. Move a fader: the matching channel strip moves, and its name turns
-   brown while it is in the surface's 8-channel window.
+   brown while it is in the surface's 8-channel window. This also
+   marks windows that TotalControl itself runs for a DIN surface.
 
 Every entry in the `MIDI In` and `MIDI Out` lists names where it lives: a unit port or
 a local USB port. You always see and edit the full list in the GUI. Where
@@ -3215,7 +3220,9 @@ With the Mackie definition, the surface controls the mix of the selected
 submix. Bank and channel buttons move the window, the arrow buttons change
 the row, REC selects the submix, and the control-room buttons map to Dim
 (STOP), Talkback (PLAY), Mono (PAN), Speaker B (FLIP), Master Mute (EQ),
-Master Solo (PLUGINS) and Recall (RECORD). F1–F8 load snapshots. The VPOTs
+Master Solo (PLUGINS) and Recall (RECORD). F1–F8 load snapshots; a
+snapshot key lights while the mixer still matches that snapshot, and
+stops lighting once the mixer is edited. The VPOTs
 set pan; pressing one centers it. The full mapping is in
 [`spec/midi-controllers/MACKIE_MIDI.md`](spec/midi-controllers/MACKIE_MIDI.md).
 
@@ -3273,7 +3280,9 @@ served unit. On some models a first-time unit starts with the Prog and
 A–F rows set to no function. On the current generation of one model
 family those rows start in Toggle mode instead. Stored assignments are
 never rewritten by a seed rule. The command lists contain only the commands the served unit
-supports. `SysEx only` is shown greyed; SysEx mode is not supported.
+supports. `SysEx only` keeps the ARC session in packed SysEx mode: the
+session never falls back to the note format. Use it with a unit whose
+firmware is set to communicate only via SysEx.
 
 The `Usage of PC connected ARC USB` listbox decides when the PC-connected
 ARC USB is read: `Always` (read it all the time), `Ignore PC connected ARC
@@ -3300,10 +3309,15 @@ Encoder and Push Enc. only.
 Inputs, Playbacks and Outputs tabs. The checkboxes on the right decide
 where a selected channel is visible: in the Mixer and Matrix, or for each
 of the MIDI and OSC controllers 1 to 4. The controller checkboxes take
-effect once a controller runs in that slot. A hidden channel keeps
-working — its routing and processing stay active — but its strip
-collapses and it leaves the remote's channel list, and a Mackie surface
-skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
+effect once a controller runs in that slot: unticking a channel for slot
+1 removes it from that controller's surface only, in every window and
+in TotalControl itself. The visibility choices are stored with the
+served unit's state by TotalControl and shared by every connected
+window; a window without TotalControl keeps its own. For a linked
+stereo pair the checkboxes name the pair on its left channel. A hidden
+channel keeps working — its routing and processing stay active — but
+its strip collapses and it leaves the remote's channel list, and a
+Mackie surface skips it inside its 8-channel blocks. The `Color (Name Field)` listbox
 colours the selected channel's strip: white (the default), grey, orange,
 red, blue, green, yellow or pink. The strip renders in its colour end to
 end — the card takes the colour as its background. The channel name
@@ -3338,7 +3352,11 @@ faders snap back by themselves is usually in such a loop.
 its DIN ports itself, with no computer interpreting the MIDI: the
 surface then controls the mixer even with no host software running.
 TotalControl controls this mode with the `Standalone MIDI` switch on
-the MIDI settings page. With the switch on, the firmware interprets
+the MIDI settings page. The switch is editable on the Fireface UCX
+and Fireface 802 and grayed out on units without a decoded gate
+word. The setting is stored on the unit itself, so it survives
+power-off and TotalControl reads it back when it connects. With the
+switch on, the firmware interprets
 the Mackie subset — channel faders and V-Pots 1–8 (pressing a V-Pot
 centers pan), channel/bank/row moves, STOP = Dim, EQ = master mute,
 mute/select/rec per channel, F1–F6 = Setup 1–6 — and the channel-1
@@ -3347,9 +3365,13 @@ Submix mode, and it sends LED/display feedback to the surface.
 Talkback, Mono, Solo, relative fader ganging and monitor switching
 are not available in this mode. Leave the switch off when you do not
 need it: with it on, the unit reacts to MIDI notes after power-on and
-sends notes itself. With the switch on, the firmware executes the
-surface, so do not also configure the same DIN port as a TotalControl
-controller.
+sends notes itself. The switch does not stop the echo between the
+unit's DIN ports and this computer: with MIDI enabled, DIN traffic
+always reaches the host and host writes always reach DIN, per the
+port selection, whether or not the firmware executes the surface.
+With the switch on, the firmware executes the surface, so do not
+also configure the same DIN port as a TotalControl controller — one
+fader move would then act twice.
 
 ### OSC
 

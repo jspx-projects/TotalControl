@@ -1984,6 +1984,7 @@ const AUDIO_DEVICE_KEYS: &[&str] = &[
     "optical1_spdif",
     "optical2_format",
     "word_clock_termination",
+    "standalone_midi",
     "word_clock_single_speed",
     "spdif_professional",
 ];
@@ -2569,6 +2570,36 @@ pub(crate) fn apply_settings_page(
                 state.extra.insert(stored.into(), value.clone());
             }
             state.save().map_err(|e| e.to_string())
+        }
+        "visibility" => {
+            // The Channel Layout dialog's per-channel masks,
+            // published by a linked GUI: `entries` is a list of
+            // [block, channel, mask]. The document lives in
+            // TCS-state (the backend field), not in settings.
+            let entries = obj
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .ok_or("visibility entries must be a list")?;
+            let mut parsed: Vec<(u8, usize, u16)> = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let a = entry
+                    .as_array()
+                    .ok_or("visibility entry must be a list")?;
+                let num = |i: usize| -> Result<u64, String> {
+                    a.get(i)
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "visibility entry must hold numbers".to_string())
+                };
+                let block = num(0)?;
+                let channel = num(1)?;
+                let mask = num(2)?;
+                if block > 2 || mask > 0xffff {
+                    return Err("visibility entry out of range".into());
+                }
+                parsed.push((block as u8, channel as usize, mask as u16));
+            }
+            backend.lock().unwrap().set_channel_visibility(&parsed);
+            Ok(())
         }
         "midi" => {
             for key in ["enabled", "show_log", "devices", "values", "assignments"] {
@@ -3281,7 +3312,8 @@ mod tests {
             3,
             serde_json::json!({ "sys_ex_only": true }),
         );
-        assert!(!sysex.ok, "disabled sys_ex_only write refused");
+        assert!(sysex.ok, "sys_ex_only write ok: {:?}", sysex.errors);
+        assert_eq!(sysex.data.as_ref().unwrap()["sys_ex_only"], true);
 
         let menu_write = ask(
             &client,
@@ -3551,6 +3583,8 @@ fn engine_status_json(
         snapshot_dirty,
         layout_current,
         preset_selected,
+        channel_visibility,
+        surface_windows,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3563,6 +3597,8 @@ fn engine_status_json(
             guard.snapshot_dirty(),
             guard.active_layout(),
             guard.preset_selected(),
+            guard.channel_visibility(),
+            guard.surface_windows(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3581,7 +3617,7 @@ fn engine_status_json(
     };
     let conductor = pw_clock_conductor(&snap);
     let s = settings.lock().unwrap();
-    serde_json::json!({
+    let mut status = serde_json::json!({
         "path": path_name,
         "owner": format!("{:?}", snap.owner).to_lowercase(),
         "owner_comm": snap.owner_comm,
@@ -3620,9 +3656,9 @@ fn engine_status_json(
         "layout_occupied": layout_occupied,
         // Host-only channel trim with no Remote wire property: the
         // non-zero trims, each [block, internal index, dB]. Absence
-        // means trim 0. Trim writes the device, so it is TCS state;
-        // the leaf-0x31 visibility masks and the snapshot load
-        // preferences are GUI-local and never ride this plane.
+        // means trim 0. Trim writes the device, so it is TCS state.
+        // The snapshot load preferences are GUI-local and never
+        // ride this plane.
         "channel_trims": channel_trims,
         // Server-computed snapshot dirty flag (default recall
         // scope): every GUI adopts it, so an edit from any origin
@@ -3638,7 +3674,38 @@ fn engine_status_json(
         // Recall, sub 1 is Factory. Every GUI highlights its list
         // from this one server list.
         "preset_selected": preset_selected,
-    })
+    });
+    // The per-channel controller-visibility masks (TCS-state):
+    // each [block, channel, mask]. The key stays absent until a
+    // GUI first publishes a document, so a linked GUI seeds TCS
+    // from its local masks exactly once; once published (even as
+    // an empty list) the server document is authoritative.
+    if let Some(entries) = channel_visibility {
+        status["channel_visibility"] = serde_json::json!(entries);
+    }
+    // The current window of every TCS-run surface instance:
+    // [key, [[block, channel], ...]]. Runtime membership, always
+    // present (empty while no surface runs), so a GUI paints the
+    // remote tint for windows TCS runs (§9.1).
+    status["surface_windows"] = serde_json::json!(
+        surface_windows
+            .iter()
+            .map(|(key, window)| {
+                serde_json::json!([
+                    key,
+                    window
+                        .iter()
+                        .map(|cid| {
+                            let (block, channel) =
+                                totalcontrol_core::controllers::strip_filter::block_of(*cid);
+                            serde_json::json!([block, channel])
+                        })
+                        .collect::<Vec<_>>(),
+                ])
+            })
+            .collect::<Vec<_>>()
+    );
+    status
 }
 
 fn pw_clock_conductor(

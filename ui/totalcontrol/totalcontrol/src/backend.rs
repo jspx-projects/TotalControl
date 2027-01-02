@@ -338,6 +338,43 @@ pub trait Backend: Send {
     /// family (a preset Reset). The default keeps nothing to forget.
     fn clear_preset_selection(&mut self, _family: u8, _block: u8, _channel: usize) {}
 
+    /// The per-channel controller-visibility masks as
+    /// (block, channel, mask) entries — block 0 input, 1 playback,
+    /// 2 output — or `None` while no GUI has published a document.
+    /// TCS-state: a linked GUI adopts the list on the status plane
+    /// and edits publish back through the settings plane.
+    fn channel_visibility(&self) -> Option<Vec<(u8, usize, u16)>> {
+        None
+    }
+
+    /// Replace the visibility document with `entries`. The default
+    /// keeps nothing.
+    fn set_channel_visibility(&mut self, _entries: &[(u8, usize, u16)]) {}
+
+    /// The current surface window of every running TCS-side surface
+    /// instance, as (instance key, window channels). Runtime state
+    /// only: never persisted. Served on the status plane so a GUI
+    /// paints the remote tint for windows TCS runs (§9.1).
+    fn surface_windows(&self) -> Vec<(String, Vec<totalcontrol_core::ChannelId>)> {
+        Vec::new()
+    }
+
+    /// Publish one instance's current window (`None` clears it: the
+    /// instance stopped or went offline). The default keeps nothing.
+    fn set_surface_window(
+        &mut self,
+        _key: &str,
+        _window: Option<Vec<totalcontrol_core::ChannelId>>,
+    ) {
+    }
+
+    /// The channels the served main hide state (`0x0030`) marks
+    /// hidden. TCS controller instances filter their lists by it;
+    /// a GUI filters by its own collapsed presentation instead.
+    fn main_hidden_channels(&self) -> Vec<totalcontrol_core::ChannelId> {
+        Vec::new()
+    }
+
     /// Set the snapshot load flags for the next recall only:
     /// (Load Record/Play with Snapshot, Load Groups with Snapshot,
     /// Load Room EQs with Snapshot, Do not load level 0..3).

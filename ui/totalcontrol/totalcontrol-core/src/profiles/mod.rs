@@ -239,6 +239,7 @@ mod tests {
             word_clock_single_speed: true,
             global_line_refs: true,
             word_clock_termination: true,
+            standalone_midi: false,
             clock_writable: true,
             phones_paths: 4,
             input_source: false,
@@ -289,6 +290,7 @@ mod tests {
             word_clock_single_speed: true,
             global_line_refs: false,
             word_clock_termination: true,
+            standalone_midi: true,
             clock_writable: true,
             phones_paths: 4,
             input_source: false,
@@ -339,6 +341,7 @@ mod tests {
             word_clock_single_speed: false,
             global_line_refs: false,
             word_clock_termination: false,
+            standalone_midi: false,
             clock_writable: true,
             phones_paths: 4,
             input_source: false,
@@ -411,6 +414,16 @@ mod tests {
                     | ProfileId::UfxPlusUsb2
             );
             assert_eq!(caps.word_clock_termination, termination, "{id:?}");
+            // The standalone-MIDI gate word `0x3d43` stands on the
+            // UCX profiles and the Fireface 802 only.
+            assert_eq!(
+                caps.standalone_midi,
+                matches!(
+                    id,
+                    ProfileId::UcxIf0 | ProfileId::UcxIf5 | ProfileId::Fireface802
+                ),
+                "{id:?}"
+            );
             // Optical out: the OpticalFormat-global profiles except
             // the MADIface-driver UFX products, which have no
             // decoded optical-out write position.

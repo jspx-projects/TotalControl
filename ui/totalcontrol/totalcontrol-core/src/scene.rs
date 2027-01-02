@@ -224,6 +224,7 @@ impl Scene {
                 phones_ref: 1,
                 word_clock_single_speed: false,
                 word_clock_termination: false,
+                standalone_midi: false,
                 input_source_adat2: false,
                 word_clock_output: false,
                 input_link: true,
@@ -606,6 +607,9 @@ impl Scene {
             }
             if a.word_clock_termination != b.word_clock_termination {
                 h.word_clock_termination = a.word_clock_termination;
+            }
+            if a.standalone_midi != b.standalone_midi {
+                h.standalone_midi = a.standalone_midi;
             }
             if a.line_in_ref != b.line_in_ref {
                 h.line_in_ref = a.line_in_ref;

@@ -12,7 +12,7 @@ use std::time::Instant;
 use crate::program_keys::{encoder_code_for_slot, ProgramKeysConfig};
 use crate::ChannelId;
 
-use super::message::SurfaceMessage as Message;
+use super::message::{EncoderStep, SurfaceMessage as Message};
 use crate::controllers::settings::ControllerValue;
 use crate::controllers::mackie::{
     self, fader_to_gain, MackieAction, MackieNav, MidiEvent, StripFeedback, Window, STRIPS,
@@ -44,7 +44,6 @@ pub enum Decoded {
 pub struct InstanceState {
     pub nav: MackieNav,
     pub encoder_target: String,
-    pub encoder_remainder: f32,
     pub cc_pair_msb: HashMap<(u8, u8), u8>,
     pub pressed: HashSet<usize>,
     pub last_recall: Option<Instant>,
@@ -60,6 +59,17 @@ pub struct InstanceState {
     pub arc_enc_selected: i16,
     /// Push-Or hold counts per command code (session state).
     pub arc_pc_hold_counts: HashMap<i16, u16>,
+    /// The ARC USB host session state machine (selector, packed proof,
+    /// timeouts); see [`ArcSession`].
+    pub arc_session: ArcSession,
+    /// Per-key LED linger counters of the reference sender: a key whose
+    /// assigned code is "none" keeps its LED for 20 refresh ticks after
+    /// the derived mask drops it.
+    pub arc_led_counters: [u16; 16],
+    /// Pending Mackie VPOT detents per strip, in pan units: a
+    /// signed-max cache flushed once per poll (see
+    /// [`flush_vpot_cache`]).
+    pub vpot_cache: [i16; STRIPS],
 }
 
 impl Default for InstanceState {
@@ -67,7 +77,6 @@ impl Default for InstanceState {
         Self {
             nav: MackieNav::default(),
             encoder_target: "main".into(),
-            encoder_remainder: 0.0,
             cc_pair_msb: HashMap::new(),
             pressed: HashSet::new(),
             last_recall: None,
@@ -77,6 +86,9 @@ impl Default for InstanceState {
             arc_led_mask: 0,
             arc_enc_selected: 0,
             arc_pc_hold_counts: HashMap::new(),
+            arc_session: ArcSession::new(),
+            arc_led_counters: [0; 16],
+            vpot_cache: [0; STRIPS],
         }
     }
 }
@@ -93,7 +105,203 @@ impl InstanceState {
         self.arc_led_mask = 0;
         self.arc_enc_selected = 0;
         self.arc_pc_hold_counts.clear();
+        self.arc_session = ArcSession::new();
+        self.arc_led_counters = [0; 16];
+        self.vpot_cache = [0; STRIPS];
         self.feedback = FeedbackCache::default();
+    }
+}
+
+// ---- ARC USB host session -------------------------------------------------
+//
+// The reference host session (RME_ARC_USB_MIDI.md §11): the opener
+// sends selector `0x13` (packed SysEx reports) first; a poll at about
+// 10 ms cadence watches for packed proof and falls back to selector
+// `0x12` (note-mode ring reports) when none arrives; idle timeouts
+// close the session (all-off short message plus selector `0x11`) and
+// the next poll reopens. The SysEx-only option pins the recently
+// active hold so the packed attempt always wins and its proof window
+// is 120 polls. Both timeouts are suspended while the host reports
+// itself suspended.
+
+/// One selector frame `F0 00 20 0D 70 <byte> F7`.
+fn arc_selector_frame(selector: u8) -> Vec<u8> {
+    vec![0xf0, 0x00, 0x20, 0x0d, 0x70, selector, 0xf7]
+}
+
+/// The close sequence: the all-off short message `A7 00 00` followed
+/// by the `0x11` selector frame.
+pub fn arc_close_bytes() -> Vec<u8> {
+    let mut bytes = vec![0xa7, 0x00, 0x00];
+    bytes.extend_from_slice(&arc_selector_frame(0x11));
+    bytes
+}
+
+/// Whether `data` is a packed-mode report of the `rme_arc_usb`
+/// definition: `F0 00 20 0D 70 50 <b5> <b6> <b7> F7`.
+pub fn is_arc_packed_report(map: &ControllerMap, data: &[u8]) -> bool {
+    map.id == "rme_arc_usb"
+        && data.len() == 10
+        && data[..6] == [0xf0, 0x00, 0x20, 0x0d, 0x70, 0x50]
+        && data[9] == 0xf7
+}
+
+/// The input format the session currently asks the unit for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArcMode {
+    /// Selector `0x13`: packed SysEx reports.
+    Packed,
+    /// Selector `0x12`: note-mode ring reports.
+    Note,
+}
+
+/// What one session poll tells the executor to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArcAction {
+    /// Nothing to send.
+    None,
+    /// Send this selector frame now (session open or reopen).
+    Open(Vec<u8>),
+    /// Send this close sequence now; the next poll reopens.
+    Restart(Vec<u8>),
+}
+
+/// The ARC USB session state machine. The executor polls it at about
+/// 10 ms cadence and feeds it decoded input activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArcSession {
+    mode: Option<ArcMode>,
+    started: bool,
+    packed_seen: bool,
+    fallback_requested: bool,
+    hold: u16,
+    idle: u16,
+    suspended: bool,
+    led_dirty: bool,
+}
+
+impl ArcSession {
+    pub fn new() -> Self {
+        Self {
+            mode: None,
+            started: false,
+            packed_seen: false,
+            fallback_requested: false,
+            hold: 0,
+            idle: 0,
+            suspended: false,
+            led_dirty: false,
+        }
+    }
+
+    /// The mode of the open session, if any.
+    pub fn mode(&self) -> Option<ArcMode> {
+        self.mode
+    }
+
+    /// Whether a selector was sent and the session is open.
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
+    /// Whether input arrived since the last LED send.
+    pub fn led_dirty(&self) -> bool {
+        self.led_dirty
+    }
+
+    pub fn clear_led_dirty(&mut self) {
+        self.led_dirty = false;
+    }
+
+    /// The host suspend latch: while set, both idle timeouts stop.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.suspended = suspended;
+    }
+
+    /// A valid packed SysEx report arrived: packed proof, the idle
+    /// counter restarts and the LED sender is dirty.
+    pub fn note_packed_report(&mut self) {
+        self.packed_seen = true;
+        self.idle = 0;
+        self.led_dirty = true;
+    }
+
+    /// Note-mode input activity: restarts the note-mode idle counter
+    /// (only the ring drain of a note-mode session does) and marks
+    /// the LED sender dirty.
+    pub fn note_input(&mut self) {
+        self.led_dirty = true;
+        if self.mode == Some(ArcMode::Note) {
+            self.idle = 0;
+        }
+    }
+
+    /// Selector derivation of the opener: packed wins unless a
+    /// fallback was requested and the recently-active hold expired.
+    fn derive_open(&mut self) -> Vec<u8> {
+        let packed = self.hold != 0 || !self.fallback_requested;
+        self.fallback_requested = false;
+        self.mode = Some(if packed { ArcMode::Packed } else { ArcMode::Note });
+        self.started = true;
+        self.idle = 0;
+        arc_selector_frame(if packed { 0x13 } else { 0x12 })
+    }
+
+    /// One poll at the executor's ~10 ms tick. `sys_ex_only` is the
+    /// stored SysEx-only option.
+    pub fn poll(&mut self, sys_ex_only: bool) -> ArcAction {
+        if sys_ex_only {
+            if self.hold == 0 && self.mode == Some(ArcMode::Note) {
+                self.started = false;
+                self.mode = None;
+                self.hold = 100;
+                return ArcAction::Restart(arc_close_bytes());
+            }
+            self.hold = 100;
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        }
+        if self.suspended {
+            return ArcAction::None;
+        }
+        if !self.started {
+            return ArcAction::Open(self.derive_open());
+        }
+        match self.mode {
+            Some(ArcMode::Packed) => {
+                let threshold = if self.packed_seen || sys_ex_only { 120 } else { 10 };
+                if self.idle < threshold {
+                    self.idle += 1;
+                    ArcAction::None
+                } else {
+                    self.idle = 0;
+                    self.started = false;
+                    self.mode = None;
+                    if !self.packed_seen {
+                        self.fallback_requested = true;
+                    }
+                    ArcAction::Restart(arc_close_bytes())
+                }
+            }
+            Some(ArcMode::Note) => {
+                if self.idle < 100 {
+                    self.idle += 1;
+                    ArcAction::None
+                } else {
+                    self.idle = 0;
+                    self.started = false;
+                    self.mode = None;
+                    ArcAction::Restart(arc_close_bytes())
+                }
+            }
+            None => ArcAction::None,
+        }
+    }
+}
+
+impl Default for ArcSession {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -106,10 +314,80 @@ fn lookup(map: &ControllerMap, class: Class, ch: u8, addr: u8) -> Option<usize> 
         .copied()
 }
 
+/// The packed key mask and encoder delta of one note-mode ring
+/// report (`status` carries key 15, the active-low footswitch line
+/// and the signed 3-bit delta; `note`/`val` carry keys 8-14/1-7).
+fn arc_ring_mask(status: u8, note: u8, val: u8) -> (u16, i32) {
+    let s = status & 0x07;
+    let steps = if s & 4 != 0 { i32::from(s) - 8 } else { i32::from(s) };
+    let mut mask: u16 =
+        u16::from(val & 0x7f) | (u16::from(note & 0x7f) << 7) | (u16::from((status >> 3) & 1) << 14);
+    if status & 0x10 == 0 {
+        mask |= 1 << 15;
+    }
+    (mask, steps)
+}
+
+/// Translate one full-state ARC packed mask plus encoder delta into
+/// press/release/value events, diffed against the previous mask.
+fn arc_packed_events(
+    map: &ControllerMap,
+    state: &mut InstanceState,
+    mask: u16,
+    steps: i32,
+    out: &mut Vec<ControlEvent>,
+) {
+    let changed = mask ^ state.arc_packed_mask;
+    state.arc_packed_mask = mask;
+    for index in 0..16u8 {
+        let bit = 1u16 << index;
+        if changed & bit == 0 {
+            continue;
+        }
+        let note_no = if index < 15 { 0x36 + index } else { 0x45 };
+        let Some(ei) = lookup(map, Class::Note, 1, note_no) else {
+            continue;
+        };
+        let control = &map.controls[map.expanded[ei].control];
+        let rising = mask & bit != 0;
+        if control.is_value() {
+            let raw = if rising { 0x7f } else { 0 };
+            out.push(ControlEvent::Value {
+                expanded: ei,
+                raw,
+                decoded: decode_value(map, control.value.as_deref(), raw),
+            });
+        } else if rising {
+            out.push(ControlEvent::Press { expanded: ei });
+        } else {
+            out.push(ControlEvent::Release { expanded: ei });
+        }
+    }
+    if steps != 0 {
+        if let Some(ei) = lookup(map, Class::Cc, 1, 16) {
+            out.push(ControlEvent::Value {
+                expanded: ei,
+                raw: 0,
+                decoded: Decoded::Steps(steps),
+            });
+        }
+    }
+}
+
 /// Decode one parsed MIDI event into control events. SysEx and realtime are
 /// handled by [`sysex`] and the caller.
 pub fn decode(map: &ControllerMap, state: &mut InstanceState, ev: &MidiEvent) -> Vec<ControlEvent> {
     let mut out = Vec::new();
+    // Any decoded ARC input marks the LED sender dirty, like the
+    // reference ring drain does for every drained message.
+    if map.id == "rme_arc_usb"
+        && matches!(
+            ev,
+            MidiEvent::NoteOn { .. } | MidiEvent::NoteOff { .. } | MidiEvent::Cc { .. }
+        )
+    {
+        state.arc_session.note_input();
+    }
     let value_event = |ei: usize, raw: u16, out: &mut Vec<ControlEvent>| {
         let exp = &map.expanded[ei];
         let control = &map.controls[exp.control];
@@ -138,6 +416,17 @@ pub fn decode(map: &ControllerMap, state: &mut InstanceState, ev: &MidiEvent) ->
             }
         }
         MidiEvent::Cc { ch, cc, val } => {
+            // In a note-mode ARC session the ring reports with the
+            // footswitch line set arrive as 0xB_ bytes, which the
+            // generic parser reads as Control Change; the session
+            // mode disambiguates them from the encoder CC of the
+            // unit's power-on format.
+            if map.id == "rme_arc_usb" && state.arc_session.mode() == Some(ArcMode::Note) {
+                state.arc_packed_mode = true;
+                let (mask, steps) = arc_ring_mask(0xb0 | (*ch & 0x0f), *cc, *val);
+                arc_packed_events(map, state, mask, steps, &mut out);
+                return out;
+            }
             let Some(ei) = lookup(map, Class::Cc, *ch + 1, *cc) else {
                 return out;
             };
@@ -172,60 +461,41 @@ pub fn decode(map: &ControllerMap, state: &mut InstanceState, ev: &MidiEvent) ->
             }
         }
         MidiEvent::PolyAftertouch { status, note, val } => {
-            // ARC USB packed mode (the TotalMix FX default format):
-            // one 3-byte message carries the full key state plus an
-            // encoder delta.  Status byte: 101 F K15 s2 s1 s0 (F =
-            // footswitch down, K15 = key 15 down, s = signed 3-bit
-            // encoder delta -4..+3).  Note byte: keys 8-14 bits.
-            // Val byte: keys 1-7 bits.  Translated into the same
-            // press/release/value events the note format produces.
+            // ARC USB note-mode ring report (selector 0x12): one 3-byte
+            // message carries the full key state plus an encoder delta.
+            // Status byte: 101 F K15 s2 s1 s0 (K15 = key 15 down, s =
+            // signed 3-bit encoder delta -4..+3; the F bit is the
+            // footswitch line, active low in the reference repack).
+            // Note byte: keys 8-14 bits.  Val byte: keys 1-7 bits.
+            // Translated into the same press/release/value events the
+            // note format produces.
             if map.id == "rme_arc_usb" {
                 state.arc_packed_mode = true;
-                let s = status & 0x07;
-                let steps = if s & 4 != 0 {
-                    i32::from(s) - 8
-                } else {
-                    i32::from(s)
-                };
-                let mut mask: u16 = u16::from(val & 0x7f)
-                    | (u16::from(note & 0x7f) << 7)
-                    | (u16::from((status >> 3) & 1) << 14);
-                if status & 0x10 != 0 {
-                    mask |= 1 << 15;
-                }
-                let changed = mask ^ state.arc_packed_mask;
-                state.arc_packed_mask = mask;
-                for index in 0..16u8 {
-                    let bit = 1u16 << index;
-                    if changed & bit == 0 {
-                        continue;
-                    }
-                    let note_no = if index < 15 { 0x36 + index } else { 0x45 };
-                    let Some(ei) = lookup(map, Class::Note, 1, note_no) else {
-                        continue;
-                    };
-                    let control = &map.controls[map.expanded[ei].control];
-                    let rising = mask & bit != 0;
-                    if control.is_value() {
-                        value_event(ei, if rising { 0x7f } else { 0 }, &mut out);
-                    } else if rising {
-                        out.push(ControlEvent::Press { expanded: ei });
-                    } else {
-                        out.push(ControlEvent::Release { expanded: ei });
-                    }
-                }
-                if steps != 0 {
-                    if let Some(ei) = lookup(map, Class::Cc, 1, 16) {
-                        out.push(ControlEvent::Value {
-                            expanded: ei,
-                            raw: 0,
-                            decoded: Decoded::Steps(steps),
-                        });
-                    }
-                }
+                state.arc_session.note_input();
+                let (mask, steps) = arc_ring_mask(*status, *note, *val);
+                arc_packed_events(map, state, mask, steps, &mut out);
             }
         }
         MidiEvent::SysEx(data) => {
+            // ARC USB packed-mode report (selector 0x13):
+            // `F0 00 20 0D 70 50 <b5> <b6> <b7> F7` — b5 carries keys
+            // 1-7, b6 keys 8-14, b7 bit 4 is key 15, bit 5 is the
+            // footswitch line (active low) and the low nibble is the
+            // signed 4-bit encoder delta.
+            if is_arc_packed_report(map, data) {
+                state.arc_packed_mode = true;
+                state.arc_session.note_packed_report();
+                let b7 = data[8];
+                let steps = i32::from(b7 & 0x0f) - if b7 & 0x08 != 0 { 16 } else { 0 };
+                let mut mask: u16 = u16::from(data[6] & 0x7f)
+                    | (u16::from(data[7] & 0x7f) << 7)
+                    | (u16::from((b7 >> 4) & 1) << 14);
+                if b7 & 0x20 == 0 {
+                    mask |= 1 << 15;
+                }
+                arc_packed_events(map, state, mask, steps, &mut out);
+                return out;
+            }
             for (ci, pattern) in &map.sysex_patterns {
                 if data.len() != pattern.len() {
                     continue;
@@ -283,6 +553,11 @@ fn decode_value(map: &ControllerMap, encoding: Option<&str>, raw: u16) -> Decode
             if let Some(max) = enc.max_step {
                 mag = mag.min(i32::from(max));
             }
+            Decoded::Steps(if v & 0x40 != 0 { -mag } else { mag })
+        }
+        Some("relative_low_nibble") => {
+            let v = raw as u8;
+            let mag = i32::from(v & 0x0f);
             Decoded::Steps(if v & 0x40 != 0 { -mag } else { mag })
         }
         _ => Decoded::Raw(u32::from(raw)),
@@ -501,16 +776,26 @@ pub fn dispatch(
             .unwrap_or_default(),
         "master_volume" => vec![Message::RmeMasterVolume(fader_to_gain(position))],
         "strip_pan" => {
+            // Detents accumulate in a signed-max cache per strip —
+            // clockwise raises it, counter-clockwise lowers it — and
+            // flush once per poll as one pan write of the extreme
+            // candidate. Direction is the raw value's bit 6.
             let Decoded::Steps(steps) = decoded else {
                 return Vec::new();
             };
-            if steps == 0 {
+            if strip(index).is_none() {
                 return Vec::new();
             }
-            let Some(cid) = strip(index) else {
-                return Vec::new();
-            };
-            vec![Message::MackiePanNudge(cid, strip_out(nav, cid), (steps * 2) as i16)]
+            let cand = (steps * 5) as i16;
+            let slot = &mut state.vpot_cache[index];
+            if raw & 0x40 != 0 {
+                if cand < *slot {
+                    *slot = cand;
+                }
+            } else if cand > *slot {
+                *slot = cand;
+            }
+            Vec::new()
         }
         "strip_pan_center" => strip(index)
             .map(|cid| vec![Message::PanChanged(cid, strip_out(nav, cid), 0)])
@@ -654,17 +939,10 @@ pub fn dispatch(
             if steps == 0 {
                 return Vec::new();
             }
-            let step_db = match map.option_choice(ctx.values, "encoder_step").as_str() {
-                "fine" => 0.1,
-                _ => 0.5,
+            let mode = match map.option_choice(ctx.values, "encoder_step").as_str() {
+                "fine" => EncoderStep::Snap(0.1),
+                _ => EncoderStep::Table,
             };
-            // Accumulate any sub-step remainder from earlier events; the
-            // dB value itself is not quantized.
-            let db = steps as f32 * step_db + state.encoder_remainder;
-            state.encoder_remainder = 0.0;
-            if db == 0.0 {
-                return Vec::new();
-            }
             let target = if map.behaviour_on(ctx.values, "encoder_follows_selection") {
                 match ctx.selected_pair {
                     Some(_) => "selected".to_string(),
@@ -676,7 +954,7 @@ pub fn dispatch(
             if target == "none" {
                 return Vec::new();
             }
-            vec![Message::EncoderNudge { target, db }]
+            vec![Message::EncoderNudge { target, steps, mode }]
         }
         "layout_preset" => vec![Message::LayoutClicked(arg_int(&arg) as u8)],
         // Unavailable actions: inert until the model carries them.
@@ -694,6 +972,55 @@ fn momentary_set(action: &str, _arg: &Arg, on: bool) -> Vec<Message> {
         "external_input" => vec![Message::ExternalInput(on)],
         _ => Vec::new(),
     }
+}
+
+/// The reference Default encoder function's position table: entry 0 is
+/// a sentinel, entries 1.. are the fader grid from +6 dB down. Spacings
+/// over entries 1..=54 are 0.5 dB near 0 dB widening to 3.0 dB at the
+/// bottom; there is no escalation counter, the step size is a function
+/// of the current value.
+const ARC_ENCODER_TABLE: [f32; 65] = [
+    0.0, 6.0, 5.0, 4.5, 4.0, 3.5, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0, -2.5,
+    -3.0, -3.5, -4.0, -4.5, -5.0, -6.0, -7.0, -8.0, -9.0, -10.0, -11.0, -12.0, -13.0, -14.0, -15.0,
+    -16.5, -18.0, -19.5, -21.0, -22.5, -24.0, -25.5, -27.5, -29.5, -31.5, -33.5, -35.5, -38.0,
+    -40.5, -43.0, -45.5, -48.5, -51.5, -54.5, -57.5, -60.5, -63.5, -66.0, -70.0, -71.0, -72.0,
+    -73.0, -74.0, -75.0, -76.0, -77.0, -78.0,
+];
+
+/// The new volume in dB after an ARC encoder turn, under one step law.
+/// `steps` is the signed aggregated detent count. The result is clamped
+/// to the fader range −65..+6 dB; −65 is the muted floor.
+pub fn arc_encoder_db(current_db: f32, steps: i32, mode: EncoderStep) -> f32 {
+    let target = match mode {
+        EncoderStep::Table => {
+            // Binary search for the table position of the current value:
+            // keep a candidate bit while the midpoint of the candidate
+            // cell exceeds the current value.
+            let mut idx: i32 = if current_db < -15.75 { 0x20 } else { 0 };
+            for bit in [0x10, 0x08, 0x04, 0x02, 0x01] {
+                let cand = idx | bit;
+                let mid = (ARC_ENCODER_TABLE[cand as usize]
+                    + ARC_ENCODER_TABLE[cand as usize + 1])
+                    * 0.5;
+                if mid > current_db {
+                    idx = cand;
+                }
+            }
+            let idx = idx.min(54);
+            let idx = (idx - steps).max(0);
+            ARC_ENCODER_TABLE[idx as usize + 1]
+        }
+        EncoderStep::Snap(step) => {
+            let v = (current_db + steps as f32 * step) / step;
+            let r = if v >= 0.0 {
+                (v + 0.5).floor()
+            } else {
+                (v - 0.5).ceil()
+            };
+            r * step
+        }
+    };
+    target.clamp(-65.0, 6.0)
 }
 
 // ---- ARC USB Settings (PC bank) dispatch -----------------------------------
@@ -843,8 +1170,31 @@ fn arc_pc_hold_release(code: i16, state: &mut InstanceState) -> Vec<Message> {
 }
 
 /// Dispatch one ARC USB event through the stored PC-bank assignments.
+/// Flush the pending VPOT detents: one pan nudge per strip holding a
+/// candidate, cache cleared. The executor calls this once per poll
+/// (its loop tick), resolving strips through the current window.
+pub fn flush_vpot_cache(
+    state: &mut InstanceState,
+    window: &Window,
+) -> Vec<Message> {
+    let mut msgs = Vec::new();
+    for (strip, slot) in state.vpot_cache.iter_mut().enumerate() {
+        let cand = std::mem::take(slot);
+        if cand == 0 {
+            continue;
+        }
+        let Some(cid) = window[strip] else { continue };
+        let out = match cid {
+            ChannelId::Output(i) => i,
+            _ => state.nav.submix,
+        };
+        msgs.push(Message::MackiePanNudge(cid, out, cand));
+    }
+    msgs
+}
+
 fn dispatch_arc_pc(
-    map: &ControllerMap,
+    _map: &ControllerMap,
     state: &mut InstanceState,
     ctx: &DispatchCtx<'_>,
     cfg: &ProgramKeysConfig,
@@ -877,17 +1227,15 @@ fn dispatch_arc_pc(
         let Some(target) = arc_pc_enc_target(code) else {
             return Vec::new();
         };
-        let step_db = match code {
-            -85 => 0.1,
-            -86 => 0.5,
-            _ => match map.option_choice(ctx.values, "encoder_step").as_str() {
-                "fine" => 0.1,
-                _ => 0.5,
-            },
+        let mode = match code {
+            -85 => EncoderStep::Snap(0.1),
+            -86 => EncoderStep::Snap(0.5),
+            _ => EncoderStep::Table,
         };
         return vec![Message::EncoderNudge {
             target: target.to_string(),
-            db: steps as f32 * step_db,
+            steps,
+            mode,
         }];
     }
     let Some(row) = arc_pc_row(&control.id) else {
@@ -1017,6 +1365,9 @@ pub fn on_open(map: &ControllerMap) -> Vec<Vec<u8>> {
 
 /// The message to send when a port closes.
 pub fn on_close(map: &ControllerMap) -> Option<Vec<u8>> {
+    if map.id == "rme_arc_usb" {
+        return Some(arc_close_bytes());
+    }
     (map.extra.handshake.as_deref() == Some("mackie")).then(|| mackie::go_offline())
 }
 
@@ -1101,6 +1452,19 @@ pub struct MainFlags {
     pub rude_solo: bool,
 }
 
+/// The snapshot slot a surface lights: the current slot (`slot`,
+/// one-based; 0 = none selected) while the mixer still matches it.
+/// Currency is selected and not dirty — once any edit diverges from
+/// the slot, no key lights. One law for every executor (TCS, GUI,
+/// OSC feedback) feeding [`FeedbackCtx::snapshot_current`].
+pub fn snapshot_currency(slot: u8, dirty: bool) -> Option<u8> {
+    if slot == 0 || dirty {
+        None
+    } else {
+        Some(slot)
+    }
+}
+
 /// Everything the feedback encoder needs for one refresh, built by the app.
 pub struct FeedbackCtx<'a> {
     pub strips: [StripFeedback; STRIPS],
@@ -1126,11 +1490,24 @@ pub struct FeedbackCache {
     values: HashMap<(usize, usize), u16>,
     lcd: [u8; 112],
     lcd_init: bool,
+    /// Next meter strip of the rotating two-per-call window.
+    meter_window: usize,
+    /// Whether the Mackie assignment CC block was sent since reset.
+    assignment_sent: bool,
+    /// The row index last reported by assignment CC `0x49`.
+    assignment_row: Option<u8>,
 }
 
 impl Default for FeedbackCache {
     fn default() -> Self {
-        Self { values: HashMap::new(), lcd: [0; 112], lcd_init: false }
+        Self {
+            values: HashMap::new(),
+            lcd: [0; 112],
+            lcd_init: false,
+            meter_window: 0,
+            assignment_sent: false,
+            assignment_row: None,
+        }
     }
 }
 
@@ -1188,6 +1565,9 @@ fn action_state(
 /// One feedback value as the wire byte(s) carry it.
 enum FbValue {
     Bool(bool),
+    /// A note LED velocity computed from two model booleans (the
+    /// Mackie strip mute/solo flash law).
+    Velocity(u8),
     Position(f32),
     Pan(i8),
     Meter(u8),
@@ -1207,8 +1587,22 @@ fn state_value(
             let control = &map.controls[exp.control];
             Some(FbValue::Bool(action_state(map, state, ctx, control, exp)))
         }
-        "strip.mute" => Some(FbValue::Bool(ctx.strips.get(index)?.mute)),
-        "strip.solo" => Some(FbValue::Bool(ctx.strips.get(index)?.solo)),
+        // Strip mute/solo flash at velocity 1 while the matching main
+        // source is off; a set main source holds them steady at 127.
+        "strip.mute" => Some(FbValue::Velocity(if !ctx.strips.get(index)?.mute {
+            0
+        } else if ctx.main.mute {
+            127
+        } else {
+            1
+        })),
+        "strip.solo" => Some(FbValue::Velocity(if !ctx.strips.get(index)?.solo {
+            0
+        } else if ctx.main.solo {
+            127
+        } else {
+            1
+        })),
         "strip.select" => Some(FbValue::Bool(ctx.strips.get(index)?.select)),
         "strip.rec" => Some(FbValue::Bool(ctx.strips.get(index)?.rec)),
         "strip.fader" => Some(FbValue::Position(ctx.strips.get(index)?.fader)),
@@ -1223,12 +1617,14 @@ fn state_value(
         "main.rude_solo" => Some(FbValue::Bool(ctx.main.rude_solo)),
         "nav.trim" => Some(FbValue::Bool(ctx.trim)),
         "meter" => {
-            let db = ctx.levels.get(index).copied().unwrap_or(-100.0);
-            let mut nib = mackie::meter_nibble(db);
-            if ctx.over.get(index).copied().unwrap_or(false) {
-                nib = 0x0e;
-            }
-            Some(FbValue::Meter(nib))
+            // An overload forces the top of the scale; the nibble law
+            // itself goes silent at or below −65 dB (nibble 0).
+            let db = if ctx.over.get(index).copied().unwrap_or(false) {
+                6.0
+            } else {
+                ctx.levels.get(index).copied().unwrap_or(-100.0)
+            };
+            Some(FbValue::Meter(mackie::meter_nibble(db)))
         }
         _ => None,
     }
@@ -1244,11 +1640,16 @@ pub fn refresh(
     ctx: &FeedbackCtx<'_>,
     out: &mut Vec<u8>,
 ) {
-    // ARC USB packed mode: LEDs go out as one packed 0xA7/0xAF
-    // state message (keys 1-7 in byte 2, keys 8-14 plus key 15 in
-    // byte 1/status), diffed against the last mask sent.  The ARC
-    // definition has this single feedback entry.
-    if map.id == "rme_arc_usb" && state.arc_packed_mode {
+    // ARC USB: LEDs go out as one packed 0xA7/0xAF state message
+    // (keys 1-7 in byte 2, keys 8-14 plus key 15 in byte 1/status) —
+    // the only LED sender the reference host has, in both input
+    // modes.  It sends when input arrived since the last send, or
+    // while a packed session is open and the shown mask changed.  A
+    // key assigned no function keeps its LED for 20 refresh ticks
+    // after the derived mask drops it (the reference sender's
+    // per-key counters).  The ARC definition has this single
+    // feedback entry.
+    if map.id == "rme_arc_usb" && (state.arc_session.is_started() || state.arc_packed_mode) {
         let Some(fb) = map
             .feedback
             .iter()
@@ -1265,15 +1666,68 @@ pub fn refresh(
             Some(cfg) => arc_pc_led_mask(state, ctx, cfg),
             None => arc_packed_led_mask(map, state, ctx, fb),
         };
-        if mask != state.arc_led_mask {
-            state.arc_led_mask = mask;
+        // Bits with a counter reload are the keys carrying a
+        // function; a "none" key (code -1) decays instead.
+        let mut reload: u16 = 0xffff;
+        if let Some(cfg) = ctx.arc_pc {
+            reload = 0;
+            for (index, assignment) in cfg.pc.iter().take(16).enumerate() {
+                if assignment.code != -1 {
+                    reload |= 1u16 << index;
+                }
+            }
+        }
+        let mut shown = state.arc_led_mask;
+        for index in 0..16usize {
+            let bit = 1u16 << index;
+            if reload & bit != 0 {
+                if mask & bit != 0 {
+                    shown |= bit;
+                } else {
+                    shown &= !bit;
+                }
+                state.arc_led_counters[index] = 20;
+            } else if state.arc_led_counters[index] == 0 {
+                shown &= !bit;
+            } else {
+                state.arc_led_counters[index] -= 1;
+            }
+        }
+        let packed_attempted = state.arc_packed_mode
+            || state.arc_session.mode() == Some(ArcMode::Packed);
+        if state.arc_session.led_dirty() || (packed_attempted && shown != state.arc_led_mask) {
+            state.arc_led_mask = shown;
+            state.arc_session.clear_led_dirty();
             out.extend_from_slice(&[
-                0xa7 | (((mask >> 14) & 1) as u8) << 3,
-                ((mask >> 7) & 0x7f) as u8,
-                (mask & 0x7f) as u8,
+                0xa7 | (((shown >> 14) & 1) as u8) << 3,
+                ((shown >> 7) & 0x7f) as u8,
+                (shown & 0x7f) as u8,
             ]);
         }
         return;
+    }
+    // Mackie assignment reporting in the full-LCD layout: the nine
+    // CC `0x3a` values once per reset, then CC `0x49` with
+    // `0x31 + row` whenever the row changes.
+    if map.id == "mackie_control"
+        && map.protocol_on(ctx.values)
+        && map.behaviour_on(ctx.values, "full_lcd")
+    {
+        if !state.feedback.assignment_sent {
+            state.feedback.assignment_sent = true;
+            for v in 0x40..=0x48u8 {
+                out.extend_from_slice(&mackie::control_change(0, 0x3a, v));
+            }
+        }
+        let row = match state.nav.bus {
+            Bus::Input => 0u8,
+            Bus::Playback => 1,
+            Bus::Output => 2,
+        };
+        if state.feedback.assignment_row != Some(row) {
+            state.feedback.assignment_row = Some(row);
+            out.extend_from_slice(&mackie::control_change(0, 0x49, 0x31 + row));
+        }
     }
     for (fi, fb) in map.feedback.iter().enumerate() {
         if fb.state == "loopback" || fb.state == "meter" {
@@ -1326,6 +1780,14 @@ pub fn refresh(
                     };
                     mackie::note_on(ch, note, v.velocity).to_vec()
                 }
+                (FbValue::Velocity(vel), Kind::Note) => {
+                    let note = match (&fb.address.note, exp) {
+                        (Some(super::map::NoteAddress::Num(n)), _) => *n + index as u8,
+                        (_, Some(e)) => e.note.unwrap_or(0),
+                        _ => continue,
+                    };
+                    mackie::note_on(ch, note, *vel).to_vec()
+                }
                 (FbValue::Position(p), Kind::PitchBend) => {
                     let v = (p.clamp(0.0, 1.0) * 16383.0).round() as u16;
                     let key = (fi, index);
@@ -1337,15 +1799,8 @@ pub fn refresh(
                     mackie::pitch_bend(channel, v).to_vec()
                 }
                 (FbValue::Pan(pan), Kind::Cc) => {
-                    // ring_position: mode 0, position 0..11 from the pan,
-                    // bit 6 the centre LED.
-                    let pos = (((f32::from(*pan) + 100.0) / 200.0) * 11.0)
-                        .round()
-                        .clamp(0.0, 11.0) as u8;
-                    let mut val = pos;
-                    if *pan == 0 {
-                        val |= 0x40;
-                    }
+                    // ring_position: the single-dot position only.
+                    let val = mackie::ring_value(*pan);
                     let key = (fi, index);
                     if state.feedback.values.get(&key) == Some(&u16::from(val)) {
                         continue;
@@ -1356,8 +1811,8 @@ pub fn refresh(
                 }
                 _ => continue,
             };
-            // Bool LEDs diff on the velocity byte the encoding chose.
-            if let FbValue::Bool(_) = &value {
+            // Bool and velocity LEDs diff on the velocity byte chosen.
+            if matches!(value, FbValue::Bool(_) | FbValue::Velocity(_)) {
                 let vel = u16::from(bytes[2]);
                 let key = (fi, index);
                 if state.feedback.values.get(&key) == Some(&vel) {
@@ -1420,6 +1875,29 @@ pub fn refresh_meters(
         let count = fb.address.expand.as_ref().map(|e| e.count).unwrap_or(1);
         let ch = fb.address.channel.unwrap_or(1) - 1;
         let high_nibble = fb.address.index_nibble.as_deref() == Some("high");
+        if high_nibble {
+            // The Mackie meter wire: two strips per call on a window
+            // rotating +2 mod count, each `[0xD0, nibble, strip]`;
+            // a silent strip (nibble 0, at or below −65 dB) sends
+            // nothing. No change filtering.
+            state.feedback.meter_window = (state.feedback.meter_window + 2) % count.max(1);
+            let start = state.feedback.meter_window;
+            for index in [start, start + 1] {
+                if index >= count {
+                    continue;
+                }
+                let Some(FbValue::Meter(nib)) = state_value(map, state, ctx, fb, None, index)
+                else {
+                    continue;
+                };
+                state.feedback.values.insert((fi, index), u16::from(nib));
+                if nib == 0 {
+                    continue;
+                }
+                out.extend_from_slice(&[0xd0 | (ch & 0x0f), nib, index as u8]);
+            }
+            continue;
+        }
         for index in 0..count {
             let Some(FbValue::Meter(nib)) = state_value(map, state, ctx, fb, None, index) else {
                 continue;
@@ -1429,8 +1907,7 @@ pub fn refresh_meters(
                 continue;
             }
             state.feedback.values.insert(key, u16::from(nib));
-            let val = if high_nibble { (index as u8) << 4 | nib } else { nib };
-            out.extend_from_slice(&mackie::channel_pressure(ch, val));
+            out.extend_from_slice(&mackie::channel_pressure(ch, nib));
         }
     }
 }
@@ -1493,5 +1970,50 @@ fn refresh_lcd(
         } else {
             i += 1;
         }
+    }
+}
+#[cfg(test)]
+mod snapshot_currency_tests {
+    use super::snapshot_currency;
+
+    #[test]
+    fn the_table_law_steps_by_position() {
+        use super::arc_encoder_db;
+        use crate::controllers::message::EncoderStep;
+        // 0.5 dB spacings near 0 dB.
+        assert_eq!(arc_encoder_db(0.0, 1, EncoderStep::Table), 0.5);
+        assert_eq!(arc_encoder_db(0.0, -1, EncoderStep::Table), -0.5);
+        // Wider spacings further down: −20 dB steps by 2 dB.
+        assert_eq!(arc_encoder_db(-20.0, 1, EncoderStep::Table), -18.0);
+        assert_eq!(arc_encoder_db(-20.0, -1, EncoderStep::Table), -21.0);
+        // 3 dB spacing in the −48.5 region.
+        assert_eq!(arc_encoder_db(-48.5, 1, EncoderStep::Table), -45.5);
+        assert_eq!(arc_encoder_db(-48.5, -1, EncoderStep::Table), -51.5);
+        // Multiple detents jump multiple entries.
+        assert_eq!(arc_encoder_db(0.0, 3, EncoderStep::Table), 1.5);
+        // The muted floor steps up to the first table entry above it.
+        assert_eq!(arc_encoder_db(-65.0, 1, EncoderStep::Table), -63.5);
+        // Clamped at the top and at the muted floor.
+        assert_eq!(arc_encoder_db(6.0, 1, EncoderStep::Table), 6.0);
+        assert_eq!(arc_encoder_db(-63.5, -1, EncoderStep::Table), -65.0);
+    }
+
+    #[test]
+    fn the_snap_laws_round_to_their_grid() {
+        use super::arc_encoder_db;
+        use crate::controllers::message::EncoderStep;
+        assert_eq!(arc_encoder_db(-20.3, 1, EncoderStep::Snap(0.5)), -20.0);
+        assert_eq!(arc_encoder_db(-20.3, -1, EncoderStep::Snap(0.5)), -21.0);
+        assert_eq!(arc_encoder_db(-20.34, 1, EncoderStep::Snap(0.1)), -20.2);
+        assert_eq!(arc_encoder_db(5.9, 2, EncoderStep::Snap(0.5)), 6.0);
+        assert_eq!(arc_encoder_db(-64.9, -1, EncoderStep::Snap(0.1)), -65.0);
+    }
+
+    #[test]
+    fn currency_is_selected_and_not_dirty() {
+        assert_eq!(snapshot_currency(0, false), None, "no slot selected");
+        assert_eq!(snapshot_currency(3, false), Some(3), "selected, mix matches");
+        assert_eq!(snapshot_currency(3, true), None, "selected but edited");
+        assert_eq!(snapshot_currency(0, true), None);
     }
 }

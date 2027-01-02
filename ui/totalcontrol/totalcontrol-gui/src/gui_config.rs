@@ -76,6 +76,9 @@ pub struct GuiView {
     /// Format version 1 stored the blocked numbering (MIDI in bits
     /// 0..3, OSC in bits 4..7); the version-2 migration step in
     /// [`migrate`] permutes each stored mask to this numbering.
+    /// When linked, the TCS-state document is authoritative and
+    /// this copy is the standalone document and the first-link
+    /// seed source (CONTROLLER-SPEC §9.1).
     pub channel_visibility: Vec<(ChannelId, u16)>,
     /// Open channel panels and flyouts.
     pub flyouts: Vec<(ChannelId, FlyoutKind)>,

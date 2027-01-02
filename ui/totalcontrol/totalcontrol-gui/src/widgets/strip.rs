@@ -20,6 +20,7 @@ use crate::widgets::layout::{
     StripLayout, TemplateId, TEMPLATES, SUBMIX_H,
 };
 use crate::widgets::knob::{knob, Knob};
+use crate::widgets::menu::MenuAnchor;
 use crate::widgets::pause_mark::{pause_mark, LETTER_GAP_RATIO};
 
 /// Base sizes at `scale == 1.0` (`theme::SCALE_DEFAULT`) — every dimension
@@ -1072,12 +1073,35 @@ fn minimize_button(
         .into()
 }
 
+/// The right edge of the submix selector's triangle, as an offset
+/// from the selector button's left edge: the button's right edge
+/// inset by its horizontal padding, where the triangle's container
+/// ends. The menu card's left edge aligns here and the card opens
+/// to the right (GUI-SPEC §8.1); every host places the card from
+/// this one law.
+pub fn submix_arrow_right(button_w: f32, scale: f32) -> f32 {
+    button_w - theme::SPACE_SM * scale
+}
+
+/// The submix selector's menu anchor for a selector whose button
+/// stands at `button_left` (in the host's coordinates) with width
+/// `button_w`: the card opens at the triangle's right edge and
+/// flips to the button's right edge. This widget paints the
+/// triangle, so it owns the anchor; hosts pass only the button's
+/// span and never recompute the marker's edge.
+pub fn submix_menu_anchor(button_left: f32, button_w: f32, scale: f32) -> MenuAnchor {
+    MenuAnchor::trailing_edge(
+        button_left + submix_arrow_right(button_w, scale),
+        button_left + button_w,
+    )
+}
+
 /// Full-width submix selector: the strip-bottom button showing the
 /// selected submix bus. The label stays centred on the channel while
-/// the arrow sits at the right edge. Pressing it toggles the
+/// the triangle sits at the right edge. Pressing it toggles the
 /// central menu card (`widgets::menu`, drawn by `app.rs` over the
-/// row) listing the output buses — the Control Room Assign
-/// button's law: a triangle marks that a menu opens.
+/// row) listing the output buses — a downward triangle marks that
+/// a menu opens, like every picker face in the GUI.
 fn submix_button<'a>(
     cid: ChannelId,
     label: String,
@@ -1095,7 +1119,7 @@ fn submix_button<'a>(
     .height(Length::Fill)
     .center_x(Length::Fill)
     .center_y(Length::Fill);
-    let arrow = container(text("▸").size(theme::TEXT_SM * scale))
+    let arrow = container(text("\u{25be}").size(theme::TEXT_SM * scale))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(iced::Alignment::End)
@@ -2332,6 +2356,33 @@ mod tests {
             (large.duration_ms() / small.duration_ms() - 2.0).abs() < 1e-4,
             "a panel twice as wide must take twice as long"
         );
+    }
+
+    #[test]
+    fn the_submix_card_anchor_is_the_triangles_right_edge() {
+        // The selector triangle ends at the button's inner right
+        // edge (one horizontal padding in from the button's right
+        // edge), at every scale; the card opens right from there.
+        for scale in [1.0, 1.5, 2.0] {
+            let w = STRIP_W * scale;
+            let anchor = submix_arrow_right(w, scale);
+            assert!(
+                (w - anchor - theme::SPACE_SM * scale).abs() < 1e-4,
+                "scale {scale}: anchor {anchor} is not one padding inside {w}"
+            );
+            // The placement anchor built from the button span opens
+            // the card at that same edge, in host coordinates.
+            let menu_anchor = submix_menu_anchor(40.0, w, scale);
+            let p = crate::widgets::menu::place_cards(
+                menu_anchor,
+                90.0,
+                None,
+                0.0,
+                0.0,
+                10_000.0,
+            );
+            assert!((p.main_left - (40.0 + anchor)).abs() < 1e-4);
+        }
     }
 
     #[test]

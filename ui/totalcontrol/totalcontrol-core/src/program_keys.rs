@@ -113,6 +113,9 @@ pub struct ProgramKeysConfig {
     pub encoder_function: String,
     /// PC-bank usage slot id (`shared`, `ignore`, `offline`).
     pub usage: String,
+    /// SysEx-only host option: the session always opens packed
+    /// (selector `0x13`) and never falls back to note mode.
+    pub sys_ex_only: bool,
 }
 
 impl Default for ProgramKeysConfig {
@@ -126,6 +129,7 @@ impl Default for ProgramKeysConfig {
             pc: PC_DEFAULTS.to_vec(),
             encoder_function: "main_default".to_string(),
             usage: "shared".to_string(),
+            sys_ex_only: false,
         }
     }
 }

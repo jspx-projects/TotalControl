@@ -1261,6 +1261,15 @@ impl<T: PackedTransport> PackedFireface<T> {
         let mut scene = self.inner.capture_scene();
         dump.apply_to_scene(&mut scene);
         let _ = self.inner.apply_scene(&scene);
+        // The standalone-MIDI gate stands outside the descriptor
+        // table (it stops at word `0x3d04`): seed it from the raw
+        // dump word on the Fireface 802. Live words reach this same
+        // seed through `apply_live_words`.
+        if self.product == 0x0a {
+            if let Some(word) = dump.words.get(&0x3d43) {
+                self.inner.settings_mut().standalone_midi = *word != 0;
+            }
+        }
         self.flushed = Some(self.extract());
     }
 
@@ -2037,6 +2046,9 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             caps.optical_out_fs = true;
             caps.word_clock_termination = true;
         }
+        // The standalone-MIDI gate word `0x3d43` stands on the
+        // Fireface 802 (product `0x0a`) only.
+        caps.standalone_midi = self.product == 0x0a;
         caps
     }
 
@@ -2489,6 +2501,20 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
         Ok(())
     }
 
+    fn set_standalone_midi(&mut self, on: bool) -> Result<(), Error> {
+        if self.inner.settings().standalone_midi == on {
+            return Ok(());
+        }
+        if self.product != 0x0a {
+            return Err(Error::InvalidChannel(
+                "standalone MIDI writes are not decoded for this backend".into(),
+            ));
+        }
+        self.transport.write_words(&[(0x3d43, u16::from(on))])?;
+        self.inner.settings_mut().standalone_midi = on;
+        Ok(())
+    }
+
     fn set_input_source(&mut self, on: bool) -> Result<(), Error> {
         if self.inner.settings().input_source_adat2 == on {
             return Ok(());
@@ -2646,6 +2672,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().eq_for_record,
             self.inner.settings().optical1_spdif,
             self.inner.settings().optical2_format,
+            self.inner.settings().standalone_midi,
         );
         // The MADIface Pro switch states before the scene: phantom
         // on inputs 0/1, pad on inputs 0/1, instrument on inputs
@@ -2707,6 +2734,7 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             self.inner.settings().eq_for_record,
             self.inner.settings().optical1_spdif,
             self.inner.settings().optical2_format,
+            self.inner.settings().standalone_midi,
         );
         macro_rules! scene_field {
             ($reg:expr, $pair:expr, $what:expr, $wanted:expr, $device:expr, $revert:expr) => {
@@ -2835,6 +2863,20 @@ impl<T: PackedTransport> RmeDevice for PackedFireface<T> {
             };
             if let Err(e) = result {
                 self.inner.settings_mut().word_clock_termination = device_settings.3;
+                return Err(e);
+            }
+        }
+        if wanted_settings.12 != device_settings.12 {
+            let result = if self.product == 0x0a {
+                self.transport
+                    .write_words(&[(0x3d43, u16::from(wanted_settings.12))])
+            } else {
+                Err(Error::InvalidChannel(
+                    "standalone MIDI writes are not decoded for this backend".into(),
+                ))
+            };
+            if let Err(e) = result {
+                self.inner.settings_mut().standalone_midi = device_settings.12;
                 return Err(e);
             }
         }
@@ -4085,6 +4127,8 @@ mod tests {
         .unwrap();
         assert!(device.set_word_clock_termination(true).is_err());
         assert!(!device.settings().word_clock_termination);
+        assert!(device.set_standalone_midi(true).is_err());
+        assert!(!device.settings().standalone_midi);
         // A Df product states no settings law at all.
         let mut df = digiface_usb();
         assert!(df.set_optical_out_format(true).is_err());
@@ -4154,6 +4198,7 @@ mod tests {
         let caps = device.capabilities();
         assert!(caps.optical_out_fs);
         assert!(caps.word_clock_termination);
+        assert!(caps.standalone_midi);
         // No-change calls send nothing.
         device.set_optical1_format(false).unwrap();
         device.set_optical2_format(0).unwrap();
@@ -4208,6 +4253,46 @@ mod tests {
         assert!(plain.set_optical2_format(1).is_err());
         assert!(plain.set_word_clock_termination(true).is_err());
         assert!(plain.transport.registers.is_empty());
+    }
+
+    #[test]
+    fn the_802_standalone_midi_gate_is_word_0x3d43() {
+        // Packed words carry odd parity in bit 31.
+        let packed = |addr: u32, value: u32| {
+            let word = (addr << 16) | value;
+            if word.count_ones() % 2 == 0 {
+                word | (1 << 31)
+            } else {
+                word
+            }
+        };
+        let mut device = PackedFireface::with_transport(
+            FakePackedTransport::new(),
+            ProfileId::Fireface802,
+            0x0a,
+            0x20,
+        )
+        .unwrap();
+        assert!(device.capabilities().standalone_midi);
+        // No-change calls send nothing.
+        device.set_standalone_midi(false).unwrap();
+        assert!(device.transport.writes.is_empty());
+        device.set_standalone_midi(true).unwrap();
+        assert_eq!(device.transport.writes, vec![(0x3d43, 1)]);
+        assert!(device.settings().standalone_midi);
+        device.set_standalone_midi(false).unwrap();
+        assert_eq!(device.transport.writes, vec![(0x3d43, 1), (0x3d43, 0)]);
+        // The live mirror word seeds the model.
+        device.apply_live_words(&[packed(0x3d43, 1)]);
+        assert!(device.settings().standalone_midi);
+        device.apply_live_words(&[packed(0x3d43, 0)]);
+        assert!(!device.settings().standalone_midi);
+        // A scene change carries the same word.
+        let mut scene = device.capture_scene();
+        scene.settings.standalone_midi = true;
+        device.apply_scene(&scene).unwrap();
+        assert!(device.settings().standalone_midi);
+        assert_eq!(device.transport.writes.last().copied(), Some((0x3d43, 1)));
     }
 
     #[test]

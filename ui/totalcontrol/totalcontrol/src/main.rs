@@ -982,6 +982,7 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
     for key in [
         "clock_source",
         "word_clock_termination",
+        "standalone_midi",
         "word_clock_single_speed",
         "spdif_professional",
         "optical_out_spdif",

@@ -153,6 +153,7 @@
 #define FF_PREFILL_STABLE_MS	4
 #define FF_MIDI_IN_URBS	2	/* bulk IN URBs kept queued */
 #define FF_MIDI_PORTS		2	/* logical ports on the endpoint pair */
+#define FF_MIDI_SUBSTREAMS	4	/* concurrent clients per logical port */
 #define FF_CTL_TIMEOUT	1000	/* ms */
 
 /* ISO ("Mac"/IF0) transport. */
@@ -491,12 +492,12 @@ struct ff_midi_port {
 	struct ff *chip;
 	unsigned int index;
 	struct snd_rawmidi *rmidi;
-	struct snd_rawmidi_substream *in_sub;
-	struct snd_rawmidi_substream *out_sub;
+	struct snd_rawmidi_substream *in_sub[FF_MIDI_SUBSTREAMS];
+	struct snd_rawmidi_substream *out_sub[FF_MIDI_SUBSTREAMS];
 	struct delayed_work out_work;
-	struct ff_midi_tx tx;
+	struct ff_midi_tx tx[FF_MIDI_SUBSTREAMS];
 	u8 *out_buf;		/* bulk transfer buffer, must be DMA-able */
-	bool out_running;
+	bool out_running[FF_MIDI_SUBSTREAMS];
 };
 
 struct ff {

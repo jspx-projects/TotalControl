@@ -25,7 +25,11 @@
  *
  * The vendor driver owns the device, so this file claims the streaming
  * interface and republishes each logical port as one ALSA rawmidi device.
- * The input URBs run only while at least one input substream is open.
+ * Each device carries several input and output substreams: DIN input fans
+ * out to every open input client and output writes merge onto the bulk
+ * endpoint, so a host consumer beside a running controller still sees and
+ * reaches the port. The input URBs run only while at least one input
+ * substream is open.
  */
 
 #include <linux/delay.h>
@@ -59,7 +63,7 @@ static unsigned int ff_midi_code_len(u8 code)
 static void ff_midi_in_complete(struct urb *urb)
 {
 	struct ff *chip = urb->context;
-	unsigned int i;
+	unsigned int i, slot;
 
 	if (urb->status) {
 		if (urb->status != -ENOENT && urb->status != -ECONNRESET &&
@@ -90,9 +94,15 @@ static void ff_midi_in_complete(struct urb *urb)
 		if (!len)
 			continue;
 		port = &chip->midi_port[pkt[0] >> 4];
-		sub = READ_ONCE(port->in_sub);
-		if (sub)
-			snd_rawmidi_receive(sub, pkt + 1, len);
+		/* Fan out to every open client: TCS running a
+		 * controller on the port must not hide DIN traffic
+		 * from host consumers (the bridge law,
+		 * TOTALCONTROL-CONTROLLER-SPEC §2.1). */
+		for (slot = 0; slot < FF_MIDI_SUBSTREAMS; slot++) {
+			sub = READ_ONCE(port->in_sub[slot]);
+			if (sub)
+				snd_rawmidi_receive(sub, pkt + 1, len);
+		}
 	}
 
 	if (READ_ONCE(chip->midi_in_running))
@@ -252,48 +262,62 @@ static void ff_midi_out_work(struct work_struct *work)
 	struct snd_rawmidi_substream *substream;
 	u8 in[FF_MIDI_OUT_BYTES];
 	u8 *out = port->out_buf;
+	unsigned int slot;
+	bool any_running = false;
 
-	if (READ_ONCE(chip->disconnected) || !READ_ONCE(port->out_running))
+	if (READ_ONCE(chip->disconnected) || !out)
 		return;
-	substream = READ_ONCE(port->out_sub);
-	if (!substream || !out)
-		return;
 
-	for (;;) {
-		unsigned int npkt;
-		int n, sent = 0, ret;
+	/* Merge every open client's output onto DIN out: host writes
+	 * and controller feedback share the port (the bridge law,
+	 * TOTALCONTROL-CONTROLLER-SPEC §2.1). */
+	for (slot = 0; slot < FF_MIDI_SUBSTREAMS; slot++) {
+		if (!READ_ONCE(port->out_running[slot]))
+			continue;
+		any_running = true;
+		substream = READ_ONCE(port->out_sub[slot]);
+		if (!substream)
+			continue;
 
-		n = snd_rawmidi_transmit_peek(substream, in, sizeof(in));
-		if (n <= 0)
-			break;
-		npkt = ff_midi_pack(port->index, &port->tx, in, n, out);
-		if (npkt) {
-			ret = usb_bulk_msg(chip->dev,
-					   usb_sndbulkpipe(chip->dev,
-							   chip->desc->midi_out_ep),
-					   out, npkt * FF_MIDI_PACKET, &sent,
-					   FF_MIDI_OUT_TIMEOUT);
-			if (ret < 0) {
-				dev_warn_ratelimited(&chip->dev->dev,
-						     "MIDI OUT %u failed: %d\n",
-						     port->index + 1, ret);
-				/* A stalled bulk endpoint stays halted until
-				 * the host clears it; every later transfer
-				 * would fail the same way. */
-				if (ret == -EPIPE)
-					usb_clear_halt(chip->dev,
-						       usb_sndbulkpipe(chip->dev,
-								       chip->desc->midi_out_ep));
-				/* Drop the chunk; a rawmidi writer must not
-				 * spin on data the unit refused. */
-				snd_rawmidi_transmit_ack(substream, n);
+		for (;;) {
+			unsigned int npkt;
+			int n, sent = 0, ret;
+
+			n = snd_rawmidi_transmit_peek(substream, in, sizeof(in));
+			if (n <= 0)
 				break;
+			npkt = ff_midi_pack(port->index, &port->tx[slot],
+					    in, n, out);
+			if (npkt) {
+				ret = usb_bulk_msg(chip->dev,
+						   usb_sndbulkpipe(chip->dev,
+								   chip->desc->midi_out_ep),
+						   out, npkt * FF_MIDI_PACKET, &sent,
+						   FF_MIDI_OUT_TIMEOUT);
+				if (ret < 0) {
+					dev_warn_ratelimited(&chip->dev->dev,
+							     "MIDI OUT %u failed: %d\n",
+							     port->index + 1, ret);
+					/* A stalled bulk endpoint stays
+					 * halted until the host clears it;
+					 * every later transfer would fail
+					 * the same way. */
+					if (ret == -EPIPE)
+						usb_clear_halt(chip->dev,
+							       usb_sndbulkpipe(chip->dev,
+									       chip->desc->midi_out_ep));
+					/* Drop the chunk; a rawmidi writer
+					 * must not spin on data the unit
+					 * refused. */
+					snd_rawmidi_transmit_ack(substream, n);
+					break;
+				}
 			}
+			snd_rawmidi_transmit_ack(substream, n);
 		}
-		snd_rawmidi_transmit_ack(substream, n);
 	}
 
-	if (READ_ONCE(port->out_running))
+	if (any_running)
 		schedule_delayed_work(&port->out_work,
 				      msecs_to_jiffies(FF_MIDI_OUT_INTERVAL));
 }
@@ -304,7 +328,7 @@ static int ff_midi_input_open(struct snd_rawmidi_substream *substream)
 {
 	struct ff_midi_port *port = substream->rmidi->private_data;
 
-	WRITE_ONCE(port->in_sub, substream);
+	WRITE_ONCE(port->in_sub[substream->number], substream);
 	if (atomic_inc_return(&port->chip->midi_in_users) == 1)
 		ff_midi_in_start(port->chip);
 	return 0;
@@ -315,7 +339,7 @@ static int ff_midi_input_close(struct snd_rawmidi_substream *substream)
 	struct ff_midi_port *port = substream->rmidi->private_data;
 	struct ff *chip = port->chip;
 
-	WRITE_ONCE(port->in_sub, NULL);
+	WRITE_ONCE(port->in_sub[substream->number], NULL);
 	if (atomic_dec_and_test(&chip->midi_in_users))
 		ff_midi_in_stop(chip);
 	return 0;
@@ -332,8 +356,9 @@ static int ff_midi_output_open(struct snd_rawmidi_substream *substream)
 {
 	struct ff_midi_port *port = substream->rmidi->private_data;
 
-	memset(&port->tx, 0, sizeof(port->tx));
-	WRITE_ONCE(port->out_sub, substream);
+	memset(&port->tx[substream->number], 0,
+	       sizeof(port->tx[substream->number]));
+	WRITE_ONCE(port->out_sub[substream->number], substream);
 	return 0;
 }
 
@@ -341,9 +366,11 @@ static int ff_midi_output_close(struct snd_rawmidi_substream *substream)
 {
 	struct ff_midi_port *port = substream->rmidi->private_data;
 
-	WRITE_ONCE(port->out_running, false);
-	cancel_delayed_work_sync(&port->out_work);
-	WRITE_ONCE(port->out_sub, NULL);
+	WRITE_ONCE(port->out_running[substream->number], false);
+	WRITE_ONCE(port->out_sub[substream->number], NULL);
+	/* Wait out a run already in flight on this slot; other
+	 * clients keep the shared work alive. */
+	flush_delayed_work(&port->out_work);
 	return 0;
 }
 
@@ -352,20 +379,16 @@ static void ff_midi_output_trigger(struct snd_rawmidi_substream *substream,
 {
 	struct ff_midi_port *port = substream->rmidi->private_data;
 
-	if (up) {
-		WRITE_ONCE(port->out_running, true);
+	WRITE_ONCE(port->out_running[substream->number], up != 0);
+	if (up)
 		schedule_delayed_work(&port->out_work, 0);
-	} else {
-		WRITE_ONCE(port->out_running, false);
-		cancel_delayed_work_sync(&port->out_work);
-	}
 }
 
 static void ff_midi_output_drain(struct snd_rawmidi_substream *substream)
 {
 	struct ff_midi_port *port = substream->rmidi->private_data;
 
-	if (!READ_ONCE(port->out_running))
+	if (!READ_ONCE(port->out_running[substream->number]))
 		return;
 	flush_delayed_work(&port->out_work);
 }
@@ -571,7 +594,8 @@ int ff_midi_create(struct ff *chip)
 			goto err;
 		}
 		strscpy(id, "Fireface", sizeof(id));
-		ret = snd_rawmidi_new(chip->card, id, i, 1, 1, &rmidi);
+		ret = snd_rawmidi_new(chip->card, id, i, FF_MIDI_SUBSTREAMS,
+				FF_MIDI_SUBSTREAMS, &rmidi);
 		if (ret < 0)
 			goto err;
 
@@ -609,11 +633,14 @@ void ff_midi_cleanup(struct ff *chip)
 	WRITE_ONCE(chip->midi_in_running, false);
 	for (i = 0; i < FF_MIDI_PORTS; i++) {
 		struct ff_midi_port *port = &chip->midi_port[i];
+		unsigned int slot;
 
-		WRITE_ONCE(port->out_running, false);
 		cancel_delayed_work_sync(&port->out_work);
-		WRITE_ONCE(port->in_sub, NULL);
-		WRITE_ONCE(port->out_sub, NULL);
+		for (slot = 0; slot < FF_MIDI_SUBSTREAMS; slot++) {
+			WRITE_ONCE(port->out_running[slot], false);
+			WRITE_ONCE(port->in_sub[slot], NULL);
+			WRITE_ONCE(port->out_sub[slot], NULL);
+		}
 		kfree(port->out_buf);
 		port->out_buf = NULL;
 	}
@@ -638,8 +665,10 @@ void ff_midi_suspend(struct ff *chip)
 
 	for (i = 0; i < FF_MIDI_PORTS; i++) {
 		struct ff_midi_port *port = &chip->midi_port[i];
+		unsigned int slot;
 
-		WRITE_ONCE(port->out_running, false);
+		for (slot = 0; slot < FF_MIDI_SUBSTREAMS; slot++)
+			WRITE_ONCE(port->out_running[slot], false);
 		cancel_delayed_work_sync(&port->out_work);
 	}
 	ff_midi_in_stop(chip);
@@ -655,10 +684,16 @@ void ff_midi_resume(struct ff *chip)
 		ff_midi_in_start(chip);
 	for (i = 0; i < chip->n_midi_ports; i++) {
 		struct ff_midi_port *port = &chip->midi_port[i];
+		unsigned int slot;
+		bool any = false;
 
-		if (!READ_ONCE(port->out_sub))
-			continue;
-		WRITE_ONCE(port->out_running, true);
-		schedule_delayed_work(&port->out_work, 0);
+		for (slot = 0; slot < FF_MIDI_SUBSTREAMS; slot++) {
+			if (!READ_ONCE(port->out_sub[slot]))
+				continue;
+			WRITE_ONCE(port->out_running[slot], true);
+			any = true;
+		}
+		if (any)
+			schedule_delayed_work(&port->out_work, 0);
 	}
 }
