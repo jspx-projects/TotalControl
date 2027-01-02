@@ -21656,21 +21656,23 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
 
     // The selected tab shares the page colour and sits directly on the
     // page, so the two read as one surface (as the tray settings app).
-    let mut strip = row![].spacing(2);
-    for t in SettingsTab::ALL
+    let available: Vec<SettingsTab> = SettingsTab::ALL
         .into_iter()
         .filter(|t| settings_tab_available(state, *t))
-    {
-        let label = text(t.title()).size(text_size);
-        let mut button = iced::widget::button(label)
-            .padding([theme::SPACE_LG * scale, theme::SPACE_XL * scale])
-            .style(theme::settings_tab(t == tab));
-        if t != tab {
-            button = button.on_press(Message::SettingsWindowTab(t));
-        }
-        strip = strip.push(button);
-    }
-    strip = strip.push(iced::widget::Space::new().width(Length::Fill));
+        .collect();
+    let selected = available.iter().position(|t| *t == tab).unwrap_or(0);
+    let labels: Vec<Element<'_, Message>> = available
+        .iter()
+        .map(|t| text(t.title()).size(text_size).into())
+        .collect();
+    let strip = crate::widgets::dialog::tab_strip(
+        labels,
+        selected,
+        true,
+        [theme::SPACE_LG * scale, theme::SPACE_XL * scale],
+        false,
+        std::rc::Rc::new(move |index| Message::SettingsWindowTab(available[index])),
+    );
 
     // Channel Layout and ARC carry their own inner tab strip directly
     // under the top strip, with a slight spacer between the two rows.
@@ -22399,28 +22401,18 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     // storing that controller's settings (GUI-SPEC §1.4). A rule runs
     // under the strip to the window's right edge: the shown tab
     // determines everything below it.
-    let mut tab_row = row![].spacing(2).align_y(iced::Alignment::Center);
+    let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
     for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
-        let mut tab = button(arc_menu_label(
-            ["1", "2", "3", "4"][n],
-            text_size,
-        ))
-        .padding([theme::SPACE_SM * f, theme::SPACE_XL * 2.0 * f])
-        .style(theme::settings_tab(n == slot));
-        if midi_on && n != slot {
-            tab = tab.on_press(Message::SelectControllerSlot(n));
-        }
-        tab_row = tab_row.push(tab);
+        tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
     }
-    let tab_rule = container(iced::widget::Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(|_theme: &iced::Theme| container::Style {
-            background: Some(iced::Background::Color(theme::border())),
-            ..container::Style::default()
-        });
-    let tab_strip: Element<'static, Message> = column![tab_row.width(Length::Fill), tab_rule]
-        .width(Length::Fill)
-        .into();
+    let tab_strip: Element<'static, Message> = crate::widgets::dialog::tab_strip(
+        tab_labels,
+        slot,
+        midi_on,
+        [theme::SPACE_SM * f, theme::SPACE_XL * 2.0 * f],
+        true,
+        Rc::new(Message::SelectControllerSlot),
+    );
 
     let mut controller_items: Vec<DialogItem<'static>> = vec![
         DialogItem::Row(RowDef::full(tab_strip)),
@@ -23851,19 +23843,18 @@ fn arc_menu_width(
 fn channel_layout_strip(state: &TotalControl) -> Element<'_, Message> {
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
-    let mut strip = row![].spacing(2).width(Length::Fill);
-    for (index, title) in ["Inputs", "Playbacks", "Outputs"].iter().enumerate() {
-        let mut button = iced::widget::button(arc_menu_label(*title, text_size))
-            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
-            .style(theme::settings_tab(state.channel_layout_tab == index));
-        if state.channel_layout_tab != index {
-            button = button.on_press(Message::ChannelLayoutTab(index));
-        }
-        strip = strip.push(button);
-    }
-    strip
-        .push(iced::widget::Space::new().width(Length::Fill))
-        .into()
+    let labels: Vec<Element<'_, Message>> = ["Inputs", "Playbacks", "Outputs"]
+        .iter()
+        .map(|title| arc_menu_label(*title, text_size))
+        .collect();
+    crate::widgets::dialog::tab_strip(
+        labels,
+        state.channel_layout_tab,
+        true,
+        [theme::SPACE_LG * f, theme::SPACE_XL * f],
+        false,
+        std::rc::Rc::new(Message::ChannelLayoutTab),
+    )
 }
 
 /// The side sections of the Channel Layout page: the hide checks and
@@ -24121,26 +24112,26 @@ fn arc_strip(state: &TotalControl) -> Option<Element<'_, Message>> {
         return None;
     }
     let active = state.arc_tab.min(tabs.len() - 1);
-    let mut strip = row![].spacing(2).width(Length::Fill);
-    for (index, tab) in tabs.iter().enumerate() {
-        let title = tab
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let mut button = iced::widget::button(arc_menu_label(title, text_size))
-            .padding([theme::SPACE_LG * f, theme::SPACE_XL * f])
-            .style(theme::settings_tab(active == index));
-        if active != index {
-            button = button.on_press(Message::ArcTabSelected(index));
-        }
-        strip = strip.push(button);
-    }
-    Some(
-        strip
-            .push(iced::widget::Space::new().width(Length::Fill))
-            .into(),
-    )
+    let labels: Vec<Element<'_, Message>> = tabs
+        .iter()
+        .map(|tab| {
+            arc_menu_label(
+                tab.get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                text_size,
+            )
+        })
+        .collect();
+    Some(crate::widgets::dialog::tab_strip(
+        labels,
+        active,
+        true,
+        [theme::SPACE_LG * f, theme::SPACE_XL * f],
+        false,
+        std::rc::Rc::new(Message::ArcTabSelected),
+    ))
 }
 
 /// The ARC page body: the served unit's ARC menu

@@ -10,6 +10,9 @@
 //! - [`check`], [`radio_choice`] — controls that gray out when their
 //!   section is disabled (no handler → iced `Disabled` → the one
 //!   `theme::disabled_text` appearance).
+//! - [`tab_strip`] — the one tab-row construction: `settings_tab`
+//!   buttons, the selected tab unpressed, an optional full-width rule
+//!   under the strip.
 //! - [`action_button`], [`primary_button`], [`footer`] — action buttons
 //!   right-aligned in a fixed order; `Cancel` sits left of `OK` when a
 //!   dialog needs a confirmation pair.
@@ -135,6 +138,48 @@ pub fn radio_choice(
             .color(theme::disabled_text())
             .size(theme::TEXT_DIALOG * scale)
             .into()
+    }
+}
+
+/// A tab strip: the one construction behind every settings tab row
+/// (the window's top strip, a page's inner strip, the MIDI controller
+/// pages). Each tab is a [`theme::settings_tab`] button labelled by the
+/// caller's element; the selected tab carries no press. With
+/// `enabled = false` no tab presses, so a grayed section keeps its
+/// selection readable. `rule` draws a hairline under the strip across
+/// the full width: the shown tab determines everything below it.
+/// `pad` is the tab padding `[vertical, horizontal]`, already scaled.
+pub fn tab_strip<'a>(
+    tabs: Vec<Element<'a, Message>>,
+    selected: usize,
+    enabled: bool,
+    pad: [f32; 2],
+    rule: bool,
+    on_select: Rc<dyn Fn(usize) -> Message + 'a>,
+) -> Element<'a, Message> {
+    let mut strip = row![].spacing(2).align_y(Alignment::Center);
+    for (index, label) in tabs.into_iter().enumerate() {
+        let mut tab = button(label)
+            .padding(pad)
+            .style(theme::settings_tab(index == selected));
+        if enabled && index != selected {
+            let on_select = Rc::clone(&on_select);
+            tab = tab.on_press(on_select(index));
+        }
+        strip = strip.push(tab);
+    }
+    strip = strip.push(Space::new().width(Length::Fill));
+    let strip: Element<'a, Message> = strip.width(Length::Fill).into();
+    if rule {
+        let rule = container(Space::new().height(1.0))
+            .width(Length::Fill)
+            .style(|_theme: &iced::Theme| container::Style {
+                background: Some(Background::Color(theme::border())),
+                ..container::Style::default()
+            });
+        column![strip, rule].width(Length::Fill).into()
+    } else {
+        strip
     }
 }
 
