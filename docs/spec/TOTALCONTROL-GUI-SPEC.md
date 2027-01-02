@@ -608,10 +608,9 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 
 While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Protocol options sections.
 Their row labels (`MIDI In`, `MIDI Out`, `Protocol`) dim with their controls.
-The tab strip stands on a hairline frame around the complete Controller and Protocol options sections.
+The Controller tabs are a plain tab strip in the same way as the ARC page's inner strip (§1.4.1): no frame and no rule.
+The selected tab takes the page surface and joins the rows below it: `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
 The strip is wider than the section below it.
-The frame's top hairline runs at the tabs' bottom, breaks at the selected tab (no line passes under it) and resumes after it.
-The hairline continues down both sides and across the bottom around `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
 The page configures up to four MIDI controllers, one per slot.
 Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
 The tab strip selects the slot; the rows below it show and edit that slot's stored settings.

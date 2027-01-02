@@ -10,11 +10,9 @@
 //! - [`check`], [`radio_choice`] — controls that gray out when their
 //!   section is disabled (no handler → iced `Disabled` → the one
 //!   `theme::disabled_text` appearance).
-//! - [`tab_strip`] — the one plain tab-row construction:
-//!   `settings_tab` buttons, the selected tab unpressed, no frame.
-//! - [`tabbed_panel`] — a tab strip standing on a framed panel: the
-//!   tabs protrude above the panel's top border, the border breaks at
-//!   the selected tab, and the hairline runs around the content below.
+//! - [`tab_strip`] — the one tab-row construction: `settings_tab`
+//!   buttons, the selected tab unpressed; the selected tab takes the
+//!   page surface and joins the content below it.
 //! - [`action_button`], [`primary_button`], [`footer`] — action buttons
 //!   right-aligned in a fixed order; `Cancel` sits left of `OK` when a
 //!   dialog needs a confirmation pair.
@@ -162,40 +160,13 @@ fn tab_button<'a>(
     }
 }
 
-/// A hairline segment of a framed panel: `width` wide, 1 px tall, in
-/// the shared border colour.
-fn frame_segment<'a>(width: Length) -> Element<'a, Message> {
-    container(Space::new().height(1.0))
-        .width(width)
-        .height(1.0)
-        .style(|_theme: &iced::Theme| container::Style {
-            background: Some(Background::Color(theme::border())),
-            ..container::Style::default()
-        })
-        .into()
-}
-
-/// A vertical hairline of a framed panel, stretched to the panel
-/// body's height.
-fn frame_side<'a>() -> Element<'a, Message> {
-    container(Space::new().height(Length::Fill))
-        .width(1.0)
-        .height(Length::Fill)
-        .style(|_theme: &iced::Theme| container::Style {
-            background: Some(Background::Color(theme::border())),
-            ..container::Style::default()
-        })
-        .into()
-}
-
 /// A plain tab strip: the one construction behind every frameless
 /// settings tab row (the window's top strip, a page's inner strip).
 /// Each tab is a [`theme::settings_tab`] button labelled by the
 /// caller's element; the selected tab carries no press. With
 /// `enabled = false` no tab presses, so a grayed section keeps its
 /// selection readable. `pad` is the tab padding `[vertical,
-/// horizontal]`, already scaled. A strip that selects the content
-/// below it uses [`tabbed_panel`] instead, which frames that content.
+/// horizontal]`, already scaled.
 pub fn tab_strip<'a>(
     tabs: Vec<Element<'a, Message>>,
     selected: usize,
@@ -212,54 +183,6 @@ pub fn tab_strip<'a>(
     strip.width(Length::Fill).into()
 }
 
-/// A tab strip standing on a framed panel: the one construction for a
-/// strip that selects the content below it (the MIDI controller pages).
-///
-/// The tabs protrude above the panel. The panel's top hairline runs at
-/// the tabs' bottom, from the panel's left edge to the selected tab,
-/// breaks across the selected tab's width — no line passes under the
-/// selected tab, whose face joins the panel interior — and resumes
-/// after it to the right edge. The hairline continues down both sides
-/// and across the bottom, around the complete `content`. The shown
-/// tab therefore determines everything inside the frame, by
-/// construction, at every call site.
-///
-/// `inset_left` is the distance from the panel's left edge to the
-/// first tab: the top hairline's left segment, and the left inset the
-/// caller gives `content` so its rows align under the tabs. Press and
-/// `enabled` follow [`tab_strip`].
-pub fn tabbed_panel<'a>(
-    tabs: Vec<Element<'a, Message>>,
-    selected: usize,
-    enabled: bool,
-    pad: [f32; 2],
-    inset_left: f32,
-    content: Element<'a, Message>,
-    on_select: Rc<dyn Fn(usize) -> Message + 'a>,
-) -> Element<'a, Message> {
-    // The top hairline at the tabs' bottom: bottom-aligned segments
-    // interleaved with the tab buttons. A segment stands in every gap
-    // (before the first tab, between tabs, after the last one to the
-    // panel's right edge) and across no tab's width, so the border
-    // breaks exactly at the selected tab.
-    let mut top = row![].spacing(0).align_y(Alignment::End).width(Length::Fill);
-    top = top.push(frame_segment(Length::Fixed(inset_left)));
-    for (index, label) in tabs.into_iter().enumerate() {
-        if index > 0 {
-            top = top.push(frame_segment(Length::Fixed(2.0)));
-        }
-        let press = (enabled && index != selected).then(|| on_select(index));
-        top = top.push(tab_button(label, index == selected, pad, press));
-    }
-    top = top.push(frame_segment(Length::Fill));
-    let body = row![frame_side(), container(content).width(Length::Fill), frame_side()]
-        .spacing(0)
-        .align_y(Alignment::Start);
-    column![top, body, frame_segment(Length::Fill)]
-        .spacing(0)
-        .width(Length::Fill)
-        .into()
-}
 
 /// The dialog footer: action buttons right-aligned, in the given order.
 /// A settings dialog passes one `Close`; a confirmation pair passes
