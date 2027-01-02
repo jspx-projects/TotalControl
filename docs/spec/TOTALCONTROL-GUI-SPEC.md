@@ -258,7 +258,7 @@ window's scroll, always in its output row.
 The device card reads:
 
 ```text
-Internal, <sample rate>, <buffer>
+Internal, <sample rate>
 ```
 
 ## 2. Channel strip

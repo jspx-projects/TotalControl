@@ -40562,11 +40562,11 @@ mod tests {
     }
 
     #[test]
-    fn the_card_line_shows_clock_rate_and_buffer() {
+    fn the_card_line_shows_clock_and_rate() {
         let mut state = new(true, None, None);
         assert_eq!(
             crate::sidebar::clock_line(&state, "Internal"),
-            "Internal, 48 kHz, 256"
+            "Internal, 48 kHz"
         );
         state.card_stream = Some(totalcontrol_core::pw_clock::CardStream {
             rate: 44_100,
@@ -40577,7 +40577,7 @@ mod tests {
         });
         assert_eq!(
             crate::sidebar::clock_line(&state, "Internal"),
-            "Internal, 44.1 kHz, 512"
+            "Internal, 44.1 kHz"
         );
     }
 

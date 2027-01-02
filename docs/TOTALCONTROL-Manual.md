@@ -635,7 +635,7 @@ internet.
 ### Check the device
 
 1. Open the device card in the sidebar.
-2. Confirm the model, sample rate and buffer.
+2. Confirm the model and sample rate.
 3. Confirm that the input meters move when a source is connected.
 
 From a terminal, `aplay -l` lists the card and
@@ -712,7 +712,7 @@ Every row carries an uppercase header. A **Control Room** section closes the
 Hardware Outputs row; it holds your monitoring destinations (see
 [section 10](#10-control-room)).
 
-The right sidebar holds the device card (rate, buffer), Undo/Redo, global
+The right sidebar holds the device card (rate), Undo/Redo, global
 mute and solo, the Show FX button with the DSP load percentage beside it,
 group and snapshot controls and
 layout. Its face matches an unfocused output strip, and its M/S/F
@@ -746,7 +746,7 @@ choices are this GUI's own and do not change other clients.
 When a row's channels do not all fit, that row scrolls sideways on its own;
 each row carries its own scrollbar beneath it.
 
-The device card in the sidebar reads `Internal, <sample rate>, <buffer>` and
+The device card in the sidebar reads `Internal, <sample rate>` and
 opens the settings window on the **Audio Config** tab, which carries clock
 source, sample rate, pitch, the digital input formats, the word clock options
 and firmware and serial information. The device card's border and gear light
