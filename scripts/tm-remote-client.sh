@@ -90,7 +90,12 @@ if [ -f "$PREF" ]; then
 fi
 
 export WINEPREFIX
-export WINEDLLOVERRIDES="mscoree,mshtml="
+# d3d12=b keeps Wine's builtin d3d12 from loading vkd3d-proton.  With the
+# native vkd3d-proton d3d12 in play the client crashes (page fault on read
+# access to 0xAC, main thread) right after swapchain creation as soon as the
+# configured host answers; with the builtin it connects and runs.  Verified
+# 2027-01-02 against both the local daemon and the VM host.
+export WINEDLLOVERRIDES="mscoree,mshtml=;d3d12=b"
 export WINEDEBUG="${WINEDEBUG:--all}"
 if [ "${TOTALMIX_SHIM:-1}" = 1 ]; then
     export TOTALMIX_PORT="$PORT"
