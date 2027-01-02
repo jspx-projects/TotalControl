@@ -3743,6 +3743,9 @@ pub struct TotalControl {
     /// config copy persists the standalone document and the
     /// first-link seed source.
     pub channel_visibility: HashMap<ChannelId, u16>,
+    /// Channels in a TCS-run surface window (status plane union).
+    /// Painted with the remote tint beside GUI-local windows.
+    pub surface_windows: std::collections::HashSet<ChannelId>,
     /// Whether this GUI has already seeded TCS with its local
     /// masks (or adopted the server document). Guards the
     /// one-time seed on first link when TCS holds no document.
@@ -5017,6 +5020,7 @@ fn new_with_device_handle(
         collapsed: HashSet::new(),
         channel_colours: HashMap::new(),
         channel_visibility: HashMap::new(),
+        surface_windows: std::collections::HashSet::new(),
         visibility_seeded_from_local: false,
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
@@ -12037,9 +12041,12 @@ fn controller_active(state: &TotalControl, inst: usize) -> bool {
 }
 
 /// Whether the channel sits in any active surface window: its name shows
-/// in the remote tint, like TotalMix's brown name field.
+/// in the remote tint, like TotalMix's brown name field. A window TCS
+/// runs (device-domain instance) counts through the served membership;
+/// TCS has no window focus, so its surfaces always count as foreground.
 fn controller_marks(state: &TotalControl, cid: ChannelId) -> bool {
-    (0..state.controller_instances.len()).any(|i| {
+    state.surface_windows.contains(&cid)
+        || (0..state.controller_instances.len()).any(|i| {
         controller_active(state, i)
             && instance_map(state, i).map(|m| m.shape == crate::controllers::map::Shape::Surface).unwrap_or(false)
             && controller_window_for(state, i).contains(&Some(cid))
@@ -13463,6 +13470,14 @@ fn apply_tc_client_update(
         state.visibility_seeded_from_local = true;
         publish_visibility(state);
     }
+    // TCS-run surface windows (status plane): replace wholesale so
+    // a stopped surface's tint clears on the next status.
+    state.surface_windows = update
+        .surface_windows
+        .iter()
+        .map(|&cid| normalize_channel(state, cid))
+        .filter(|&cid| channel_exists(state, cid))
+        .collect();
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
     // recall or store from any origin selected.  Only a served
@@ -35534,6 +35549,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility: None,
+            surface_windows: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
@@ -35587,6 +35603,7 @@ mod tests {
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
                 channel_visibility: None,
+                surface_windows: Vec::new(),
             }
         };
         apply_tc_client_update(&mut state, publication(false, false));
@@ -35641,6 +35658,7 @@ mod tests {
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
                 channel_visibility: None,
+                surface_windows: Vec::new(),
             }
         };
         apply_tc_client_update(&mut state, publication(-20.0));
@@ -35701,6 +35719,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility,
+            surface_windows: Vec::new(),
         };
         let _ = apply_tc_client_update(&mut state, make(None));
         assert_eq!(
@@ -35820,6 +35839,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility: None,
+            surface_windows: Vec::new(),
         };
         apply_tc_client_update(&mut state, make(Some(3)));
         assert_eq!(
@@ -35872,6 +35892,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility: None,
+            surface_windows: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -36073,6 +36094,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility: None,
+            surface_windows: Vec::new(),
         };
         apply_tc_client_update(&mut state, update);
         assert!(state.groups[0].mute_linked, "M1 link adopted");
@@ -38791,6 +38813,7 @@ mod tests {
             layout_names: Default::default(),
             preset_selected: Vec::new(),
             channel_visibility: None,
+            surface_windows: Vec::new(),
         };
         apply_tc_client_update(&mut state, publication((false, false)));
         assert!(state.mute_master.suspended, "the served enable adopts");
@@ -38843,6 +38866,7 @@ mod tests {
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
                 channel_visibility: None,
+                surface_windows: Vec::new(),
             };
         apply_tc_client_update(&mut state, publication(1, vec![ChannelId::Input(0)]));
         assert!(

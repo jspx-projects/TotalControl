@@ -3582,6 +3582,7 @@ fn engine_status_json(
         layout_current,
         preset_selected,
         channel_visibility,
+        surface_windows,
     ) = {
         let guard = backend.lock().unwrap();
         let (undo_depth, redo_depth) = guard.journal_depths();
@@ -3595,6 +3596,7 @@ fn engine_status_json(
             guard.active_layout(),
             guard.preset_selected(),
             guard.channel_visibility(),
+            guard.surface_windows(),
         )
     };
     let audio_snapshot = audio_snapshot.unwrap_or(serde_json::json!({}));
@@ -3679,6 +3681,28 @@ fn engine_status_json(
     if let Some(entries) = channel_visibility {
         status["channel_visibility"] = serde_json::json!(entries);
     }
+    // The current window of every TCS-run surface instance:
+    // [key, [[block, channel], ...]]. Runtime membership, always
+    // present (empty while no surface runs), so a GUI paints the
+    // remote tint for windows TCS runs (§9.1).
+    status["surface_windows"] = serde_json::json!(
+        surface_windows
+            .iter()
+            .map(|(key, window)| {
+                serde_json::json!([
+                    key,
+                    window
+                        .iter()
+                        .map(|cid| {
+                            let (block, channel) =
+                                totalcontrol_core::controllers::strip_filter::block_of(*cid);
+                            serde_json::json!([block, channel])
+                        })
+                        .collect::<Vec<_>>(),
+                ])
+            })
+            .collect::<Vec<_>>()
+    );
     status
 }
 

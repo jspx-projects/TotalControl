@@ -1205,6 +1205,30 @@ fn visibility_snapshot(
     (masks, hidden)
 }
 
+/// Publish this instance's current surface window for the status
+/// plane, or clear it. A window counts only for a surface-shaped
+/// definition that is online with an output port open: without
+/// MIDI Out the instance runs without feedback and its block is
+/// not marked remote (§9). Shape-remote instances (ARC synthetic)
+/// never publish.
+fn publish_surface_window(
+    backend: &SharedBackend,
+    key: &str,
+    is_surface: bool,
+    online: bool,
+    output_open: bool,
+    window: Option<crate::mackie::Window>,
+) {
+    let members = if is_surface && online && output_open {
+        window.map(|w| w.iter().flatten().copied().collect::<Vec<ChannelId>>())
+    } else {
+        None
+    };
+    if let Ok(mut guard) = backend.lock() {
+        guard.set_surface_window(key, members);
+    }
+}
+
 /// The visibility-mask bit of the slot page behind a desired
 /// instance key (`slot{n}`); the ARC synthetic key (`<device>#arc`)
 /// has no slot page and filters by the main hide only.
@@ -1526,7 +1550,10 @@ fn midi_instance_loop(
         let chunk = match byte_rx.recv_timeout(Duration::from_millis(10)) {
             Ok(c) => c,
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                publish_surface_window(&backend, &key, false, false, false, None);
+                return;
+            }
         };
         let mut messages: Vec<crate::surface_msg::Message> = Vec::new();
         let mut nav_changed = false;
@@ -1601,6 +1628,7 @@ fn midi_instance_loop(
             if loopback {
                 log::warn!("MIDI instance {key}: loopback detected, stopping");
                 log.push("Loopback detected — instance stopped".into());
+                publish_surface_window(&backend, &key, false, false, false, None);
                 return;
             }
             nav_changed = state.nav.nav() != before;
@@ -1619,6 +1647,14 @@ fn midi_instance_loop(
             let _ = (mi, mp, mo);
             let (masks, hidden) = visibility_snapshot(&backend);
             let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"), &masks, &hidden, slot_bit);
+            publish_surface_window(
+                &backend,
+                &key,
+                map.shape == totalcontrol_core::controllers::map::Shape::Surface,
+                state.nav.online,
+                output.is_some(),
+                Some(window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit)),
+            );
             let mut out = Vec::new();
             if state.nav.online {
                 crate::controllers::engine::refresh(&map, &mut state, &ctx, &mut out);
@@ -1638,6 +1674,14 @@ fn midi_instance_loop(
                     &masks, &hidden, slot_bit,
                 );
                 let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
+                publish_surface_window(
+                    &backend,
+                    &key,
+                    map.shape == totalcontrol_core::controllers::map::Shape::Surface,
+                    state.nav.online,
+                    output.is_some(),
+                    Some(window),
+                );
                 let peak_hold = map.behaviour_on(&values, "peak_hold");
                 for (i, cid) in window.iter().enumerate() {
                     let Some(cid) = *cid else { continue };
@@ -1669,6 +1713,7 @@ fn midi_instance_loop(
             }
         }
     }
+    publish_surface_window(&backend, &key, false, false, false, None);
 }
 
 #[cfg(not(feature = "alsa"))]

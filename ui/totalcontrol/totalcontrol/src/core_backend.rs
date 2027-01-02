@@ -676,6 +676,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// all-visible default".
     channel_visibility: std::collections::BTreeMap<(u8, usize), u16>,
     channel_visibility_published: bool,
+    /// Current surface window per running TCS-side instance key.
+    /// Runtime only, never persisted: the instance threads publish
+    /// it so the status plane can serve window membership to GUIs
+    /// for the remote tint (§9.1).
+    surface_windows: std::collections::BTreeMap<String, Vec<ChannelId>>,
     /// The one-based layout slot last recalled, 0 when none this
     /// session.  Echoed on the status plane (`active_layout`) so a
     /// GUI adopts a recall's hide set only for the slot it asked for.
@@ -1517,6 +1522,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             preset_selected: std::collections::BTreeMap::new(),
             channel_visibility: std::collections::BTreeMap::new(),
             channel_visibility_published: false,
+            surface_windows: std::collections::BTreeMap::new(),
             layout_current: 0,
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
@@ -9755,6 +9761,26 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.channel_visibility = next;
             self.channel_visibility_published = true;
             self.generation += 1;
+        }
+    }
+
+    fn surface_windows(&self) -> Vec<(String, Vec<ChannelId>)> {
+        self.surface_windows
+            .iter()
+            .map(|(key, window)| (key.clone(), window.clone()))
+            .collect()
+    }
+
+    fn set_surface_window(&mut self, key: &str, window: Option<Vec<ChannelId>>) {
+        // Runtime membership only: no generation bump, so publishing
+        // on every meter tick never churns the autosaver.
+        match window {
+            Some(window) => {
+                self.surface_windows.insert(key.to_string(), window);
+            }
+            None => {
+                self.surface_windows.remove(key);
+            }
         }
     }
 

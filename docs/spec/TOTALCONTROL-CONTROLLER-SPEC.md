@@ -727,8 +727,18 @@ preset or a snapshot.
 The brown name field of a channel under Mackie control is a separate,
 dynamic marking. The GUI paints the name field of every channel in the
 active surface window in the remote tint while the surface controls it.
-The marking is computed from the window membership. It is not stored,
-not served and not the assigned colour.
+The marking is computed from the window membership. It is not stored
+and not the assigned colour.
+A window a GUI runs counts from that GUI's own instance state. A
+window TCS runs (a device-domain surface instance) counts through the
+membership TCS serves on the status plane (§8 of the client
+specification): TCS publishes the current window of every running
+surface instance that is online with an output port open, and the GUI
+adopts the union wholesale. The served membership is runtime state:
+TCS persists none of it, and a surface that stops or goes offline
+leaves the union on the next status. TCS surfaces have no window
+focus, so a TCS-run window always counts as foreground; a GUI-run
+window counts only while its instance is active (§9).
 The assigned colour takes no part in the name field. A channel with
 an assigned colour shows the remote tint in the surface window like
 every other channel there.
@@ -822,7 +832,6 @@ action, a new state or a new behaviour.
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
-| open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
 | open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |

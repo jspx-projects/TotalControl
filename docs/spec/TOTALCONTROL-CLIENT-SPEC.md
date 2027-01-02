@@ -425,6 +425,10 @@ Engine status carries:
   `[block, channel, mask]` per channel that differs from the
   all-visible default. The key is absent until the first publish,
   so “never published” differs from “published empty”.
+- the current window of every running TCS surface instance: one
+  `[instance key, [[block, channel], ...]]` entry per instance.
+  The key is always present; an empty list means no surface runs.
+  Runtime state, never persisted.
 
 An absent trim entry means trim 0. A client adopts the published
 trims as server state.
@@ -439,7 +443,10 @@ An empty-slot recall echoes its slot the same way.
 A foreign recall never adopts into another GUI.
 A tc-client GUI adopts the published flag unconditionally. A
 tc-client GUI adopts the published visibility masks
-unconditionally once the key is present. A GUI linked to TCS that
+unconditionally once the key is present. A tc-client GUI adopts
+the served surface windows wholesale on every status, so a
+stopped surface's channels leave the remote tint (§9.1 of the
+controller specification). A GUI linked to TCS that
 has never published seeds TCS from its local masks exactly once;
 an empty local document publishes nothing. The two snapshot load
 preferences stay GUI-local presentation state: TCS stores neither,

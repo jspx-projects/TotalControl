@@ -351,6 +351,23 @@ pub trait Backend: Send {
     /// keeps nothing.
     fn set_channel_visibility(&mut self, _entries: &[(u8, usize, u16)]) {}
 
+    /// The current surface window of every running TCS-side surface
+    /// instance, as (instance key, window channels). Runtime state
+    /// only: never persisted. Served on the status plane so a GUI
+    /// paints the remote tint for windows TCS runs (§9.1).
+    fn surface_windows(&self) -> Vec<(String, Vec<totalcontrol_core::ChannelId>)> {
+        Vec::new()
+    }
+
+    /// Publish one instance's current window (`None` clears it: the
+    /// instance stopped or went offline). The default keeps nothing.
+    fn set_surface_window(
+        &mut self,
+        _key: &str,
+        _window: Option<Vec<totalcontrol_core::ChannelId>>,
+    ) {
+    }
+
     /// The channels the served main hide state (`0x0030`) marks
     /// hidden. TCS controller instances filter their lists by it;
     /// a GUI filters by its own collapsed presentation instead.
